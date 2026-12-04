@@ -171,11 +171,12 @@ async function main() {
   // this session's own lookup found the checkout in an index, so the line
   // stays out where setup writes no block and where the session cannot tell:
   // memory mode and LOOM_CODE_MAP=false (no lookup), a checkout with no
-  // remote or in no index, a lookup the server did not answer. The block it
-  // is held to is the one for what this session's prompts get here: the
-  // pointers under `on`, and under `auto` where the index is the checkout's
-  // own repository's. Under `auto` the other text is current too: the file is
-  // shared by checkouts whose index differs.
+  // remote or in no index, a lookup the server did not answer. Where this
+  // session's prompts get the pointers (under `on`, and under `auto` where
+  // the index is the checkout's own repository's) setup writes no block
+  // either: nothing is said of a file without one, and a block the file
+  // holds is named as one setup removes. Under `auto` a current block stays:
+  // the file is shared by checkouts whose index differs.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(gitToplevel(checkoutDir(payload)), {

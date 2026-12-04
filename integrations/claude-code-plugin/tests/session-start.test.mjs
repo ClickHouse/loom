@@ -509,18 +509,14 @@ const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "cod
 
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
  *  removed after the test; `slug` null leaves a folder outside any checkout.
- *  The checkout is set up (its instruction files hold the block setup writes
- *  for an indexed checkout at the default pointers setting) unless `setUp` is
- *  false. */
-function checkout(t, slug = "x/y", setUp = true) {
+ *  It holds no instruction file, which is how setup leaves an indexed
+ *  checkout at the default pointers setting. */
+function checkout(t, slug = "x/y") {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
     execFileSync("git", ["init", "-q"], { cwd: dir });
     execFileSync("git", ["remote", "add", "origin", `git@github.com:${slug}.git`], { cwd: dir });
-    for (const name of setUp ? ["CLAUDE.md", "AGENTS.md"] : []) {
-      fs.writeFileSync(path.join(dir, name), `${instructionBlock(true)}\n`);
-    }
   }
   t.after(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -951,86 +947,83 @@ test("two lookups of a checkout no index holds, started together, ask the server
   assert.deepEqual(asked, ["code.repos"]);
 });
 
-test("a checkout without the instruction block hears so once, and the hook writes nothing to it", async (t) => {
-  const { home, dir } = checkout(t, "x/y", false);
+/** A session whose prompts get no code pointers: the block is the one setup writes there. */
+const UNPOINTED = { LOOM_PROMPT_PACK: "off" };
+
+test("a checkout without the instruction block hears so once where its prompts get no pointers, and the hook writes nothing to it", async (t) => {
+  const { home, dir } = checkout(t);
   const loom = await fakeLoom();
   t.after(loom.close);
   const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/loom:loom-setup\` writes it\. Tell the user once\.`;
-  const first = await startSession(loom.url, dir, home, { env: PLUGIN });
+  const env = { ...PLUGIN, ...UNPOINTED };
+  const first = await startSession(loom.url, dir, home, { env });
   assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}\n$`));
-  const second = await startSession(loom.url, dir, home, { env: PLUGIN });
+  const second = await startSession(loom.url, dir, home, { env });
   assert.match(second, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`), "said once");
   assert.deepEqual(fs.readdirSync(dir), [".git"]);
-  // Codex reads AGENTS.md and is told its own command; an older block is named as one to update.
-  const codex = checkout(t, "x/y", false);
+  // Codex reads AGENTS.md and is told its own command; an older or edited block is named as one to update.
+  const codex = checkout(t);
   fs.writeFileSync(path.join(codex.dir, "AGENTS.md"), `${instructionBlock().replace("## Loom", "## Loom (older)")}\n`);
-  const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex", env: UNPOINTED });
   assert.match(
     out,
-    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
   );
-  // The block follows the prompt's code pointers: one written without them is named
-  // as one to update in a session whose setting turns them on, and the reverse.
-  for (const [written, session] of [
-    [false, { LOOM_PROMPT_PACK: "on" }],
-    [true, { LOOM_PROMPT_PACK: "off" }],
-  ]) {
-    const other = checkout(t, "x/y", false);
-    fs.writeFileSync(path.join(other.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
-    const said = await startSession(loom.url, other.dir, other.home, { client: "codex", env: session });
-    assert.match(said, /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./);
-    const same = checkout(t, "x/y", false);
-    fs.writeFileSync(path.join(same.dir, "AGENTS.md"), `${instructionBlock(!written)}\n`);
-    const quiet = await startSession(loom.url, same.dir, same.home, { client: "codex", env: session });
-    assert.doesNotMatch(quiet, /instruction block/);
-  }
-  // At the default the text follows each checkout's index, and the file is one the
-  // repository's checkouts share: a current block of either text is not called outdated.
-  for (const written of [true, false]) {
-    for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }]) {
-      const shared = checkout(t, "x/y", false);
-      fs.writeFileSync(path.join(shared.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
-      const quiet = await startSession(loom.url, shared.dir, shared.home, { client: "codex", env: session });
-      assert.doesNotMatch(quiet, /instruction block/, `${written} ${JSON.stringify(session)}`);
-    }
-  }
-  // An edited block is still one to update, and a missing one to write.
-  const edited = checkout(t, "x/y", false);
-  fs.writeFileSync(
-    path.join(edited.dir, "AGENTS.md"),
-    `${instructionBlock(true).replace("## Loom", "## Loom (mine)")}\n`,
-  );
-  assert.match(
-    await startSession(loom.url, edited.dir, edited.home, { client: "codex" }),
-    /AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./,
-  );
+  // The current block is as setup leaves it.
+  const done = checkout(t);
+  fs.writeFileSync(path.join(done.dir, "AGENTS.md"), `${instructionBlock()}\n`);
+  const quiet = await startSession(loom.url, done.dir, done.home, { client: "codex", env: UNPOINTED });
+  assert.doesNotMatch(quiet, /instruction block/);
 });
 
-test("a session that turns the prompt's context off is not told the pointers block is for the other setting", async (t) => {
+test("where a session's prompts get pointers its checkout needs no block: none is not missing, and one is named for removal", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);
-  // An install with the pointers on, in a repository that committed their block.
+  const start = async (block, env) => {
+    const { home, dir } = checkout(t);
+    if (block) fs.writeFileSync(path.join(dir, "AGENTS.md"), `${block}\n`);
+    return startSession(loom.url, dir, home, { client: "codex", env });
+  };
+  const removal = String.raw`^Loom: [^\n]*AGENTS\.md holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers does not need; \`\$loom-setup\` removes it\. Tell the user once\.\n`;
+  const edited = instructionBlock().replace("## Loom", "## Loom (mine)");
+  // At the default in an indexed checkout, and with the pointers on: no file, no line.
+  for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }, { LOOM_PROMPT_PACK: "on" }]) {
+    assert.doesNotMatch(await start("", session), /instruction block/, JSON.stringify(session));
+  }
+  // With them on, a block the file holds is one setup removes.
+  for (const block of [instructionBlock(), edited]) {
+    assert.match(await start(block, { LOOM_PROMPT_PACK: "on" }), new RegExp(removal));
+  }
+  // At the default the file is one the repository's checkouts share, and a clone of a fork of it gets no
+  // pointers: its current block is left alone. An older or edited one is no checkout's.
+  for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }]) {
+    assert.doesNotMatch(await start(instructionBlock(), session), /instruction block/, JSON.stringify(session));
+    assert.match(await start(edited, session), new RegExp(removal), JSON.stringify(session));
+  }
+});
+
+test("a session that turns the prompt's context off hears about the block what one with it on would", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  // An install with the pointers on, in a repository that holds no block.
   const pointers = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
-    const { home, dir } = checkout(t, "x/y", false);
-    fs.writeFileSync(path.join(dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+    const { home, dir } = checkout(t);
     const out = await startSession(loom.url, dir, home, { env: { ...pointers, ...silenced } });
     assert.doesNotMatch(out, /instruction block/);
     // What the setup and status scripts read is the install's answer, not this session's.
     assert.equal(installPointers({ tmp: home }), "on");
   }
   // Nor is one at the default setting, whose prompts get the pointers in this indexed checkout.
-  const auto = checkout(t, "x/y", false);
-  fs.writeFileSync(path.join(auto.dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+  const auto = checkout(t);
   const silent = await startSession(loom.url, auto.dir, auto.home, { env: { ...PLUGIN, LOOM_PROMPT_CONTEXT: "off" } });
   assert.doesNotMatch(silent, /instruction block/);
   assert.equal(installPointers({ tmp: auto.home }), "auto");
-  // The same switch with the pointers off does not turn the block into the pointers one.
-  const { home, dir } = checkout(t, "x/y", false);
-  fs.writeFileSync(path.join(dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+  // The same switch with the pointers off does not make the checkout one that needs no block.
+  const { home, dir } = checkout(t);
   const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false", LOOM_PROMPT_CONTEXT: "off" };
   const out = await startSession(loom.url, dir, home, { env });
-  assert.match(out, /CLAUDE\.md holds a Loom instruction block from [^\n]*`\/loom:loom-setup` updates it\./);
+  assert.match(out, /CLAUDE\.md has no Loom instruction block[^\n]*`\/loom:loom-setup` writes it\./);
   assert.equal(installPointers({ tmp: home }), "off");
 });
 
@@ -1038,28 +1031,27 @@ test("a session is not asked to set up a checkout where setup writes no block, o
   const loom = await fakeLoom();
   t.after(loom.close);
   const start = async (slug, env) => {
-    const { home, dir } = checkout(t, slug, false);
+    const { home, dir } = checkout(t, slug);
     return startSession(loom.url, dir, home, { env });
   };
   // A checkout no index holds: the block's code search would answer nothing, in either mode that lists it.
   const unindexed = String.raw`# Loom code index: z\/w is not in this Loom's code index\.`;
   assert.match(await start("z/w", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" }), new RegExp(`^${unindexed}\n$`));
   assert.match(await start("z/w", PLUGIN), new RegExp(`^${unindexed} Save memory[^\n]*\n$`));
-  // Nor is a block such a checkout holds called outdated, whichever text it is and
-  // whatever the pointers setting: its prompts get no pointers, and setup writes nothing.
-  for (const pointers of [true, false]) {
-    for (const setting of ["auto", "on", "off"]) {
-      const held = checkout(t, "z/w", false);
-      fs.writeFileSync(path.join(held.dir, "CLAUDE.md"), `${instructionBlock(pointers)}\n`);
-      const out = await startSession(loom.url, held.dir, held.home, { env: { ...PLUGIN, LOOM_PROMPT_PACK: setting } });
-      assert.doesNotMatch(out, /instruction block/, `${setting}, pointers block ${pointers}`);
-    }
+  // Nor is a block such a checkout holds named, whatever the pointers setting:
+  // its prompts get no pointers, and setup writes nothing.
+  for (const setting of ["auto", "on", "off"]) {
+    const held = checkout(t, "z/w");
+    fs.writeFileSync(path.join(held.dir, "CLAUDE.md"), `${instructionBlock()}\n`);
+    const out = await startSession(loom.url, held.dir, held.home, { env: { ...PLUGIN, LOOM_PROMPT_PACK: setting } });
+    assert.doesNotMatch(out, /instruction block/, setting);
   }
   // Memory mode lists no code tool.
-  assert.doesNotMatch(await start("x/y", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" }), /instruction block/);
+  const memory = { ...PLUGIN, ...UNPOINTED, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
+  assert.doesNotMatch(await start("x/y", memory), /instruction block/);
   // The switch, for a person who declined the block or a harness with a fresh folder each run.
-  assert.match(await start("x/y", PLUGIN), /^Loom: [^\n]*has no Loom instruction block/);
-  assert.doesNotMatch(await start("x/y", { ...PLUGIN, LOOM_SETUP_LINE: "false" }), /instruction block/);
+  assert.match(await start("x/y", { ...PLUGIN, ...UNPOINTED }), /^Loom: [^\n]*has no Loom instruction block/);
+  assert.doesNotMatch(await start("x/y", { ...PLUGIN, ...UNPOINTED, LOOM_SETUP_LINE: "false" }), /instruction block/);
 });
 
 test("the setup line needs this session's own lookup to find the checkout in an index", async (t) => {
@@ -1077,15 +1069,17 @@ test("the setup line needs this session's own lookup to find the checkout in an 
   // The session's answer is the one setup reads: it writes nothing there.
   assert.equal(readCache(bare.dir, Date.now(), bare.home, { serverUrl: loom.url, token: TOKEN }).indexed, false);
   // No lookup at all: the indexed checkout's session says nothing of a block it cannot vouch for.
-  const off = checkout(t, "x/y", false);
-  const quiet = await startSession(loom.url, off.dir, off.home, { env: { ...PLUGIN, LOOM_CODE_MAP: "false" } });
+  const off = checkout(t);
+  const quiet = await startSession(loom.url, off.dir, off.home, {
+    env: { ...PLUGIN, ...UNPOINTED, LOOM_CODE_MAP: "false" },
+  });
   assert.match(quiet, /^# Loom memory primer: Save memory about this repository/);
   assert.doesNotMatch(quiet, /instruction block/);
   // A lookup the server did not answer.
   const down = await fakeLoom({ repos: null });
   t.after(down.close);
-  const late = checkout(t, "x/y", false);
-  const out = await startSession(down.url, late.dir, late.home, { env: PLUGIN });
+  const late = checkout(t);
+  const out = await startSession(down.url, late.dir, late.home, { env: { ...PLUGIN, ...UNPOINTED } });
   assert.match(out, /^# Loom code index: the repository lookup did not answer within the hook's bound;/);
   assert.doesNotMatch(out, /instruction block/);
 });
@@ -1199,24 +1193,26 @@ test("a session hears the real reason its checkout's index is not read, the same
   );
 });
 
-test("in a checkout whose index is another repository's, auto calls neither block text outdated and on asks for the pointers one", async (t) => {
+test("in a checkout whose index is another repository's, auto asks for the block and on for none", async (t) => {
   // The checkout's origin is a fork; the server lists the repository it was forked from.
   const loom = await fakeLoom({
     repos: { repos: [{ ...REPOS.repos[0], matched_via: "fork_of", checkout_slug: "me/y" }] },
   });
   t.after(loom.close);
-  const start = async (pointersBlock, env) => {
-    const { home, dir } = checkout(t, "me/y", false);
-    fs.writeFileSync(path.join(dir, "AGENTS.md"), `${instructionBlock(pointersBlock)}\n`);
+  const start = async (block, env) => {
+    const { home, dir } = checkout(t, "me/y");
+    if (block) fs.writeFileSync(path.join(dir, "AGENTS.md"), `${instructionBlock()}\n`);
     return startSession(loom.url, dir, home, { client: "codex", env });
   };
-  // Its prompts get no pointers under auto. The repository it was forked from may have
-  // committed the pointers text for its own checkouts: neither text is called outdated.
+  // Its prompts get no pointers under auto: the block is as setup leaves it, and a file without it is one to set up.
   assert.doesNotMatch(await start(true, {}), /instruction block/);
-  assert.doesNotMatch(await start(false, {}), /instruction block/);
-  // `on` searches that index, so there the search block is the outdated one.
-  assert.doesNotMatch(await start(true, { LOOM_PROMPT_PACK: "on" }), /instruction block/);
-  assert.match(await start(false, { LOOM_PROMPT_PACK: "on" }), /AGENTS\.md holds a Loom instruction block from/);
+  assert.match(await start(false, {}), /AGENTS\.md has no Loom instruction block/);
+  // `on` searches that index, so there the checkout needs no block.
+  assert.doesNotMatch(await start(false, { LOOM_PROMPT_PACK: "on" }), /instruction block/);
+  assert.match(
+    await start(true, { LOOM_PROMPT_PACK: "on" }),
+    /AGENTS\.md holds a Loom instruction block, which [^\n]*`\$loom-setup` removes it/,
+  );
 });
 
 test("a session outside any checkout still hears why no index was looked up; only LOOM_CODE_MAP=false is silent", async (t) => {

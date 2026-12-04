@@ -1,6 +1,7 @@
 // The instruction block setup writes into a repository's CLAUDE.md or
 // AGENTS.md: its text, writing, updating and removing it, where setup writes
-// none, and the session-start line and status check for a checkout without it.
+// none, and the session-start line and status check for a checkout whose
+// block is not as setup leaves it.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -66,8 +67,6 @@ const words = (block) =>
 
 /** The block of a checkout whose prompts get no code pointers. */
 const BLOCK = instructionBlock();
-/** The block of a checkout whose prompts get the code index's pointers. */
-const POINTED = instructionBlock(true);
 /** What the model is sent of a block: Claude Code drops the two marker comments. */
 const sentBytes = (block) => Buffer.byteLength(block.split("\n").slice(2, -2).join("\n"));
 
@@ -88,7 +87,6 @@ test("without the prompt's pointers, the block names the search for after the ag
       "<!-- loom:end -->",
     ].join("\n"),
   );
-  assert.equal(instructionBlock(false), BLOCK);
   assert.equal(words(BLOCK), 60);
   assert.equal(sentBytes(BLOCK), 410);
   // Nothing arrives with the prompt, and the block does not say anything does.
@@ -99,46 +97,19 @@ test("without the prompt's pointers, the block names the search for after the ag
   assert.doesNotMatch(BLOCK, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
 });
 
-test("with the prompt's pointers on, the block says where the index's answer is and asks for no first call", () => {
-  assert.equal(
-    POINTED,
-    [
-      "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->",
-      "",
-      "## Loom",
-      "",
-      "- Loom's code pointers come with a prompt: paths and line ranges to read.",
-      "- Call `loom_code_search` only when none came or none fits.",
-      "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
-      "- The index holds committed code: check what it returns against the files.",
-      "",
-      "<!-- loom:end -->",
-    ].join("\n"),
-  );
-  assert.equal(words(POINTED), 55);
-  assert.equal(sentBytes(POINTED), 359);
-  // The prompt hook already searched the index with the prompt: no line asks for a
-  // call before the agent's own lookups, and none for a second fetch of memory.
-  assert.doesNotMatch(POINTED, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
-});
-
-test("either block names the pre-edit read once, for two or more definitions the agent can name", () => {
+test("the block names the pre-edit read once, for two or more definitions the agent can name", () => {
   // One call in place of a locate round and a read round. A single definition
   // costs the agent one command of its own, so the line asks for no call there.
-  for (const block of [BLOCK, POINTED]) {
-    const lines = block.split("\n").filter((line) => line.includes("loom_code_edit_context"));
-    assert.equal(lines.length, 1);
-    assert.equal(block.split("loom_code_edit_context").length, 2);
-    assert.match(lines[0], /two or more definitions you can name/);
-    assert.match(lines[0], /`names` \(`symbol` or `path:symbol`\)/);
-  }
+  const lines = BLOCK.split("\n").filter((line) => line.includes("loom_code_edit_context"));
+  assert.equal(lines.length, 1);
+  assert.equal(BLOCK.split("loom_code_edit_context").length, 2);
+  assert.match(lines[0], /two or more definitions you can name/);
+  assert.match(lines[0], /`names` \(`symbol` or `path:symbol`\)/);
 });
 
-test("either block states facts and triggers: no command in capitals, no ban on the agent's own tools", () => {
-  for (const block of [BLOCK, POINTED]) {
-    assert.doesNotMatch(block, /\b(MUST|ALWAYS|NEVER|IMPORTANT|DO NOT)\b/);
-    assert.doesNotMatch(block, /instead of|do not (use|grep|read)|never (use|grep|read)/i);
-  }
+test("the block states facts and triggers: no command in capitals, no ban on the agent's own tools", () => {
+  assert.doesNotMatch(BLOCK, /\b(MUST|ALWAYS|NEVER|IMPORTANT|DO NOT)\b/);
+  assert.doesNotMatch(BLOCK, /instead of|do not (use|grep|read)|never (use|grep|read)/i);
 });
 
 /** A block as an older plugin worded it. */
@@ -191,22 +162,68 @@ test("blockState tells the current block from an older one and from none", () =>
   assert.equal(blockState(wrapped), "current");
 });
 
-test("the block follows the prompt's pointers: the other text is one to update", () => {
-  // A project set up where prompts carried pointers, opened where they carry none.
+/** The block an older plugin wrote where prompts got the index's pointers. */
+const POINTED = [
+  "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->",
+  "",
+  "## Loom",
+  "",
+  "- Loom's code pointers come with a prompt: paths and line ranges to read.",
+  "- Call `loom_code_search` only when none came or none fits.",
+  "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
+  "- The index holds committed code: check what it returns against the files.",
+  "",
+  "<!-- loom:end -->",
+].join("\n");
+
+test("where prompts get pointers a checkout holds no block: none is not missing, and one is named for removal", () => {
+  const pointed = (root, either) => setupNotice(root, { client: "claude-code", tmp: scratch(), pointers: true, either });
+  // Nothing written yet, and a file of the team's own: nothing to say, in a session or the status check.
   const root = scratch();
   const file = path.join(root, "CLAUDE.md");
-  fs.writeFileSync(file, `# House rules\n\n${POINTED}\n\n## After\n\nKept.\n`);
+  assert.equal(pointed(root), "");
+  assert.deepEqual(instructionStatus(root, "claude-code", true), { file, state: "none", client: "claude-code" });
+  const rules = "# House rules\n\nUse tabs.\n";
+  fs.writeFileSync(file, rules);
+  assert.equal(pointed(root), "");
+  assert.equal(pointed(root, true), "");
+  // The same checkout with the pointers off is one to set up.
+  assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /has no Loom instruction block/);
+
+  // A block an earlier setup wrote, of either wording: named once, with the command that removes it.
+  for (const block of [POINTED, BLOCK]) {
+    fs.writeFileSync(file, `${rules}\n${block}\n\n## After\n\nKept.\n`);
+    const said = pointed(root);
+    assert.equal(
+      said,
+      `Loom: ${file} holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers ` +
+        "does not need; `/loom:loom-setup` removes it. Tell the user once.",
+    );
+    assert.equal(instructionStatus(root, "claude-code", true).state, "unneeded");
+  }
+  // Under `auto` the file is shared with checkouts whose prompts get no pointers: their current block stays,
+  // and the older pointers text, which no checkout needs, does not.
+  assert.equal(pointed(root, true), "");
+  assert.equal(instructionStatus(root, "claude-code", true, true).state, "current");
+  fs.writeFileSync(file, `${rules}\n${POINTED}\n`);
+  assert.match(pointed(root, true), /`\/loom:loom-setup` removes it/);
+  // Without pointers that text is an older plugin's: one to update.
   assert.equal(blockState(fs.readFileSync(file, "utf8")), "outdated");
-  assert.equal(blockState(fs.readFileSync(file, "utf8"), true), "current");
   assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /`\/loom:loom-setup` updates it/);
-  assert.equal(setupNotice(root, { client: "claude-code", tmp: scratch(), pointers: true }), "");
-  // The existing setup path replaces it in place, and back again where prompts carry pointers.
   assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "updated" });
-  assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\n${BLOCK}\n\n## After\n\nKept.\n`);
-  assert.equal(applyInstructions(root, { client: "claude-code" }).action, "unchanged");
-  assert.equal(applyInstructions(root, { client: "claude-code", pointers: true }).action, "updated");
-  assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\n${POINTED}\n\n## After\n\nKept.\n`);
-  assert.equal(applyInstructions(root, { client: "claude-code", pointers: true, remove: true }).action, "removed");
+  assert.equal(fs.readFileSync(file, "utf8"), `${rules}\n${BLOCK}\n`);
+
+  // A CLAUDE.md that holds only the block beside the repository's AGENTS.md keeps that file unread, with
+  // pointers too: named under `auto` as well, and the removal deletes it.
+  const beside = scratch();
+  const alone = path.join(beside, "CLAUDE.md");
+  fs.writeFileSync(path.join(beside, "AGENTS.md"), rules);
+  fs.writeFileSync(alone, `${BLOCK}\n`);
+  assert.equal(instructionStatus(beside, "claude-code", true, true).state, "unneeded");
+  assert.deepEqual(applyInstructions(beside, { client: "claude-code", remove: true }), { file: alone, action: "removed" });
+  assert.equal(fs.existsSync(alone), false);
+  assert.equal(fs.readFileSync(path.join(beside, "AGENTS.md"), "utf8"), rules);
+  assert.equal(instructionStatus(beside, "claude-code", true, true).state, "none");
 });
 
 test("setupPointers: what the last session saved, else the environment's pointers setting, else auto", () => {
@@ -222,7 +239,7 @@ test("setupPointers: what the last session saved, else the environment's pointer
   assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }, "auto"), "auto");
 });
 
-test("blockPointers: the pointers text under on, and under auto where the checkout is indexed", () => {
+test("blockPointers: prompts get pointers under on, and under auto where the checkout is indexed", () => {
   assert.equal(blockPointers("on", false), true);
   assert.equal(blockPointers("on", true), true);
   assert.equal(blockPointers("auto", true), true);
@@ -830,7 +847,7 @@ test("setupNotice: one line for a checkout without the current block, once until
   fs.writeFileSync(path.join(other, "AGENTS.md"), `${OLD}\n`);
   assert.match(
     setupNotice(other, { client: "codex", tmp }),
-    /AGENTS\.md holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; `\$loom-setup` updates it/,
+    /AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it/,
   );
   const done = scratch();
   applyInstructions(done, { client: "claude-code" });
@@ -1160,58 +1177,96 @@ test("loom-setup writes nothing where no code index answers, and still removes t
   const unindexed = setup(bare.root, [], {}, bare.tmp);
   assert.equal(unindexed.stdout, "loom: no Loom code index holds this checkout: nothing written\n");
   assert.deepEqual(fs.readdirSync(bare.root), [".git"]);
+  // One a lookup found in an index gets the block where its prompts get no pointers.
   const held = lookedUp(true);
-  assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
+  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "off" }, held.tmp).stdout, /wrote the Loom block to/);
 });
 
-test("loom-setup under auto writes the pointers block where the last lookup found the checkout's own repository indexed", () => {
-  const text = ({ root }) => fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8");
-  // Indexed at setup time: prompts get the pointers here, and the block says so.
+/** What setup prints where prompts get pointers, ahead of what it did. */
+const POINTERS_SAID = "loom: prompts in this checkout get Loom's code pointers, so it needs no block: ";
+
+test("loom-setup under auto writes no block where the last lookup found the checkout's own repository indexed, and removes the one it finds", () => {
+  const file = ({ root }) => path.join(root, "CLAUDE.md");
+  const text = (box) => fs.readFileSync(file(box), "utf8");
+  // Indexed at setup time: prompts get the pointers here, and no file is created.
   const held = lookedUp(true);
-  assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
-  assert.equal(text(held), `${POINTED}\n`);
+  const none = setup(held.root, [], {}, held.tmp);
+  assert.equal(none.status, 0, none.stderr);
+  assert.equal(none.stdout, `${POINTERS_SAID}no Loom block in ${file(held)}\n`);
+  assert.deepEqual(fs.readdirSync(held.root), [".git"]);
+  // A block an earlier setup wrote goes, and the file with it when the block was all it held.
+  fs.writeFileSync(file(held), `${POINTED}\n`);
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}removed the Loom block from ${file(held)}\n`);
+  assert.deepEqual(fs.readdirSync(held.root), [".git"]);
+  // The team's own lines stay byte for byte.
+  const rules = "# House rules\n\nUse tabs.\n";
+  fs.writeFileSync(file(held), `${rules}\n${BLOCK}\n\n## After\n\nKept.\n`);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /removed the Loom block from/);
+  assert.equal(text(held), `${rules}\n## After\n\nKept.\n`);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /no Loom block in/);
+  assert.equal(text(held), `${rules}\n## After\n\nKept.\n`);
+  fs.rmSync(file(held));
   // The entry's age does not matter: the prompt hook reads it the same way.
   writeCache(held.root, { ts: Date.now() - 60 * 60 * 1000, indexed: true, own: true }, held.tmp, ASKED);
-  assert.match(setup(held.root, [], {}, held.tmp).stdout, /already current/);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /no Loom block in/);
   // Another server's answer, or another token's, is not this session's.
   for (const other of [{ LOOM_BASE_URL: "http://other.example" }, { LOOM_API_KEY: "another" }]) {
-    assert.match(setup(held.root, [], other, held.tmp).stdout, /updated the Loom block in/);
+    assert.match(setup(held.root, [], other, held.tmp).stdout, /^loom: wrote the Loom block to/);
     assert.equal(text(held), `${BLOCK}\n`);
-    assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
-    assert.equal(text(held), `${POINTED}\n`);
+    assert.match(setup(held.root, [], {}, held.tmp).stdout, /removed the Loom block from/);
+    assert.equal(fs.existsSync(file(held)), false);
   }
   // An index matched through another remote, a fork's parent or the configured
-  // repository is not searched under auto: the search block.
+  // repository is not searched under auto: the block.
   writeCache(held.root, { ts: Date.now(), indexed: true, own: false, matchedVia: "upstream" }, held.tmp, ASKED);
-  assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /^loom: wrote the Loom block to/);
   assert.equal(text(held), `${BLOCK}\n`);
   writeCache(held.root, { ts: Date.now(), indexed: true, own: true }, held.tmp, ASKED);
-  assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /removed the Loom block from/);
   // The same checkout with the pointers off, then on, whatever the index says.
-  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "off" }, held.tmp).stdout, /updated the Loom block in/);
+  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "off" }, held.tmp).stdout, /^loom: wrote the Loom block to/);
   assert.equal(text(held), `${BLOCK}\n`);
-  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "on" }, held.tmp).stdout, /updated the Loom block in/);
-  assert.equal(text(held), `${POINTED}\n`);
+  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "on" }, held.tmp).stdout, /removed the Loom block from/);
+  assert.equal(fs.existsSync(file(held)), false);
 
   // Not known to be indexed (no lookup, or one the server did not answer): the
-  // search block. One a lookup found in no index gets none (the test above).
+  // block. One a lookup found in no index gets none (the test above).
   const unknown = lookedUp(false);
   fs.rmSync(cachePathFor(unknown.root, unknown.tmp, ASKED));
-  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /wrote the Loom block to/);
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /^loom: wrote the Loom block to/);
   assert.equal(text(unknown), `${BLOCK}\n`);
   writeCache(unknown.root, { ts: Date.now(), indexed: false, unresolved: true }, unknown.tmp, ASKED);
   assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /already current/);
-  // Once a lookup finds it, the next run replaces the block.
+  // Once a lookup finds it, the next run removes the block.
   writeCache(unknown.root, { ts: Date.now(), indexed: true, own: true }, unknown.tmp, ASKED);
-  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /updated the Loom block in/);
-  assert.equal(text(unknown), `${POINTED}\n`);
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /removed the Loom block from/);
+  assert.equal(fs.existsSync(file(unknown)), false);
   // The session that saved the option decides, as for the mode.
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }, { tmp: unknown.tmp });
-  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /updated the Loom block in/);
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /^loom: wrote the Loom block to/);
   assert.equal(text(unknown), `${BLOCK}\n`);
 });
 
-test("loom-setup writes the block for the prompt's pointers as the last session saved them, else as the environment says", () => {
+test("where prompts get pointers, setup stops at a file it cannot change safely and leaves the import line", () => {
+  const held = lookedUp(true);
+  const file = path.join(held.root, "CLAUDE.md");
+  // Two blocks: which one stays is the person's to say, with pointers too.
+  const two = `${BLOCK}\n\nA paragraph.\n\n${POINTED}\n`;
+  fs.writeFileSync(file, two);
+  const stopped = setup(held.root, [], {}, held.tmp);
+  assert.equal(stopped.status, 1);
+  assert.match(stopped.stderr, /^loom: could not change the instruction file: .*CLAUDE\.md holds 2 Loom blocks/);
+  assert.equal(fs.readFileSync(file, "utf8"), two);
+  // The line that imports AGENTS.md may be the person's own: the block goes, the line stays.
+  const agents = path.join(held.root, "AGENTS.md");
+  fs.writeFileSync(file, "@AGENTS.md\n");
+  fs.writeFileSync(agents, `# Rules\n\n${BLOCK}\n`);
+  assert.equal(setup(held.root, [], {}, held.tmp).stdout, `${POINTERS_SAID}removed the Loom block from ${agents}\n`);
+  assert.equal(fs.readFileSync(agents, "utf8"), "# Rules\n");
+  assert.equal(fs.readFileSync(file, "utf8"), "@AGENTS.md\n");
+});
+
+test("loom-setup reads the prompt's pointers as the last session saved them, else as the environment says", () => {
   const root = scratch();
   execFileSync("git", ["init", "-q"], { cwd: root });
   const file = path.join(root, "CLAUDE.md");
@@ -1219,39 +1274,38 @@ test("loom-setup writes the block for the prompt's pointers as the last session 
   // Claude Code: the option reaches the SessionStart hook, which saves the answer.
   const home = scratch();
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, { tmp: home });
-  assert.match(setup(root, [], {}, home).stdout, /wrote the Loom block to/);
-  assert.equal(written(), `${POINTED}\n`);
-  assert.match(setup(root, [], {}, home).stdout, /already current/);
+  assert.match(setup(root, [], {}, home).stdout, /no Loom block in/);
+  assert.equal(fs.existsSync(file), false);
   // A session that turned off everything a prompt gets, by the option or for itself
-  // alone, saved the same answer: the committed block stays.
+  // alone, saved the same answer: the committed file stays without a block.
   for (const silenced of [{ CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
     saveInstall(
       { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", ...silenced },
       { tmp: home },
     );
-    assert.match(setup(root, [], silenced, home).stdout, /already current/);
-    assert.equal(written(), `${POINTED}\n`);
+    assert.match(setup(root, [], silenced, home).stdout, /no Loom block in/);
+    assert.equal(fs.existsSync(file), false);
   }
   // The pointers option back at its default, in a checkout nothing found
-  // indexed: the next run replaces the block.
+  // indexed: the next run writes the block, whatever the variable says.
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, { tmp: home });
-  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }, home).stdout, /updated the Loom block in/);
+  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }, home).stdout, /^loom: wrote the Loom block to/);
   assert.equal(written(), `${BLOCK}\n`);
   // A wiring with no install option (Codex, a hand-wired client): the environment's
   // pointers switch, and LOOM_PROMPT_CONTEXT changes nothing.
-  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }).stdout, /updated the Loom block in/);
-  assert.equal(written(), `${POINTED}\n`);
-  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }).stdout, /already current/);
-  assert.match(setup(root, [], { LOOM_PROMPT_CONTEXT: "off" }).stdout, /updated the Loom block in/);
+  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }).stdout, /removed the Loom block from/);
+  assert.equal(fs.existsSync(file), false);
+  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }).stdout, /no Loom block in/);
+  assert.match(setup(root, [], { LOOM_PROMPT_CONTEXT: "off" }).stdout, /^loom: wrote the Loom block to/);
   assert.equal(written(), `${BLOCK}\n`);
 });
 
-test("the integration page shows both blocks setup writes", () => {
+test("the integration page shows the block setup writes", () => {
   const page = fileURLToPath(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url));
   // a Windows checkout may hold the page with CRLF line endings
   const text = fs.readFileSync(page, "utf8").replace(/\r\n/g, "\n");
-  assert.ok(text.includes(BLOCK), "the block without the prompt's pointers");
-  assert.ok(text.includes(POINTED), "the block with them");
+  assert.ok(text.includes(BLOCK), "the block");
+  assert.equal(text.split("<!-- loom:start (managed").length, 2, "and no other");
 });
 
 test("loom-setup under the Codex plugin writes AGENTS.md", () => {
@@ -1289,6 +1343,15 @@ test("the status check warns about a checkout without the current block and pass
   const outdated = await line({ file: "/r/AGENTS.md", state: "outdated", client: "codex" });
   assert.equal(outdated.grade, "WARN");
   assert.match(outdated.detail, /`\$loom-setup` updates it/);
+  // Where prompts get pointers: no line for a file without a block, a warning for one with it.
+  assert.equal(await line({ file: "/r/CLAUDE.md", state: "none", client: "claude-code" }), undefined);
+  assert.deepEqual(await line({ file: "/r/AGENTS.md", state: "unneeded", client: "codex" }), {
+    name: "instructions",
+    grade: "WARN",
+    detail:
+      "/r/AGENTS.md holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers " +
+      "does not need; `$loom-setup` removes it",
+  });
   // The block in AGENTS.md under Claude Code: the line names the rule that makes the client read it.
   assert.deepEqual(await line({ file: "/r/AGENTS.md", state: "current", client: "claude-code" }), {
     name: "instructions",

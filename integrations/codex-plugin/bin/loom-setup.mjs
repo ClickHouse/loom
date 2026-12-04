@@ -16,13 +16,14 @@
 //
 // The block names a code tool, so nothing is written for an install in
 // memory mode (the plugin's `mode` option as the last session saved it, else
-// LOOM_MODE) or in a checkout a session found unindexed. Its text follows the
-// prompt's code pointers (the `prompt_pack` option as the last session saved
-// it, else LOOM_PROMPT_PACK): the pointers text under `on`, and under `auto`
-// where the hooks' last lookup found the checkout's own repository in an
-// index of their server; the search text otherwise. A run after either
-// changed replaces the block. The
-// `prompt_context` option does not change the text. No server is called.
+// LOOM_MODE) or in a checkout a session found unindexed. Nor is one written
+// where prompts get the index's pointers, which say of themselves what the
+// block would (the `prompt_pack` option as the last session saved it, else
+// LOOM_PROMPT_PACK): under `on`, and under `auto` where the hooks' last
+// lookup found the checkout's own repository in an index of their server. A
+// run there takes out the block the file holds, as `--remove` does. A run
+// after the option or the index changed writes the block or removes it. The
+// `prompt_context` option changes neither. No server is called.
 import {
   applyInstructions,
   blockPointers,
@@ -71,16 +72,12 @@ if (args.some((a) => a !== "--remove")) {
   process.stdout.write(`loom: ${reason}: nothing written\n`);
 } else {
   try {
-    const done = applyInstructions(root, {
-      client: entryIsFixed() ? "codex" : "claude-code",
-      remove,
-      pointers: blockPointers(
-        setupPointers(process.env, installPointers()),
-        ownIndexed(lastLookup(root, undefined, asked)),
-      ),
-    });
+    const pointers =
+      !remove && blockPointers(setupPointers(process.env, installPointers()), ownIndexed(lastLookup(root, undefined, asked)));
+    const done = applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove: remove || pointers });
+    const why = pointers ? "prompts in this checkout get Loom's code pointers, so it needs no block: " : "";
     process.stdout.write(
-      `loom: ${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,
+      `loom: ${why}${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,
     );
   } catch (e) {
     process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);

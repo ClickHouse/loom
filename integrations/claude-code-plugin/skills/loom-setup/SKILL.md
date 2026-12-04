@@ -4,8 +4,8 @@ description: >
   Use only when the user asks to set Loom up in this repository, or to add,
   update or remove Loom's instruction block. In Claude Code the user runs it
   as /loom:loom-setup; a line saying the block is missing is not a request.
-  Writes the short block that says how Loom's code index reaches a session
-  into the repository's instruction file. NOT for a Loom that is quiet for
+  Writes the short block that says when to search Loom's code index into
+  the repository's instruction file. NOT for a Loom that is quiet for
   another reason (loom-status).
 disable-model-invocation: true
 ---
@@ -13,8 +13,8 @@ disable-model-invocation: true
 # loom-setup — write Loom's instruction block
 
 Setup writes one short block, between two markers: when `loom_code_search`
-is worth a call, by whether a prompt gets Loom's pointers. It calls no
-server.
+is worth a call. Where prompts get Loom's code pointers it writes none and
+removes the one it finds. It calls no server.
 
 Run it from the repository; add `--remove` when the user asked to take the
 block out:
@@ -25,15 +25,15 @@ LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/nul
 
 It prints one line. Relay it, then tell the user what applies:
 
-- **Written or updated:** which file changed, and that committing it is
-  their call: teammates get the block only from a committed file. Do not
-  commit it unasked. The block applies from the next session.
+- **Written, updated or removed:** which file changed, and that committing
+  it is their call: teammates get the change only from a committed file. Do
+  not commit it unasked. It applies from the next session.
 - **A CLAUDE.md deleted or added:** AGENTS.md holds the block. The deleted
   file held only the block and kept AGENTS.md unread. The added one imports
   AGENTS.md, which the file named in setup's line kept unread.
   Both changes are theirs to commit.
-- **Nothing written:** the install runs in memory mode, or no index holds
-  this checkout. Once the repository is indexed, run it again.
+- **Nothing written:** memory mode, a checkout no index holds (run it again
+  once one does), or prompts that get pointers.
 - **A marker without its pair:** setup left the file alone. The user deletes
   the stray marker line; do not edit their file unasked.
 

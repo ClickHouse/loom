@@ -83,7 +83,9 @@ export async function clientStatus({
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
   // Where the checkout's instruction block stands (`instructionStatus`);
-  // unset outside a checkout and where setup writes no block.
+  // unset outside a checkout and where setup writes no block. Its state is
+  // "none" where prompts get pointers and the file holds no block, which is
+  // as setup leaves it and gets no line.
   instructions,
   // What the `pointers` check reads (`pointersStatus`): the setting, the
   // checkout and the hooks' server. Unset, the check is left out.
@@ -179,7 +181,7 @@ export async function clientStatus({
     stranded ? "WARN" : "PASS",
     stranded ? `${stranded} capture job(s) older than ten minutes in ${tempDirectory}` : "no stale capture jobs",
   );
-  if (instructions) {
+  if (instructions && instructions.state !== "none") {
     const { file, state, client } = instructions;
     // The PASS line names the rule that makes Claude Code read an AGENTS.md,
     // for a person whose client follows another one.

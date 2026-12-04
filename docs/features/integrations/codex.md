@@ -139,7 +139,8 @@ name (`$loom-status`) or let its description trigger it.
 
 ## AGENTS.md
 
-With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. It
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. Where
+prompts get no code pointers it
 writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
 the repository root; without that block the agent rarely searches Loom's code index. It
 writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
@@ -149,11 +150,12 @@ when unset, which adds the code index's pointers to each prompt where the Loom t
 talks to holds the checkout's own repository and sends no prompt text to the code index
 elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
 `LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
-pointers off. The block's text follows `LOOM_PROMPT_PACK` and whether the checkout's own
-repository is indexed, so run the skill again after setting or unsetting the variable or
+pointers off. Where prompts get pointers the skill writes no block and removes the one it
+finds: each pointer block says what to do with it. Run the skill again after setting or
+unsetting the variable or
 once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
-checkout has none.
+checkout lacks the block it needs or holds one it does not.
 
 Codex without the plugin reads the longer block in
 [agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that

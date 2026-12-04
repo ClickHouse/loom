@@ -249,21 +249,20 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
   prompt context off, the ones a search for the project finds). None of it answers the
   prompt.
   `LOOM_INJECT_CONTEXT=false` turns it off.
-- **The repository's instruction block stays as it is.** Its text follows the install's
+- **The repository's instruction file stays as it is.** Whether it holds Loom's block
+  follows the install's
   `prompt_pack` option and whether the checkout's own repository is indexed
   ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
-  so turning the prompt context off changes neither the block nor what the plugin says
-  about it. Where the committed block is the text for what `prompt_pack` gives the
-  checkout's prompts, the session reads that block and the plugin does not ask for
-  another. Where it is not, such as a pipeline install with `prompt_pack=off` in an
-  indexed repository that committed the pointers block, the SessionStart line and the
-  status check call the block outdated, as they do with the prompt context on: leave
+  so turning the prompt context off changes neither the file nor what the plugin says
+  about it. A checkout whose own repository is indexed holds no block unless
+  `prompt_pack` is `off`: the pointer block the pipeline puts in the prompt says what to
+  do with it, and the plugin asks for nothing more. Where a pipeline install sets
+  `prompt_pack=off` in such a repository, the SessionStart line and the
+  status check ask for the block, as they do with the prompt context on: leave
   `prompt_pack` at its default for the pipeline, which adds no lookup while the prompt
-  context is off. The search block names `loom_code_search` for code the agent's own
-  search misses and for a task that names no file or symbol; the pointers block, which
-  a checkout whose own repository is indexed gets unless `prompt_pack` is `off`, names it for a task whose
-  pointers are missing or do not fit. Neither asks for a call before the agent's own
-  lookup or tells the agent to edit the listed code.
+  context is off. The block names `loom_code_search` for code the agent's own
+  search misses and for a task that names no file or symbol. It asks for no call before
+  the agent's own lookup and does not tell the agent to edit the listed code.
 - **The server's startup instructions are separate too.** The Codex plugin's MCP entry,
   and an entry wired by hand, get the server's general instructions. For a token with a
   default memory namespace they tell the agent to call `loom_context_pack` as the first

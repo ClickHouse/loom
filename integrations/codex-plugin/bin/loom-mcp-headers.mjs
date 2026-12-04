@@ -25,9 +25,10 @@
 // also asks the server to mark no tool schema to load up front:
 // `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
 // (the instruction block names the search for code the agent's own search
-// misses and for a task that names no file or symbol, or for one the prompt's
-// pointers miss where they are on, and the pre-edit read for two or more
-// definitions), and a schema loaded up front is read on
+// misses and for a task that names no file or symbol, and the pre-edit read
+// for two or more definitions; where prompts get pointers there is no block,
+// and a pointer block asks for a search only when none of its pointers
+// fits), and a schema loaded up front is read on
 // every request of a session that may never call it; the tools stay listed
 // for the client's tool search. An entry in memory mode sends none: its
 // listing holds no code tool and loads none up front.

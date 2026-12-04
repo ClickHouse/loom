@@ -81,7 +81,7 @@ async function stub(listed) {
 }
 
 /** A checkout of `origin` set up for Loom: its instruction files hold the
- *  pointers block (`pointers`) or the search one. */
+ *  block, or there is none where its prompts get pointers (`pointers`). */
 function sandbox(pointers, origin) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
@@ -95,8 +95,8 @@ function sandbox(pointers, origin) {
   const body = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}\n`).join("");
   fs.writeFileSync(path.join(cwd, "src", "app.py"), body);
   fs.writeFileSync(path.join(cwd, "tests", "test_app.py"), "def test_f0():\n    assert True\n");
-  for (const name of ["CLAUDE.md", "AGENTS.md"])
-    fs.writeFileSync(path.join(cwd, name), `${instructionBlock(pointers)}\n`);
+  for (const name of pointers ? [] : ["CLAUDE.md", "AGENTS.md"])
+    fs.writeFileSync(path.join(cwd, name), `${instructionBlock()}\n`);
   const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", origin);
@@ -170,7 +170,7 @@ export async function runSession({
 } = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
   const server = await stub(indexed ? listed : null);
-  // The block setup writes for the setting in this checkout.
+  // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
   const box = sandbox(blockPointers(setting, indexed && own), origin);
   const sid = `mode-${process.pid}-${Date.now()}`;
