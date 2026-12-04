@@ -119,7 +119,7 @@ import {
   Unavailable,
 } from "../components/ui";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
-import { callReason, loadingLine, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
+import { callReason, loadingLine, manageLine, needsMaintainer, unreadLine } from "../lib/callReason";
 import { isRecord } from "../lib/guards";
 import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -3103,8 +3103,7 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    if (scopedUnseen(whoami, !!myGrant)) return serverDecides(repoName);
-    return needsMaintainer(repoName);
+    return manageLine(whoami, !!myGrant, true, repoName);
   };
   const manageReason = manageNeeds();
   const roleWord = (r: string) => (r === "viewer" ? "reader" : r === "admin" ? "maintainer" : r);
