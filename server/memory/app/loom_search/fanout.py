@@ -279,41 +279,48 @@ async def _knowledge_section(
             raise
         return wider.output
 
-    if not plan.marked:
-        return await _filtered_knowledge(first.output, expanded, agent, top_k)
-    set_query_tag("knowledge.mirror.fanout")
-    await first.current()
-    if not first.fresh():
-        return await _ordinary_knowledge(first, None, agent)
-    initial = await _filtered_knowledge(first.output, expanded, agent, top_k)
-    if wider is None and widening_error is None:
-        if first.fresh():
-            for proof in first.publication_proofs:
+    try:
+        if not plan.marked:
+            return await _filtered_knowledge(first.output, expanded, agent, top_k)
+        set_query_tag("knowledge.mirror.fanout")
+        await first.current()
+        if not first.fresh():
+            return await _ordinary_knowledge(first, None, agent)
+        initial = await _filtered_knowledge(first.output, expanded, agent, top_k)
+        if wider is None and widening_error is None:
+            if first.fresh():
+                for proof in first.publication_proofs:
+                    source_publication.retain(proof)
+                return initial
+            return await _ordinary_knowledge(first, None, agent)
+        await first.current()
+        if not first.fresh():
+            return await _ordinary_knowledge(first, wider, agent)
+        used_wider = False
+
+        async def cached(_k: int) -> KnowledgeSearchOutput:
+            nonlocal used_wider
+            used_wider = True
+            if widening_error is not None:
+                raise widening_error
+            assert wider is not None
+            # Renew only when the renewed first pass still needs the wider result.
+            await wider.current()
+            return wider.output
+
+        final = await _filtered_knowledge(first.output, cached, agent, top_k)
+        if not first.fresh() or (used_wider and wider is not None and not wider.fresh()):
+            return await _ordinary_knowledge(first, wider, agent)
+        for result in (first, wider) if used_wider and wider is not None else (first,):
+            for proof in result.publication_proofs:
                 source_publication.retain(proof)
-            return initial
-        return await _ordinary_knowledge(first, None, agent)
-    await first.current()
-    if not first.fresh():
-        return await _ordinary_knowledge(first, wider, agent)
-    used_wider = False
-
-    async def cached(_k: int) -> KnowledgeSearchOutput:
-        nonlocal used_wider
-        used_wider = True
-        if widening_error is not None:
-            raise widening_error
-        assert wider is not None
-        # Renew only when the renewed first pass still needs the wider result.
-        await wider.current()
-        return wider.output
-
-    final = await _filtered_knowledge(first.output, cached, agent, top_k)
-    if not first.fresh() or (used_wider and wider is not None and not wider.fresh()):
-        return await _ordinary_knowledge(first, wider, agent)
-    for result in (first, wider) if used_wider and wider is not None else (first,):
-        for proof in result.publication_proofs:
-            source_publication.retain(proof)
-    return final
+        return final
+    except BaseException:
+        # the section is an error, which the caller names: nothing of either search is served
+        for search in (first, wider):
+            if search is not None:
+                search.discard()
+        raise
 
 
 async def _published_knowledge(

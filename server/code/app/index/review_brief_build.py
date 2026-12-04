@@ -696,7 +696,7 @@ async def build_for_merge(
         if store and changed_paths and not diff:
             logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
             payload["stored"] = False
-        elif store and (degradations.current() or (provenance or {}).get("tracker") == FAILED):
+        elif store and (not degradations.keepable() or (provenance or {}).get("tracker") == FAILED):
             # A read it ran, or the caller's tracker read, fell back: the stored copy would
             # be served later without its `degraded`.
             logger.info("review_brief: PR %s served unstored, a read fell back", pr_number)
@@ -803,7 +803,7 @@ async def build_for_open(
                 "review_brief: open PR %s served unstored, its overlay is partial", pr_number
             )
             payload["stored"] = False
-        elif store and degradations.current():
+        elif store and not degradations.keepable():
             logger.info("review_brief: open PR %s served unstored, a read fell back", pr_number)
             payload["stored"] = False
         elif store:

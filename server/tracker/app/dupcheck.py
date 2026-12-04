@@ -107,7 +107,7 @@ async def prepare_duplicate_check(input: TrackerDuplicateCheckInput) -> Duplicat
             )
         # A target a gate could not verify, or an unread binding, is noted: the answer
         # may lack a tracker, so it is not remembered.
-        cache = registry_read and not degradations.current()
+        cache = registry_read and degradations.keepable()
     return DuplicateCheckPlan(input, tuple(targets), code_ns, explicit, cache)
 
 
@@ -223,7 +223,7 @@ async def _with_links(
     final = out.model_copy(
         update={k: d.get(k) for k in ("items", "closest", "nearest", "related_prs", "answer")},
     )
-    if wall is None and code_ns and cache and not degradations.current():
+    if wall is None and code_ns and cache and degradations.keepable():
         remember_answer(org, code_ns, title, final)  # a degraded answer is not replayed
     return final
 

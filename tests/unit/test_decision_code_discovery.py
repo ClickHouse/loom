@@ -222,6 +222,38 @@ async def test_incomplete_retrieval_is_deferred_not_empty_success(monkeypatch, i
     assert discovery.status == "deferred" and discovery.candidates == []
 
 
+@pytest.mark.parametrize("lookup", ["frame", "name", "literal"])
+@pytest.mark.asyncio
+async def test_a_failed_definition_lookup_defers_discovery(monkeypatch, index, lookup):
+    """The search answered without that lookup's definitions: a later pass may read the
+    code it missed."""
+    from server.code.app.search import definitions
+
+    async def answers(*_a, **_k):
+        return []
+
+    async def fails(*_a, **_k):
+        raise RuntimeError("read failed")
+
+    for leg in ("frame", "name", "literal"):
+        monkeypatch.setattr(definitions, f"_{leg}_leg", fails if leg == lookup else answers)
+    await definitions._definition_leg(
+        None,  # type: ignore[arg-type]
+        "o",
+        "ns",
+        "m",
+        query="`retry_delay()` waits",
+        run=True,
+        work=index.result.retrieval_work,
+        path_prefix="",
+        scope=None,
+    )
+    assert index.result.partial_reason == "retrieval unavailable: definition"
+    report, _ = await preview(monkeypatch)
+    discovery = report.records[0].code_discovery
+    assert discovery.status == "deferred" and discovery.candidates == []
+
+
 @pytest.mark.asyncio
 async def test_a_moving_code_head_discards_the_grounded_candidates(monkeypatch, index):
     async def moving_chunks(self, org, namespace, model, keys):

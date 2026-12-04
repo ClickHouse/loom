@@ -269,17 +269,17 @@ async def _render_map(
         if cached is not None:
             return cached
         # Each attempt's notes are its own: only the served attempt's reach the response.
-        with degradations.scoped():
+        with degradations.scoped() as noted:
             text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
-            noted = degradations.current()
+            kept = degradations.keepable()
         # Detect a completed index advance, not a snapshot of its progressive writes.
         if await repo.get_state(org, ns, "git_head") != head:
             continue
         artifact = _MapArtifact(text=text, commit_sha=head)
-        if noted:  # a map a read left smaller is served, not kept
-            degradations.restore(noted)
-        else:
+        if kept:
             _MAP_CACHE.put(key, artifact)
+        else:  # a map a read left smaller is served, not kept
+            degradations.restore(noted)
         return artifact
     raise OverloadedError("Repository index changed while rendering the map; retry shortly.")
 

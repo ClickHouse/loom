@@ -1,12 +1,13 @@
-"""Every broad `except`, and every `except TimeoutError` that does not raise, in the
-code, memory, knowledge and tracker apps and the LLM clients either names its fallback
-in `degraded` or is listed, with why it need not, in `degraded_unnoted.txt`; and every
-fallback that feeds provider health names a provider whose success clears it.
+"""Every broad `except`, and every `except TimeoutError` or gateway refusal
+(`ModelCallRefused`) that does not raise, in the code, memory, knowledge and tracker
+apps and the LLM clients either names its fallback in `degraded` or is listed, with why
+it need not, in `degraded_unnoted.txt`; and every fallback that feeds provider health
+names a provider whose success clears it.
 
 The scan reads each handler and gather branch on its own, so it does not see a result
 tested in another function, `asyncio.wait`, an `isinstance` filter that keeps the
-successes, an exception test inside a `BoolOp`, a handler of a narrower exception than a
-timeout, or which call of a noting helper runs."""
+successes, an exception test inside a `BoolOp`, a handler of another narrow exception, or
+which call of a noting helper runs."""
 
 from __future__ import annotations
 
@@ -80,14 +81,19 @@ def _broad(h: ast.ExceptHandler) -> bool:
     return any(isinstance(n, ast.Name) and n.id in _EXCEPTION_TYPES for n in names)
 
 
-def _timeout(h: ast.ExceptHandler) -> bool:
-    """`except TimeoutError` or `except asyncio.TimeoutError`, alone or in a tuple."""
+def _narrow(h: ast.ExceptHandler) -> str | None:
+    """`timeout` for `except TimeoutError` or `asyncio.TimeoutError`, `refused` for a
+    gateway's refusal for the caller (`ModelCallRefused`, or its `ModelCallDeferred`),
+    alone or in a tuple; None for any other handler."""
     names = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
-    return any(
-        (isinstance(n, ast.Name) and n.id == "TimeoutError")
-        or (isinstance(n, ast.Attribute) and n.attr == "TimeoutError")
+    kinds = {
+        n.id if isinstance(n, ast.Name) else n.attr
         for n in names
-    )
+        if isinstance(n, ast.Name | ast.Attribute)
+    }
+    if "TimeoutError" in kinds:
+        return "timeout"
+    return "refused" if kinds & {"ModelCallRefused", "ModelCallDeferred"} else None
 
 
 def _is_degradations(node: ast.expr) -> bool:
@@ -241,7 +247,8 @@ def _unnoted() -> list[str]:
     """`path::enclosing.qualname::ordinal` of each broad handler that notes nothing, the
     ordinal counting the broad handlers of that function in source order;
     `path::enclosing.qualname::timeout::ordinal` of each timeout handler that notes
-    nothing, counted the same way among that function's timeout handlers; and
+    nothing, counted the same way among that function's timeout handlers (`refused` for
+    a gateway refusal's); and
     `path::enclosing.qualname::gather::ordinal` of each exception branch over a
     `return_exceptions=True` result that notes nothing, counted the same way."""
     out: list[str] = []
@@ -272,8 +279,10 @@ def _unnoted() -> list[str]:
                     counts[q] = counts.get(q, 0) + 1
                     if not _notes(child, helpers):
                         out.append(f"{rel}::{q}::{counts[q]}")
-                elif isinstance(child, ast.ExceptHandler) and child.type and _timeout(child):
-                    q = f"{qual or '<module>'}::timeout"
+                elif (
+                    isinstance(child, ast.ExceptHandler) and child.type and (kind := _narrow(child))
+                ):
+                    q = f"{qual or '<module>'}::{kind}"
                     counts[q] = counts.get(q, 0) + 1
                     if not _notes(child, helpers):
                         out.append(f"{rel}::{q}::{counts[q]}")

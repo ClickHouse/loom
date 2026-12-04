@@ -321,6 +321,8 @@ async def _pick_units(
     except ModelCallRefused as e:
         # The gateway's answer for the caller at the pick's model, which it logged and no
         # one retries: it refused no other call of the search, so the search goes on.
+        # `partial`: provider health does not count a refusal for the caller.
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick refused (%s); ranking kept", e)
         return units, 0, ""
     except customer.HOLDS:

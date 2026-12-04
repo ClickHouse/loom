@@ -386,7 +386,7 @@ class _WalkMemo:
                     out = await _handle_facts_traverse_uncached(input)
             else:
                 out = await _handle_facts_traverse_uncached(input)
-            whole = not degradations.current()  # a walk a read left smaller is not kept
+            whole = degradations.keepable()  # a walk a read left smaller is not kept
         if settling or not whole:
             return out
         if len(self.cache) > 512:

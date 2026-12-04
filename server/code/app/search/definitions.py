@@ -403,12 +403,16 @@ def _literal_seconds(leg_ms: int | None) -> float:
     return min(_LITERAL_SECONDS, leg_ms * _LITERAL_WINDOW_SHARE / 1000.0)
 
 
-async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+async def _or_nothing(
+    lookup: str, read: Awaitable[list[dict[str, Any]]], work: dict[str, int]
+) -> list[dict[str, Any]]:
     """The rows of one of the leg's lookups, none when it fails: each adds to an
-    answer and none gates another."""
+    answer and none gates another. A failure counts `definition_leg_failed`, which
+    makes the answer partial, as a failed content leg does."""
     try:
         return await read
     except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
+        work["definition_leg_failed"] = 1
         degradations.partial("code_index", "definition_leg_dropped", e)
         logger.warning("code.search definition leg failed (%s lookup): %s", lookup, e)
         return []
@@ -461,6 +465,7 @@ async def _definition_leg(
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
+                work,
             ),
             _or_nothing(
                 "name",
@@ -475,6 +480,7 @@ async def _definition_leg(
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
+                work,
             ),
             _or_nothing(
                 "literal",
@@ -489,6 +495,7 @@ async def _definition_leg(
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
+                work,
             ),
         )
         rows: list[dict[str, Any]] = []

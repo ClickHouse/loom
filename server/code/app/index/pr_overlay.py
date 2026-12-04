@@ -483,7 +483,7 @@ async def load_pr_overlay(
             table_at=_table_at(index_head, generation),
         )
         # the next request finishes a partial one, or one a failed read left smaller
-        if key and not ov.unreached and not degradations.current():
+        if key and not ov.unreached and degradations.keepable():
             _CACHE.put(key, ov)
     return ov
 
@@ -548,7 +548,7 @@ async def load_posted_overlay(
             path_prefixes=path_prefixes,
             table_at=_table_at(index_head, generation),
         )
-        if key and not ov.unreached and not degradations.current():
+        if key and not ov.unreached and degradations.keepable():
             _CACHE.put(key, ov)
     return ov
 

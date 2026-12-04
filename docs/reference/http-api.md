@@ -335,9 +335,11 @@ error's kind only; the full text is in the server log.
 - An answer replaced before it is served does not list what it recorded: a document
   search that lost access to a mirrored document mid-request and answers from its
   ordinary pass, and the `memory.ask` attempt discarded for the same reason, list only
-  the served answer's entries. So does a search pass the answer leaves out: a wider pass
-  it did not need, a repository-docs leg dropped past its deadline, or an ordinary render
-  that failed, whose failure the caller names.
+  the served answer's entries. So does a search pass or section the answer leaves out: a
+  wider pass it did not need, a repository-docs leg dropped past its deadline or with the
+  base search that failed, an ordinary render that failed, and a `context.pack` knowledge
+  or memory-stack section or a `loom_search` knowledge section dropped for a failed read,
+  whose failure the caller names.
 - Some caches keep a fallback with its entries and name them on each answer served from
   it, for:
   - `LOOM_CODE_STATUS_TTL_S`: a `code.index_status` or `code.repos` status;

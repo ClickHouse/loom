@@ -413,6 +413,22 @@ async def test_a_discarded_mirrored_attempt_takes_its_notes_with_it(lose):
     assert degradations.current() == ["memory.search: earlier_note", *attempt]
 
 
+async def test_a_served_mirrored_attempt_keeps_the_answer_out_of_the_callers_caches():
+    """The attempt's code grounding cut a literal read, which names nothing: the mark
+    reaches the unit `memory.ask` builds its answer in, so no precedent keeps it."""
+    from server.observability import degradations
+
+    async def generate(block, _hits, _checked):
+        degradations.unkeepable()
+        return block
+
+    degradations.begin()
+    with degradations.unit():
+        got = await pipeline._answer_with_knowledge(generate, _Knowledge(False), marked=True)
+        assert got == "private block" and degradations.current() == []
+        assert not degradations.keepable()
+
+
 async def test_a_mirrored_attempt_that_fails_keeps_its_notes():
     from server.observability import degradations
 

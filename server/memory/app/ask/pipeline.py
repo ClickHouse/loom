@@ -371,13 +371,9 @@ async def _answer_with_knowledge(
     if knowledge.mirrored:
         # The mirrored attempt's notes are named unless a lost document discards it: then
         # the ordinary attempt's are the answer's.
-        noted: list[str] = []
         try:
-            with degradations.scoped():
-                try:
-                    result = await owned_attempt(generate(block, hits, knowledge))
-                finally:
-                    noted = degradations.current()
+            with degradations.scoped() as noted:
+                result = await owned_attempt(generate(block, hits, knowledge))
                 if not knowledge.fresh():
                     raise LostCorpus()
         except LostCorpus:
@@ -386,7 +382,7 @@ async def _answer_with_knowledge(
             degradations.restore(noted)
             raise
         else:
-            degradations.restore(noted)
+            degradations.restore(noted)  # with its held groups and `unkeepable` mark
             from server.knowledge.app import source_publication
 
             if knowledge.passages is not None:

@@ -1103,9 +1103,11 @@ against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised 
 | A stolen connected credential changes the store                                   | Only read scopes are accepted; the credential is sealed and never returned.                                                                                                                                                                                                                                                                                                                                                                                                                                                             | the connect callback; `server/core/secrets_at_rest.py`                                 |
 
 Out of scope: response timing, and when a pass reaches the namespace sources, which the
-mirrored sources' turns before them delay; a resource limit (memory, rows read) that a
-mirror's size can trip on a per-request statement, which like timing depends on how much
-the mirror holds; how fast the shared pass gets to a connected owner's own source, which
+mirrored sources' turns before them delay; under a plan that reads mirrors, whether
+`degraded` lists the repository-docs leg's own render notes, which follows whether the
+leg answered within its bound and so, like timing, can depend on documents the caller may
+not see; a resource limit (memory, rows read) that a mirror's size can trip on a
+per-request statement, which like timing depends on how much the mirror holds; how fast the shared pass gets to a connected owner's own source, which
 its fresh or stale code and per-item status reflect; that a namespace erasure is still
 retrying, which a namespace admin sees whatever its cause; a worker an orchestrating
 agent starts outside a flagged session's process tree; a person who hands their own

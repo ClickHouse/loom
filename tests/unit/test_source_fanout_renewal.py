@@ -23,6 +23,7 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.loom_search import fanout
 from server.memory.domain.assistant_rules import hits_to_ask
+from server.observability import degradations
 
 
 def hit(uri, *, other=False):
@@ -38,7 +39,9 @@ def hit(uri, *, other=False):
     )
 
 
-def result(name, *, lost=False, fail_render=False, needs_widen=False, ordinary_full=False):
+def result(
+    name, *, lost=False, fail_render=False, needs_widen=False, ordinary_full=False, noted=()
+):
     inp = KnowledgeSearchInput(org="acme", namespace="home", query="cache", top_k=2)
     request = repo_docs.RepoSearchRequest(
         SearchRequest(inp, ("home",), ()), None, "", asyncio.get_running_loop().time() + 100
@@ -70,7 +73,7 @@ def result(name, *, lost=False, fail_render=False, needs_widen=False, ordinary_f
         fresh=lambda: not lost,
     )
     renderer = SimpleNamespace(marked=True, render=AsyncMock(side_effect=render))
-    checked = CheckedSearch(mixed, proof, renderer, [], 7)
+    checked = CheckedSearch(mixed, proof, renderer, [], 7, held=degradations.hold(list(noted)))
     return repo_docs.RepoSearch(request, checked, None), renderer
 
 
@@ -259,3 +262,16 @@ async def test_a_wider_pass_the_ordinary_section_does_not_serve_takes_its_notes_
     assert [h["source_uri"] for h in know["results"]] == served
     assert wider_renderer.render.await_count == (wider_case == "failed")
     assert "rerank: input_order_kept (TimeoutError)" not in degradations.current()
+
+
+async def test_a_knowledge_section_that_fails_takes_both_searches_notes_with_it(monkeypatch):
+    """The wider search answered, then the first pass's renewal raised: the section is an
+    error, so neither search's render notes are named."""
+    degradations.begin()
+    first, _ = result("first", needs_widen=True, noted=["knowledge: first_noted"])
+    wider, _ = result("wider", noted=["knowledge: wider_noted"])
+    first.base.proofs.check.side_effect = [None, RuntimeError("renewal failed")]
+    monkeypatch.setattr(repo_docs, "run_repo_search", AsyncMock(return_value=wider))
+    with private_work(), pytest.raises(RuntimeError, match="renewal failed"):
+        await fanout._published_knowledge(first, ReadPlan("acme", marked=True), "reader")
+    assert degradations.current() == []

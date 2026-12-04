@@ -254,10 +254,23 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
 
     if any(child.input.org != plan.org for child in (request.base, request.extra) if child):
         raise ValueError("document read scope changed")
+    finished: list[CheckedSearch] = []
+
+    async def extra_leg() -> CheckedSearch | None:
+        leg = await search_repo_docs(request, plan)
+        if leg is not None:
+            finished.append(leg)
+        return leg
+
     with private_work() if plan.marked else nullcontext():
-        base, extra = await gather_or_cancel(
-            run_checked_search(request.base, plan), search_repo_docs(request, plan)
-        )
+        try:
+            base, extra = await gather_or_cancel(
+                run_checked_search(request.base, plan), extra_leg()
+            )
+        except BaseException:
+            for leg in finished:
+                leg.discard()  # nothing of this search is served; the caller names the failure
+            raise
         assert base is not None
         return RepoSearch(request, base, extra)
 

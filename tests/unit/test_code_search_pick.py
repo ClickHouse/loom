@@ -21,7 +21,7 @@ from server.code.api.models_search import CodeAskInput, CodeSearchInput, CodeSea
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.code.domain.units import CodeUnit
-from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.core.errors import ModelCallDeferred, ModelCallRefused, caller_text
 from server.llm import customer
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
@@ -491,12 +491,16 @@ class _Held(_Model):
 def test_a_pick_the_gateway_refuses_for_the_caller_keeps_the_ranking_and_says_so(
     monkeypatch: pytest.MonkeyPatch, answer: Exception
 ) -> None:
+    from server.observability import degradations
+
     plain, _ = _handle(monkeypatch, _picks(2, 1))
     model = _Held(answer)
+    degradations.begin()
     held, puts = _handle(monkeypatch, model, rerank="builtin:pick")
     # the gateway was asked once, and its answer is not the search's
     assert len(model.calls) == 1
     assert held["results"] == plain["results"] and "pick_confidence" not in held
+    assert degradations.current() == [f"llm: pick_skipped ({caller_text(answer)})"]
     # a caller that asked for the pick reads that none was made, and the gateway may
     # take the caller back: the answer is not kept for the memo's lifetime
     assert held["retrieval_work"]["pick_failed"] == 1 and puts == []

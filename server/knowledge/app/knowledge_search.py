@@ -122,10 +122,14 @@ class CheckedSearch:
     ordinary_rerank_possible: bool = False
     # The served render's notes; the ordinary fallback swaps in its own.
     held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.hold([]))
+    _noted: list[str] = dataclasses.field(init=False)
     _failed: bool = dataclasses.field(default=False, init=False)
     _checking: asyncio.Lock = dataclasses.field(
         default_factory=asyncio.Lock, init=False, repr=False
     )
+
+    def __post_init__(self) -> None:
+        self._noted = list(self.held.entries)
 
     @property
     def marked(self) -> bool:
@@ -147,18 +151,23 @@ class CheckedSearch:
             source_publication.discard(self.proofs)
             self.proofs, self.lost = None, True
             try:
-                self.output, noted = await _attempt(
+                self.output, self._noted = await _attempt(
                     self._renderer.render(self._ordinary, self._ordinary_dropped)
                 )
             except BaseException:
                 self._failed = True
                 self.discard()  # nothing of it is served; the caller names the failure
                 raise
-            self.held.swap(noted)  # the discarded render's notes go with it
+        return self._served()
+
+    def _served(self) -> KnowledgeSearchOutput:
+        # the served render's notes, in place of a discarded render's
+        self.held.swap(self._noted)
         return self.output
 
     def discard(self) -> None:
-        """Take the served render's notes back: the caller serves nothing of this search."""
+        """Take the served render's notes back: the caller serves nothing of this search
+        until it reads it again."""
         self.held.swap([])
 
     async def ordinary(self) -> KnowledgeSearchOutput:
@@ -177,7 +186,7 @@ class CheckedSearch:
                         await self.proofs.check()
                     except LostCorpus:
                         return await self._fallback()
-                return self.output
+                return self._served()
 
 
 @dataclasses.dataclass(frozen=True)

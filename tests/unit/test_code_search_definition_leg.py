@@ -1079,12 +1079,13 @@ def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> 
 
 
 def test_one_lookup_failing_leaves_the_other_served() -> None:
+    # and counts the failure, which makes the answer partial
     assert _framed_leg(_Framed(fail="name")) == (
         ["pkg.query::Query::_merge", "pkg.query::Query::combine"],
-        {"frame_definitions": 2},
+        {"frame_definitions": 2, "definition_leg_failed": 1},
     )
     served, work = _framed_leg(_Framed(fail="frame"))
-    assert work == {"named_definitions": 3}
+    assert work == {"named_definitions": 3, "definition_leg_failed": 1}
     assert sorted(served) == [
         "pkg.query::Query::combine",
         "pkg.query::RawQuery::combine",
@@ -1499,11 +1500,11 @@ def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
     # each lookup adds to the answer and neither gates the other
     assert _framed_leg(_NoNames(emits, *named), report) == (  # type: ignore[arg-type]
         ["pkg.base::Checker::visit_lambda", "pkg.lint::report"],
-        {"literal_definitions": 2},
+        {"literal_definitions": 2, "definition_leg_failed": 1},
     )
     assert _framed_leg(_NoLiterals(emits, *named), report) == (  # type: ignore[arg-type]
         ["pkg.a::Query::combine", "pkg.b::Raw::combine"],
-        {"named_definitions": 2},
+        {"named_definitions": 2, "definition_leg_failed": 1},
     )
 
 

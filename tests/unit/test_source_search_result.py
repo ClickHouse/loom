@@ -240,3 +240,76 @@ async def test_a_wide_pass_the_ordinary_passages_drop_takes_its_notes_with_it(fa
     assert [h.source_uri for h in await passages.ordinary()] == ["a", "b"]
     # the first pass's ordinary render is served with its note; the wide pass is not
     assert degradations.current() == ["knowledge: spans_unnarrowed"]
+
+
+def _passes(monkeypatch, ordinary_first):
+    """A marked passages read over a first pass of two hits that serve the reader, its
+    ordinary render `ordinary_first`, and an eager wide pass of three; each pass's render
+    notes `knowledge: pass_<top_k>`, and the first's ordinary render its own."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
+    from server.knowledge.app import source_access, source_passages
+    from server.observability import degradations
+
+    def hit(uri):
+        other = uri == "other"
+        tags = ["source-kind:assistant_turn", "agent:other-bot"] if other else []
+        return _SearchHit(
+            source_uri=uri, content=uri, chunk_idx=0, tags=tags, distance=0.2, similarity=0.8
+        )
+
+    async def run(request, plan):
+        k = request.input.top_k
+        out = KnowledgeSearchOutput(results=[hit(u) for u in "abc"[:k]], embedding_model="m")
+
+        async def render(*_a):
+            degradations.partial("knowledge", "first_ordinary")
+            return KnowledgeSearchOutput(
+                results=[hit(u) for u in ordinary_first], embedding_model="m"
+            )
+
+        # the first pass read mirrors; the wide pass did not, so its fallback renders nothing
+        proof = SimpleNamespace(mirrored=True, check=AsyncMock(), fresh=lambda: True)
+        return app.CheckedSearch(
+            out,
+            proof if k == 2 else None,
+            SimpleNamespace(marked=True, render=render),
+            [],
+            0,
+            held=degradations.hold([f"knowledge: pass_{k}"]),
+        )
+
+    monkeypatch.setattr(app, "run_checked_search", run)
+    degradations.begin()
+    request = app.SearchRequest(
+        KnowledgeSearchInput(org="acme", namespace="team", query="q", top_k=2), ("team",), ()
+    )
+    return source_passages.collect(request, source_access.ReadPlan("acme", marked=True), "reader")
+
+
+async def test_a_marked_wide_pass_the_passages_leave_out_takes_its_notes_with_it(monkeypatch):
+    from server.observability import degradations
+
+    passages = await _passes(monkeypatch, "ab")
+    assert [h.source_uri for h in passages.hits] == ["a", "b"]
+    assert degradations.current() == ["knowledge: pass_2"]
+
+
+async def test_a_wide_pass_a_later_fallback_serves_names_its_notes_again(monkeypatch):
+    """Left out at first, then served by the ordinary answer, whose first pass drops a
+    hit that serves another bot: the wide pass's render is the answer's again."""
+    from server.observability import degradations
+
+    passages = await _passes(monkeypatch, ["other", "a"])
+    assert degradations.current() == ["knowledge: pass_2"]
+    assert [h.source_uri for h in await passages.ordinary()] == ["a", "b"]
+    assert degradations.current() == ["knowledge: first_ordinary", "knowledge: pass_8"]
+
+
+async def test_discarded_passages_take_both_passes_notes_with_them(monkeypatch):
+    from server.observability import degradations
+
+    passages = await _passes(monkeypatch, ["other", "a"])
+    await passages.ordinary()
+    assert degradations.current() == ["knowledge: first_ordinary", "knowledge: pass_8"]
+    passages.discard()
+    assert degradations.current() == []

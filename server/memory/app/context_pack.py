@@ -1299,12 +1299,14 @@ class CheckedPack:
                     direct = await self._direct.ordinary()
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
+                    self._direct.discard()
                     self._direct = None
             if self._stack is not None:
                 try:
                     stack = await self._stack.ordinary()
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "memory_stack_dropped", exc)
+                    self._stack.discard()
                     self._stack = None
             self._output = _render_checked_pack(self._prefix, stack, direct)
             self._ordinary_ready = True
@@ -1334,12 +1336,14 @@ class CheckedPack:
                             direct = await self._direct.current()
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
+                            self._direct.discard()
                             self._direct, failed = None, True
                     if self._stack is not None:
                         try:
                             stack = await self._stack.current()
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "memory_stack_dropped", exc)
+                            self._stack.discard()
                             self._stack, failed = None, True
                     if failed or not self.fresh():
                         return await self._fallback()

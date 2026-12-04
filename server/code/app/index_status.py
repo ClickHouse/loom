@@ -180,9 +180,9 @@ async def _compute_repo_status(
             # a caller without a prefetched state (code.index_status, tests' fakes)
             # keeps the one-argument call
             st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
-            noted = degradations.current()
+            noted, kept = degradations.current(), degradations.keepable()
         _status_cache[key] = (time.monotonic(), st, noted)
-        if not noted:  # another process's listing would serve the row without them
+        if kept:  # another process's listing would serve the row without its notes
             create_deferred_task(_publish_status_snapshot(cfg, st))
         return st
 

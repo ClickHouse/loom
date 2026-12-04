@@ -517,3 +517,31 @@ async def test_completed_ordinary_extra_survives_base_work_after_its_deadline(
     home = "ordinary:home" if force_ordinary or prior_loss else "private:home"
     assert [h.source_uri for h in out.results] == [home, "ordinary:repo"]
     assert result.extra is children["repo"]
+
+
+async def test_a_failed_base_takes_the_finished_extra_legs_notes_with_it(monkeypatch):
+    """The additive leg answered, then the base search raised: nothing of the search is
+    served, so the leg's render notes are not named."""
+    done = asyncio.Event()
+
+    async def run(request, plan):
+        if request.input.namespace == "home":
+            await done.wait()
+            raise RuntimeError("base failed")
+        done.set()
+        out = KnowledgeSearchOutput(results=[hit("repo:a", 0.9, "repo")], embedding_model="fake")
+        renderer = SimpleNamespace(marked=True, render=None)
+        held = degradations.hold(["knowledge: repo_noted"])
+        return search.CheckedSearch(out, None, renderer, [], 0, held=held)
+
+    monkeypatch.setattr(search, "run_checked_search", run)
+    degradations.begin()
+    request = repo_docs.RepoSearchRequest(
+        search.SearchRequest(INPUT, ("home",), ()),
+        search.SearchRequest(INPUT.model_copy(update={"namespace": "repo"}), ("repo",), ()),
+        "repo",
+        asyncio.get_running_loop().time() + 100,
+    )
+    with pytest.raises(RuntimeError, match="base failed"):
+        await repo_docs.run_repo_search(request, source_access.ReadPlan("acme", marked=True))
+    assert degradations.current() == []

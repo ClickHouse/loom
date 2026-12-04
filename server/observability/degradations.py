@@ -22,8 +22,8 @@ cases:
 An answer kept for a later call (a memo, a stored brief) is built inside `unit()`, and
 kept only when the unit's own notes are empty and nothing in it called `unkeepable()`
 (`keepable`): an earlier note of the request is not the answer's. An answer a later step
-may still replace lists its notes through `hold()`,
-and the replacement swaps them, so a discarded answer's notes go with it.
+may still replace lists its notes through `hold()`, and the replacement swaps them, so a
+discarded answer's notes go with it.
 
     degraded: ["classify: caller_type_kept (HTTPStatusError)",
                "rerank: input_order_kept (ReadTimeout)"]
@@ -107,13 +107,15 @@ def begin() -> None:
 
 
 @contextmanager
-def scoped() -> Iterator[None]:
+def scoped() -> Iterator[list[str | Held | _Unkept]]:
     """A fresh note list inside the block, and the caller's back after it: a unit of a
     worker's pass (one review brief) reads only its own notes, and a request that runs
-    the pass inline keeps its own."""
-    token = _notes.set([])
+    the pass inline keeps its own. It yields the block's own list, which `restore` lists
+    in the caller's with its held groups and `unkeepable` mark."""
+    own: list[str | Held | _Unkept] = []
+    token = _notes.set(own)
     try:
-        yield
+        yield own
     finally:
         _notes.reset(token)
 
