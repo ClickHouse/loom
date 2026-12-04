@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import ssl
+from bisect import bisect_right
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from server.knowledge.app.mcp_worker_enrollment_flow import EnrollmentRoute
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, live_grant_seconds
+from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.settings import settings
 
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 _MAX_PROFILES_PER_WORKER = 4096  # not a setting: bounds profile lookup for one worker
 # not a setting: a 4,000,000-byte document at worst-case JSON escaping, plus its envelope
 _MAX_WORKER_RESPONSE_BYTES = 25_000_000
+
+type ProfileKey = tuple[UUID, str]
 
 
 @dataclass(frozen=True, repr=False)
@@ -81,6 +85,15 @@ class WorkerRoutes:
     _channels: Mapping[UUID, WorkerReadChannel]
     _profiles: Mapping[tuple[UUID, str, str], WorkerProfile]
     _enrollment: Mapping[UUID, _EnrollmentIdentity]
+    # Each org's (worker, digest) keys in order, so a profile page is one bisect.
+    _ordered: Mapping[str, tuple[ProfileKey, ...]] = field(init=False)
+
+    def __post_init__(self) -> None:
+        ordered: dict[str, list[ProfileKey]] = {}
+        for worker_id, org, digest in self._profiles:
+            ordered.setdefault(org, []).append((worker_id, digest))
+        keys = {org: tuple(sorted(found)) for org, found in ordered.items()}
+        object.__setattr__(self, "_ordered", MappingProxyType(keys))
 
     def get(self, worker_id: UUID) -> WorkerReadChannel | None:
         return self._channels.get(worker_id)
@@ -93,6 +106,23 @@ class WorkerRoutes:
     ) -> bool:
         profile = self.profile(worker_id, org, profile_digest)
         return profile is not None and mode in profile.modes and (not team or profile.team_access)
+
+    def provisioned_page(
+        self, org: str, *, after: ProfileKey | None, limit: int
+    ) -> tuple[tuple[tuple[UUID, WorkerProfile, bool], ...], ProfileKey | None]:
+        """One page of the org's provisioned profiles after `after`, each with whether its
+        worker enrolls accounts, and the cursor of the next page. Never a route or a key."""
+        if type(limit) is not int or not 1 <= limit <= MAX_WORKER_PROFILE_PAGE:
+            raise ValueError("invalid source worker profile page size")
+        ordered = self._ordered.get(org, ())
+        start = bisect_right(ordered, after) if after is not None else 0
+        keys = ordered[start : start + limit]
+        items = tuple(
+            (worker, self._profiles[(worker, org, digest)], worker in self._enrollment)
+            for worker, digest in keys
+        )
+        cursor = keys[-1] if keys and start + limit < len(ordered) else None
+        return items, cursor
 
     def enrollment_route(
         self, worker_id: UUID, org: str, namespace: str, profile_digest: str, generation: int

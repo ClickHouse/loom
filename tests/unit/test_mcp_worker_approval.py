@@ -12,6 +12,7 @@ from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app.mcp_worker_approval import (
     ApprovalChange,
     WorkerApprovalRefused,
+    WorkerApprovalStale,
     _can_approve,
     apply_worker_approval,
 )
@@ -58,6 +59,8 @@ def test_removing_an_approval_does_not_require_provisioning() -> None:
     empty = WorkerRoutes(MappingProxyType({}), MappingProxyType({}), MappingProxyType({}))
     assert _can_approve(replace(_CHANGE, modes=0), empty)
     assert not _can_approve(replace(_CHANGE, modes=0, team_access=True), empty)
+    # Nothing to remove: refused here, so a store refusal is only ever a stale generation.
+    assert not _can_approve(replace(_CHANGE, modes=0, expected_generation=0), empty)
 
 
 @pytest.mark.asyncio
@@ -69,7 +72,8 @@ async def test_unprotected_request_cannot_look_up_erasure_state() -> None:
 
 
 class _Admin:
-    """An approving administrator with every collaborator of `_admin` faked."""
+    """An approving administrator with every collaborator of `require_worker_setup_admin`
+    faked."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.auth = AuthInfo(
@@ -150,8 +154,9 @@ async def test_each_admin_refusal_writes_nothing(monkeypatch, refusal: str) -> N
         admin.subject_org = "other"
     else:
         admin.auth = replace(admin.auth, write_namespaces=("elsewhere",))
-    with pytest.raises(WorkerApprovalRefused):
+    with pytest.raises(WorkerApprovalRefused) as refused:
         await admin.apply()
+    assert not isinstance(refused.value, WorkerApprovalStale)
     admin.replace_on.assert_not_awaited()
     admin.erasure.assert_not_awaited()
 
@@ -170,7 +175,7 @@ async def test_a_collection_being_erased_takes_no_approval(monkeypatch) -> None:
 async def test_a_stale_generation_is_refused(monkeypatch) -> None:
     admin = _Admin(monkeypatch)
     admin.replace_on.return_value = None  # another admin changed the approval first
-    with pytest.raises(WorkerApprovalRefused):
+    with pytest.raises(WorkerApprovalStale):
         await admin.apply()
     admin.replace_on.assert_awaited_once()
 

@@ -78,6 +78,31 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
             await approvals.current_on(self.conn, self.key, lock=True)
         self.conn.fetchrow.assert_not_awaited()
 
+    async def test_a_page_reads_only_the_exact_provisioned_keys(self) -> None:
+        keys = ((UUID(int=2), "a" * 64), (UUID(int=3), "b" * 64))
+        row = {"worker_id": UUID(int=3), "profile_digest": "b" * 64, "generation": 7}
+        row |= {"modes": approvals.SNAPSHOT, "team_access": False, "active": True}
+        with patch.object(approvals.pg, "fetch", AsyncMock(return_value=[row])) as fetch:
+            found = await approvals.page("org", "team", keys)
+        self.assertEqual(
+            found, {keys[1]: approvals.WorkerApproval(7, approvals.SNAPSHOT, False, True)}
+        )
+        query, *args = fetch.await_args.args
+        self.assertIn("WHERE org = $1 AND namespace = $2", query)
+        self.assertEqual(args, ["org", "team", [UUID(int=2), UUID(int=3)], ["a" * 64, "b" * 64]])
+        with self.assertRaises(ValueError):
+            await approvals.page("org", "team", (keys[0], keys[0]))
+        with self.assertRaises(ValueError):
+            await approvals.page("org", "team", tuple((UUID(int=i), "a" * 64) for i in range(51)))
+
+    async def test_without_the_postgres_authority_a_page_is_unknown(self) -> None:
+        with (
+            patch.object(approvals.pg, "enabled", return_value=False),
+            patch.object(approvals.pg, "fetch", AsyncMock()) as fetch,
+        ):
+            self.assertIsNone(await approvals.page("org", "team", ((UUID(int=2), "a" * 64),)))
+        fetch.assert_not_awaited()
+
 
 def test_every_worker_mode_has_its_own_approval_bit() -> None:
     bits = approvals.MODE_BITS

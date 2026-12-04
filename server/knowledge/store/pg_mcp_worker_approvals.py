@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
 from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
@@ -55,6 +56,11 @@ class WorkerApproval:
 _SCOPE = "org = $1 AND namespace = $2 AND worker_id = $3 AND profile_digest = $4"
 _FIELDS = "generation, modes, team_access, active"
 _CURRENT = f"SELECT {_FIELDS} FROM loom.mcp_worker_approvals WHERE {_SCOPE}"
+_PAGE = f"""
+SELECT worker_id, profile_digest, {_FIELDS} FROM loom.mcp_worker_approvals
+WHERE org = $1 AND namespace = $2
+AND (worker_id, profile_digest) IN (SELECT * FROM unnest($3::uuid[], $4::text[]))
+"""
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
     (org, namespace, worker_id, profile_digest, modes, team_access,
@@ -74,10 +80,12 @@ RETURNING {_FIELDS}
 """
 
 
-def _result(row: Record | None) -> WorkerApproval | None:
-    if row is None:
-        return None
+def _approval(row: Record) -> WorkerApproval:
     return WorkerApproval(row["generation"], row["modes"], row["team_access"], row["active"])
+
+
+def _result(row: Record | None) -> WorkerApproval | None:
+    return None if row is None else _approval(row)
 
 
 async def current_on(
@@ -103,6 +111,21 @@ async def current_generation(
     ):
         return None
     return approval.generation
+
+
+async def page(
+    org: str, namespace: str, keys: tuple[tuple[UUID, str], ...]
+) -> dict[tuple[UUID, str], WorkerApproval] | None:
+    """The collection's approvals of exactly these provisioned profiles; None without the
+    Postgres authority, which alone holds them, so no read answers a made-up "none"."""
+    if not pg.enabled():
+        return None
+    if not keys:
+        return {}
+    if len(keys) > MAX_WORKER_PROFILE_PAGE or len(set(keys)) != len(keys):
+        raise ValueError("invalid source worker approval page")
+    rows = await pg.fetch(_PAGE, org, namespace, [key[0] for key in keys], [key[1] for key in keys])
+    return {(row["worker_id"], row["profile_digest"]): _approval(row) for row in rows}
 
 
 async def replace_on(
