@@ -209,6 +209,7 @@ OpName = Literal[
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_enroll",
     "knowledge.source.worker_profiles",
     "knowledge.synthesize",
     "knowledge.update_metadata",
@@ -596,6 +597,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_enroll",
     "knowledge.source.worker_profiles",
     "knowledge.synthesize",
     "knowledge.update_metadata",
@@ -2850,6 +2852,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         400,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_enroll": OpSpec(
+        "knowledge.source.worker_enroll",
+        "KnowledgeSourceWorkerEnrollInput",
+        "KnowledgeSourceWorkerEnrollBody",
+        "KnowledgeSourceWorkerEnrollOutput",
+        False,
+        "viewer",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -12568,6 +12582,34 @@ class KnowledgeSourceWorkerApproveBody(TypedDict, total=False):
 class KnowledgeSourceWorkerApproveOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "stale", "unavailable"]]
     approval_generation: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):
+    "Link the caller's own operator-provisioned worker account to an approved profile."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    connection_generation: Required[str]
+
+
+class KnowledgeSourceWorkerEnrollBody(TypedDict, total=False):
+    "Link the caller's own operator-provisioned worker account to an approved profile."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    connection_generation: Required[str]
+
+
+class KnowledgeSourceWorkerEnrollOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "timeout", "unavailable"]]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceWorkerProfilesInput(TypedDict, total=False):
