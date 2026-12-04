@@ -1149,12 +1149,30 @@ class GrantsOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def accept_invite(
+        self, body: _ops.GrantsAcceptInviteBody | None = None, /, **options: Any
+    ) -> _ops.GrantsAcceptInviteOutput:
+        """`grants.accept_invite`."""
+        return cast(
+            "_ops.GrantsAcceptInviteOutput",
+            await self._agent.call("grants.accept_invite", body, **options),
+        )
+
     async def approve(
         self, body: _ops.GrantsApproveBody | None = None, /, **options: Any
     ) -> _ops.GrantsApproveOutput:
         """`grants.approve`."""
         return cast(
             "_ops.GrantsApproveOutput", await self._agent.call("grants.approve", body, **options)
+        )
+
+    async def cancel_invite(
+        self, body: _ops.GrantsCancelInviteBody | None = None, /, **options: Any
+    ) -> _ops.GrantsCancelInviteOutput:
+        """`grants.cancel_invite`."""
+        return cast(
+            "_ops.GrantsCancelInviteOutput",
+            await self._agent.call("grants.cancel_invite", body, **options),
         )
 
     async def create(
@@ -1165,11 +1183,28 @@ class GrantsOps:
             "_ops.GrantsCreateOutput", await self._agent.call("grants.create", body, **options)
         )
 
+    async def invite(
+        self, body: _ops.GrantsInviteBody | None = None, /, **options: Any
+    ) -> _ops.GrantsInviteOutput:
+        """`grants.invite`."""
+        return cast(
+            "_ops.GrantsInviteOutput", await self._agent.call("grants.invite", body, **options)
+        )
+
     async def list(
         self, body: _ops.GrantsListBody | None = None, /, **options: Any
     ) -> _ops.GrantsListOutput:
         """`grants.list`."""
         return cast("_ops.GrantsListOutput", await self._agent.call("grants.list", body, **options))
+
+    async def list_invites(
+        self, body: _ops.GrantsListInvitesBody | None = None, /, **options: Any
+    ) -> _ops.GrantsListInvitesOutput:
+        """`grants.list_invites`."""
+        return cast(
+            "_ops.GrantsListInvitesOutput",
+            await self._agent.call("grants.list_invites", body, **options),
+        )
 
     async def pending_for_me(
         self, body: _ops.GrantsPendingForMeBody | None = None, /, **options: Any

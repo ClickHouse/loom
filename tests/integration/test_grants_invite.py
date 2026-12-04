@@ -6,7 +6,7 @@ LOOM_CH_*)."""
 from __future__ import annotations
 
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -54,7 +54,7 @@ def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
     assert r.status_code == 200, r.text
     made = r.json()
     assert made["outcome"] == "invited"
-    secret = urlsplit(made["link_path"]).fragment
+    secret = parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
     listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
     assert [row["email"] for row in listed.json()["rows"]] == ["michael@example.com"]
 

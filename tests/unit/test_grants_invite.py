@@ -61,7 +61,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         found = w.invites.get(invite_id)
         return found if found and (found.org, found.namespace) == (org, namespace) else None
 
-    async def open_on(org: str, namespace: str, now: int, limit: int, **_: Any) -> list[domain.Invite]:
+    async def open_on(
+        org: str, namespace: str, now: int, limit: int, **_: Any
+    ) -> list[domain.Invite]:
         return [i for i in w.invites.values() if i.is_open(now)][:limit]
 
     async def has_account(org: str, subject: str, **_: Any) -> bool:
@@ -124,9 +126,10 @@ async def invite(to: str, role: str = "writer") -> Any:
 
 def secret_of(link_path: str) -> str:
     parts = urlsplit(link_path)
-    assert parts.path == "/invite"
-    assert parse_qs(parts.query) == {"org": ["o"], "namespace": ["ns"]}
-    return parts.fragment
+    assert (parts.path, parts.query) == ("/spaces", "")
+    fragment = parse_qs(parts.fragment)
+    assert (fragment["org"], fragment["namespace"]) == (["o"], ["ns"])
+    return fragment["invite"][0]
 
 
 async def accept(secret: str) -> Any:

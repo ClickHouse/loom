@@ -12,7 +12,7 @@ import secrets
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import urlencode
 
 from server.core.datetimes import as_aware_utc
 
@@ -31,9 +31,9 @@ def invite_id(secret: str) -> str:
 
 
 def link_path(org: str, namespace: str, secret: str) -> str:
-    """The dashboard path that accepts it. The secret is the fragment, which a browser
-    never sends to a server or puts in a Referer."""
-    return f"/invite?org={quote(org, safe='')}&namespace={quote(namespace, safe='')}#{secret}"
+    """The dashboard page that accepts it, Namespaces in your org. All of it is the
+    fragment, which a browser never sends to a server or puts in a Referer."""
+    return "/spaces#" + urlencode({"invite": secret, "org": org, "namespace": namespace})
 
 
 @dataclass(frozen=True)

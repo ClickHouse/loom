@@ -153,9 +153,13 @@ OpName = Literal[
     "facts.path",
     "facts.related",
     "facts.traverse",
+    "grants.accept_invite",
     "grants.approve",
+    "grants.cancel_invite",
     "grants.create",
+    "grants.invite",
     "grants.list",
+    "grants.list_invites",
     "grants.pending_for_me",
     "grants.revoke",
     "grants.share_agent",
@@ -543,9 +547,13 @@ OP_NAMES: tuple[str, ...] = (
     "facts.path",
     "facts.related",
     "facts.traverse",
+    "grants.accept_invite",
     "grants.approve",
+    "grants.cancel_invite",
     "grants.create",
+    "grants.invite",
     "grants.list",
+    "grants.list_invites",
     "grants.pending_for_me",
     "grants.revoke",
     "grants.share_agent",
@@ -2187,11 +2195,35 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "grants.accept_invite": OpSpec(
+        "grants.accept_invite",
+        "GrantsAcceptInviteInput",
+        "GrantsAcceptInviteBody",
+        "GrantsAcceptInviteOutput",
+        False,
+        "viewer",
+        "experimental",
+        150,
+        True,
+        False,
+    ),
     "grants.approve": OpSpec(
         "grants.approve",
         "GrantsApproveInput",
         "GrantsApproveBody",
         "GrantsApproveOutput",
+        True,
+        "admin",
+        "experimental",
+        80,
+        True,
+        False,
+    ),
+    "grants.cancel_invite": OpSpec(
+        "grants.cancel_invite",
+        "GrantsCancelInviteInput",
+        "GrantsCancelInviteBody",
+        "GrantsCancelInviteOutput",
         True,
         "admin",
         "experimental",
@@ -2211,6 +2243,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "grants.invite": OpSpec(
+        "grants.invite",
+        "GrantsInviteInput",
+        "GrantsInviteBody",
+        "GrantsInviteOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
     "grants.list": OpSpec(
         "grants.list",
         "GrantsListInput",
@@ -2222,6 +2266,18 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         True,
+    ),
+    "grants.list_invites": OpSpec(
+        "grants.list_invites",
+        "GrantsListInvitesInput",
+        "GrantsListInvitesBody",
+        "GrantsListInvitesOutput",
+        True,
+        "admin",
+        "experimental",
+        80,
+        False,
+        False,
     ),
     "grants.pending_for_me": OpSpec(
         "grants.pending_for_me",
@@ -10374,6 +10430,23 @@ class TraversalNode(TypedDict, total=False):
     path: NotRequired[list[str]]
 
 
+class GrantsAcceptInviteInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    secret: Required[str]
+
+
+class GrantsAcceptInviteBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    secret: Required[str]
+
+
+class GrantsAcceptInviteOutput(TypedDict, total=False):
+    namespace: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+
+
 class GrantsApproveInput(TypedDict, total=False):
     "Approve (or reject) a pending grant request."
 
@@ -10402,6 +10475,22 @@ class GrantsApproveOutput(TypedDict, total=False):
     decided_at: Required[str]  # date-time as ISO-8601 text
 
 
+class GrantsCancelInviteInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    invite_id: Required[str]
+
+
+class GrantsCancelInviteBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    invite_id: Required[str]
+
+
+class GrantsCancelInviteOutput(TypedDict, total=False):
+    cancelled: Required[bool]
+
+
 class GrantsCreateInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -10426,6 +10515,31 @@ class GrantsCreateOutput(TypedDict, total=False):
     subject: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_at: Required[str]  # date-time as ISO-8601 text
+
+
+class GrantsInviteInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    to: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+
+
+class GrantsInviteBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    to: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+
+
+class GrantsInviteOutput(TypedDict, total=False):
+    outcome: Required[Literal["granted", "invited"]]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    subject: NotRequired[str]
+    invite_id: NotRequired[str]
+    link_path: NotRequired[str]
+    url: NotRequired[str]
+    expires_at: NotRequired[Optional[str]]
+    emailed: NotRequired[bool]
 
 
 class GrantsListInput(TypedDict, total=False):
@@ -10459,6 +10573,29 @@ class GrantEntry(TypedDict, total=False):
     granted_at: Required[str]  # date-time as ISO-8601 text
     granted_by: Required[str]
     also: NotRequired[list[str]]
+
+
+class GrantsListInvitesInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+
+
+class GrantsListInvitesBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class GrantsListInvitesOutput(TypedDict, total=False):
+    rows: Required[list["InviteEntry"]]
+
+
+class InviteEntry(TypedDict, total=False):
+    invite_id: Required[str]
+    email: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    created_by: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
 
 
 class GrantsPendingForMeInput(TypedDict, total=False):

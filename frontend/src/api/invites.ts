@@ -1,0 +1,51 @@
+// Inviting a person to a namespace: by a login handle or verified email they are granted at
+// once; by any other email they get a single-use link, emailed when the server can send mail.
+// Wire shapes mirror server/identity/api/models_grants.py.
+import { post } from "../api";
+import type { GrantRole, Identity } from "../api";
+
+type Scope = Pick<Identity, "org" | "namespace">;
+
+export interface InviteResult {
+  outcome: "granted" | "invited";
+  role: GrantRole;
+  /** The subject granted, for `granted`. */
+  subject: string;
+  invite_id: string;
+  /** `/invite?org=…&namespace=…#<secret>`, for `invited`: the link without the server's address. */
+  link_path: string;
+  /** The whole link, when the server knows its public address. */
+  url: string;
+  expires_at: string | null;
+  emailed: boolean;
+}
+
+export interface OpenInvite {
+  invite_id: string;
+  email: string;
+  role: GrantRole;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export function invite(id: Scope, to: string, role: GrantRole): Promise<InviteResult> {
+  return post("/v1/grants.invite", { org: id.org, namespace: id.namespace, to, role });
+}
+
+export function listInvites(id: Scope): Promise<{ rows: OpenInvite[] }> {
+  return post("/v1/grants.list_invites", { org: id.org, namespace: id.namespace });
+}
+
+export function cancelInvite(id: Scope, inviteId: string): Promise<{ cancelled: boolean }> {
+  return post("/v1/grants.cancel_invite", { org: id.org, namespace: id.namespace, invite_id: inviteId });
+}
+
+export function acceptInvite(id: Scope, secret: string): Promise<{ namespace: string; role: GrantRole }> {
+  return post("/v1/grants.accept_invite", { org: id.org, namespace: id.namespace, secret });
+}
+
+/** The link to hand over: the server's own address when it knows it, else this page's. */
+export function inviteLink(r: Pick<InviteResult, "url" | "link_path">): string {
+  return r.url || `${window.location.origin}${r.link_path}`;
+}

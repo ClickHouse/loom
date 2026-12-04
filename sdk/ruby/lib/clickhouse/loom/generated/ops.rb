@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 387
+      OP_COUNT = 391
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -126,9 +126,13 @@ module ClickHouse
         "facts.path" => OpSpec.new("facts.path", "facts", "path", true, true, "viewer", "experimental", %w[org namespace entity_a entity_b max_hops top_k_per_hop min_co_occur as_of relations labeled].freeze, %w[org namespace entity_a entity_b].freeze),
         "facts.related" => OpSpec.new("facts.related", "facts", "related", true, true, "viewer", "experimental", %w[org namespace entity top_k as_of].freeze, %w[org namespace entity].freeze),
         "facts.traverse" => OpSpec.new("facts.traverse", "facts", "traverse", true, true, "viewer", "stable", %w[org namespace seed_entity max_hops top_k_per_hop min_co_occur max_nodes as_of relations labeled hub_degree hub_share rank_by].freeze, %w[org namespace seed_entity].freeze),
+        "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
+        "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
         "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace].freeze, %w[org namespace subject role].freeze),
+        "grants.invite" => OpSpec.new("grants.invite", "grants", "invite", false, false, "admin", "experimental", %w[org namespace to role].freeze, %w[org namespace to role].freeze),
         "grants.list" => OpSpec.new("grants.list", "grants", "list", true, true, "viewer", "stable", %w[org namespace limit cursor fields].freeze, %w[org namespace].freeze),
+        "grants.list_invites" => OpSpec.new("grants.list_invites", "grants", "list_invites", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "grants.pending_for_me" => OpSpec.new("grants.pending_for_me", "grants", "pending_for_me", true, true, "viewer", "experimental", %w[org limit].freeze, %w[org].freeze),
         "grants.revoke" => OpSpec.new("grants.revoke", "grants", "revoke", true, false, "admin", "experimental", %w[org namespace subject].freeze, %w[org namespace subject].freeze),
         "grants.share_agent" => OpSpec.new("grants.share_agent", "grants", "share_agent", true, false, "writer", "experimental", %w[org namespace grantee role].freeze, %w[org namespace grantee].freeze),
@@ -1170,11 +1174,23 @@ module ClickHouse
 
       # The `grants.*` operations.
       class GrantsOps < OpGroup
+        # `grants.accept_invite` (viewer, writes, experimental).
+        # Required: org, namespace, secret.
+        def accept_invite(body = nil, request_options: nil, **fields)
+          call_op("grants.accept_invite", body, fields, request_options)
+        end
+
         # `grants.approve` (admin, writes, Idempotency-Key, experimental).
         # Approve (or reject) a pending grant request.
         # Required: org, namespace, subject.
         def approve(body = nil, request_options: nil, **fields)
           call_op("grants.approve", body, fields, request_options)
+        end
+
+        # `grants.cancel_invite` (admin, writes, Idempotency-Key, experimental).
+        # Required: org, namespace, invite_id.
+        def cancel_invite(body = nil, request_options: nil, **fields)
+          call_op("grants.cancel_invite", body, fields, request_options)
         end
 
         # `grants.create` (admin, writes, Idempotency-Key).
@@ -1183,10 +1199,22 @@ module ClickHouse
           call_op("grants.create", body, fields, request_options)
         end
 
+        # `grants.invite` (admin, writes, experimental).
+        # Required: org, namespace, to, role.
+        def invite(body = nil, request_options: nil, **fields)
+          call_op("grants.invite", body, fields, request_options)
+        end
+
         # `grants.list` (viewer, read-only).
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("grants.list", body, fields, request_options)
+        end
+
+        # `grants.list_invites` (admin, writes, Idempotency-Key, experimental).
+        # Required: org, namespace.
+        def list_invites(body = nil, request_options: nil, **fields)
+          call_op("grants.list_invites", body, fields, request_options)
         end
 
         # `grants.pending_for_me` (viewer, read-only, experimental).

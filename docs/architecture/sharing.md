@@ -194,6 +194,31 @@ admin. The group lands in that org; a member is a user id, held as `user:<id>`.
 Membership is read by Loom on every request, never claimed by a token, so removing a
 member takes effect within the consistency window below.
 
+## Invitations
+
+`grants.invite` gives a person a role by what an admin knows of them. A login handle an
+account signs in under, or an email verified for one (an SSO account or an `sso_links`
+row), is granted at once through `grants.create`. Any other email gets an invitation: a
+`loom.namespace_invites` row and the link `/spaces#invite=<secret>&org=…&namespace=…`. The
+link is the credential. Only the secret's SHA-256 is stored, as the row's `invite_id`, and
+the link works once, for seven days. The server emails it when `smtp_url`, `mail_from` and
+`public_base_url` are set; otherwise, or when the send fails, the answer carries the link
+for the admin to pass on. A handle no account holds is refused with 404, so a typo is never
+kept as a grant for whoever signs up under that handle later.
+
+`grants.accept_invite` gives the invitation's role to the signed-in caller, under the
+handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
+token accepts: a service account, a grant principal or a token of another org is refused.
+It runs under a lease per invitation (`grant_claims.invite_change`) and marks the
+invitation accepted before the grant, so one link never admits two people; a failed grant
+puts it back open. A higher role the caller holds already stands.
+
+A password account's email is never verified, which is why an email reaches one only
+through an invitation: the link went to that address, and opening it proves the reader
+got it. The whole link is a fragment, which a browser never sends to a server or puts in a
+Referer; the dashboard moves it into the tab's session storage at boot, so a single
+sign-on round trip keeps it.
+
 ## Consistency
 
 Every change to a grant, a group or the tree writes a row to `loom.acl_versions` for its
@@ -370,6 +395,14 @@ One text serves agents and people, so there is no second copy to drift.
   principals and differs per user; no one sort order clusters every user's union.
 - **Group membership in a token claim.** A claim is fixed until the token expires, so a
   removed member keeps access for the token's life.
+- **A confirmation email for every password account.** Verified emails would let a grant
+  by email bind at sign-in, but every server would need mail to sign anyone up; an
+  invitation works with or without mail.
+- **A pending grant by email, bound at the first sign-in under that email.** A password
+  sign-up names any email it likes, so whoever registered the address first would take
+  the grant.
+- **The invitation's secret in the query string.** It would reach access logs and Referer
+  headers.
 - **Inheritance resolved at write time.** Moving a collection would rewrite the grants of
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.

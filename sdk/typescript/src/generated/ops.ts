@@ -3286,6 +3286,17 @@ export interface FactsTraverseOutput {
   hubs?: string[];
 }
 
+export interface GrantsAcceptInviteInput {
+  org: string;
+  namespace: string;
+  secret: string;
+}
+
+export interface GrantsAcceptInviteOutput {
+  namespace: string;
+  role: "viewer" | "writer" | "admin";
+}
+
 export interface GrantsApproveInput {
   org: string;
   namespace: string;
@@ -3300,6 +3311,16 @@ export interface GrantsApproveOutput {
   decision: "approve" | "reject";
   role?: "viewer" | "writer" | "admin" | null;
   decided_at: string; // date-time
+}
+
+export interface GrantsCancelInviteInput {
+  org: string;
+  namespace: string;
+  invite_id: string;
+}
+
+export interface GrantsCancelInviteOutput {
+  cancelled: boolean;
 }
 
 export interface GrantsCreateInput {
@@ -3317,6 +3338,24 @@ export interface GrantsCreateOutput {
   subject: string;
   role: "viewer" | "writer" | "admin";
   granted_at: string; // date-time
+}
+
+export interface GrantsInviteInput {
+  org: string;
+  namespace: string;
+  to: string;
+  role: "viewer" | "writer" | "admin";
+}
+
+export interface GrantsInviteOutput {
+  outcome: "granted" | "invited";
+  role: "viewer" | "writer" | "admin";
+  subject?: string;
+  invite_id?: string;
+  link_path?: string;
+  url?: string;
+  expires_at?: string | null;
+  emailed?: boolean;
 }
 
 export interface GrantsListInput {
@@ -3342,6 +3381,24 @@ export interface GrantsListOutput {
   rows: GrantEntry[];
   next_cursor?: string | null;
   truncated?: boolean;
+}
+
+export interface GrantsListInvitesInput {
+  org: string;
+  namespace: string;
+}
+
+export interface InviteEntry {
+  invite_id: string;
+  email: string;
+  role: "viewer" | "writer" | "admin";
+  created_by: string;
+  created_at: string; // date-time
+  expires_at: string; // date-time
+}
+
+export interface GrantsListInvitesOutput {
+  rows: InviteEntry[];
 }
 
 export interface GrantsPendingForMeInput {
@@ -11160,9 +11217,13 @@ export type OpName =
   | "facts.path"
   | "facts.related"
   | "facts.traverse"
+  | "grants.accept_invite"
   | "grants.approve"
+  | "grants.cancel_invite"
   | "grants.create"
+  | "grants.invite"
   | "grants.list"
+  | "grants.list_invites"
   | "grants.pending_for_me"
   | "grants.revoke"
   | "grants.share_agent"
@@ -11550,9 +11611,13 @@ export interface OpMap {
   "facts.path": { input: FactsPathInput; output: FactsPathOutput };
   "facts.related": { input: FactsRelatedInput; output: FactsRelatedOutput };
   "facts.traverse": { input: FactsTraverseInput; output: FactsTraverseOutput };
+  "grants.accept_invite": { input: GrantsAcceptInviteInput; output: GrantsAcceptInviteOutput };
   "grants.approve": { input: GrantsApproveInput; output: GrantsApproveOutput };
+  "grants.cancel_invite": { input: GrantsCancelInviteInput; output: GrantsCancelInviteOutput };
   "grants.create": { input: GrantsCreateInput; output: GrantsCreateOutput };
+  "grants.invite": { input: GrantsInviteInput; output: GrantsInviteOutput };
   "grants.list": { input: GrantsListInput; output: GrantsListOutput };
+  "grants.list_invites": { input: GrantsListInvitesInput; output: GrantsListInvitesOutput };
   "grants.pending_for_me": { input: GrantsPendingForMeInput; output: GrantsPendingForMeOutput };
   "grants.revoke": { input: GrantsRevokeInput; output: GrantsRevokeOutput };
   "grants.share_agent": { input: GrantsShareAgentInput; output: GrantsShareAgentOutput };
@@ -11940,9 +12005,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.create", group: "grants", method: "create", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 50, audit: true, readOnly: false },
+  { name: "grants.invite", group: "grants", method: "invite", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -12219,4 +12288,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 387;
+export const GENERATED_OP_COUNT = 391;
