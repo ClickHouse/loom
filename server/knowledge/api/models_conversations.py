@@ -61,6 +61,10 @@ class ConversationAppendInput(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Token count the caller reports for the message, stored as given; 0 = not reported.
     tokens: int = Field(default=0, ge=0)
+    # Optional message timestamp (UTC); when omitted, the server stamps now.
+    ts: datetime | None = None
+    # Provenance class for the turn ("" for live capture, "imported" for imports).
+    source_class: Literal["", "imported"] = ""
 
 
 class ConversationAppendOutput(BaseModel):

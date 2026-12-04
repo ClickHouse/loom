@@ -18023,6 +18023,15 @@ pub enum ConversationAppendInputRole {
     Tool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationAppendInputSourceClass {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "imported")]
+    Imported,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationAppendInput {
@@ -18083,6 +18092,18 @@ pub struct ConversationAppendInput {
         deserialize_with = "present_value"
     )]
     pub tokens: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ts: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_class: Option<ConversationAppendInputSourceClass>,
 }
 impl ConversationAppendInput {
     pub fn new(
@@ -18103,6 +18124,8 @@ impl ConversationAppendInput {
             run_id: None,
             metadata: None,
             tokens: None,
+            ts: None,
+            source_class: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -18139,6 +18162,18 @@ impl ConversationAppendInput {
     }
     pub fn tokens(mut self, tokens: impl Into<Integer>) -> Self {
         self.tokens = Some(tokens.into());
+        self
+    }
+    pub fn ts(mut self, ts: impl Into<String>) -> Self {
+        self.ts = Some(Some(ts.into()));
+        self
+    }
+    pub fn ts_null(mut self) -> Self {
+        self.ts = Some(None);
+        self
+    }
+    pub fn source_class(mut self, source_class: ConversationAppendInputSourceClass) -> Self {
+        self.source_class = Some(source_class);
         self
     }
     pub async fn send(

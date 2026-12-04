@@ -2474,6 +2474,8 @@ export interface ConversationAppendInput {
   run_id?: string;
   metadata?: Record<string, unknown>;
   tokens?: number;
+  ts?: string | null;
+  source_class?: "" | "imported";
 }
 
 export interface ConversationAppendOutput {

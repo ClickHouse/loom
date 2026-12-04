@@ -9008,6 +9008,8 @@ class ConversationAppendInput(TypedDict, total=False):
     run_id: NotRequired[str]
     metadata: NotRequired[dict[str, Any]]
     tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["", "imported"]]
 
 
 class ConversationAppendBody(TypedDict, total=False):
@@ -9023,6 +9025,8 @@ class ConversationAppendBody(TypedDict, total=False):
     run_id: NotRequired[str]
     metadata: NotRequired[dict[str, Any]]
     tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["", "imported"]]
 
 
 class ConversationAppendOutput(TypedDict, total=False):

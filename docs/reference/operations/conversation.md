@@ -28,6 +28,8 @@ Log one chat turn (role + content) to a thread.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored on the message; read back by `get` and `list`. |
 | `tokens` | `int` | `0` | Token count the caller reports for the message, stored as given; 0 = not reported. |
+| `ts` | `datetime \| None` | `None` | Optional message timestamp (UTC); when omitted, the server stamps now. |
+| `source_class` | `Literal['', 'imported']` | `''` | Provenance class for the turn ("" for live capture, "imported" for imports). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

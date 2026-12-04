@@ -8,13 +8,13 @@ import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth.fanout import namespaces_to_search
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError
 from server.core.naming import SENTINEL, named
 from server.embedding import get_embedder
@@ -130,6 +130,17 @@ async def handle_conversation_create(
     return ConversationCreateOutput(thread_id=input.thread_id, created_at=now)
 
 
+async def _conversation_retention_days(org: str, namespace: str) -> int:
+    """Effective conversation retention window in days (0 = no retention limit)."""
+    from server.identity.app.registration import namespace_retention_days
+    from server.settings import settings
+
+    ns_days = await namespace_retention_days(org, namespace)
+    if ns_days > 0:
+        return ns_days
+    return max(0, int(settings.retention_conversations_days or 0))
+
+
 async def handle_conversation_append(
     input: ConversationAppendInput,
 ) -> ConversationAppendOutput:
@@ -142,6 +153,9 @@ async def handle_conversation_append(
     from server.knowledge.store import conversations as conversation_repo
 
     now = naive_utc_now()
+    msg_ts = to_naive_utc(input.ts) if input.ts is not None else now
+    if msg_ts > now:
+        msg_ts = now
 
     # msg_id is optional: a chat client self-logging via the MCP primer passes
     # only role + content, so derive a deterministic content hash when it's
@@ -160,8 +174,15 @@ async def handle_conversation_append(
         logging_on = await conversation_repo.namespace_logging_enabled(input.org, input.namespace)
     if not logging_on:
         return ConversationAppendOutput(
-            msg_id=msg_id, ts=now, stored=False, reason="logging_disabled"
+            msg_id=msg_id, ts=msg_ts, stored=False, reason="logging_disabled"
         )
+
+    if input.ts is not None:
+        retention_days = await _conversation_retention_days(input.org, input.namespace)
+        if retention_days > 0 and msg_ts < now - timedelta(days=retention_days):
+            return ConversationAppendOutput(
+                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
+            )
 
     # Idempotency: loom.conversations is append-only (plain MergeTree, no engine
     # dedup), so skip the write when this (thread_id, msg_id) already landed —
@@ -172,7 +193,11 @@ async def handle_conversation_append(
             input.org, input.namespace, input.agent, input.thread_id, msg_id
         )
     if already:
-        return ConversationAppendOutput(msg_id=msg_id, ts=now, reason="duplicate")
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+
+    meta = dict(input.metadata)
+    if input.source_class:
+        meta["source_class"] = input.source_class
 
     msg_row = conversation_repo.MessageInsert(
         org=input.org,
@@ -185,9 +210,9 @@ async def handle_conversation_append(
         reasoning=input.reasoning,
         user_id=input.user_id,
         run_id=input.run_id,
-        metadata=json.dumps(input.metadata, sort_keys=True),
+        metadata=json.dumps(meta, sort_keys=True),
         tokens=input.tokens,
-        ts=now,
+        ts=msg_ts,
     )
     # Only user/assistant turns are embedded for recall. System/tool messages
     # stay in the transcript (loom.conversations) but are NOT indexed — they're
@@ -200,7 +225,7 @@ async def handle_conversation_append(
     ):
         with traced("ch.insert.conversation", role=input.role):
             await conversation_repo.append(msg_row)
-        return ConversationAppendOutput(msg_id=msg_id, ts=now)
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
 
     async def _insert_message() -> None:
         with traced("ch.insert.conversation", role=input.role):
@@ -232,7 +257,9 @@ async def handle_conversation_append(
             await conversation_repo.tombstone_embedding_if_message_gone(
                 input.org, input.namespace, input.agent, input.thread_id, msg_id
             )
-            return ConversationAppendOutput(msg_id=msg_id, ts=now, stored=False, reason="deleted")
+            return ConversationAppendOutput(
+                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
+            )
         await _store_embedding(msg_row, embedded)
         # A save can finish while embedding runs. Copy its saved state onto
         # this embedding, which may replace the save's version under FINAL.
@@ -246,7 +273,7 @@ async def handle_conversation_append(
                 owner,
                 tables=("loom.conversation_embeddings",),
             )
-    return ConversationAppendOutput(msg_id=msg_id, ts=now)
+    return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
 
 
 class EmbeddedTurn(NamedTuple):
