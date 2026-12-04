@@ -365,8 +365,7 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     if src.suffix.lower() == ".zip":
         return _ingest_export_zip(args, src, token)
     if getattr(args, "list", False) or any(
-        str(getattr(args, name, "") or "").strip()
-        for name in ("title", "since", "until", "select")
+        str(getattr(args, name, "") or "").strip() for name in ("title", "since", "until", "select")
     ):
         print(
             "ERROR: --list, --title, --since, --until and --select require a .zip export.",

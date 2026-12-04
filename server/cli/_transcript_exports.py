@@ -24,17 +24,17 @@ _TOKEN_SHAPES_RE = re.compile(
     re.ASCII,
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
-    r"""\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
-    r"""|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)""",
-    re.IGNORECASE | re.ASCII,
+    r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
+    r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)""",
+    re.IGNORECASE,
 )
 _JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}", re.ASCII)
-_BEARER_RE = re.compile(r"\b(Bearer)\s+[^\s\"'\\]+", re.IGNORECASE | re.ASCII)
+_BEARER_RE = re.compile(r"(?a:\b)(Bearer)\s+[^\s\"'\\]+", re.IGNORECASE)
 _BASIC_AUTH_RE = re.compile(
-    r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+", re.I | re.ASCII
+    r"((?a:\b)Authorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+", re.I
 )
 _URL_CREDENTIALS_RE = re.compile(
-    r"\b([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.I | re.ASCII
+    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.I
 )
 
 
@@ -116,6 +116,37 @@ def _fallback_msg_id(conv_id: str, idx: int, role: str, content: str) -> str:
     return digest[:32]
 
 
+def _normalize_turn_timestamps(
+    turns: list[ExportTurn], conv_ts: datetime | None
+) -> list[ExportTurn]:
+    """Fill missing turn timestamps deterministically without reordering replies
+    before earlier turns (ClickHouse sorts threads by `ts ASC`)."""
+    if not turns:
+        return turns
+    # Precompute the next known turn timestamp at or after each index.
+    next_known: list[datetime | None] = [None] * len(turns)
+    nxt: datetime | None = None
+    for i in range(len(turns) - 1, -1, -1):
+        if turns[i].ts is not None:
+            nxt = turns[i].ts
+        next_known[i] = nxt
+
+    out: list[ExportTurn] = []
+    prev_ts: datetime | None = None
+    for i, turn in enumerate(turns):
+        ts = turn.ts
+        if ts is None:
+            anchor = prev_ts if prev_ts is not None else conv_ts
+            if anchor is not None:
+                stepped = anchor + timedelta(milliseconds=1) if prev_ts is not None else anchor
+                bound = next_known[i]
+                ts = stepped if bound is None or stepped <= bound else anchor
+        if ts is not None:
+            prev_ts = ts
+        out.append(ExportTurn(role=turn.role, content=turn.content, msg_id=turn.msg_id, ts=ts))
+    return out
+
+
 def _claude_msg_text(msg: dict[str, Any]) -> str:
     text = msg.get("text")
     if isinstance(text, str) and text.strip():
@@ -150,11 +181,16 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
         if not content:
             continue
         msg_id = str(msg.get("uuid") or "").strip() or _fallback_msg_id(conv_id, i, role, content)
-        msg_ts = _parse_iso_ts(msg.get("created_at")) or conv_ts
+        msg_ts = _parse_iso_ts(msg.get("created_at"))
         turns.append(ExportTurn(role=role, content=content, msg_id=msg_id, ts=msg_ts))
     if not turns:
         return None
-    return ExportConversation(conv_id=conv_id, title=title, created_at=conv_ts, turns=turns)
+    return ExportConversation(
+        conv_id=conv_id,
+        title=title,
+        created_at=conv_ts,
+        turns=_normalize_turn_timestamps(turns, conv_ts),
+    )
 
 
 def _chatgpt_active_nodes(
@@ -243,11 +279,16 @@ def _parse_chatgpt_conversation(conv: dict[str, Any], index: int) -> ExportConve
         msg_id = str(msg.get("id") or nid or "").strip() or _fallback_msg_id(
             conv_id, i, role, content
         )
-        msg_ts = _parse_epoch_ts(msg.get("create_time")) or conv_ts
+        msg_ts = _parse_epoch_ts(msg.get("create_time"))
         turns.append(ExportTurn(role=role, content=content, msg_id=msg_id, ts=msg_ts))
     if not turns:
         return None
-    return ExportConversation(conv_id=conv_id, title=title, created_at=conv_ts, turns=turns)
+    return ExportConversation(
+        conv_id=conv_id,
+        title=title,
+        created_at=conv_ts,
+        turns=_normalize_turn_timestamps(turns, conv_ts),
+    )
 
 
 def _find_conversations_json(zf: zipfile.ZipFile) -> str | None:

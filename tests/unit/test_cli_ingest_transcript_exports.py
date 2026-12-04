@@ -353,9 +353,44 @@ def test_noninteractive_import_requires_select_or_filter(
     assert "require --select" in capsys.readouterr().err
 
 
-def test_redaction_uses_ascii_word_boundaries() -> None:
+def test_redaction_uses_ascii_word_boundaries_and_unicode_whitespace() -> None:
     cjk_prefixed = "密钥是ghp_1234567890123456789012345"
     assert redact_secrets(cjk_prefixed) == "密钥是[redacted]"
+
+    nbsp_secrets = (
+        'api_key\u00a0=\u00a0"mysecretvalue" '
+        "Bearer\u00a0tok_bearer_123 "
+        "Authorization:\u00a0Basic\u00a0dXNlcjpwYXNz"
+    )
+    redacted = redact_secrets(nbsp_secrets)
+    assert "mysecretvalue" not in redacted
+    assert "tok_bearer_123" not in redacted
+    assert "dXNlcjpwYXNz" not in redacted
+
+
+def test_missing_turn_timestamps_do_not_reorder_replies(tmp_path: Path) -> None:
+    from server.cli._transcript_exports import read_export_zip
+
+    export = _chatgpt_export()
+    # Remove create_time on the assistant reply (n3) while user (n1) has create_time > conv_ts.
+    export[0]["mapping"]["n3"]["message"]["create_time"] = None
+    src = tmp_path / "chatgpt_null_ts.zip"
+    _make_zip(src, export)
+
+    _, convs = read_export_zip(src)
+    t0, t1 = convs[0].turns
+    assert t0.msg_id == "g-m1" and t1.msg_id == "g-m2"
+    assert t0.ts is not None and t1.ts is not None
+    assert t1.ts > t0.ts
+
+
+def test_export_only_flags_rejected_for_non_zip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "chat.md"
+    src.write_text("# user\nhi\n")
+    assert shell._cmd_ingest_transcript(_args(src, list=True)) == 4
+    assert "require a .zip export" in capsys.readouterr().err
 
 
 @pytest.mark.asyncio
