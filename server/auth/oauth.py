@@ -1565,7 +1565,7 @@ async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
     if not id_token or not email:
         return False
     try:
-        id_claims = await oidc.verify_refreshed_id_token(id_token)
+        id_claims = await oidc.verify_id_token_without_nonce(id_token)
     except oidc.KEYS_AWAY:
         raise  # the refresh is retried with its token put back
     except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role

@@ -21,7 +21,6 @@ A bot trust's keys never do (`signing_key`).
 from __future__ import annotations
 
 import asyncio
-import http.client
 import logging
 import secrets
 import time
@@ -242,9 +241,9 @@ async def check_callback_issuer(iss: str) -> bool:
 
 
 # What verifying an ID token raises when discovery or the provider's keys cannot be fetched,
-# rather than a token that fails. PyJWT wraps URLError and TimeoutError (http.client's errors
-# only from 2.15), so a reset or TLS error while it reads the body comes through raw.
-KEYS_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError, http.client.HTTPException)
+# rather than a token that fails. PyJWT wraps only URLError, TimeoutError and http.client's
+# errors, so a reset or TLS error while it reads the body comes through raw.
+KEYS_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError)
 
 
 def signing_key(jwks_uri: str, id_token: str, *, sign_in: bool = False) -> Any:
@@ -280,15 +279,15 @@ async def verify_id_token(id_token: str, *, nonce: str) -> dict[str, Any]:
     """Verify the IdP id_token (signature against JWKS with an algorithm the IdP
     lists, iss, aud, exp) and the nonce, returning the claims. Raises on any
     failure."""
-    claims = await verify_refreshed_id_token(id_token)
+    claims = await verify_id_token_without_nonce(id_token)
     if not nonce or not secrets.compare_digest(str(claims.get("nonce") or ""), nonce):
         raise ValueError("id_token nonce mismatch")
     return claims
 
 
-async def verify_refreshed_id_token(id_token: str) -> dict[str, Any]:
-    """The claims of an IdP ID token whose signature, issuer, audience and expiry hold:
-    `verify_id_token` without the nonce, for the ID token a refresh returns. That one
+async def verify_id_token_without_nonce(id_token: str) -> dict[str, Any]:
+    """The claims of an IdP ID token whose signature, issuer, audience and expiry hold;
+    `verify_id_token` adds the nonce. A refresh's ID token is checked with this alone: it
     carries the sign-in's nonce or none (OpenID Connect Core 12.2), and it answers Loom's
     own back-channel token request, so no browser can replay one into it."""
     doc = await _discover()

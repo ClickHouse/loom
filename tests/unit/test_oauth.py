@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import http.client
 import json
 import secrets
 import time
@@ -503,7 +502,7 @@ def test_a_listed_platform_admin_refreshes_while_the_providers_keys_are_away(
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(login, "refreshed_roles", re_derived)
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
-    monkeypatch.setattr(oidc, "verify_refreshed_id_token", keys_away)
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", keys_away)
     r = _refresh(c, rt)
     assert r.status_code == status, r.text
     if listed:
@@ -585,7 +584,7 @@ async def test_still_in_admin_group_fails_closed(
         return {"email": "ada@example.com", "email_verified": True, **claims}
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
-    monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
     assert await oauth._still_in_admin_group(grant, id_token) is want  # type: ignore[arg-type]
 
 
@@ -609,7 +608,7 @@ async def test_a_token_that_fails_verification_ends_the_role(
         raise refused
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
-    monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
     assert not await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
 
 
@@ -623,7 +622,7 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
         return {"email": "ada@example.com", "email_verified": True, "groups": ["admins"]}
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
-    monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
     assert not await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
 
 
@@ -633,7 +632,6 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
         jwt.PyJWKClientConnectionError("keys"),
         httpx.ConnectError("provider"),
         ConnectionResetError("reading the keys"),
-        http.client.IncompleteRead(b"{"),  # PyJWT 2.14 does not wrap it
     ],
 )
 async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(
@@ -647,7 +645,7 @@ async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(
         raise away
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
-    monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
     with pytest.raises(type(away)):
         await oauth._still_in_admin_group(_admin_grant(["platform_admin"]), "t")  # type: ignore[arg-type]
 

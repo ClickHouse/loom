@@ -181,10 +181,10 @@ async def test_a_refreshed_id_token_is_verified_but_for_the_nonce(
     now = int(time.time())
     token = _id_token(priv, nonce=None, iat=now + iat, exp=now + exp, **overrides)
     if accepted:
-        assert (await oidc.verify_refreshed_id_token(token))["email"] == "user@example.com"
+        assert (await oidc.verify_id_token_without_nonce(token))["email"] == "user@example.com"
     else:
         with pytest.raises(pyjwt.PyJWTError):
-            await oidc.verify_refreshed_id_token(token)
+            await oidc.verify_id_token_without_nonce(token)
 
 
 @pytest.mark.parametrize("sign_in", [True, False])
