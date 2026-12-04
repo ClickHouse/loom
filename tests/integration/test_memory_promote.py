@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import uuid
 from datetime import datetime
@@ -29,6 +30,410 @@ sys.path.insert(0, str(ROOT))
 
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
+
+
+@pytest.fixture
+async def shared_repair_connection(control_plane_url: str):
+    import httpx
+
+    from server.core import pg
+    from server.core.ch import get_client
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as client:
+        response = await client.get("/v1/health")
+        response.raise_for_status()
+        authority = response.json()["storage_authority"]
+    assert authority == ("postgres" if pg.enabled() else "clickhouse"), (
+        "the test process and server must use the same storage authority"
+    )
+    ch = get_client()
+    await ch.connect()
+    try:
+        yield authority
+    finally:
+        await pg.close_pool()
+        await ch.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_pg_shared_worker_cannot_borrow_a_lossy_clickhouse_projection(
+    shared_repair_connection,
+    ch_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PG's full head cannot prove a lossy copy using ClickHouse's native projection."""
+    from server.core import pg
+    from server.core.hashing import served_row_value
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import identity_key
+    from server.memory.workers import embedding
+    from tests.integration._resources import unique_org
+    from tests.integration.test_embedding_worker import (
+        RecordingRepairEmbedder,
+        seed_repair_source,
+        seed_shared_repair_stub,
+        shared_repair_vectors,
+    )
+
+    if shared_repair_connection != "postgres":
+        pytest.skip("requires the Postgres authority")
+    assert pg.enabled() and os.environ.get("LOOM_PG_DSN")
+    org, ns = unique_org("pg-shared-copy"), f"copy-{uuid.uuid4().hex[:8]}"
+    value = {"keep": 1, "clear": None, "nested": {"ok": 2, "empty": {}, "clear": None}}
+    copy = {"keep": 1, "nested": {"ok": 2}}
+    source = await seed_repair_source(org, ns, value)
+    heads = await pg_memory.heads_by_keys([identity_key(source)], durable=True)
+    head = heads[identity_key(source)]
+    assert json.loads(head["value"]) == value
+    assert served_row_value(head) == value and served_row_value(head) != copy
+    native = ch_client.query(
+        "SELECT toJSONString(value_json) FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = 'source/key'",
+        parameters={"org": org, "ns": ns},
+    ).result_rows
+    assert json.loads(native[0][0]) == copy
+    await seed_shared_repair_stub(org, ns, copy)
+    before = shared_repair_vectors(ch_client, org, ns)
+    embedder = RecordingRepairEmbedder()
+    monkeypatch.setattr(embedding, "get_embedder", lambda: embedder)
+    cfg = embedding.EmbeddingWorkerConfig(org_filter=org, namespace_filter=ns)
+    for _ in range(2):
+        result = await embedding.run_pass(cfg)
+        assert result.embedded_count == result.failed_count == result.poisoned_count == 0
+    assert embedder.texts == []
+    assert shared_repair_vectors(ch_client, org, ns) == before
+
+
+@pytest.mark.asyncio
+async def test_full_promotion_stub_is_repaired_under_the_actual_authority(
+    shared_repair_connection,
+    ch_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real promote handler saves full content after inline failure; the worker fills it."""
+    from server.core.hashing import hash_text, sha256_value
+    from server.memory.api.models_lifecycle import MemoryPromoteInput
+    from server.memory.app import promote
+    from server.memory.domain.excerpt import build_excerpt
+    from server.memory.workers import embedding
+    from tests.integration._resources import unique_org
+    from tests.integration.test_embedding_worker import (
+        RecordingRepairEmbedder,
+        seed_repair_source,
+        shared_repair_vectors,
+    )
+
+    class FailingInline(RecordingRepairEmbedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            self.texts.extend(texts)
+            raise RuntimeError("controlled inline fake failure")
+
+    org, ns = unique_org("full-shared-copy"), f"copy-{uuid.uuid4().hex[:8]}"
+    value = {"keep": 1, "clear": None, "nested": {"ok": 2, "empty": {}, "clear": None}}
+    await seed_repair_source(org, ns, value)
+    inline = FailingInline()
+    inline.model_name = "fake-ngram-1024"
+    monkeypatch.setattr(promote, "get_embedder", lambda: inline)
+    result = await promote.handle_memory_promote(
+        MemoryPromoteInput(
+            org=org,
+            namespace=ns,
+            agent="w",
+            user_id="-",
+            session_id="-",
+            memory_key="source/key",
+            target_key="target/key",
+        )
+    )
+    assert result.shared_memory_key == "target/key"
+    saved = ch_client.query(
+        "SELECT value, promoted_from, version FROM loom.shared FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = 'target/key'",
+        parameters={"org": org, "ns": ns},
+    ).result_rows
+    assert len(saved) == 1 and json.loads(saved[0][0]) == value
+    assert saved[0][1] == [f"{org}/{ns}/w/-/-/source/key"]
+    before = shared_repair_vectors(ch_client, org, ns)
+    assert len(before) == 1 and before[0]["embedding_dim"] == 0
+    excerpt = build_excerpt(saved[0][0], memory_key="source/key")
+    assert inline.texts == [excerpt]
+    assert before[0]["content_excerpt"] == excerpt
+    assert hash_text(before[0]["content_sha256"]) == sha256_value(value)
+    embedder = RecordingRepairEmbedder()
+    monkeypatch.setattr(embedding, "get_embedder", lambda: embedder)
+    cfg = embedding.EmbeddingWorkerConfig(org_filter=org, namespace_filter=ns)
+    repaired = await embedding.run_pass(cfg)
+    assert repaired.embedded == [{"namespace": ns, "memory_key": "target/key"}]
+    assert not repaired.failed and not repaired.poisoned
+    assert embedder.texts == [excerpt]
+    rows = shared_repair_vectors(ch_client, org, ns)
+    assert len(rows) == 1
+    live = [r for r in rows if r["tombstoned_at"] is None]
+    assert len(live) == 1
+    vector = live[0]
+    assert vector["embedding_model"] == embedder.model_name
+    assert vector["embedding_dim"] == embedder.dim
+    assert vector["embedding"] == pytest.approx(embedder._embed_raw(excerpt), abs=0.002)
+    assert hash_text(vector["content_sha256"]) == sha256_value(value)
+    assert vector["content_excerpt"] == excerpt and vector["verified"] == 1
+    assert int(vector["version"]) == int(before[0]["version"]) + 1
+    assert not any(r["embedding_model"] == inline.model_name for r in rows)
+    second = await embedding.run_pass(cfg)
+    assert second.embedded_count == second.failed_count == second.poisoned_count == 0
+    assert embedder.texts == [excerpt]
+    assert shared_repair_vectors(ch_client, org, ns) == rows
+    assert (
+        ch_client.query(
+            "SELECT value, promoted_from, version FROM loom.shared FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = 'target/key'",
+            parameters={"org": org, "ns": ns},
+        ).result_rows
+        == saved
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("candidate", ["existing", "missing"])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_pg_shared_admission_blocks_candidate_writes_until_release(
+    shared_repair_connection, monkeypatch: pytest.MonkeyPatch, candidate: str, cancel: bool
+) -> None:
+    """Real PG locks protect existing heads and first inserts; cancellation releases them."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.hashing import sha256_value
+    from server.memory import store as M
+    from server.memory.store import pg_memory, refusals, shared
+    from server.memory.store.rows import identity_key
+    from server.memory.store.shared_target import shared_target
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+    from tests.integration.test_embedding_worker import seed_repair_source, seed_shared_repair_stub
+
+    if shared_repair_connection != "postgres":
+        pytest.skip("requires the Postgres authority")
+    org, ns = unique_org("pg-shared-lock"), f"lock-{uuid.uuid4().hex[:8]}"
+    source = await seed_repair_source(org, ns, {"keep": 1})
+    stub = await seed_shared_repair_stub(org, ns, {"keep": 1})
+    ch = get_client()
+    proof = await shared.shared_embedding_source(stub, ch=ch)
+    assert proof is not None
+    key = (
+        identity_key(source)
+        if candidate == "existing"
+        else next(key for key, head in proof.heads.items() if head is None)
+    )
+    row = {
+        **source,
+        **dict(
+            zip(
+                ("org", "namespace", "agent", "user_id", "session_id", "memory_key"),
+                key,
+                strict=True,
+            )
+        ),
+        "memory_id": str(uuid.uuid4()) if candidate == "missing" else source["memory_id"],
+        "value": '{"changed":2}',
+        "value_json": '{"changed":2}',
+        "content_sha256": sha256_value({"changed": 2}),
+        "version": M.next_version(),
+    }
+    admitted, release, writer_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    writer_pid = None
+    real_lock = refusals.lock_postgres
+
+    async def observe_lock(conn, rows, **kwargs):
+        nonlocal writer_pid
+        if not kwargs.get("forgetting") and any(r["org"] == org for r in rows):
+            writer_pid = conn.get_server_pid()
+            writer_started.set()
+        await real_lock(conn, rows, **kwargs)
+
+    monkeypatch.setattr(refusals, "lock_postgres", observe_lock)
+
+    async def publication():
+        async with refusals.source_publication(
+            ch,
+            proof.source,
+            "target/key",
+            shared_copy=proof.shared,
+            candidate_heads=proof.heads,
+            refusal_users=proof.users,
+        ):
+            admitted.set()
+            await release.wait()
+
+    publisher = asyncio.create_task(publication())
+    writer = None
+    try:
+        await asyncio.wait_for(admitted.wait(), 10)
+        # Commit only: no ClickHouse fence can mask the PostgreSQL lock under test.
+        writer = asyncio.create_task(M.insert_memory_versions([row], publish_now=False, ch=ch))
+        await asyncio.wait_for(writer_started.wait(), 10)
+        async with asyncio.timeout(5), pg.dedicated() as conn:
+            while not await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks"
+                " WHERE pid=$1 AND locktype='advisory' AND NOT granted)",
+                writer_pid,
+            ):
+                assert not writer.done()
+                await asyncio.sleep(0.01)
+        assert not writer.done()
+        if cancel:
+            publisher.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await publisher
+        else:
+            release.set()
+            await publisher
+        assert await asyncio.wait_for(writer, 10) == 1
+        heads = await pg_memory.heads_by_keys([key], include_tombstoned=True, durable=True)
+        assert json.loads(heads[key]["value"]) == {"changed": 2}
+        assert heads[key]["version"] == row["version"]
+        # The old proof cannot publish after either candidate changed.
+        vector = {
+            **stub,
+            "embedding": [1.0] * settings.embedding_dim,
+            "embedding_dim": settings.embedding_dim,
+        }
+        assert (
+            await shared.repair_shared_embeddings(
+                [vector], ch=ch, proofs={(org, ns, "target/key"): proof}
+            )
+            == []
+        )
+        async with asyncio.timeout(5), shared_target(ch, org, ns, "target/key"):
+            pass
+    finally:
+        release.set()
+        for task in (writer, publisher):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(
+            *(t for t in (writer, publisher) if t is not None), return_exceptions=True
+        )
+
+
+@pytest.mark.asyncio
+async def test_pg_shared_repair_requires_a_successful_durable_read(
+    shared_repair_connection, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An actual failed PG durable transaction publishes nothing; retry uses the saved proof."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import shared
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+    from tests.integration.test_embedding_worker import (
+        seed_repair_source,
+        seed_shared_repair_stub,
+        shared_repair_vectors,
+    )
+
+    if shared_repair_connection != "postgres":
+        pytest.skip("requires the Postgres authority")
+    org, ns = unique_org("pg-shared-durable"), f"durable-{uuid.uuid4().hex[:8]}"
+    await seed_repair_source(org, ns, {"keep": 1})
+    stub = await seed_shared_repair_stub(org, ns, {"keep": 1})
+    ch = get_client()
+    proof = await shared.shared_embedding_source(stub, ch=ch)
+    assert proof is not None
+    before = shared_repair_vectors(ch_client, org, ns)
+    vector = {
+        **stub,
+        "embedding": [1.0] + [0.0] * (settings.embedding_dim - 1),
+        "embedding_dim": settings.embedding_dim,
+        "embedding_model": "fake-shared-durable",
+        "version": stub["version"] + 1,
+    }
+    proofs = {(org, ns, "target/key"): proof}
+    with monkeypatch.context() as patch:
+        # Fail the real logical-message transaction after reading the authority heads.
+        patch.setattr(pg, "DURABLE_MESSAGE", "SELECT 1 / 0")
+        with pytest.raises(pg.PostgresRefusedError):
+            await shared.repair_shared_embeddings([vector], ch=ch, proofs=proofs)
+    assert shared_repair_vectors(ch_client, org, ns) == before
+    assert await shared.repair_shared_embeddings([vector], ch=ch, proofs=proofs) == [vector]
+    rows = shared_repair_vectors(ch_client, org, ns)
+    assert [r["embedding_dim"] for r in rows if r["embedding_model"] == "fake-shared-durable"] == [
+        settings.embedding_dim
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change_at", ["provider", "transaction"])
+async def test_pg_shared_worker_rechecks_full_heads_when_the_mirror_lags(
+    shared_repair_connection, ch_client, monkeypatch: pytest.MonkeyPatch, change_at: str
+) -> None:
+    """A real unmirrored PG edit after provider admission cannot publish the old vector."""
+    from server.core.ch import get_client
+    from server.core.hashing import sha256_value
+    from server.memory import store as M
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import identity_key
+    from server.memory.workers import embedding
+    from tests.integration._resources import unique_org
+    from tests.integration.test_embedding_worker import (
+        RecordingRepairEmbedder,
+        seed_repair_source,
+        seed_shared_repair_stub,
+        shared_repair_vectors,
+    )
+
+    if shared_repair_connection != "postgres":
+        pytest.skip("requires the Postgres authority")
+    org, ns = unique_org("pg-shared-recheck"), f"recheck-{uuid.uuid4().hex[:8]}"
+    value = {"keep": 1, "clear": None}
+    source = await seed_repair_source(org, ns, value)
+    await seed_shared_repair_stub(org, ns, value)
+    changed = {**value, "clear": "edited"}
+    row = {
+        **source,
+        "value": json.dumps(changed),
+        "value_json": json.dumps(changed),
+        "content_sha256": sha256_value(changed),
+        "version": M.next_version(),
+    }
+    before = shared_repair_vectors(ch_client, org, ns)
+    sent = False
+    moved = False
+    heads_by_keys = pg_memory.heads_by_keys
+
+    async def edit():
+        nonlocal moved
+        assert not moved
+        await M.insert_memory_versions([row], publish_now=False, ch=get_client())
+        moved = True
+
+    async def move_after_durable_read(keys, **kwargs):
+        heads = await heads_by_keys(keys, **kwargs)
+        if change_at == "transaction" and sent and not moved and kwargs.get("durable"):
+            await edit()
+        return heads
+
+    class EditingProvider(RecordingRepairEmbedder):
+        async def embed_many(self, texts):
+            nonlocal sent
+            sent = True
+            if change_at == "provider":
+                await edit()
+            return await super().embed_many(texts)
+
+    provider = EditingProvider()
+    monkeypatch.setattr(pg_memory, "heads_by_keys", move_after_durable_read)
+    monkeypatch.setattr(embedding, "get_embedder", lambda: provider)
+    result = await embedding.run_pass(embedding.EmbeddingWorkerConfig(org_filter=org))
+    assert sent and moved and len(provider.texts) == 1
+    assert result.embedded_count == result.failed_count == result.poisoned_count == 0
+    assert shared_repair_vectors(ch_client, org, ns) == before
+    heads = await heads_by_keys([identity_key(source)], durable=True)
+    assert json.loads(heads[identity_key(source)]["value"]) == changed
+    mirror = ch_client.query(
+        "SELECT value FROM loom.memory FINAL WHERE org={org:String} AND namespace={ns:String}"
+        " AND memory_key='source/key'",
+        parameters={"org": org, "ns": ns},
+    ).result_rows
+    assert json.loads(mirror[0][0]) == value
 
 
 @pytest.fixture

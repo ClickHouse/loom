@@ -839,6 +839,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.verify": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory_schema.approve": (

@@ -8,9 +8,32 @@ compares whole entries, so it is not affected.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
+from typing import Any
+
 PromotionKey = tuple[str, str, str, str, str, str]
 
 _FIELDS = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+
+
+def copy_matches_source(copy: Any, source: Mapping[str, Any]) -> bool:
+    """A published copy agrees with the complete value or its recorded native object."""
+    from server.core.hashing import served_row_value, sha256_value
+
+    digest = sha256_value(copy)
+    if digest == sha256_value(source["value"]):
+        return True
+    encoded = source.get("value_json")
+    try:
+        projection = json.loads(encoded) if isinstance(encoded, str) else encoded
+    except (ValueError, TypeError):
+        return False
+    return (
+        isinstance(projection, dict)
+        and bool(projection)
+        and digest == sha256_value(served_row_value(source))
+    )
 
 
 def promotion_source(

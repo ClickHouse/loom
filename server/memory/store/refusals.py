@@ -107,8 +107,46 @@ def assert_shared_publication(row: Mapping[str, Any], *, vector: bool = False) -
 
 @asynccontextmanager
 async def source_publication(
-    ch: _CHClient, source: Any, target_key: str, *, refusal_users: set[str] | None = None
+    ch: _CHClient,
+    source: Any,
+    target_key: str,
+    *,
+    refusal_users: set[str] | None = None,
+    shared_copy: Mapping[str, Any] | None = None,
+    candidate_heads: Mapping[Any, Any] | None = None,
 ) -> AsyncIterator[Callable[[bool], None]]:
+    from server.memory.store.shared_target import shared_target
+
+    async with (
+        shared_target(ch, source.org, source.namespace, target_key) as target_mark,
+        _source_publication_held(
+            ch,
+            source,
+            target_key,
+            refusal_users=refusal_users,
+            shared_copy=shared_copy,
+            candidate_heads=candidate_heads,
+        ) as source_mark,
+    ):
+
+        def mark(value: bool) -> None:
+            target_mark(value)
+            source_mark(value)
+
+        yield mark
+
+
+@asynccontextmanager
+async def _source_publication_held(
+    ch: _CHClient,
+    source: Any,
+    target_key: str,
+    *,
+    refusal_users: set[str] | None,
+    shared_copy: Mapping[str, Any] | None,
+    candidate_heads: Mapping[Any, Any] | None,
+) -> AsyncIterator[Callable[[bool], None]]:
+    from server.memory.domain.promotion_source import copy_matches_source
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
     from server.memory.store.reads import memory_rows_by_identity_keys
@@ -123,45 +161,42 @@ async def source_publication(
         raise ValidationError("Only an approved live source can be promoted")
     row = build_memory_version_row(source)
     key = identity_key(row)
+    copy = source.value if shared_copy is None else served_row_value(shared_copy)
+    if not copy_matches_source(copy, {"value": source.value, "value_json": source.value_json}):
+        raise ValidationError("The shared copy no longer matches its source")
+    expected = dict(candidate_heads) if candidate_heads is not None else {key: source}
+    if key not in expected or not pg_memory.unchanged(source, expected[key]):
+        raise ValidationError("The source is missing from its publication proof")
+    policy = _source_policy_rows(row, expected, refusal_users, source.value, copy)
     async with lease_writes.fenced_many(
-        fence_names([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+        fence_names(policy), ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
         async with AsyncExitStack() as stack:
             conn = None
             if pg.enabled():
                 durable = await pg_memory.heads_by_keys(
-                    [key], include_tombstoned=True, durable=True
+                    list(expected), include_tombstoned=True, durable=True
                 )
-                if not pg_memory.unchanged(source, durable.get(key)):
-                    raise pg_memory.AdmissionContendedError("The promotion's source changed")
+                _check_source_heads(expected, durable)
                 conn = await stack.enter_async_context(pg.transaction())
-                await lock_postgres(conn, [row])
-                heads = await pg_memory.heads_on_connection(conn, [key], lock=True)
-                await check_postgres(conn, [row])
+                # Missing ambiguous identities need scope locks too: a row lock cannot
+                # stop their first insert while publication checks the candidate set.
+                await lock_postgres(conn, policy, forgetting=len(expected) > 1)
+                heads = await pg_memory.heads_on_connection(conn, list(expected), lock=True)
+                await check_postgres(conn, policy)
             else:
                 heads = {
                     k: build_memory_version_row(h)
                     for k, h in (
                         await memory_rows_by_identity_keys(
-                            [key], ch=ch, sequential=True, include_tombstoned=True
+                            list(expected), ch=ch, sequential=True, include_tombstoned=True
                         )
                     ).items()
                 }
-                await check_clickhouse(ch, [row])
-            if refusal_users is not None and (
-                not refusal_users
-                or await _shared_values_refused(
-                    ch,
-                    conn,
-                    [{**row, "user_id": user or "-"} for user in refusal_users],
-                    erasure_only=False,
-                )
-            ):
-                raise _refused()
-            if not pg_memory.unchanged(source, heads.get(key)):
-                raise pg_memory.AdmissionContendedError("The promotion's source changed")
+                await check_clickhouse(ch, policy)
+            _check_source_heads(expected, heads)
             token = _shared_permit.set(
-                (source.org, source.namespace, target_key, sha256_value(source.value))
+                (source.org, source.namespace, target_key, sha256_value(copy))
             )
             try:
                 yield mark
@@ -169,9 +204,54 @@ async def source_publication(
                 _shared_permit.reset(token)
 
 
+def _check_source_heads(expected: Mapping[Any, Any], heads: Mapping[Any, Any]) -> None:
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import _hydrate
+
+    for key, then in expected.items():
+        head = heads.get(key)
+        if not pg_memory.unchanged(then, head):
+            raise pg_memory.AdmissionContendedError("The promotion's source changed")
+        if then is not None and head is not None:
+            current = _hydrate(head) if isinstance(head, dict) else head
+            previous = _hydrate(then) if isinstance(then, dict) else then
+            if previous.value_json != current.value_json:
+                raise pg_memory.AdmissionContendedError("The source projection changed")
+
+
+def _source_policy_rows(
+    row: Mapping[str, Any],
+    expected: Mapping[Any, Any],
+    users: set[str] | None,
+    full_value: Any,
+    copy: Any,
+) -> list[dict[str, Any]]:
+    if users is not None and not users:
+        raise _refused()
+    fields = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    identities = [dict(zip(fields, key, strict=True)) for key in expected]
+    identities += [{**row, "user_id": user or "-"} for user in sorted(users or set())]
+    return [
+        content_policy_row(identity, value)
+        for identity in identities
+        for value in (full_value, copy)
+    ]
+
+
 @asynccontextmanager
 async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncIterator[bool]:
     """A delayed shared tombstone cannot restore bytes removed by erasure."""
+    from server.memory.store.shared_target import shared_target
+
+    async with shared_target(ch, row["org"], row["namespace"], row["memory_key"]) as target_mark:
+        async with _shared_retirement_held(ch, row, target_mark) as publish:
+            yield publish
+
+
+@asynccontextmanager
+async def _shared_retirement_held(
+    ch: _CHClient, row: Mapping[str, Any], target_mark: Callable[[bool], None]
+) -> AsyncIterator[bool]:
     from server.memory.domain.promotion_source import promotion_users
 
     users = promotion_users(list(row.get("promoted_from") or []), row["org"], row["namespace"])
@@ -193,12 +273,15 @@ async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncItera
             row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch
         )
         publish = bool(users) and head is not None and not erased
+        target_mark(True)
         mark(True)
         if not publish:
             await _delete_old_shared(ch, row)
             mark(False)
+            target_mark(False)
         yield publish
         mark(False)
+        target_mark(False)
 
 
 async def _delete_old_shared(ch: _CHClient, row: Mapping[str, Any]) -> None:

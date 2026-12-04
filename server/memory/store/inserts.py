@@ -8,6 +8,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, MemoryRow
+from server.memory.store.shared import SharedProofs
 from server.observability import pg_pipeline
 
 
@@ -103,6 +104,7 @@ async def insert_embedding_rows(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
+    shared_proofs: SharedProofs | None = None,
 ) -> list[dict[str, Any]]:
     """Insert N memory_embedding rows, committed.
 
@@ -121,8 +123,19 @@ async def insert_embedding_rows(
     shared = [r for r in rows if r.get("scope") == "shared" and r.get("tombstoned_at") is None]
     acknowledged = []
     if shared:
-        acknowledged = await repair_shared_embeddings(shared, ch=ch)
-        rows = [r for r in rows if r not in shared]
+        acknowledged = await repair_shared_embeddings(shared, ch=ch, proofs=shared_proofs)
+        requested = {(r["org"], r["namespace"], r["memory_key"]) for r in shared}
+        published = {(r["org"], r["namespace"], r["memory_key"]) for r in acknowledged}
+        rows = [
+            r
+            for r in rows
+            if r not in shared
+            and not (
+                r.get("scope") == "shared"
+                and r.get("tombstoned_at") is not None
+                and (r["org"], r["namespace"], r["memory_key"]) in requested - published
+            )
+        ]
         if not rows:
             return acknowledged
     from server.memory.store import refusals

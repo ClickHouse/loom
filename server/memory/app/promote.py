@@ -55,6 +55,7 @@ from server.memory.domain.trust import verification_state
 from server.memory.store import refusals
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow, next_version, version_over
+from server.memory.store.shared_target import shared_target
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
@@ -212,16 +213,27 @@ async def _promotion_admission(
     async with AsyncExitStack() as stack:
         if definition:
             await stack.enter_async_context(_definition_claim(source.org, source.namespace))
-        mark = await stack.enter_async_context(
+        target_mark = await stack.enter_async_context(
+            shared_target(get_client(), source.org, source.namespace, target_key)
+        )
+        source_mark = await stack.enter_async_context(
             refusals.source_publication(get_client(), source, target_key)
         )
+
+        def mark(value: bool) -> None:
+            target_mark(value)
+            source_mark(value)
+
         yield mark
 
 
 async def _write_shared(
     row: dict[str, Any], vector: dict[str, Any] | None, mark: Callable[[bool], None]
 ) -> None:
-    version = next_version()
+    head = await shared_repo.fetch_shared(
+        row["org"], row["namespace"], row["memory_key"], strong=True
+    )
+    version = await _definition_version(row["org"], row["namespace"], row["memory_key"], head)
     mark(True)
     await shared_repo.insert_shared_row({**row, "version": version})
     if vector is not None:
@@ -389,7 +401,7 @@ async def _definition_version(
     """At least two above the key's newest shared row (`head`) and newest shared vector,
     whatever the clocks that wrote them."""
     vector = await shared_repo.newest_shared_vector_version(org, namespace, key)
-    return version_over(max(int(head["version"]) if head else 0, vector))
+    return version_over(max(int(head["version"]) if head else 0, vector), drawn=next_version())
 
 
 @asynccontextmanager
@@ -441,14 +453,19 @@ async def handle_memory_demote(input: MemoryDemoteInput) -> MemoryDemoteOutput:
     # Under the promotions' claim, reading what a promotion before it wrote.
     note_budget_shape("definition")
     async with _definition_claim(input.org, input.namespace):
-        return await _demote(input, definition=True)
+        return await _demote(input)
 
 
-async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> MemoryDemoteOutput:
-    # A definition's reads are strong: they run under the claim, after a promotion.
-    row = await shared_repo.fetch_shared(
-        input.org, input.namespace, input.memory_key, strong=definition
-    )
+async def _demote(input: MemoryDemoteInput) -> MemoryDemoteOutput:
+    async with shared_target(get_client(), input.org, input.namespace, input.memory_key) as mark:
+        return await _demote_held(input, mark)
+
+
+async def _demote_held(
+    input: MemoryDemoteInput, mark: Callable[[bool], None]
+) -> MemoryDemoteOutput:
+    # Strong reads follow the preceding target holder's writes.
+    row = await shared_repo.fetch_shared(input.org, input.namespace, input.memory_key, strong=True)
     if row is None or row["tombstoned_at"] is not None:
         # No live shared row → idempotent no-op
         return MemoryDemoteOutput(demoted=False, was_reversible=False)
@@ -456,21 +473,18 @@ async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> Memo
     now_naive = naive_utc_now()
     was_reversible = bool(row["reversible_until"]) and row["reversible_until"] >= now_naive
 
-    # The tombstone's version, which the vector retire carries: above the row's whatever
-    # the clock that wrote it, and for a definition above its vector's too.
-    if definition:
-        version = await _definition_version(input.org, input.namespace, input.memory_key, row)
-    else:
-        version = version_over(int(row["version"]))
+    # Both writes exceed every model's newest vector, including a cut-off retirement.
+    version = await _definition_version(input.org, input.namespace, input.memory_key, row)
     # The vector first: a demote cut off between the two finds the row live when it is
     # sent again, and does both.
+    mark(True)
     await shared_repo.tombstone_shared_embedding(
         input.org,
         input.namespace,
         input.memory_key,
         now_naive,
         version=version,
-        strong=definition,
+        strong=True,
     )
     # Tombstone via higher-version INSERT, mirroring every live column except
     # tombstoned_at + version (omitting any column zeros it for FINAL readers).
@@ -494,6 +508,7 @@ async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> Memo
             "version": version,
         }
     )
+    mark(False)
 
     return MemoryDemoteOutput(
         demoted=True,

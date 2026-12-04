@@ -12,6 +12,8 @@ from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.app import promote
 from server.memory.store import MemoryRow, shared
+from server.memory.store.rows import build_memory_version_row, identity_key
+from tests.unit.ch_fake import RecordingCH
 
 
 @pytest.mark.asyncio
@@ -19,7 +21,6 @@ from server.memory.store import MemoryRow, shared
 async def test_the_copy_names_the_row_it_was_read_from(monkeypatch: pytest.MonkeyPatch) -> None:
     """A lookup by `agent="*"` reads one row; the copy names that row's identity, by
     which an erasure finds it, not the wildcard."""
-    rows: list[dict[str, Any]] = []
 
     async def _get(*_a: Any, **_k: Any) -> MemoryRow:
         return MemoryRow(
@@ -39,20 +40,30 @@ async def test_the_copy_names_the_row_it_was_read_from(monkeypatch: pytest.Monke
             expires_at=None,
         )
 
-    async def _write(row: dict[str, Any]) -> None:
-        rows.append(row)
-
-    async def sources(*args, **kwargs):
-        from server.memory.store.rows import identity_key
-
-        row = await _get()
-        return {identity_key(row): row}
-
+    source = await _get()
+    ch = (
+        RecordingCH()
+        .on("FROM loom.memory FINAL", [build_memory_version_row(source)])
+        .on("FROM loom.shared FINAL", [])
+        .on("SELECT max(version) AS version FROM loom.memory_embeddings", [{"version": 0}])
+        .on("FROM loom.memory_refusals", [])
+    )
+    ch.install(monkeypatch, "server.memory.app.promote")
     monkeypatch.setattr(memory_repo, "get_by_key", _get)
-    monkeypatch.setattr("server.memory.store.reads.memory_rows_by_identity_keys", sources)
     monkeypatch.setattr(promote, "get_embedder", lambda: None)
-    monkeypatch.setattr(shared, "insert_shared_row", _write)
     await promote.handle_memory_promote(
         MemoryPromoteInput(org="o", namespace="n", agent="*", memory_key="k")
     )
+    rows = ch.inserted("shared")
+    assert len(rows) == 1
     assert rows[0]["promoted_from"] == ["o/n/a/alice/s1/k"]
+    assert rows[0]["value"] == '"v"'
+    assert set(rows[0]) == set(shared.SHARED_PERSISTED_COLS)
+    (read,) = ch.statements("FROM loom.memory FINAL")
+    assert read.params["keys"] == [identity_key(source)]
+    assert "select_sequential_consistency = 1" in read.sql
+    for target_read in (
+        *ch.statements("FROM loom.shared FINAL"),
+        *ch.statements("FROM loom.memory_embeddings"),
+    ):
+        assert "select_sequential_consistency = 1" in target_read.sql

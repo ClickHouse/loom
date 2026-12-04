@@ -199,6 +199,33 @@ later real write still wins. A row that keeps failing accrues `embed_attempts` a
 marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
 `embedding_dim > 0`.
 
+Shared stub recovery embeds the text saved in `loom.shared`, with the source key's
+excerpt suffix. The copy must match either the complete source value or a populated
+native object actually present on its authority head. Recovery enumerates every identity
+the promotion's lineage may name before checking approval and sensitivity; multiple
+matching heads refuse recovery. It carries the shared row and every candidate head,
+including missing candidates, from before the provider call into publication admission.
+Admission checks both the complete value and the saved copy against refusal policy for
+every possible source user. A policy read failure withholds the provider call.
+The preflight releases its fences before that call; a concurrent refusal can still arrive
+before the send, and the final admission prevents publication of the refused vector.
+
+The copy's hash, excerpt and vector describe the saved content. Verification requires a
+current attestation of the complete source and a copy with the same complete-value hash.
+Lineage records an identity and key, without the source version or complete-value hash
+at promotion time. Recovery cannot detect a change confined to fields its saved native
+projection omitted, or prove a unique historical source from one matching current head.
+It publishes no omitted fields and transfers no attestation to a different copy.
+
+Promotion, shared recovery and demotion acquire one target lease for
+`(org, namespace, memory_key)` across embedding models before source and consent fences.
+A definition's namespace claim precedes that lease. Demotion holds it through vector
+enumeration and canonical retirement; publication and retirement retain it while a send's
+outcome is unknown. Postgres admission locks every candidate's user scope before checking
+source heads, so an absent ambiguous candidate cannot be inserted during publication.
+The target lease serializes builds that acquire it. A rolling build that does not acquire
+that lease retains its concurrency boundary even when its saved stub can be recovered.
+
 ## The conflict resolver
 
 A cosine hit says two rows are about the same thing, not whether one replaces the other.

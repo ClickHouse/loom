@@ -749,7 +749,7 @@ def test_apply_entities_batch_bounds_reads_and_preserves_every_mirror() -> None:
         mr.apply_entities_batch([_item("k1", ["alice"]), _item("k2", ["bob", "eve"])], ch=ch)
     )
     assert written == {"memory": 2, "memory_embeddings": 3}
-    assert len(ch.queries) == 17 and [t for t, _ in ch.inserts] == [
+    assert len(ch.queries) == 15 and [t for t, _ in ch.inserts] == [
         "loom.memory",
         "loom.memory_embeddings",
         "loom.memory_embeddings",
@@ -758,7 +758,7 @@ def test_apply_entities_batch_bounds_reads_and_preserves_every_mirror() -> None:
     heads = [q for q in ch.queries if "FROM loom.memory FINAL" in q]
     assert len(mirrors) == 2 and len(heads) == 5
     assert len([q for q in ch.queries if "FROM loom.shared FINAL" in q]) == 2
-    assert len([q for q in ch.queries if "memory_refusals" in q]) == 8
+    assert len([q for q in ch.queries if "memory_refusals" in q]) == 6
     assert (
         ch.queries[0].startswith("SELECT")
         and "FROM loom.memory FINAL PREWHERE (org, namespace, agent, user_id, session_id, memory_key) IN"
@@ -1161,9 +1161,9 @@ def test_heal_batches_mirror_reads_and_checks_shared_sources() -> None:
     ]
     ch = _CH(answers=[pairs, [_emb_row("k1"), _emb_row("k2"), _emb_row("k2", "shared")]])
     healed = asyncio.run(mr.heal_divergent_entities(limit=50, ch=ch))
-    assert healed == 3 and len(ch.queries) == 13 and len(ch.inserts) == 2
+    assert healed == 3 and len(ch.queries) == 11 and len(ch.inserts) == 2
     assert len([q for q in ch.queries if "FROM loom.shared FINAL" in q]) == 2
-    assert len([q for q in ch.queries if "memory_refusals" in q]) == 6
+    assert len([q for q in ch.queries if "memory_refusals" in q]) == 4
     assert "IN {keys:Array(Tuple(String, String, String, String, String, String))}" in ch.queries[1]
     vectors = [r for table, rows in ch.inserts if table == "loom.memory_embeddings" for r in rows]
     assert sorted((r["memory_key"], r["entities"]) for r in vectors) == [
