@@ -440,10 +440,44 @@ A receipt is written within about half a second of its answer, and later when it
 process stalls or the store is slow. One stamped up to the second a user's erasure was
 recorded in that lands between the step and the census is counted: the erasure fails
 with `loom.read_receipts` in its `residue` and completes when run again. One that lands
-after an erasure's census is neither deleted nor counted, in either scope and whenever
-its read answered. The erasure reports `completed` with no residue, and
-`loom erasure-re-verify` does not count it. That row holds identifiers and a hash, and
-stays until the table's TTL or the next erasure of the same scope.
+after an erasure's census is neither deleted nor counted by the erasure, in either scope
+and whenever its read answered: the erasure reports `completed` with no residue. That
+row holds identifiers and a hash, and stays until a re-verify run deletes it, the next
+erasure of the same scope, or the table's TTL.
+
+`loom erasure-re-verify --completed-since <ISO timestamp>` counts such rows for each
+completed erasure whose census ran at or after that time, and exits 1 while any are
+left. With `--resume` it deletes them through `read_receipts.delete`, the erasure's own
+step, run with the bound its count has
+([maintenance](../operations/maintenance.md#erasure)):
+
+- A user erasure: the reader's receipts stamped up to the second the erasure was
+  recorded in, the census's predicate (`RECEIPT_READER_UP_TO`). The spellings are those
+  the directory ties to the user when the command runs: a spelling it has dropped since
+  the erasure is not matched, and an account it has tied to the user since has its
+  receipts stamped up to that second deleted as the user's. When the directory cannot
+  be read, the command counts and deletes nothing for that erasure and exits 1.
+- A namespace erasure: the receipts filed under the erased namespaces and stamped before
+  the second the census finished in (`RECEIPT_NS_BEFORE`). A receipt stamped in that
+  second or later stays: the namespace may hold other items by then. A read answered
+  while the census ran is stamped before that second; it served an item written to the
+  namespace after the erasure's steps, and its receipt is deleted too.
+
+What a run does not reach:
+
+- Nothing schedules the command. A receipt that lands after a run is found by the next
+  one.
+- The ledger lists an erasure for 89 days after its request; the table keeps a row 190
+  days. An erasure that a restore replayed (`loom reconcile`) records no census time and
+  is not listed.
+- A read that began before the erasure and answered after the bound is stamped after it,
+  and its receipt stays.
+- Each bound compares a receipt's stamp, the clock of the replica that answered the
+  read, with the clock of the process that recorded the erasure or ran its census, with
+  no margin. A receipt stamped by a clock that runs ahead can fall after the bound and
+  stay; one stamped by a clock that runs behind can fall before it and be deleted.
+- A user erasure's count reads `user_id` and `actor` of every receipt of the org under
+  the DDL deadline, once for each erasure re-verified; `--org` and `--id` narrow a run.
 
 ## Rolling upgrades
 

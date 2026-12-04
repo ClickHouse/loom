@@ -155,11 +155,19 @@ census found rows in runs again even if the checkpoint lists it as done.
 `--completed-since <ISO timestamp>` takes the completed sagas whose census ran at or
 after that time instead of the failed ones (UTC unless the timestamp names an offset):
 after a rollout, the erasures the previous build ran. For those it counts, and with
-`--resume` deletes, only the orphan row links in the saga's scope (rows of
+`--resume` deletes, two things in the saga's scope: the orphan row links (rows of
 `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
-written since the saga's census); it runs no saga step again, so data written after the
-erasure stays, even once `memory.delete` has tombstoned it. If a saga cannot be
-recovered, issue the same `erasure.request` again; the operation is idempotent.
+written since the saga's census), and the read receipts that landed after the census: a
+namespace's stamped before the second its census finished in, a user's stamped up to
+the second the erasure was recorded in
+([read receipts](../architecture/read-receipts.md#erasure)). The receipts leave through
+the saga's `read_receipts.delete` step, bounded to that time; no other step runs again,
+so data written after the erasure stays, even once `memory.delete` has tombstoned it. A
+user saga's receipt count reads every receipt of the org under the DDL deadline
+(`LOOM_CH_TIMEOUT_DDL_S`), once per saga: `--org` and `--id` narrow a run. A user saga
+whose directory cannot be read is reported and skipped, and the run exits 1. If a saga
+cannot be recovered, issue the same `erasure.request` again; the operation is
+idempotent.
 
 ### ClickStack erasure index
 

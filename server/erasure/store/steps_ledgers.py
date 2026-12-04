@@ -6,8 +6,10 @@ learnings queue and its supporters."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import lease_writes, leases, rmt_carry
@@ -18,7 +20,12 @@ from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store.mutations import delete_scoped, namespaces_of, tombstone_scoped
+from server.erasure.store.mutations import (
+    delete_scoped,
+    namespaces_of,
+    ns_list_predicate,
+    tombstone_scoped,
+)
 from server.erasure.store.predicates import (
     LABEL_ACTOR,
     MISS_ASKER,
@@ -26,7 +33,9 @@ from server.erasure.store.predicates import (
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    RECEIPT_NS_BEFORE,
     RECEIPT_READER,
+    RECEIPT_READER_UP_TO,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
@@ -223,38 +232,89 @@ async def delete_memory_exposures_by_user(
 # Read receipts: which revision of which item a read's answer carried, and who read it.
 # A namespace's go with the namespace that holds the items; a user's are the reads the
 # user made. Both deletes are lightweight in every mode: a namespace's or a reader's rows
-# sit in every monthly part, so a mutation would rewrite the whole table.
+# sit in every monthly part, so a mutation would rewrite the whole table. The saga runs
+# both steps unbounded; a re-verify of a completed erasure runs them bounded, so a receipt
+# written after the erasure stays, and its count reads the same predicate.
+def _namespace_receipts(
+    namespace: str | Sequence[str], before: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """A namespace's receipts: all of them, or those stamped before `before`."""
+    if before is None:
+        return NS_EQ, {"ns": namespace}
+    return RECEIPT_NS_BEFORE, {"ns": namespace, "verified_at": before}
+
+
+def _reader_receipts(spellings: Sequence[str], up_to_recorded: bool) -> tuple[str, dict[str, Any]]:
+    """A reader's receipts: all of them, or those stamped up to the second the erasure was
+    recorded in (`recorded_at`, as the census binds it)."""
+    params: dict[str, Any] = {"spellings": list(spellings)}
+    if not up_to_recorded:
+        return RECEIPT_READER, params
+    return RECEIPT_READER_UP_TO, {**params, "recorded_at": erasure_mutations.recorded_at()}
+
+
 async def delete_read_receipts_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
 ) -> int:
+    where, params = _namespace_receipts(namespace, before)
     return await delete_scoped(
-        "loom.read_receipts",
-        org=org,
-        scope_where=NS_EQ,
-        params={"ns": namespace},
-        ch=ch,
-        lightweight=True,
+        "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
     )
 
 
 async def delete_read_receipts_by_user(
-    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    spellings: Sequence[str],
+    *,
+    up_to_recorded: bool = False,
+    ch: _CHClient | None = None,
 ) -> int:
     """The receipts of reads made under any of `spellings`, the user's id and its other
-    spellings."""
+    spellings; with `up_to_recorded`, only those a census counts."""
+    where, params = _reader_receipts(spellings, up_to_recorded)
     # The sort key does not order a reader's rows, so the step's count reads every receipt
     # of the org: it takes the DDL class's deadline, as the delete after it does, where
     # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
     # scope sets nothing and the read deadline stands.
     with statement_timeout(class_timeout_s("ddl")):
         return await delete_scoped(
-            "loom.read_receipts",
-            org=org,
-            scope_where=RECEIPT_READER,
-            params={"spellings": list(spellings)},
-            ch=ch,
-            lightweight=True,
+            "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
         )
+
+
+async def count_late_read_receipts(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    *,
+    spellings: Sequence[str],
+    verified_at: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """The receipts of a completed erasure's scope that its bounded step deletes. A
+    namespace's count stops before `verified_at`. A user's reads `spellings` and stops at
+    `recorded_at()`, which the caller binds (`recorded_scope`)."""
+    deadline: contextlib.AbstractContextManager[None]
+    if scope_type == "namespace":
+        where, params = _namespace_receipts(scope_value, verified_at)
+        if not isinstance(scope_value, str):  # as the step's own count rewrites it
+            where = ns_list_predicate(where)
+            params["ns"] = [str(x) for x in scope_value]
+        deadline = contextlib.nullcontext()
+    else:
+        where, params = _reader_receipts(spellings, up_to_recorded=True)
+        # Every receipt of the org is read, as by the user step's count.
+        deadline = statement_timeout(class_timeout_s("ddl"))
+    with deadline:
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM loom.read_receipts WHERE org = {{org:String}} AND {where}",
+            params={"org": org, **params},
+        )
+    return int((row or {}).get("n") or 0)
 
 
 # The usage ledger: counts by memory id and, on an agent's label, the run id and the
