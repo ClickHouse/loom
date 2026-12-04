@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -177,13 +178,21 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         original_filename="runbook.md",
         blob_content_type="text/markdown",
     )
-    # A knowledge source's copy of a file, which the source writes again once registered.
-    await ch.execute(
-        "INSERT INTO loom.documents SELECT * REPLACE ('synced.md' AS source_uri, "
-        "{sync:String} AS actor) FROM (SELECT * FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = 'team' AND source_uri = 'runbook.md')",
-        {"org": src.org, "sync": SYNC_WORKER_ACTOR},
-    )
+    # Knowledge sources' copies: a file's, which its source writes again once registered,
+    # and a recording's transcript, which a source registered again never lists.
+    for uri, kind in (("synced.md", "gdrive"), ("meeting.md", "recording")):
+        await ch.execute(
+            "INSERT INTO loom.documents SELECT * REPLACE ({uri:String} AS source_uri, "
+            "{sync:String} AS actor, {meta:String} AS metadata) FROM (SELECT * FROM "
+            "loom.documents FINAL WHERE org = {org:String} AND namespace = 'team' "
+            "AND source_uri = 'runbook.md')",
+            {
+                "org": src.org,
+                "sync": SYNC_WORKER_ACTOR,
+                "uri": uri,
+                "meta": json.dumps({"source_kind": kind}),
+            },
+        )
     src.op("namespace.register", namespace="notes", owner_email="alice")
     for subject, role in (("erin@src.test", "viewer"), ("dave@src.test", "viewer")):
         src.op("grants.create", namespace="notes", subject=subject, role=role)
@@ -311,6 +320,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert dry.returncode == 0, dry.stdout + dry.stderr
     digest = re.search(r"^plan (\w+)$", dry.stdout, re.M)
     assert digest, dry.stdout
+    assert f"re-run with --apply --expect-plan {digest[1]} to write" in dry.stderr
     plan = ("--map", str(mapping), "--expect-plan", digest[1], "--apply")
     applied = _cli("import", "--bundle", str(bundle), *plan)
     assert applied.returncode == 0, applied.stdout + applied.stderr
@@ -392,7 +402,8 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ]
         assert both[0] and both[0] == both[1], table
     synced = dst.op("knowledge.get", namespace="team-legacy", source_uri="synced.md")
-    assert not synced["found"]
+    meeting = dst.op("knowledge.get", namespace="team-legacy", source_uri="meeting.md")
+    assert not synced["found"] and meeting["found"] and meeting["content"] == doc["content"]
     left = Bundle.open(bundle).manifest["left_behind"]["rows"]
     assert [(r["kind"], r["n"]) for r in left] == [("documents_of_sources", 1)]
     assert await resolve_identity_for_email(f"{CAROL}@src.test") is None

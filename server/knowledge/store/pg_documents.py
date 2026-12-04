@@ -316,6 +316,22 @@ async def heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Head
     return {str(r["source_uri"]): Head(decode_row(r["row"]), bool(r["owed"])) for r in got}
 
 
+async def held_uris(org: str, namespace: str, uris: Sequence[str]) -> set[str]:
+    """Which of these sources have a head (deleted ones included), read without the
+    rows."""
+    uris = [u for u in uris if not pg.unstorable(u)]
+    if not uris or pg.unstorable([org, namespace]):
+        return set()
+    got = await pg.fetch(
+        "SELECT source_uri FROM loom.knowledge_heads "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])",
+        org,
+        namespace,
+        sorted(set(uris)),
+    )
+    return {str(r["source_uri"]) for r in got}
+
+
 async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str, str]:
     """The permission list (`access_json`) of each live head among these sources, read
     without the rest of the row."""

@@ -24,6 +24,10 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
 # SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
 _SCIM = "\\0scim:"
+# A knowledge source's copy that the source, registered again, writes again: it keeps only
+# its own copies up to date (`source_sync.ours`). A recording source lists its last weeks
+# only and its transcripts are settled when written, so its copies move.
+_RESYNCED = "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording'"
 _STREAM_SETTINGS = {
     "max_execution_time": 0,
     # UTC with its zone: a plain DateTime would read in the source server's time zone.
@@ -118,11 +122,16 @@ def exported_namespace(row: dict[str, Any]) -> bool:
 
 
 def select_namespaces(
-    rows: list[dict[str, Any]], grants: list[dict[str, Any]], wanted: list[str] | None
+    rows: list[dict[str, Any]],
+    grants: list[dict[str, Any]],
+    wanted: list[str] | None,
+    links: Iterable[dict[str, Any]] = (),
 ) -> dict[str, list[str]]:
     """Per org, the namespaces the bundle carries: every exported namespace, or the
-    `wanted` ones together with the accounts that own them or hold grants on them, so the
-    plan can place every subject they name."""
+    `wanted` ones together with the accounts that own them or hold grants on them, by
+    handle or by an email of theirs (contact or single sign-on `links`), so the plan can
+    place every subject they name: single sign-on on the source admits no one by an
+    address a revoked or password account names."""
     from server.cli.instance_plan import is_account
 
     out: dict[str, set[str]] = {}
@@ -133,17 +142,20 @@ def select_namespaces(
         named: dict[str, set[str]] = {}
         for r in rows:
             if r["namespace"] in out.get(str(r["org"]), set()):
-                named.setdefault(str(r["org"]), set()).add(str(r.get("owner_email") or ""))
+                named.setdefault(str(r["org"]), set()).add(str(r.get("owner_email") or "").lower())
         for g in grants:
             if g["namespace"] in out.get(str(g["org"]), set()):
-                named.setdefault(str(g["org"]), set()).add(str(g["subject"]))
+                named.setdefault(str(g["org"]), set()).add(str(g["subject"]).lower())
+        linked: dict[tuple[str, str], set[str]] = {}
+        for link in links:
+            key = (str(link["org"]), str(link["namespace"]))
+            linked.setdefault(key, set()).add(str(link["email"]).lower())
         for r in rows:
-            if (
-                is_account(r)
-                and exported_namespace(r)
-                and r["namespace"] in named.get(str(r["org"]), ())
-            ):
-                out.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
+            org, name = str(r["org"]), str(r["namespace"])
+            email = str(r.get("contact_email") or "")
+            spelled = {name.lower(), email.lower(), *linked.get((org, name), ())}
+            if is_account(r) and exported_namespace(r) and (spelled - {""}) & named.get(org, set()):
+                out.setdefault(org, set()).add(name)
     return {org: sorted(names) for org, names in out.items()}
 
 
@@ -308,13 +320,12 @@ async def _documents(
             for ns in names:
                 # An end user's document stays behind: the writer takes its user from the
                 # caller's token only, so the target could not erase it as theirs. So does
-                # a knowledge source's copy: the source, registered again, writes its own,
-                # and keeps only those up to date.
+                # a copy a knowledge source writes again once registered.
                 async for d in stream_rows(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
-                    "AND actor != {sync:String}",
+                    f"AND NOT ({_RESYNCED})",
                     {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
@@ -366,8 +377,7 @@ async def _left_behind(
         "UNION ALL SELECT 'documents_of_end_users', org, count() FROM loom.documents FINAL "
         f"WHERE {scope} AND superseded_at IS NULL AND user_id != '-' GROUP BY org "
         "UNION ALL SELECT 'documents_of_sources', org, count() FROM loom.documents FINAL "
-        f"WHERE {scope} AND superseded_at IS NULL AND user_id = '-' "
-        "AND actor = {sync:String} GROUP BY org",
+        f"WHERE {scope} AND superseded_at IS NULL AND user_id = '-' AND {_RESYNCED} GROUP BY org",
         params=p,
     )
     return {"code_repos": repos, "knowledge_sources": sources, "rows": rows}
@@ -393,7 +403,11 @@ async def export(
             p,
         )
     ]
-    selected = select_namespaces(rows, grants, namespaces)
+    links = await ch.query_all(
+        f"SELECT email, org, namespace FROM loom.sso_links FINAL {in_orgs} AND linked = 1",
+        params=p,
+    )
+    selected = select_namespaces(rows, grants, namespaces, links)
     # An account pulled in for the grants it holds brings its row, not its content.
     content = {
         org: [n for n in names if namespaces is None or n in namespaces]

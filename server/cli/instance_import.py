@@ -86,7 +86,8 @@ async def load_target(
     )
     landings = await ch.query_all(
         "SELECT DISTINCT event_type, org, JSONExtractString(subject, 'name') AS name, "
-        "JSONExtractString(subject, 'source') AS source FROM loom.audit_log "
+        "JSONExtractString(subject, 'source') AS source, "
+        "JSONExtractString(subject, 'created_at') AS created_at FROM loom.audit_log "
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
@@ -112,7 +113,11 @@ async def load_target(
                 | {str(g["subject"]) for g in grants if g["org"] == org}
                 | {str(r["owner_email"]) for r in mine if r.get("owner_email")}
             ),
-            landed=pairs(LANDED),
+            landed={
+                (str(r["name"]), str(r["source"])): str(r["created_at"])
+                for r in landings
+                if r["org"] == org and r["event_type"] == LANDED
+            },
             merged=pairs(MERGED),
             done=pairs(DONE),
         )
@@ -358,7 +363,9 @@ class _Run:
         t = self.subject(org, f"{USER}{u}")
         return None if t is None else t.removeprefix(USER)
 
-    async def audit(self, event: str, org: str, namespace: str, name: str, source: str) -> None:
+    async def audit(
+        self, event: str, org: str, namespace: str, name: str, source: str, **more: str
+    ) -> None:
         from server.observability import audit
 
         await audit.emit_strict(
@@ -366,7 +373,7 @@ class _Run:
             org=org,
             namespace=namespace,
             actor=self.actor,
-            subject={"name": name, "source": source, **self.digests},
+            subject={"name": name, "source": source, **more, **self.digests},
         )
 
 
@@ -408,7 +415,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
         existing = await namespaces_repo.fetch_row(d.target_org, d.target, ch=run.ch)
         if existing is not None:
             # An earlier run's row, or a name someone took since its audit row.
-            if not landed or not landed_row(existing, row):
+            if not landed or not landed_row(existing, row["created_at"]):
                 raise in_use
             return
         if await directory().in_use(d.target_org, d.target, ch=run.ch):
@@ -421,7 +428,10 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
                     f"{d.target_org}/{d.target} holds access on the target: plan again"
                 ) from None
         if not landed:
-            await run.audit(LANDED, d.target_org, d.target, d.target, key)
+            # The row's created_at tells a later plan this landing's row from one a name
+            # registered since has, whichever bundle it reads.
+            created = str(row["created_at"])
+            await run.audit(LANDED, d.target_org, d.target, d.target, key, created_at=created)
         owner = d.target if d.account else (run.subject(d.source_org, row["owner_email"]) or "")
         new = {**row, **_CLEARED, "org": d.target_org, "namespace": d.target}
         new.update(owner_email=owner or run.actor, updated_at=run.now)
@@ -806,7 +816,7 @@ async def _authority_documents(org: str, namespace: str, uris: list[str]) -> set
     from server.core import pg
     from server.knowledge.store import pg_documents
 
-    return set(await pg_documents.heads(org, namespace, uris)) if pg.enabled() else set()
+    return await pg_documents.held_uris(org, namespace, uris) if pg.enabled() else set()
 
 
 async def _documents(run: _Run, decisions: list[NsDecision]) -> None:

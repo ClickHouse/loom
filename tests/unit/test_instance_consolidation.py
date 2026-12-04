@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.cli.instance_bundle import Bundle, BundleError, BundleWriter
+from server.cli.instance_bundle import ORIGINALS, Bundle, BundleError, BundleWriter
 from server.cli.instance_export import select_namespaces
 from server.cli.instance_import import refusals
 from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
@@ -118,8 +118,8 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
     landed = TargetOrg(
         {**target.namespaces, "alice-legacy": LANDED, "team": LANDED},
         target.subjects | {"alice-legacy"},
-        landed=frozenset(
-            {("alice-legacy", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")}
+        landed=dict.fromkeys(
+            [("alice-legacy", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")], AT
         ),
     )
     again = _plan(
@@ -202,10 +202,16 @@ def test_a_namespace_anyone_could_join_asks_for_approval_in_a_shared_org() -> No
         p = _plan(
             rows,
             subjects={"x"},
-            target=TargetOrg({"notes": row}, frozenset(), landed=marks),
+            target=TargetOrg({"notes": row}, frozenset(), landed=dict.fromkeys(marks, AT)),
             rules=rules,
         )
         assert {d.source: d.approval for d in p.namespaces}["team"] is opens
+    # So is one this bundle does not bring, an account an earlier `--namespace` bundle
+    # landed as a row: its audit row records the created_at it was written with.
+    earlier = {("alice", f"{SOURCE}/acme/alice"): AT}
+    elsewhere = TargetOrg({"alice": LANDED}, frozenset(), earlier)
+    p = _plan(rows, subjects={"x"}, target=elsewhere, rules=rules)
+    assert p.problems == [] and not any(d.approval for d in p.namespaces)
 
 
 def test_the_digest_names_whether_sign_on_links_land() -> None:
@@ -248,7 +254,7 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     assert first.problems == []
     marks = frozenset({("alice", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")})
     names = {"alice": LANDED, "team": LANDED}
-    landed = TargetOrg(names, frozenset({"alice"}), landed=marks)
+    landed = TargetOrg(names, frozenset({"alice"}), landed=dict.fromkeys(marks, AT))
     again = _plan(rows, subjects=subjects, target=landed, signs_in={"alice@x": ["acme/alice"]})
     assert again.problems == [] and again.digest == first.digest
     other = _plan(rows, subjects=subjects, target=TargetOrg(landed.namespaces, landed.subjects))
@@ -257,7 +263,7 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     taken = TargetOrg(
         {**names, "team": {"kind": "memory", "created_at": datetime(2026, 1, 1)}},
         landed.subjects,
-        landed=marks,
+        landed=dict.fromkeys(marks, AT),
     )
     # Its row is no longer the import's, so the org serves others: its end users are asked.
     renamed = {
@@ -267,12 +273,14 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": ["acme/alice"]})
     assert p.proposals == renamed
     deleted = TargetOrg(
-        {**names, "team": {**LANDED, "active": False}}, landed.subjects, landed=marks
+        {**names, "team": {**LANDED, "active": False}},
+        landed.subjects,
+        landed=dict.fromkeys(marks, AT),
     )
     p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": ["acme/alice"]})
     assert p.proposals == renamed
     # A finished landing is the target's now, whatever its owners did to the row.
-    done = TargetOrg(taken.namespaces, landed.subjects, landed=marks, done=marks)
+    done = TargetOrg(taken.namespaces, landed.subjects, landed=dict.fromkeys(marks, AT), done=marks)
     p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
     assert p.problems == []
     assert _plan(rows, subjects=subjects, bundle="b2").digest != first.digest
@@ -313,6 +321,14 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     assert select_namespaces(rows, grants, ["team"]) == {"acme": ["alice", "bob", "team"]}
     assert select_namespaces(rows, grants, None) == {
         "acme": ["acl-reviews", "alice", "bob", "carol", "team"]
+    }
+    # A grant to an email brings the accounts naming it, by contact or link: single sign-on
+    # admits no one by an address a revoked or password account names.
+    rows.append(_account("acme", "dan", "dan@x"))
+    links = [{"org": "acme", "namespace": "dan", "email": "Dan.SSO@x"}]
+    by_email = [{"org": "acme", "namespace": "team", "subject": s} for s in ("C@x", "dan.sso@x")]
+    assert select_namespaces(rows, by_email, ["team"], links) == {
+        "acme": ["alice", "carol", "dan", "team"]
     }
 
 
@@ -421,16 +437,43 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
         else:
             yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch"}
 
-    async def document_heads(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
-        return {u: object() for u in uris if u == "held.md"}
+    async def held_uris(org: str, ns: str, uris: list[str]) -> set[str]:
+        return {u for u in uris if u == "held.md"}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "held_in", held_in)
-    monkeypatch.setattr(pg_documents, "heads", document_heads)
+    monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     assert await imp._seen(None, "memory_id", "o", "n") == {"m-ch", "m0", "m1", "m2"}
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
     assert await imp._authority_documents("o", "n", ["held.md", "new.md"]) == {"held.md"}
+
+
+async def test_an_original_changed_after_the_dry_run_stops_its_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply reads each original again as it writes its document: one changed since
+    the dry run read it raises before anything is written."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    w = BundleWriter(tmp_path / "b")
+    sha = w.original(b"# Runbook\n")
+    with w.section("documents") as sink:
+        sink.write({"org": "a", "namespace": "n", "source_uri": "r.md", "blob_path": sha})
+    w.finish({"source": {"deployment_id": SOURCE}})
+    bundle = Bundle.open(tmp_path / "b")
+    (tmp_path / "b" / ORIGINALS / sha).write_bytes(b"# Runbook, changed\n")
+
+    async def nothing(*_: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(imp, "_seen", nothing)
+    monkeypatch.setattr(imp, "_authority_documents", nothing)
+    run: Any = SimpleNamespace(bundle=bundle, ch=None)
+    with pytest.raises(BundleError, match="differs from its name"):
+        await imp._documents(run, [NsDecision("a", "n", "t", "n", "create")])
 
 
 def test_an_original_changed_since_the_dry_run_stops_the_apply(

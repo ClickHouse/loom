@@ -153,11 +153,20 @@ class TargetOrg:
 
     namespaces: Mapping[str, Mapping[str, Any]]  # name → its row (kind, active, owner_email)
     subjects: frozenset[str]  # every account handle and grant subject the org holds
-    # (name, "<deployment>/<org>/<name>") of each namespace an earlier import created: a
-    # run that stopped part way resumes, never taken for a collision.
-    landed: frozenset[tuple[str, str]] = frozenset()
+    # (name, "<deployment>/<org>/<name>") of each namespace an earlier import created, to
+    # the source row's created_at its audit row records: a run that stopped part way
+    # resumes, never taken for a collision.
+    landed: Mapping[tuple[str, str], str] = field(default_factory=dict)
     merged: frozenset[tuple[str, str]] = frozenset()  # (target namespace, source) merged into
     done: frozenset[tuple[str, str]] = frozenset()  # the landings an earlier run finished
+
+    def holds(self, name: str, key: str) -> bool:
+        """Whether namespace `name` is still landing `key`'s: finished, or its row the one
+        that landing wrote."""
+        row = self.namespaces.get(name)
+        if (name, key) in self.done:
+            return True
+        return row is not None and landed_row(row, self.landed.get((name, key)))
 
 
 @dataclass(frozen=True)
@@ -226,20 +235,36 @@ def is_account(row: Mapping[str, Any]) -> bool:
     )
 
 
-def landed_row(row: Mapping[str, Any], source_row: Mapping[str, Any]) -> bool:
-    """Whether a target namespace row is the one an import wrote from `source_row`: it
-    keeps the source's `created_at`, which a name registered since cannot have, and its
-    owners have not deleted it."""
+def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
+    """Whether a target namespace row is the one an import wrote from a source row created
+    at `created_at`: it keeps that `created_at`, which a name registered since cannot have,
+    and its owners have not deleted it."""
 
     def at(v: Any) -> Any:  # the bundle's ISO text or the target's naive UTC
         t = datetime.fromisoformat(v) if isinstance(v, str) else v
         return t.replace(tzinfo=UTC) if isinstance(t, datetime) and t.tzinfo is None else t
 
     return (
-        bool(row.get("active", True))
+        bool(created_at)
+        and bool(row.get("active", True))
         and row.get("created_at") is not None
-        and at(row["created_at"]) == at(source_row.get("created_at"))
+        and at(row["created_at"]) == at(created_at)
     )
+
+
+def _revoked_emails(
+    rows: Mapping[str, Mapping[str, Any]], links: Mapping[str, list[str]], revoked: set[str]
+) -> set[str]:
+    """The contact and link emails, lower-cased, of the org's accounts the source revoked:
+    single sign-on there admits no one by them."""
+    out: set[str] = set()
+    for name, row in rows.items():
+        if name.lower() in revoked:
+            out |= {
+                e.strip().lower()
+                for e in (str(row.get("contact_email") or ""), *links.get(name, []))
+            }
+    return out - {""}
 
 
 def _collection_only(subject: str) -> bool:
@@ -293,11 +318,8 @@ class _Org:
     def occupied(self, target: str, source: str) -> bool:
         """Whether the target holds `target` other than as this source's landing: one an
         earlier run finished, or one it started whose row is still the one it wrote."""
-        row = self.target.namespaces.get(target)
-        key = (target, f"{self.source}/{self.org}/{source}")
-        if row is None or key in self.target.done:
-            return False
-        return key not in self.target.landed or not landed_row(row, self.rows[source])
+        landing = f"{self.source}/{self.org}/{source}"
+        return target in self.target.namespaces and not self.target.holds(target, landing)
 
     def claim_name(self, name: str, source: str) -> bool:
         """Reserve `name` in the target org for `source`; False (and a problem) when it
@@ -596,15 +618,15 @@ def plan(
             continue
         p.orgs[org] = target_org
         target = targets[target_org]
-        # The names this import landed there and still holds: finished, or the row the
-        # one it wrote. A name someone registered since is someone else's.
-        ours = set()
-        for name, key in target.landed:
-            _, src_org, src = key.split("/", 2)
-            row, was = target.namespaces.get(name), by_org.get(src_org, {}).get(src)
-            if key.startswith(f"{source}/") and src_org in landing[target_org]:
-                if (name, key) in target.done or (row and was and landed_row(row, was)):
-                    ours.add(name)
+        # The names this import landed there and still holds; one someone registered since
+        # is someone else's.
+        ours = {
+            name
+            for name, key in target.landed
+            if key.startswith(f"{source}/")
+            and key.split("/")[1] in landing[target_org]
+            and target.holds(name, key)
+        }
         here = by_org.get(org, {})
         o = _Org(
             source=source,
@@ -620,14 +642,7 @@ def plan(
             taken=taken.setdefault(target_org, {}),
             emails=emails,
             shared=len(landing[target_org]) > 1 or bool(set(target.namespaces) - ours),
-            revoked=revoked
-            | {
-                e.strip().lower()
-                for name, row in here.items()
-                if name.lower() in revoked
-                for e in (str(row.get("contact_email") or ""), *links.get(org, {}).get(name, []))
-                if e.strip()
-            },
+            revoked=revoked | _revoked_emails(here, links.get(org, {}), revoked),
         )
         rows = o.rows
         accounts = {n for n in o.selected if is_account(rows[n])}
@@ -648,13 +663,13 @@ def plan(
                 )
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.
     names = {f"{org}/{n}" for org, ns in selected.items() for n in ns}
-    accounts = {
+    handles = {
         f"{org}/{n}" for org, ns in selected.items() for n in ns if is_account(by_org[org][n])
     }
     known = {
         "orgs": set(selected),
         "namespaces": names,
-        "subjects": accounts | {f"{org}/{s}" for org, subs in grant_subjects.items() for s in subs},
+        "subjects": handles | {f"{org}/{s}" for org, subs in grant_subjects.items() for s in subs},
     }
     for section, keys in (
         ("orgs", rules.orgs),
