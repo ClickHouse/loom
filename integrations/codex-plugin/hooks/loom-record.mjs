@@ -55,8 +55,9 @@
 // Each script checks the install's mode and its own switch itself
 // (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `gateMode`); the
 // launcher reads the planes and switches of the scripts the host waits for
-// (WAITED) only to leave one unloaded. What the launcher does itself, keeping
-// the run's begin, is the ledger's.
+// (WAITED) only to leave one unloaded. What the launcher does itself is the
+// ledger's, keeping the run's begin, and memory's, reading the test report
+// at SessionEnd for the cost of a run that outlived its command.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -79,6 +80,7 @@ import {
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
+import { settleRun } from "../lib/test-cost.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
 import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
@@ -229,8 +231,14 @@ async function hook(script, event, client) {
   // An invalid endpoint throws here, before a job file is written or a copy started.
   resolveServerUrl();
   const raw = await readStdinText();
-  // The session's test report goes with the session, whatever else is recorded.
-  if (event === "SessionEnd") endReport(parsePayload(raw).session_id);
+  // The session's test report goes with the session, whatever else is recorded. A
+  // run that had not ended when its command returned wrote the report since: what
+  // it cost is read first, for the session's hand-off to memory.
+  if (event === "SessionEnd") {
+    const sessionId = parsePayload(raw).session_id;
+    if (planeEnabled("memory") && testReportOn()) settleRun(sessionId);
+    endReport(sessionId);
+  }
   if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.

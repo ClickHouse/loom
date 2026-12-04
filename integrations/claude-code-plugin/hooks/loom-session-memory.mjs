@@ -5,6 +5,11 @@
 // the turns as the facts' source evidence; the hook itself runs no model (see
 // lib/session-memory.mjs).
 //
+// With the turns goes what the session's test runs cost: one memory.set of
+// the repository's test cost row, when the session saw a slow whole run of a
+// test file or can add a missing time to the row (lib/test-cost.mjs;
+// LOOM_TEST_REPORT=off stops it).
+//
 // Off-switch: LOOM_SESSION_MEMORY=off. Needs a writer token; fire-and-forget
 // through the detached flusher so the agent never waits on the request.
 
@@ -25,7 +30,9 @@ import {
   sessionToolEchoes,
   transcriptTurns,
 } from "../lib/session-memory.mjs";
+import { costPost } from "../lib/test-cost.mjs";
 import { sessionStart } from "../lib/test-gate.mjs";
+import { testReportOn } from "../lib/test-report.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
 import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
 import { fileSize, parseLines, readTail } from "../lib/transcript.mjs";
@@ -46,11 +53,18 @@ async function main() {
   const journal = readJournal(sid);
   removeFile(recalledStashPath(sid));
   if (planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) {
-    await handOff(payload, journal, recalledKeys);
+    const posts = [
+      await handOff(payload, journal, recalledKeys),
+      testReportOn() ? costPost(sid, () => resolveScope(payload.cwd)) : null,
+    ].filter(Boolean);
+    // Spawn failure: nothing is lost that the next session cannot say again.
+    if (posts.length) dispatchFlush({ posts });
   }
   scheduleExit(0);
 }
 
+/** The flusher's post of the session's turns, or none for a session with
+ *  nothing to extract. */
 async function handOff(payload, journal, recalledKeys) {
   const transcript = payload.transcript_path || "";
   // The transcript's turns when the client names one this script can read;
@@ -76,8 +90,7 @@ async function handOff(payload, journal, recalledKeys) {
   // session's own that touches every file its edit tool wrote.
   const commit = changed && changed.length ? await changeCommit(payload.cwd || process.cwd(), began, edited) : "";
   if (commit) body.extra_tags.push(`change:${commit}`);
-  // Spawn failure: nothing is lost that the next session cannot say again.
-  dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });
+  return { op: "memory.set_from_messages", body };
 }
 
 runHookMain(main);

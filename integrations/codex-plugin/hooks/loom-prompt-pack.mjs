@@ -42,6 +42,15 @@
 // is said about tests, and nothing where LOOM_TEST_GATE says off or block:
 // the line is the test gate's.
 //
+// Below those goes one test cost line, for a bug report (as the next paragraph
+// reads one) in a session that has the test report, where the memory plane
+// runs and an earlier session stored what a whole run of a slow test file
+// costs in this repository (lib/test-cost.mjs): the file, its case count and
+// seconds, the seconds of a run filtered with -k, and to check a change with
+// -k selections. The row is read by its key once a session, beside the search
+// and inside the prompt's bound, and the line is sent only when that read has
+// answered by the time the search has: it never holds the pointers back.
+//
 // A search whose query reads as a bug report (twelve words or more, or a word
 // such as `error` or `crash`) asks the server's pick model
 // (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers. It carries what is left
@@ -88,6 +97,7 @@ import {
   postBounded,
   promptPointersMode,
   readStdinJson,
+  resolveScope,
   resolveServerUrl,
   resolveToken,
   runHookMain,
@@ -122,6 +132,8 @@ const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
+// The test cost line is read from memory: only where that plane runs too.
+const COST_LINE = planeEnabled("memory");
 
 const CONSUMER = "claude-code-prompt-pack";
 // The lookups a session makes as it starts: SessionStart's, and the MCP headers helper's.
@@ -207,6 +219,15 @@ async function testLine(pointers, prompt, root, payload, until) {
   return check.text;
 }
 
+/** The test cost line of the session's repository, or "" (`costLine` in
+ *  lib/test-cost.mjs, loaded only for a bug report). Never rejects: nothing
+ *  waits for it when the search answers first. */
+function costNote(payload, cwd, options) {
+  return import("../lib/test-cost.mjs")
+    .then(({ costLine }) => costLine(payload.session_id, () => resolveScope(cwd), options))
+    .catch(() => "");
+}
+
 async function main() {
   if (POINTERS === "off") {
     scheduleExit(0);
@@ -253,18 +274,20 @@ async function main() {
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
   if (pick) body.deadline_ms = pickDeadline(left);
-  const res = await requestLookup(lookup.op, body, {
-    token,
-    serverUrl: resolveServerUrl(),
-    timeoutMs: left,
-  });
+  const options = { token, serverUrl: resolveServerUrl(), timeoutMs: left };
+  const asked = requestLookup(lookup.op, body, options);
+  // Started beside the search, once that is sent, and not waited for after it.
+  const cost = COST_LINE && pick && payload.session_id ? costNote(payload, cwd, options) : null;
+  const res = await asked;
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
     lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
+  // What the read has answered by now, or nothing: a settled promise wins the race.
+  const note = cost && text && sent ? await Promise.race([cost, Promise.resolve("")]) : "";
   scheduleExit(0);
-  return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
+  return text ? packPayload([text, check, note].filter(Boolean).join("\n")) : undefined;
 }
 
 runHookMain(main);

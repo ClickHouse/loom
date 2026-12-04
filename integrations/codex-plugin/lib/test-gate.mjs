@@ -1352,6 +1352,47 @@ function allRan(output, runs) {
   );
 }
 
+// The options of `PARTIAL` that run a selection of what the paths name. The
+// others run no test.
+const SELECTS = /^(?:-[km]|--(?:lf|last-failed|sw|stepwise|deselect)\b)/;
+// A run that names its own result file, or turns the result file off,
+// does not write the session's.
+const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
+
+/**
+ * The pytest run of `command` when it is the command's one pytest run,
+ * started in this checkout (`ranHere`), and names one test file and nothing
+ * else to run: `{ path, whole, ended }`, else null. `path` is the file as the
+ * command spells it. `whole` is false for a run of a part of the file: a node
+ * id after the path, or an option that selects (`SELECTS`). `ended` says the
+ * visible `output` holds pytest's summary line, so the run finished inside
+ * the call. A run that prints what pytest knows and exits, or only collects
+ * (the rest of `PARTIAL`), is none, and so is one that does not write the
+ * session's result file (`OWN_REPORT`). The word after a flag that may take a
+ * value is that value and no path (`BARE`); a short flag written with its
+ * value (`-rf`, `-kparse`, `-n4`) takes none after it.
+ */
+export function fileRun(command, output = "") {
+  const text = String(command || "").replace(/\\\n/g, "");
+  const runs = [...text.matchAll(PYTEST)];
+  if (runs.length !== 1 || !ranHere(text.slice(0, runs[0].index))) return null;
+  const words = (runs[0][1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
+  const named = [];
+  let value = false;
+  for (const word of words) {
+    const flag = word.startsWith("-");
+    if (!flag && !value) named.push(word);
+    value = flag && !word.includes("=") && !BARE.test(word) && !/^-[^-]./.test(word);
+  }
+  const file = named.length === 1 ? /^([^\s:]+\.py)(::\S*)?$/.exec(named[0]) : null;
+  const partial = words.filter((word) => PARTIAL.test(word));
+  if (!file || !partial.every((word) => SELECTS.test(word)) || words.some((word) => OWN_REPORT.test(word))) return null;
+  const ended = String(output || "")
+    .split(/\r?\n/)
+    .some((line) => line.length < 300 && SUMMARY.test(line));
+  return { path: file[1], whole: !file[2] && !partial.length, ended };
+}
+
 /**
  * The repo-relative files and directories pytest ran to its summary on the
  * tree as it stands, read in transcript order (Claude Code rows; sidechains
