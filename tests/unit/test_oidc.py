@@ -145,21 +145,30 @@ async def test_verify_id_token_rejects_wrong_signer(_signing_key, monkeypatch) -
 
 
 @pytest.mark.parametrize(
-    ("overrides", "accepted"),
+    ("overrides", "when", "accepted"),
     [
-        ({"nonce": None}, True),  # a refresh's ID token may carry no nonce
-        ({"nonce": None, "aud": "someone-else"}, False),
-        ({"nonce": None, "iss": "https://other.example"}, False),
-        ({"nonce": None, "exp": int(time.time()) - 60}, False),  # past the 30 s leeway
-        ({"nonce": None, "iat": int(time.time()) + 10}, True),  # the provider's clock ahead
+        ({}, "now", True),  # a refresh's ID token may carry no nonce
+        ({"aud": "someone-else"}, "now", False),
+        ({"iss": "https://other.example"}, "now", False),
+        ({}, "expired", False),  # past the leeway
+        ({}, "ahead", True),  # the provider's clock a little ahead of Loom's
+        ({}, "too_far_ahead", False),
     ],
 )
 async def test_a_refreshed_id_token_is_verified_but_for_the_nonce(
-    _signing_key, monkeypatch, overrides: dict[str, Any], accepted: bool
+    _signing_key, monkeypatch, overrides: dict[str, Any], when: str, accepted: bool
 ) -> None:
     priv, pub = _signing_key
     _inject(monkeypatch, pub)
-    token = _id_token(priv, **overrides)
+    leeway = settings.jwt_leeway_seconds
+    iat, exp = {  # seconds from now, taken when the test runs rather than at collection
+        "now": (0, 300),
+        "expired": (-600, -leeway - 10),
+        "ahead": (10, 300),
+        "too_far_ahead": (leeway + 10, 300),
+    }[when]
+    now = int(time.time())
+    token = _id_token(priv, nonce=None, iat=now + iat, exp=now + exp, **overrides)
     if accepted:
         assert (await oidc.verify_refreshed_id_token(token))["email"] == "user@example.com"
     else:

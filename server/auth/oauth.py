@@ -1565,8 +1565,10 @@ async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
         return False
     try:
         id_claims = await oidc.verify_refreshed_id_token(id_token)
-    except (jwt.PyJWKClientConnectionError, httpx.HTTPError):
-        raise  # the provider's keys are away: the refresh is retried with its token put back
+    except (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError):
+        # The provider's keys or discovery are away (PyJWT wraps only some transport errors):
+        # the refresh is retried with its token put back.
+        raise
     except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
         log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)
         return False

@@ -28,7 +28,9 @@ with their Loom password and approves. Nothing here needs configuring. See
 5. Optionally, a platform-admin group: assign it to the app too, and under
    **Sign On → OpenID Connect ID Token** set the groups claim to type
    **Filter**, name `groups`, matching only that group. Its members sign in as
-   platform admins ([below](#platform-admins)).
+   platform admins ([below](#platform-admins)). The filter matches group names
+   from every source, imported directories included, so pick a name no
+   connected directory can create.
 6. Copy the client ID and secret, then set:
 
 ```bash
@@ -969,13 +971,16 @@ The same settings work with any OIDC provider that serves discovery at
 
 - **Microsoft Entra ID:** `LOOM_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0`.
   Its ID tokens often carry no `email_verified`, and Loom refuses those.
-  Use a provider configuration that asserts it. Its `groups` claim lists
-  group object IDs, so set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's
-  object ID, and emit only the groups assigned to the application: a member
-  of more than 200 groups gets no `groups` claim.
+  Use a provider configuration that asserts it. For a platform-admin group,
+  add a groups claim to the ID token (**Token configuration → Add groups
+  claim**) with **Groups assigned to the application**, since a member of more
+  than 200 groups otherwise gets no `groups` claim. It lists group object
+  IDs: set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's object ID.
 - **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues
   no refresh token to Loom, so sessions last an hour. Its ID tokens carry no
   `groups` claim, so no group confers `platform_admin`.
-- **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. Its group
-  membership mapper sends full paths by default (`/loom-platform-admin`):
-  turn **Full group path** off, or set the group to its path.
+- **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. For a
+  platform-admin group, add a **Group Membership** mapper to the client with
+  claim name `groups` and **Add to ID token** on. It sends full paths by
+  default (`/loom-platform-admin`): turn **Full group path** off, or set the
+  group to its path.
