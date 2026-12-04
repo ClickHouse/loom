@@ -428,7 +428,7 @@ async def _distill_extras(
     return res
 
 
-EVENT_RETIRED_REASON = "transition event retired: no read path serves it"
+EVENT_RETIRED_REASON = "transition event retired: context.pack leaves it out as a transcript row"
 
 
 def _not_a_plain_event(head: MemoryRow) -> bool:
