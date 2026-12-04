@@ -54,7 +54,8 @@ class SiteRule:
 
 def _top_level(symbols: list[Symbol], kinds: frozenset[str] | None = None) -> list[Symbol]:
     """The symbols of `kinds` (any kind when None) no other of them encloses, in file
-    order."""
+    order. One that starts on the last line of the previous block and runs past it
+    (`end; def b`) is a block of its own."""
     ordered = sorted(
         (s for s in symbols if kinds is None or s.kind in kinds),
         key=lambda s: (s.start_line, -s.end_line),
@@ -62,10 +63,10 @@ def _top_level(symbols: list[Symbol], kinds: frozenset[str] | None = None) -> li
     out: list[Symbol] = []
     end = 0
     for s in ordered:
-        if s.start_line <= end:
+        if s.start_line < end or s.end_line <= end:
             continue  # inside the previous top-level block
         out.append(s)
-        end = max(end, s.end_line)
+        end = s.end_line
     return out
 
 
@@ -160,13 +161,16 @@ def _unit_chunks(
     chunks: list[Chunk] = []
     by_start = sorted(pf.symbols, key=lambda s: s.start_line)
     starts = [s.start_line for s in by_start]
+    prev_end = 0
     for top in _top_level(pf.symbols, unit_kinds):
         start = _comment_run_above(src_lines, top.start_line, comment_leaders, comment_blocks)
-        start = max(1, min(start, top.start_line))
+        # a comment above a unit that starts on the previous one's last line is that unit's
+        start = max(1, min(max(start, prev_end + 1), top.start_line))
         end = min(top.end_line, n)
+        prev_end = top.end_line
         if end < start:
             continue
-        # units do not overlap, so each symbol is read for one unit at most
+        # units share a line at most, so each symbol is read for two units at most
         held = by_start[bisect_left(starts, top.start_line) : bisect_right(starts, top.end_line)]
         inner = [s.id for s in held if s is not top and s.end_line <= top.end_line]
         ids = [top.id, *dict.fromkeys(inner)]

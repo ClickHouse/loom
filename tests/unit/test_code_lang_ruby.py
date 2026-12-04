@@ -625,6 +625,30 @@ def test_every_line_with_text_is_in_a_chunk_however_short() -> None:
     assert [(c.start_line, c.end_line, c.content) for c in chunks] == [(1, 5, gemfile.decode())]
 
 
+def test_a_method_that_starts_on_the_last_line_of_another_is_its_own_chunk() -> None:
+    src = b"""class Pair
+  def first
+    # the comment of first
+  end; def second
+    2
+  end
+  def a; end; def b; end
+end
+"""
+    pf = parse_ruby("pair.rb", src)
+    chunks = span_chunks(pf, 6000, **CHUNK_OPTIONS)
+    assert [(c.kind, c.start_line, c.end_line, c.scope.rsplit("#", 1)[-1]) for c in chunks] == [
+        ("other", 1, 1, ""),
+        ("function", 2, 4, "first"),
+        ("function", 4, 6, "second"),
+        ("function", 7, 7, "a"),
+        ("other", 8, 8, ""),
+    ]
+    # two methods on one line share its chunk
+    (line,) = (c for c in chunks if c.start_line == 7)
+    assert {s.name for s in pf.symbols if s.id in line.symbol_ids} == {"a", "b"}
+
+
 def test_chunks_count_lines_as_the_parser_does() -> None:
     # a form feed and a U+2028 end no line for the parser, so they end none for a chunk
     src = 'class A\n  X = "a\u2028b"\n\x0c\n  def one\n    1\n  end\nend\n'.encode()
