@@ -13,10 +13,8 @@ is skipped until its window closes. The leg stops cleanly at `budget_s`
 and says where; a QA miss on one fix, or a read its answer fell back on,
 writes nothing for it (a night of `unknown` rows would overwrite a day of
 verdicts) and the next fix runs. A note about one branch's read
-(`backport.BRANCH_NOTES`) is no such read: that branch's row claims no more than the
-read (`unknown` with `deadline` or `error:*` for symbol presence; a patch or history
-read leaves the row that presence and the record gave; an unknown lag changes no row)
-and replaces its previous verdict.
+(`backport.BRANCH_NOTES`) is no such read: that branch's row claims only what the reads
+that answered show, and replaces its previous verdict.
 Rows are inserted in batches, never one fix at a time. Restricted trunks
 are skipped: the table would hold the private record's titles.
 """
