@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.core.ch_writes import encodable_row
-from server.memory.app import drops
+from server.identity.store import policy
+from server.memory.app import drops, exposure_ledger
 from server.memory.store import usage
 from server.observability import events
 from server.observability import events_stream as es
@@ -182,3 +183,60 @@ async def test_a_drop_ledger_flush_is_written_when_a_row_holds_a_string_utf8_can
     assert drops.pending_count() == 0
     assert [(table, len(rows)) for table, rows in client.inserts] == [("loom.memory_drops", 2)]
     assert [row["item"] for row in client.inserts[0][1]] == ["k", "x-?"]
+
+
+def _exposure(**over: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "operation": "memory.search",
+        "org": "o",
+        "namespace": "n",
+        "keys": ["k"],
+    }
+    return exposure_ledger.build_row(**{**fields, **over})
+
+
+def _decision(**over: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "operation": "memory.search",
+        "request_id": "r",
+        "mode": "enforce",
+        "decision": "deny",
+        "enforced": True,
+        "determining_rules": ["rule-1"],
+        "errors": [],
+        "detail": {},
+        "latency_ms": 1,
+    }
+    return policy.decision_row(**{**fields, **over})
+
+
+_TABLE = {_exposure: "loom.memory_exposures", _decision: "loom.policy_decisions"}
+
+
+@pytest.mark.parametrize(
+    ("build", "over", "column", "stored"),
+    [
+        pytest.param(_exposure, {"agent": TEXT}, "agent", "x-?", id="exposure-agent"),
+        pytest.param(_exposure, {"user_id": TEXT}, "user_id", "x-?", id="exposure-user"),
+        pytest.param(_exposure, {"session_id": TEXT}, "session_id", "x-?", id="exposure-session"),
+        pytest.param(_exposure, {"run_id": TEXT}, "run_id", "x-?", id="exposure-run"),
+        pytest.param(_exposure, {"keys": [TEXT]}, "returned_keys", ["x-?"], id="exposure-keys"),
+        pytest.param(_decision, {"agent": TEXT}, "agent", "x-?", id="decision-agent"),
+        pytest.param(_decision, {"user_id": TEXT}, "user_id", "x-?", id="decision-user"),
+        pytest.param(_decision, {"session_id": TEXT}, "session_id", "x-?", id="decision-session"),
+        pytest.param(_decision, {"errors": [TEXT]}, "errors", ["x-?"], id="decision-errors"),
+    ],
+)
+def test_an_exposure_row_and_a_policy_decision_row_encode(
+    build: Callable[..., dict[str, Any]], over: dict[str, Any], column: str, stored: Any
+) -> None:
+    row = build(**over)
+
+    encode_insert(_TABLE[build], [build(), row])
+
+    assert row[column] == stored
