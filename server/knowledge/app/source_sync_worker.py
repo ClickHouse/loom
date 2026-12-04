@@ -378,7 +378,10 @@ async def _known_copies(
     for item, uri in zip(selected, uris, strict=True):
         raw = recorded.get(resource_digest(item.id))
         raw = raw if isinstance(raw, dict) else {}
-        entry = dict(raw) if uri in stored else {k: raw[k] for k in ("retry_at",) if k in raw}
+        if uri in stored:
+            entry = dict(raw)
+        else:
+            entry = {"retry_at": raw["retry_at"]} if "retry_at" in raw else {}
         copies.append(_Copy(item, uri, uri in stored, entry))
     return copies, unselected
 

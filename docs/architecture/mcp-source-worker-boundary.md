@@ -54,9 +54,10 @@ worker](../../source_worker/README.md#running-the-companion)).
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by
-that registration's mode. The worker's digest must match the stored revision, which must
-not change during the check. The evidence carries Loom's own clock time, not the
-worker's `fetched_at`, and expires within its bounded lifetime.
+that registration's mode. It confirms the owner's access only: the worker's digest is
+not compared with the stored copy's, so a changed resource keeps its copy until the copy
+is due again. The evidence carries Loom's own clock time, not the worker's `fetched_at`,
+and expires within its bounded lifetime.
 
 ## Worker provisioning
 

@@ -1311,8 +1311,8 @@ async def test_resource_read_titles_the_document_with_its_uri(pin: list[str]) ->
     [
         ("POST", True, "forbidden"),
         ("POST", False, "denied"),
-        ("GET", True, "denied"),
-        ("DELETE", True, "denied"),
+        ("GET", False, "denied"),
+        ("DELETE", False, "denied"),
     ],
 )
 def test_only_the_reads_403_is_the_upstreams_access_refusal(

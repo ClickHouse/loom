@@ -319,6 +319,19 @@ async def test_a_snapshot_copy_has_its_access_checked_without_its_content(world)
 
 
 @pytest.mark.asyncio
+async def test_an_access_check_confirms_access_whatever_the_digest(world) -> None:
+    # A check confirms the owner's access only; a changed resource keeps its copy until
+    # the copy is due again.
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    world.worker.texts["doc:one"] = "changed upstream"
+    result, _ = await world.turn(_detail(old))
+    assert world.worker.calls == [("check", "doc:one"), ("check", "doc:two")]
+    assert not world.written and not world.retired
+    assert result.status == "ok" and len(world.listings) == 1
+
+
+@pytest.mark.asyncio
 async def test_recently_confirmed_copies_skip_the_turn(world) -> None:
     world.stored = {_uri(i) for i in _IDS}
     recent = datetime.now(UTC) - timedelta(seconds=60)

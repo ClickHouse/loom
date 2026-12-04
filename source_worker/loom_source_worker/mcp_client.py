@@ -136,7 +136,7 @@ def _check_response(
     status = response.status_code
     if status == 401:
         raise MCPSourceError("reconnect")
-    if status == 403 and reads and method == "POST":
+    if status == 403 and reads:
         raise MCPSourceError("forbidden")
     if response.is_redirect or status == 403:
         raise MCPSourceError("denied")
