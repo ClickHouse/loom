@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -550,6 +551,17 @@ def test_a_removed_mirrored_source_keeps_its_name_from_an_add(
     assert row.access == domain.MIRRORED_ACCESS and row.pending_delete is pending_delete
 
 
+def test_a_removed_worker_source_keeps_its_name_from_an_add(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], credential_mode="worker", active=False)
+    assert _code(app.handle_knowledge_source_add(_add())) == "SOURCE_WORKER_OWNED"
+    assert fake.rows[key].credential_mode == "worker"
+    # An active worker source's name is taken like any other.
+    fake.rows[key] = dataclasses.replace(fake.rows[key], active=True)
+    assert _code(app.handle_knowledge_source_add(_add())) == "SOURCE_EXISTS"
+
+
 def test_remove_with_documents_marks_them_for_the_worker(fake: _Store) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     fake.states["design-decks"] = {"state_value": "stamp", "detail": json.dumps({"status": "ok"})}
@@ -971,6 +983,157 @@ def test_a_name_added_again_starts_with_a_fresh_sync_state(fake: _Store) -> None
         )
     )
     assert seen.sync.model_dump() == app.KnowledgeSourceSync().model_dump()
+
+
+def test_list_and_inspect_hide_details_of_a_worker_marked_shared_source(fake):
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    name = "design-decks"
+    key = (ORG, NS, name)
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key],
+        owner_subject="synthetic-owner",
+        created_by="synthetic-creator",
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
+    )
+    fake.states[name] = {"detail": '{"status":"private-worker-status"}'}
+
+    listing = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    inspected = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
+        )
+    )
+    for entry in (listing.sources[0], inspected):
+        # Its only marker is the legacy kind; it still answers as a worker row.
+        assert entry.kind == "mcp"
+        assert not entry.owner_subject and not entry.created_by
+        assert not entry.items and not entry.config
+        assert entry.sync == app.KnowledgeSourceSync()
+    assert not inspected.documents
+
+
+def test_a_callers_connected_worker_row_is_not_owned_and_shows_no_sync(fake, monkeypatch):
+    from server.knowledge.app import connected_accounts
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    name = "design-decks"
+    key = (ORG, NS, name)
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key],
+        credential_mode="connected",
+        owner_subject="synthetic-owner",
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
+    )
+    monkeypatch.setattr(app.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(
+        connected_accounts, "own_subject", AsyncMock(return_value=(ORG, "synthetic-owner"))
+    )
+    fake.states[name] = {"detail": '{"status":"private-worker-status"}'}
+
+    inspected = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
+        )
+    )
+    assert inspected.owned_by_caller is False and not inspected.owner_subject
+    assert inspected.sync == app.KnowledgeSourceSync()
+    listing = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listing.sources[0].owned_by_caller is False
+
+
+@pytest.mark.parametrize("after_lease", [False, True])
+def test_native_sync_refuses_a_worker_marker_without_writing(fake, monkeypatch, after_lease):
+    from server.knowledge.app import connected_sources
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    name = "design-decks"
+    key = (ORG, NS, name)
+    native = dataclasses.replace(fake.rows[key], credential_mode="connected", access="mirrored")
+    worker = dataclasses.replace(
+        native,
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
+    )
+    selected = iter((native, worker) if after_lease else (worker, worker))
+
+    async def load(*args):
+        return next(selected)
+
+    monkeypatch.setattr(app, "_source_or_404", load)
+    object_auth = object()
+    monkeypatch.setattr(connected_sources, "current_auth", lambda: object_auth)
+    monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
+    before = dict(fake.states)
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name=name, full=True)
+    assert _code(app.handle_knowledge_source_sync_now(body)) == "SOURCE_WORKER_OWNED"
+    assert fake.states == before
+
+
+@pytest.mark.parametrize("after_lease", [False, True])
+def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after_lease):
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    native = fake.rows[key]
+    worker = dataclasses.replace(
+        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    )
+    selected = iter((native, worker) if after_lease else (worker,))
+
+    async def load(*args):
+        return next(selected)
+
+    monkeypatch.setattr(app, "_source_or_404", load)
+    before = dict(fake.rows)
+    with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    assert fake.rows == before
+
+
+@pytest.mark.parametrize("after_lease", [False, True])
+def test_rotate_refuses_a_worker_source(fake, monkeypatch, after_lease):
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    native = fake.rows[key]
+    worker = dataclasses.replace(
+        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    )
+    # Before the probe, or only on the reread under the lease after it.
+    selected = iter((native, worker) if after_lease else (worker,))
+
+    async def load(*args):
+        return next(selected)
+
+    monkeypatch.setattr(app, "_source_or_404", load)
+    probes, before = list(fake.probes), dict(fake.rows)
+    body = KnowledgeSourceRotateInput(
+        org=ORG, namespace=NS, name="design-decks", credential=SECRET.replace("a@b", "c@d")
+    )
+    with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
+        asyncio.run(app.handle_knowledge_source_rotate(body))
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    assert fake.rows == before
+    assert (len(fake.probes) > len(probes)) is after_lease
+
+
+def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    )
+
+    async def not_admin(*args):
+        return False
+
+    monkeypatch.setattr(app.authz, "row_in_scope", not_admin)
+    body = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="design-decks")
+    with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
+        asyncio.run(app.handle_knowledge_source_check(body))
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
 
 
 def test_the_call_ledger_keeps_no_credential() -> None:

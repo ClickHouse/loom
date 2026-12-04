@@ -105,7 +105,12 @@ async def _discover(org: str, result: CodeDiscovery) -> None:
         confident_similarity=confident,
         deadline_ms=1500,
     )
-    if out.partial or out.epistemic == "partial" or out.legs_timed_out:
+    if (
+        out.partial
+        or out.epistemic == "partial"
+        or out.legs_timed_out
+        or out.retrieval_work.get("literal_read_cut")
+    ):
         result.status, result.note = "deferred", "retrieval or index freshness is incomplete"
         return
     units = [

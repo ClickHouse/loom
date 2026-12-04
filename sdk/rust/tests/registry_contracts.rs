@@ -4377,6 +4377,77 @@ fn knowledge_source_sync_now() {
     );
 }
 #[test]
+fn knowledge_source_live() {
+    let value: clickhouse_loom::KnowledgeSourceLiveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"resource_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceLiveOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["document"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.live:document"
+    );
+}
+#[test]
+fn knowledge_source_worker_profiles() {
+    let value: clickhouse_loom::WorkerProfilesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerProfilesOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["profiles"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_profiles:profiles"
+    );
+    assert_eq!(
+        encoded["next_page"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_profiles:next_page"
+    );
+}
+#[test]
+fn knowledge_source_worker_approve() {
+    let value: clickhouse_loom::WorkerApproveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"worker_id\":\"sample\",\"profile_digest\":\"sample\",\"modes\":[],\"expected_generation\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerApproveOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["approval_generation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_approve:approval_generation"
+    );
+}
+#[test]
+fn knowledge_source_worker_enroll() {
+    let value: clickhouse_loom::WorkerEnrollInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"worker_id\":\"sample\",\"profile_digest\":\"sample\",\"connection_id\":\"sample\",\"connection_generation\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerEnrollOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["connection_id"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_enroll:connection_id"
+    );
+    assert_eq!(
+        encoded["connection_generation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_enroll:connection_generation"
+    );
+}
+#[test]
 fn connection_list() {
     let value: clickhouse_loom::ConnectionListInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
@@ -6780,6 +6851,22 @@ fn ops_health() {
     );
 }
 #[test]
+fn ops_incidents() {
+    let value: clickhouse_loom::OpsIncidentsInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OpsIncidentsOutput =
+        serde_json::from_str("{\"status\":\"ok\",\"window_minutes\":1,\"requests\":\"read\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["incidents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "ops.incidents:incidents"
+    );
+}
+#[test]
 fn ops_projection_failures_list() {
     let value: clickhouse_loom::ProjectionFailureListInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
@@ -8759,6 +8846,11 @@ fn code_symbol() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["lead"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:lead"
+    );
+    assert_eq!(
         encoded["lessons_left_out"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.symbol:lessons_left_out"
@@ -8868,6 +8960,11 @@ fn code_edit_context() {
         serde_json::from_str("{\"definitions\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["lead"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:lead"
+    );
     assert_eq!(
         encoded["lessons_left_out"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
@@ -10476,6 +10573,11 @@ fn code_grep() {
         encoded["lessons_left_out"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.grep:lessons_left_out"
+    );
+    assert_eq!(
+        encoded["lead"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.grep:lead"
     );
     assert_eq!(
         encoded["related"],

@@ -336,6 +336,7 @@ export async function codeSymbol(id: CodeId, name: string): Promise<CodeSymbolRe
     include_history: true,
     include_examples: false,
     include_lessons: false,
+    lead: false,
   });
 }
 

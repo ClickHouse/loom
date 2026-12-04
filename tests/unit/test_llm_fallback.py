@@ -11,6 +11,7 @@ import pytest
 
 from server.llm.client import LLMResult
 from server.llm.fallback import FallbackLLMClient, hands_over, is_provider_outage
+from server.observability import degradations
 
 
 class _Client:
@@ -71,6 +72,7 @@ async def test_primary_answers_when_healthy() -> None:
     fb = FallbackLLMClient(p, s)
     res = await fb.complete("sys", "user")
     assert res.model == "strong" and s.calls == 0 and fb.fallbacks == 0
+    assert degradations.current() == []
     assert fb.model == "strong" and fb.provider == "fake"
 
 
@@ -86,6 +88,19 @@ async def test_outage_falls_through_to_secondary_and_is_counted(monkeypatch) -> 
     assert res.model == "cheap" and res.text == "from cheap"
     assert p.calls == 1 and s.calls == 1 and fb.fallbacks == 1
     assert recorded == [{"from_model": "strong", "to_model": "cheap", "reason": "http_503"}]
+    # The answer names the model that stood in, for `memory.ask` and `code.ask` alike.
+    assert degradations.current() == ["llm: fallback_model_answered (http_503)"]
+
+
+async def test_a_secondary_that_fails_too_claims_no_answer() -> None:
+    degradations.begin()
+    p, s = (
+        _Client("strong", raise_exc=_http_error(503)),
+        _Client("cheap", raise_exc=_http_error(503)),
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await FallbackLLMClient(p, s).complete("sys", "user")
+    assert s.calls == 1 and degradations.current() == []
 
 
 async def test_configuration_errors_do_not_fall_back() -> None:

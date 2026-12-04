@@ -87,6 +87,24 @@ def test_parse_judgement_reads_json_and_never_invents_a_label() -> None:
     assert so.parse_judgement('{"outcome":"positive","confidence":7}')[1] == 1.0
 
 
+def test_judge_prompt_reads_a_required_stop_as_unclear_not_negative() -> None:
+    system, _ = so.judge_prompt(
+        "The change is implemented and CI is green. It is not merged: the user approves every merge.",
+        [],
+    )
+    negative = system[system.index("negative = ") : system.index("unclear = ")]
+    unclear = system[system.index("unclear = ") : system.index("Judge only")]
+    # a stop the user, a permission, a policy or an approval called for is not a failure
+    for word in ("restriction", "permission", "policy", "approval", "report"):
+        assert word in unclear
+    assert "own work" in negative
+    assert "approval" not in negative
+    positive = system[system.index("positive = ") : system.index("negative = ")]
+    # a report-only session is unclear, not positive: the precedence is explicit
+    assert "unclear, not positive" in positive
+    assert "required stop" in positive
+
+
 def test_parse_lessons_strips_numbering_dedups_and_caps_at_four() -> None:
     text = json.dumps(
         {
@@ -206,8 +224,8 @@ async def test_label_sessions_judges_unlabelled_summaries_and_isolates_failures(
     table, rows = ch.inserted[0]
     assert table == OUTCOMES_TABLE
     assert [(r["session_id"], r["outcome"], r["source"]) for r in rows] == [
-        ("s1", "positive", "judged"),
-        ("s3", "unclear", "judged"),
+        ("s1", "positive", so.JUDGED_SOURCE),
+        ("s3", "unclear", so.JUDGED_SOURCE),
     ]
     assert (
         rows[0]["confidence"] == 0.9
@@ -343,6 +361,28 @@ async def test_distil_skips_when_no_neighbour_is_close_enough_or_nothing_was_lea
     await so.distil_contrasts(ch, llm, so.DistillConfig(), result, writer=writer)
     assert result.contrast_candidates == 3 and result.unpaired == 3 and written == []
     assert len(llm.calls) == 1  # only the paired session cost a model call
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_a_negative_the_earlier_judge_wrote_seeds_no_reflection() -> None:
+    # A label written before the prompt changed (source "judged") may call a
+    # required stop a negative: it stays on record but must not seed a reflection.
+    # A client's own label and the current judge's label still do.
+    ch = FakeCH()
+    ch.all_returns.append([])
+    await so.distil_contrasts(ch, FakeLLM([]), so.DistillConfig(), so.DistillResult())
+    _, sql, params = ch.calls[0]
+    assert params["seed"] == ["client", so.JUDGED_SOURCE]
+    assert "judged" not in params["seed"]
+    assert "has({seed:Array(String)}, o.source)" in sql
+
+
+def test_the_positive_neighbour_is_seeded_only_from_the_same_sources() -> None:
+    # The nearest positive is handed to the model as a success and its lessons are
+    # written: an earlier "judged" positive, from a report-only session, must not be it.
+    assert "has({seed:Array(String)}, source)" in so._NEAREST_POSITIVE_SQL
+    assert "judged" not in so.SEEDING_SOURCES
 
 
 @pytest.mark.asyncio

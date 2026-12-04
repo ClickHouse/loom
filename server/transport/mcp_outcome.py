@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import llm_free, request_work
 from server.core.naming import present
-from server.observability import genai
+from server.observability import degradations, genai
 from server.transport._common import ledger_identity
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
@@ -97,9 +97,11 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     from server.transport.mcp_tools import search_answer
 
     answer = search_answer(result.model_dump(), call.arguments, call.rl_ns, call.mcp_session_id)
-    answer["structuredContent"] = request_work.flag_response(
-        _coerce_bigints(answer["structuredContent"])
-    )
+    structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
+    answer["structuredContent"] = request_work.flag_response(structured)
+    if notes := structured.get("degraded"):
+        # The text summary a client reads first says so too.
+        answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
     if request_work.mirror_marked():
         answer["content"] = [
             {"type": "text", "text": json.dumps({"mirrored": True})},
@@ -123,7 +125,8 @@ async def _success_response(
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
     result_dict = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
-    result_dict = _coerce_bigints(result_dict)
+    # `degraded` rides the stored replay and the `explain` shape as HTTP's body carries it.
+    result_dict = degradations.on_response(_coerce_bigints(result_dict))
     if isinstance(result_dict, dict):
         result_dict = request_work.flag_response(result_dict)
 

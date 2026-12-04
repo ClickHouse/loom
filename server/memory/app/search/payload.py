@@ -22,6 +22,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -47,7 +48,8 @@ def _resolve_relative_words(hits: list[Any]) -> None:
             new = resolve_relative_phrase(text, anchor)
             if new != text:
                 h.content_excerpt = new
-        except Exception:  # noqa: BLE001 — a rendering nicety never breaks a search
+        except Exception as exc:  # noqa: BLE001 — a rendering nicety never breaks a search
+            degradations.partial("memory.search", "relative_dates_unresolved", exc)
             continue
 
 
@@ -174,6 +176,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 prev = folded_by_key.get((ns, key), 0)
                 folded_by_key[(ns, key)] = max(prev, int(count))
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
+        degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)
         return 0
     filled = 0
@@ -248,6 +251,7 @@ async def _fill_hit_tags(
         try:
             by_key = await _read_row_tags(input.org, nss, [str(h.memory_key) for h in gaps])
         except Exception as e:  # noqa: BLE001 — tags are additive, never a failure
+            degradations.partial("memory.search", "tags_unread", e)
             log.warning("memory.search: include_tags read failed: %s", e)
             by_key = {}
         if work is not None:
@@ -265,7 +269,7 @@ async def _fill_hit_tags(
         got = list(stamped) if stamped is not None else by_key.get((ns, str(h.memory_key)))
         try:
             h.tags = list(got) if got else []
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field
             continue
         if got:
             filled += 1
@@ -386,6 +390,7 @@ async def _expand_unit_bodies(
                 exclude_high_sensitivity=True,
             )
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
+            degradations.partial("memory.search", "unit_bodies_unread", e)
             log.debug("unit bodies read failed for %s/%s: %s", ns, sid, e)
             return []
 
@@ -635,6 +640,7 @@ async def _expand_source_bodies(
                     by_key[k], spans[k] = linked_eid, span
                     break
     except Exception as e:  # noqa: BLE001 — a body read never fails a search
+        degradations.partial("memory.search", "source_bodies_unread", e)
         log.debug("source bodies read failed: %s", e)
         return (0, 0)
     budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)

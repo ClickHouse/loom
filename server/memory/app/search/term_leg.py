@@ -36,6 +36,7 @@ from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, is_computed_row
 from server.memory.store import shared as shared_repo
 from server.memory.store.embeddings import live_vectors
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -131,9 +132,11 @@ async def outcome(task: asyncio.Task[TermLeg] | None, wait_s: float) -> TermLeg:
         return TermLeg("off")
     try:
         return await asyncio.wait_for(task, wait_s)
-    except TimeoutError:
+    except TimeoutError as e:  # `memory_term_leg_wait_ms`, a fixed bound
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         return TermLeg("timed_out")
     except Exception as e:  # noqa: BLE001 — a failed read withholds the definitions only
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         log.warning("term leg failed, its definitions withheld: %s", error_summary(e))
         return TermLeg("failed")
 
@@ -200,7 +203,8 @@ async def _read(
 ) -> TermLeg:
     try:
         return await _read_bounded(org, namespace, query, excluded, query_vec, model, whole=whole)
-    except TimeoutError:
+    except TimeoutError as e:  # the leg's work bound (`_Work`), a constant
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         return TermLeg("timed_out")
 
 
@@ -352,6 +356,7 @@ async def _score(
     try:
         vectors = await live_vectors(org, namespace, idents, model=model, sequential=False)
     except Exception as e:  # noqa: BLE001 — a score is not worth failing the search over
+        degradations.partial("memory.search", "term_scores_unread", e)
         log.warning("term leg scores not read: %s", error_summary(e))
         return
     for ident, hit in zip(idents, hits, strict=True):

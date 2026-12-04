@@ -21,6 +21,7 @@ import { useAbortableEffect } from "../lib/hooks";
 import {
   actorScope,
   detailsHidden,
+  isWorkerSource,
   kindLabel,
   SYNC_OFF,
   syncBadge,
@@ -73,9 +74,10 @@ type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   const badge = syncBadge(s.sync, s.credential_mode);
-  // The server shows a connected source's sync state only to its verified owner, and a
-  // crawl source's only to a current operator.
-  const privateSync = detailsHidden(s);
+  // The server shows a connected source's sync state only to its verified owner, a
+  // crawl source's only to a current operator, and a worker source's to nobody.
+  const worker = isWorkerSource(s);
+  const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -89,9 +91,11 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
           {privateSync ? (
             <span className="text-xs text-text-muted">
-              {s.owned_by_caller
-                ? "Your access to this source could not be verified"
-                : "Sync state is not available to you"}
+              {worker
+                ? "Sync state is not shown for worker sources"
+                : s.owned_by_caller
+                  ? "Your access to this source could not be verified"
+                  : "Sync state is not available to you"}
             </span>
           ) : (
             <TipTarget tip={badge.tip}>
@@ -257,6 +261,8 @@ function ScopedSourcesList({
   );
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
+    // The server serves only removal for a worker source; the dashboard offers none.
+    if (isWorkerSource(s)) return [];
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });

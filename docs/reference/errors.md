@@ -430,7 +430,7 @@ Raised in `server/knowledge/app/conversations.py`.
 
 #### `CONNECTION_UNAVAILABLE`
 
-Raised in `server/knowledge/app/connected_accounts.py`.
+Raised in `server/knowledge/app/connected_accounts.py`, `server/knowledge/app/connected_sources.py`.
 
 #### `CONSTRAINT_VIOLATION`
 
@@ -754,7 +754,7 @@ HTTP 503, raised as `server.core.pg.PostgresUnavailableError`. 503 — Postgres,
 
 #### `PRECONDITION_FAILED`
 
-HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches the definition's text, or an erasure that landed while a `namespace.restore` ran. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that landed while a `namespace.restore` ran. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `PROBE_BUSY`
 
@@ -922,7 +922,7 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `SOURCE_REPLACED`
 
-HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request); act on the current one. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one. Category `input`, retryable: no.
 
 #### `SOURCE_TAGS_LOCKED`
 
@@ -931,6 +931,10 @@ Raised in `server/knowledge/app/writes.py`.
 #### `SOURCE_UNREACHABLE`
 
 Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+
+#### `SOURCE_WORKER_OWNED`
+
+Raised in `server/knowledge/app/sources.py`.
 
 #### `SUBSTRING_NOT_FOUND`
 
@@ -963,6 +967,10 @@ Raised in `server/identity/app/me_service_accounts.py`.
 #### `UNKNOWN_ARGUMENT`
 
 Raised in `server/transport/arg_check.py`. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `UNKNOWN_BRANCH`
+
+HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read. Category `input`, retryable: no.
 
 #### `UNKNOWN_FIELD`
 

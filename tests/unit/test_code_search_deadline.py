@@ -30,6 +30,7 @@ from server.code.app.search import gather as cs_gather
 from server.code.app.search import rerank as cs_rerank
 from server.code.app.search.rerank import _rerank_stage
 from server.code.app.search.voting import _voting_leg_config
+from server.observability import degradations
 from server.settings import settings
 
 _UNIT = dict(
@@ -156,18 +157,25 @@ def _run(
         patch("server.llm.client.get_llm_client_for_model", lambda m: _LLM()),
     ):
         t0 = time.perf_counter()
-        res = asyncio.run(
-            cs.search(
-                repo,
-                "o",
-                "n",
-                query=kw.pop("query", _QUESTION),
-                top_k=5,
-                embedder=_Embedder(),
-                **kw,
-            )
-        )
+        res = asyncio.run(_search(repo, **kw))
     return repo, res, time.perf_counter() - t0
+
+
+# The `degraded` entries of the last `_run`.
+_NOTES: list[str] = []
+
+
+def _llm_notes() -> list[str]:
+    # The fake repo reads no fan-in, which adds its own entry.
+    return [n for n in _NOTES if n.startswith("llm:")]
+
+
+async def _search(repo: _Repo, **kw: Any) -> Any:
+    res = await cs.search(
+        repo, "o", "n", query=kw.pop("query", _QUESTION), top_k=5, embedder=_Embedder(), **kw
+    )
+    _NOTES[:] = degradations.current()
+    return res
 
 
 # ---- llm_legs -------------------------------------------------------------------------------
@@ -267,8 +275,15 @@ def test_no_deadline_is_served_as_before() -> None:
 
 
 def test_grace_bounds_hyde_past_the_plain_legs() -> None:
-    _, res, wall = _run(llm_delay=2.0, grace_ms=100)
-    assert wall < 1.0 and res.legs_timed_out == ["hyde"] and res.epistemic == "partial"
+    """The grace is a fixed bound: a HyDE leg it cuts, with no deadline or with time
+    left, is named in `degraded`; one a deadline cuts first is the budget working."""
+    for deadline_ms in (None, 5000):
+        _, res, wall = _run(llm_delay=2.0, grace_ms=100, deadline_ms=deadline_ms)
+        assert wall < 1.0 and res.legs_timed_out == ["hyde"] and res.epistemic == "partial"
+        assert _llm_notes() == ["llm: hyde_leg_dropped (past its grace)"]
+    with patch.object(cs_gather, "MODEL_LEG_MIN_MS", 0):
+        _, res, _ = _run(llm_delay=2.0, grace_ms=5000, deadline_ms=400)
+    assert res.legs_timed_out == ["hyde"] and _llm_notes() == []
 
 
 def test_the_deadline_waits_for_the_first_content_leg() -> None:

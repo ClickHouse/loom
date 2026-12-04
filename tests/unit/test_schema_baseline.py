@@ -175,6 +175,7 @@ def test_the_journal_files() -> None:
         "118_store_names_reserved.sql",
         "119_workspace_crawl.sql",
         "120_usage_label_provenance.sql",
+        "121_code_repo_base_namespace.sql",
     ]
 
 

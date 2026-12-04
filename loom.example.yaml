@@ -2444,7 +2444,9 @@ settings:
   # [live]
   # code_egress_connect_timeout_s: 15.0
 
-  # Seconds one enrichment of a code result may take before it is left empty. [live]
+  # Seconds one enrichment of a code result may take before it is left empty. A
+  # code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value
+  # near that serves such a call no `lead` block. [live]
   # code_enrich_timeout_s: 0.5
 
   # Incoming call sites read before ranking usage examples. The coverage lookup accepts
@@ -3097,8 +3099,8 @@ settings:
   # directly registered pages and database membership without parent fetches. [restart]
   # knowledge_live_search_max_ancestors: 3
 
-  # Seconds for local connection stops, including their source retirement writes.
-  # [restart]
+  # Seconds for each bounded step of local connected-account cleanup; provider
+  # revocation has its own bound (knowledge_connected_revoke_timeout_s). [restart]
   # knowledge_connected_stop_timeout_s: 20.0
 
   # Seconds for best-effort provider revocation after every local stop has committed.
@@ -3181,6 +3183,23 @@ settings:
   # Require protected automatic session capture and persist deployment privacy state.
   # Off does not lift protection while the deployment latch remains set. [restart]
   # knowledge_mirrored_sources_enabled: false
+
+  # Path to the operator's source worker routes file. Empty disables the worker
+  # directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is
+  # postgres. [restart]
+  # knowledge_source_worker_routes_file: ""
+
+  # Seconds a live read may spend on authority checks and its worker request. At most 8,
+  # the default: a value can only shorten it. [restart]
+  # knowledge_source_worker_live_timeout_s: 8.0
+
+  # Seconds reserved after a live read for accounting and delivery. At most 2, the
+  # default: a value can only shorten it. [restart]
+  # knowledge_source_worker_publication_timeout_s: 2.0
+
+  # Seconds one response frame may spend acquiring authority locks and sending. At most
+  # 1, the default; the remaining publication deadline can shorten it further. [restart]
+  # knowledge_source_worker_frame_timeout_s: 1.0
 
   # Mirrored reads require a complete listing and group observation within this many
   # seconds; missing or older evidence admits nobody. [restart]
@@ -5055,6 +5074,19 @@ settings:
   # Pairs the `procedure_plane` check measures success retention over before its warning
   # can fire. [restart]
   # ops_procedure_plane_min_pairs: 20
+
+  # Minutes of history ops.incidents reads: a provider failure seen within them, and the
+  # caller's org's request failures over them. [restart]
+  # ops_incidents_window_minutes: 15
+
+  # Share (0-1) of one SLO class's requests in the window, other than ops.incidents'
+  # own, failing on the server, at which ops.incidents lists a `requests` incident.
+  # [restart]
+  # ops_incidents_error_share: 0.1
+
+  # Requests of one SLO class in the window, other than ops.incidents' own, before
+  # ops.incidents judges its share. [restart]
+  # ops_incidents_min_requests: 20
 
   # Periodic re-hash of audit rows; a mismatch writes `audit.tamper_detected`. Per-row
   # detection, not a hash chain (see server/observability/audit.py). [restart]

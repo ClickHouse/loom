@@ -675,7 +675,7 @@ module ClickHouse
       CODE = "POSTGRES_UNAVAILABLE"
     end
 
-    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches the definition's text, or an erasure that landed while a `namespace.restore` ran.
+    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that landed while a `namespace.restore` ran.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
     end
@@ -885,7 +885,7 @@ module ClickHouse
       CODE = "SOURCE_QUOTA"
     end
 
-    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request); act on the current one.
+    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one.
     class SourceReplaced < Error
       CODE = "SOURCE_REPLACED"
     end
@@ -898,6 +898,11 @@ module ClickHouse
     # `SOURCE_UNREACHABLE`: Server code
     class SourceUnreachable < Error
       CODE = "SOURCE_UNREACHABLE"
+    end
+
+    # `SOURCE_WORKER_OWNED`: Server code
+    class SourceWorkerOwned < Error
+      CODE = "SOURCE_WORKER_OWNED"
     end
 
     # `SUBSTRING_NOT_FOUND`: Server code
@@ -940,6 +945,11 @@ module ClickHouse
       CODE = "UNKNOWN_ARGUMENT"
     end
 
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    class UnknownBranch < Error
+      CODE = "UNKNOWN_BRANCH"
+    end
+
     # `UNKNOWN_FIELD`: Server code
     class UnknownField < Error
       CODE = "UNKNOWN_FIELD"
@@ -980,7 +990,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (195 codes); a code not
+    # The Error subclass for each server code (197 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1162,6 +1172,7 @@ module ClickHouse
       "SOURCE_REPLACED" => SourceReplaced,
       "SOURCE_TAGS_LOCKED" => SourceTagsLocked,
       "SOURCE_UNREACHABLE" => SourceUnreachable,
+      "SOURCE_WORKER_OWNED" => SourceWorkerOwned,
       "SUBSTRING_NOT_FOUND" => SubstringNotFound,
       "TASK_NOT_BLOCKABLE" => TaskNotBlockable,
       "TASK_NOT_DEFERRABLE" => TaskNotDeferrable,
@@ -1170,6 +1181,7 @@ module ClickHouse
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
+      "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,
       "VALIDATION" => Validation,
       "VALIDATION_FAILED" => ValidationFailed,

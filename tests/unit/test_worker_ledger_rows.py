@@ -172,3 +172,13 @@ def test_spend_a_worker_drained_itself_is_not_counted_again(
     assert [e.operation for e in emitter.events] == ["worker.titler"]
     assert ticks == ["worker.titler"]
     assert emitter.events[0].embedding_tokens == 50 and emitter.events[0].namespace == "n"
+
+
+def test_a_pass_starts_with_no_degradation_note() -> None:
+    """A worker task keeps its context from pass to pass: a note the last pass made must
+    not hold the next one's rows back (backport gaps, review briefs)."""
+    from server.observability import degradations
+
+    degradations.partial("code_index", "lexical_leg_dropped", "x")
+    sup._begin_pass_accounting()
+    assert degradations.current() == []

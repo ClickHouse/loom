@@ -433,10 +433,11 @@ def names_plugin_profile(schema_profile: str | None) -> bool:
 
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
 # nothing tells every session to call a Loom tool (its instruction block names the
-# search for code the agent's own search misses, a task that names no file or symbol,
-# or one its prompt hook's pointers miss, and the pre-edit read for two or more
-# definitions the agent can name), so a schema loaded upfront is read on every
-# request of a session that rarely calls it.
+# search for code the agent's own search misses and a task that names no file or
+# symbol, and the pre-edit read for two or more definitions the agent can name; the
+# pointers its prompt hook sends for a search answer ask for a search only when none
+# fits), so a schema loaded upfront is read on every request of a session that rarely
+# calls it.
 _ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
 
 
@@ -456,10 +457,10 @@ def loads_on_demand(schema_profile: str | None) -> bool:
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:
     """The URL's `?schema_profile=` with a plugin connection's `?mode=` folded in, so
     every reader of the profile sees one value: `memory` and `code` name the profile
-    that lists that plane alone, read as the plugin's hooks read the option: trimmed,
-    in any case. Any other mode (`both`, a typo, none) and any other profile leave the
-    value as the URL gave it. The one-plane names are not the URL's to give, so a
-    plane has one spelling: a URL that gives one names no profile."""
+    that lists that plane alone, read as the plugin's hooks read the endpoint's `mode`:
+    trimmed, in any case. Any other mode (`both`, a typo, none) and any other profile
+    leave the value as the URL gave it. The one-plane names are not the URL's to give,
+    so a plane has one spelling: a URL that gives one names no profile."""
     profile = str(requested or "").lower()
     if profile in PLUGIN_PLANE_PROFILES.values():
         return None

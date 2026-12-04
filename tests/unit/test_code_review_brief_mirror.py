@@ -202,6 +202,14 @@ async def test_mirror_merge_facts_finds_the_merge_by_subject_not_body_and_caches
     # the root has no ^1; the error propagates to the handler's catch
     with pytest.raises(gitrepo.GitError):
         await review_brief_sources.mirror_commit_facts(git_dir, root)
+    # a sha the mirror does not hold, full or short, is a miss and no failure to note
+    for absent in ("0123456789abcdef0123456789abcdef01234567", "abc1234"):
+        assert await review_brief_sources.mirror_commit_facts(git_dir, absent) is None
+    # a directory git cannot read is a failed mirror, which raises
+    not_a_repo = Path(git_dir).parent / "not-a-repo"
+    not_a_repo.mkdir()
+    with pytest.raises(gitrepo.GitError):
+        await review_brief_sources.mirror_commit_facts(str(not_a_repo), sha7)
 
 
 @pytest.mark.asyncio
@@ -240,10 +248,17 @@ class _LedgerlessRepo:
         return self.stored
 
     async def pr_merge_facts(
-        self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
+        self,
+        org: str,
+        ns: str,
+        *,
+        pr_number: int = 0,
+        merge_sha: str = "",
+        within_head: bool = True,
     ) -> dict[str, Any] | None:
         return None  # the PR predates the backfill horizon
 
+    # The build's reads answer: a failed one notes and leaves the brief unstored.
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:
