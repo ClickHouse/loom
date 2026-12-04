@@ -19,6 +19,14 @@ import pytest
 
 from tests.integration._resources import unique_org
 
+_SOURCE = {
+    "name": "handbook",
+    "worker_id": str(uuid.uuid4()),
+    "profile_digest": "a" * 64,
+    "connection_id": str(uuid.uuid4()),
+    "mode": "live",
+    "selection": [{"type": "resource", "id": "doc:one"}],
+}
 _BODIES = {
     "knowledge.source.worker_profiles": {},
     "knowledge.source.worker_approve": {
@@ -33,17 +41,9 @@ _BODIES = {
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
     },
+    "knowledge.source.worker_preview": _SOURCE,
+    "knowledge.source.worker_register": {**_SOURCE, "fingerprint": "a" * 64, "evidence": "x"},
 }
-_SOURCE = {
-    "name": "handbook",
-    "worker_id": str(uuid.uuid4()),
-    "profile_digest": "a" * 64,
-    "connection_id": str(uuid.uuid4()),
-    "mode": "live",
-    "selection": [{"type": "resource", "id": "doc:one"}],
-}
-_BODIES["knowledge.source.worker_preview"] = _SOURCE
-_BODIES["knowledge.source.worker_register"] = {**_SOURCE, "fingerprint": "a" * 64, "evidence": "x"}
 _ADMIN_OPS = ["knowledge.source.worker_approve", "knowledge.source.worker_profiles"]
 _SOURCE_OPS = ["knowledge.source.worker_preview", "knowledge.source.worker_register"]
 # Whatever a refused answer carries, none of these.
