@@ -105,6 +105,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "decision.outcome",
             "decision.precedents",
             "decision.record",
+            "help.get",
             "help.search",
             "knowledge.outline",
             "knowledge.query",
@@ -179,6 +180,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
+            "run.retract_credit",
         ),
         CLIENT_CALL,
     ),
