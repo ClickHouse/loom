@@ -6915,6 +6915,7 @@ class CodeImpactInput(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -6941,6 +6942,7 @@ class CodeImpactBody(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -7793,6 +7795,10 @@ class CodeReviewBriefBody(TypedDict, total=False):
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
+    verdict: NotRequired[
+        Literal["", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"]
+    ]
+    verdict_causes: NotRequired[list[str]]
     pr_number: NotRequired[int]
     merge_sha: NotRequired[str]
     source: NotRequired[Literal["precomputed", "built", "built_from_mirror", "missing"]]
@@ -16061,6 +16067,7 @@ class MemorySearchInput(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16088,6 +16095,7 @@ class MemorySearchInput(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -16149,6 +16157,7 @@ class MemorySearchBody(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16176,6 +16185,7 @@ class MemorySearchBody(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -16293,6 +16303,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16320,6 +16331,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -16381,6 +16393,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
@@ -16408,6 +16421,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     key_axis: NotRequired[Optional[bool]]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit", "source"]]
     body_budget_tokens: NotRequired[int]
+    short_summaries: NotRequired[bool]
     source_span_chars: NotRequired[int]
     paging: NotRequired[Optional[bool]]
     page: NotRequired[str]
@@ -19678,6 +19692,7 @@ class SearchQueryInput(TypedDict, total=False):
     query: Required[str]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
@@ -19697,6 +19712,7 @@ class SearchQueryBody(TypedDict, total=False):
     query: Required[str]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]

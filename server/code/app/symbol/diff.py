@@ -7,15 +7,32 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
+from server.code.domain.index.test_gate import is_test_path
+from server.code.domain.index.verdicts import is_graphed_path
 
 # What a diff's changed lines are matched against. A class is a definition a diff can edit
 # outside every method (an attribute, a decorator), and a line of its body is not the
 # method's below it.
 DEFINITION_KINDS = ("function", "method", "fixture", "class")
+# Where a line `unmapped_lines` names sits: an old line the diff removes or replaces, the
+# old line a run of added lines with no text in the diff follows, or a new line it adds
+Side = Literal["removed", "inserted", "added"]
+# A diff's new side, per path: the extents of its functions there, `(start_line,
+# end_line, seed)`, where `seed` is the id of the definition row a line the diff adds there
+# is placed on, or a function's own when the index holds none (`paired_extents`), and ''
+# for a function no row pairs with, whose lines are placed on none. A path it does not
+# name has a new side nobody read.
+NewSide = dict[str, list[tuple[int, int, str]]]
+
+
+def is_blank(text: str) -> bool:
+    """Whether a changed line is blank: spaces, tabs, form feeds, vertical tabs and a
+    carriage return. A no-break space or another Unicode space is text."""
+    return not text.strip(" \t\f\v\r")
 
 
 class Insertion(NamedTuple):
@@ -32,6 +49,16 @@ class Insertion(NamedTuple):
     continues: bool = False
 
 
+class Block(NamedTuple):
+    """A run of changed lines between two context lines, as the hunk shows them: the old
+    lines `after + 1` on that it removes, and the lines it adds from new line `new` on."""
+
+    after: int
+    new: int
+    removed: tuple[str, ...]
+    added: tuple[str, ...]
+
+
 class Hunk(NamedTuple):
     """What one hunk changes on the old side, the revision the index holds: a diff of a
     working tree starts from HEAD, a pull request's from its merge base."""
@@ -42,6 +69,10 @@ class Hunk(NamedTuple):
     removed: tuple[tuple[int, int], ...]
     # The runs of added lines that replace nothing.
     inserted: tuple[Insertion, ...]
+    # Its runs of changed lines with their text; none for a hunk sent without its lines.
+    blocks: tuple[Block, ...] = ()
+    # Its header's new-side range: the first line and how many lines it holds.
+    new: tuple[int, int] = (0, 0)
 
 
 def _hunk_context_name(ctx: str) -> str:
@@ -71,6 +102,9 @@ def _hunk_context_name(ctx: str) -> str:
 
 
 _HUNK_RE = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+# The line ends `str.splitlines` reads besides a newline: a hunk header's context ends at
+# the first, as the hooks' `diffHeaders` cuts it
+_CONTEXT_END_RE = re.compile("[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def _parse_unified_diff_full(
@@ -85,7 +119,10 @@ def _parse_unified_diff_full(
     ranges: dict[str, list[tuple[int, int]]] = {}
     names: dict[str, set[str]] = {}
     changes: dict[str, list[Hunk]] = {}
-    lines = diff.splitlines()
+    # Split on newlines alone: `splitlines` also splits a form feed or another separator
+    # inside a line, and the hunk's counts no longer match its lines. The newline that
+    # ends the last line opens no line of its own.
+    lines = [x.removesuffix("\r") for x in diff.removesuffix("\n").split("\n")]
     path = ""
     i = 0
     while i < len(lines):
@@ -107,16 +144,16 @@ def _parse_unified_diff_full(
         old_start, old_count = int(m.group(1)), int(m.group(2) or 1)
         start, count = int(m.group(3)), int(m.group(4) or 1)
         ranges[path].append((start, max(start, start + count - 1)))
-        nm = _hunk_context_name(m.group(5) or "")
+        nm = _hunk_context_name(_CONTEXT_END_RE.split(m.group(5) or "", maxsplit=1)[0])
         if nm:
             names[path].add(nm)
-        removed, inserted, i = _hunk_body(lines, i, old_start, old_count, count)
+        removed, inserted, blocks, i = _hunk_body(lines, i, (old_start, start), old_count, count)
         if not removed and not inserted:
             if old_count:
                 removed = [(old_start, old_start + old_count - 1)]
             else:
                 inserted = [Insertion(old_start)]
-        changes[path].append(Hunk(nm, tuple(removed), tuple(inserted)))
+        changes[path].append(Hunk(nm, tuple(removed), tuple(inserted), blocks, (start, count)))
     return ranges, names, changes
 
 
@@ -156,15 +193,18 @@ def _insertion(after: int, added: list[str], above: str | None) -> Insertion:
 
 
 def _hunk_body(
-    lines: list[str], i: int, old_start: int, old_left: int, new_left: int
-) -> tuple[list[tuple[int, int]], list[Insertion], int]:
-    """(removed, inserted, next index): the old-side changes of the hunk body starting at
-    `lines[i]`, read for as long as the header's line counts last. A run of added lines
-    that follows removed lines replaces them and is no insertion of its own."""
+    lines: list[str], i: int, starts: tuple[int, int], old_left: int, new_left: int
+) -> tuple[list[tuple[int, int]], list[Insertion], tuple[Block, ...], int]:
+    """(removed, inserted, blocks, next index): the old-side changes of the hunk body
+    starting at `lines[i]`, whose header's ranges start at `starts` (old, new), read for as
+    long as the header's line counts last, and its runs of changed lines. A run of added
+    lines that follows removed lines replaces them and is no insertion of its own."""
     removed: list[tuple[int, int]] = []
     runs: list[tuple[int, list[str], str | None]] = []  # (after, added lines, the line above)
-    # A zero-count old range names the line the hunk follows, any other its first line.
-    old = old_start if old_left else old_start + 1
+    blocks: list[tuple[int, int, list[str], list[str]]] = []  # Block's fields, in lists
+    # A zero-count range names the line the hunk follows, any other its first line.
+    old = starts[0] if old_left else starts[0] + 1
+    new = starts[1] if new_left else starts[1] + 1
     in_run = False  # inside a run of changed lines that already removed or inserted
     seen = False
     above: str | None = None  # the old line before the next one, when the hunk showed it
@@ -177,27 +217,34 @@ def _hunk_body(
         if _file_header_at(lines, i, body_seen=seen):
             break
         if line.startswith("-") and old_left > 0:
+            if not in_run:
+                blocks.append((old - 1, new, [], []))
             if in_run and removed and removed[-1][1] == old - 1:
                 removed[-1] = (removed[-1][0], old)
             else:
                 removed.append((old, old))
             above, adding = line[1:], None
+            blocks[-1][2].append(line[1:])
             old, old_left, in_run = old + 1, old_left - 1, True
         elif line.startswith("+") and new_left > 0:
             if not in_run:
                 adding = []
                 runs.append((old - 1, adding, above))
+                blocks.append((old - 1, new, [], []))
             if adding is not None:
                 adding.append(line[1:])
-            new_left, in_run = new_left - 1, True
+            blocks[-1][3].append(line[1:])
+            new, new_left, in_run = new + 1, new_left - 1, True
         elif (line.startswith(" ") or not line) and old_left > 0 and new_left > 0:
             above, adding = line[1:], None
             old, old_left, new_left, in_run = old + 1, old_left - 1, new_left - 1, False
+            new += 1
         else:
             break
         seen = True
         i += 1
-    return removed, [_insertion(*r) for r in runs], i
+    text = tuple(Block(a, n, tuple(r), tuple(d)) for a, n, r, d in blocks)
+    return removed, [_insertion(*r) for r in runs], text, i
 
 
 def _name_matches(qualified: str, header_name: str) -> bool:
@@ -248,13 +295,119 @@ def _innermost(
     return owner
 
 
+def paired_extents(
+    functions: list[tuple[int, int, str, str]],
+    parser_rows: list[dict[str, Any]],
+    definitions: list[dict[str, Any]],
+) -> list[tuple[int, int, str]]:
+    """One file's new side (`NewSide`) from its functions there, `(start_line, end_line,
+    qualified_name, own seed)`. A function with a seed of its own (one an open PR adds,
+    which the walk seeds) places its lines on itself. Any other pairs by qualified name
+    with the index's parser-tier rows of the file (`parser_rows`), which the same parser
+    named, and places its lines on the definition row that carries the paired row's id
+    (`definitions`, one row per definition with every tier's id in `tier_ids`). A name the
+    file holds as often on both sides pairs in line order. A name held a different number
+    of times (an overload added or deleted), or one the index does not hold in the file,
+    pairs none of its functions: their seed is '', and their lines are placed on no
+    definition."""
+    row_of = {
+        sid: str(d["symbol_id"])
+        for d in definitions
+        if str(d.get("kind")) != "class"
+        for sid in map(str, d.get("tier_ids") or [d["symbol_id"]])
+    }
+    old: dict[str, list[dict[str, Any]]] = {}
+    for r in sorted(parser_rows, key=lambda r: _span(r)[0]):
+        if str(r.get("kind")) != "class":
+            old.setdefault(str(r["qualified_name"]), []).append(r)
+    new: dict[str, list[tuple[int, int]]] = {}
+    out: list[tuple[int, int, str]] = []
+    for a, b, name, own in sorted(functions):
+        if own:
+            out.append((a, b, own))
+        else:
+            new.setdefault(name, []).append((a, b))
+    for name, spans in new.items():
+        rows = old.get(name, [])
+        if len(rows) != len(spans):
+            out += [(a, b, "") for a, b in spans]
+            continue
+        out += [
+            (a, b, row_of.get(str(r["symbol_id"]), ""))
+            for (a, b), r in zip(spans, rows, strict=True)
+        ]
+    return out
+
+
+def _decorated_start(start: int, changed: dict[int, str]) -> int:
+    """The first line of a Python definition whose `def` or `class` is line `start` on
+    one side of a diff: the parser's extent starts there, and the decorators the diff
+    changes directly above it (`changed`, that side's changed lines by number) are its
+    lines too."""
+    while start - 1 in changed and _DECORATOR_RE.match(changed[start - 1]):
+        start -= 1
+    return start
+
+
+def _widest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` as `_innermost` reads them: the innermost is written last."""
+    return sorted(rows, key=lambda r: _span(r)[0] - _span(r)[1])
+
+
+class _Placed:
+    """One file's function extents on a diff's new side (`NewSide`), read for the
+    definition row a line the diff adds is placed on. A Python function holds the
+    decorators the diff adds above it (`_decorated_start`), as `_FileSpans` holds the
+    ones it removes."""
+
+    def __init__(
+        self, extents: list[tuple[int, int, str]], hunks: list[Hunk], *, python: bool
+    ) -> None:
+        added = dict(_added_lines(hunks)) if python else {}
+        self.rows = _widest_first(
+            [
+                {"start_line": _decorated_start(a, added), "end_line": b, "seed": s}
+                for a, b, s in extents
+            ]
+        )
+
+    def seeds(self, points: list[int]) -> dict[int, str]:
+        """The seed of the innermost function that holds each of `points` (sorted): a
+        definition row's id, a function's own, or '' for a function no row pairs with. A
+        point no function holds is absent."""
+        return {n: str(r["seed"]) for n, r in _innermost(self.rows, points).items()}
+
+
+def _added_lines(hunks: list[Hunk]) -> list[tuple[int, str]]:
+    """(new line, text) of every line the hunks add, in line order."""
+    return [(b.new + k, t) for h in hunks for b in h.blocks for k, t in enumerate(b.added)]
+
+
+def _removed_lines(hunks: list[Hunk]) -> dict[int, str]:
+    """The text of every old line the hunks remove, by line."""
+    return {b.after + 1 + k: t for h in hunks for b in h.blocks for k, t in enumerate(b.removed)}
+
+
 class _FileSpans:
-    """The definition rows of one file, read for where a changed line sits."""
+    """The definition rows of one file, read for where a changed line sits. A line holds
+    the extents of the old side: a Python definition's holds the decorators the diff
+    removes above it (`_decorated_start`), as `_Placed` holds the ones it adds."""
 
     def __init__(self, rows: list[dict[str, Any]], hunks: list[Hunk], *, indented: bool) -> None:
-        # Widest span first: the innermost definition is the last one written.
-        self.rows = sorted(rows, key=lambda r: _span(r)[0] - _span(r)[1])
-        self.covered = cr.merge_ranges(_span(r) for r in self.rows)
+        self.rows = _widest_first(rows)
+        removed = _removed_lines(hunks) if indented else {}
+        # Each row's extent on the old side, with the row: `owners` reads them
+        self.extents = _widest_first(
+            [
+                {
+                    "start_line": _decorated_start(_span(r)[0], removed),
+                    "end_line": _span(r)[1],
+                    "row": r,
+                }
+                for r in rows
+            ]
+        )
+        self.covered = cr.merge_ranges(_span(e) for e in self.extents)
         self.indented = indented
         self.starts = {_span(r)[0]: r for r in self.rows}
         self.ends = {_span(r)[1]: r for r in self.rows}
@@ -267,6 +420,10 @@ class _FileSpans:
             starts, same = self.named.setdefault(_bare(str(r["qualified_name"])), ([], []))
             starts.append(_span(r)[0])
             same.append(r)
+
+    def owners(self, lines: list[int]) -> dict[int, dict[str, Any]]:
+        """The innermost row whose old-side extent holds each of `lines` (sorted)."""
+        return {n: e["row"] for n, e in _innermost(self.extents, lines).items()}
 
     def inserted_in(self, ins: Insertion) -> dict[str, Any] | None:
         """The definition an insertion edits. It sits between two old lines and is inside
@@ -305,39 +462,83 @@ class _FileSpans:
                 return r if _span(r)[0] == _span(r)[1] else None
         return None
 
-    def edited(self, hunks: list[Hunk]) -> tuple[list[dict[str, Any]], int]:
-        """(the rows the hunks edit, their changed lines that sit in none). The edited
+    def edited(
+        self, hunks: list[Hunk], placed: _Placed | None = None
+    ) -> tuple[list[dict[str, Any]], int]:
+        """(the rows the hunks edit, the changed lines the old side places in none, which
+        code.test_gate counts; `unmapped_lines` places each side's lines). The edited
         definition is the innermost one whose span holds a changed line. The removed
         ranges are merged before the walk, so its cost follows the file's extent and not
-        what the hunk headers claim."""
+        what the hunk headers claim. With the file's new side read (`placed`), a line a
+        hunk adds edits the definition row the function that holds it there pairs with,
+        and a line of a function the index holds none of edits nothing. Without it, and
+        for a hunk sent without its lines, a run it adds edits the definition
+        `inserted_in` reads off the old side. A run with a line the new side places on no
+        row (a member, a decorator or a method added in a class body) still edits the
+        class `inserted_in` names (`_classes_of`), as code.test_gate reads it. With
+        `placed`, the count holds only the removed lines in no definition and the runs of
+        hunks sent without their lines, and nothing reads it."""
         removed = cr.merge_ranges(r for h in hunks for r in h.removed)
         inside = _clip(removed, self.covered)
         lines = [n for a, b in inside for n in range(a, b + 1)]
-        out = {str(r["symbol_id"]): r for r in _innermost(self.rows, lines).values()}
+        out = {str(r["symbol_id"]): r for r in self.owners(lines).values()}
         unmapped = cr.lines_in(removed) - len(lines)
-        for ins in dict.fromkeys(ins for h in hunks for ins in h.inserted):
+        guessed = [h for h in hunks if placed is None or not h.blocks]
+        for ins in dict.fromkeys(ins for h in guessed for ins in h.inserted):
             row = self.inserted_in(ins)
             if row is None:
                 unmapped += 1
             else:
                 out[str(row["symbol_id"])] = row
+        if placed is not None:
+            added = [n for n, _ in _added_lines(hunks)]
+            seeds = placed.seeds(added)
+            by_id = {str(r["symbol_id"]): r for r in self.rows}
+            unplaced: set[int] = set()
+            for n in added:
+                row = by_id.get(seeds.get(n, ""))
+                if row is None:
+                    unplaced.add(n)
+                else:
+                    out[str(row["symbol_id"])] = row
+            out.update((str(r["symbol_id"]), r) for r in self._classes_of(hunks, unplaced))
         return list(out.values()), unmapped
+
+    def _classes_of(self, hunks: list[Hunk], unplaced: set[int]) -> list[dict[str, Any]]:
+        """The class rows `inserted_in` names for the runs the hunks insert that hold a
+        line of `unplaced` (new lines no definition row of the new side holds)."""
+        out: list[dict[str, Any]] = []
+        for h in hunks:
+            runs = {b.after: b for b in h.blocks if not b.removed}
+            for ins in h.inserted:
+                b = runs.get(ins.after)
+                if b is None or unplaced.isdisjoint(range(b.new, b.new + len(b.added))):
+                    continue
+                row = self.inserted_in(ins)
+                if row is not None and str(row.get("kind")) == "class":
+                    out.append(row)
+        return out
 
 
 def _touched_rows_for_diff(
     symbol_rows: list[dict[str, Any]],
     changes: dict[str, list[Hunk]],
+    *,
+    new_side: NewSide | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """(the touched definition rows in seed order, the ids the walk seeds, the changed
-    lines that sit in no definition, counted in the files `symbol_rows` has a row of). A
-    file with hunks touches the definitions its changed lines sit in; a file without hunks
-    (files-only shape) touches every function in it. `symbol_rows` is one row per
-    definition, as `functions_for_paths` returns them: it folds the two tiers' rows of a
-    definition into one where their spans coincide, and that row carries every tier's id
-    (`tier_ids`). Rows that share a name and sit apart are different definitions (a
-    property's getter and setter, the arms of a conditional definition), and a changed line
-    touches the one it sits in. Pure, so the diff shape's seed rule is testable without a
-    repo."""
+    lines the old side places in no definition, counted in the files `symbol_rows` has a
+    row of: code.test_gate's count, where `unmapped_lines` places each side's; in a file
+    `new_side` holds, only the removed lines and the runs of hunks sent without their
+    lines, which code.impact drops). A file with hunks touches the definitions its
+    changed lines sit in, a line it adds on the diff's `new_side` where that was read
+    (`_FileSpans.edited`); a file without hunks (files-only shape) touches every function
+    in it. `symbol_rows` is one row per definition, as `functions_for_paths` returns
+    them: it folds the two tiers' rows of a definition into one where their spans
+    coincide, and that row carries every tier's id (`tier_ids`). Rows that share a name
+    and sit apart are different definitions (a property's getter and setter, the arms of
+    a conditional definition), and a changed line touches the one it sits in. Pure, so
+    the diff shape's seed rule is testable without a repo."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in symbol_rows:
         by_path.setdefault(str(r["path"]), []).append(r)
@@ -356,7 +557,12 @@ def _touched_rows_for_diff(
                 touched_rows.append({**named, "via": "header"})
             else:
                 by_lines.append(hunk)
-        found, missed = spans.edited(by_lines)
+        placed = (
+            _Placed(new_side[p], hunks, python=spans.indented)
+            if new_side is not None and p in new_side
+            else None
+        )
+        found, missed = spans.edited(by_lines, placed)
         unmapped += missed
         touched_rows += [{**r, "via": "hunk"} for r in found]
     # One row per definition, named by a header or a line. The walk seeds every id it
@@ -373,3 +579,123 @@ def _touched_rows_for_diff(
         kept.values(), key=lambda r: (rank[r["via"]], str(r["path"]), int(r["start_line"] or 0))
     )
     return out, list(dict.fromkeys(sid for r in out for sid in r["tier_ids"])), unmapped
+
+
+def unmapped_lines(
+    definitions: list[dict[str, Any]],
+    changes: dict[str, list[Hunk]],
+    *,
+    new_side: NewSide | None = None,
+) -> dict[str, list[tuple[int, int, Side]]]:
+    """Per source file, the changed lines that are not blank (`is_blank`) and sit in no
+    function, each placed on its own side: a line the diff removes or replaces against
+    the definitions the index holds (`definitions`, the old side), a line it adds against
+    the functions of `new_side`, where no definition row says anything. Each is a range
+    `(first, last, side)`: old-side lines (`removed`), new-side lines (`added`), or the
+    old line a run added by a hunk sent without its lines follows (`(after, after,
+    "inserted")`), which no line places. Outside every definition, in a class body, in a
+    file with no definition row, or added where the new side holds no function, where
+    its innermost function pairs with no definition row, or where the new side was not
+    read, a line is in none; a Python definition holds the decorators the diff removes
+    or adds directly above it (`_decorated_start`). A line a hunk removes counts too when
+    the hunk's header credits it to a definition the index holds no body extent for: no
+    line number says the definition holds it. A hunk sent without its lines that replaces
+    lines adds the lines of its header's new range, which nothing places. A line the diff
+    carries no text of is never blank. Any of these makes code.impact's
+    `unmapped_changes`, and its touched functions a floor; code.test_gate counts its own
+    from `_touched_rows_for_diff`, where a line of a class body touches the class. A test
+    file's lines are not counted: its functions are leaves of the graph. Lines outside
+    every definition are walked as ranges, the definitions that hold the rest are found
+    once per file and the lines the diff adds by bisection, so the cost follows the
+    file's extent and the diff's lines, not what the hunk headers claim."""
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for r in definitions:
+        by_path.setdefault(str(r["path"]), []).append(r)
+    out: dict[str, list[tuple[int, int, Side]]] = {}
+    for p, hunks in changes.items():
+        if not hunks or not is_graphed_path(p) or is_test_path(p):
+            continue
+        spans = _FileSpans(by_path.get(p, []), hunks, indented=lang_for_path(p) == "python")
+        seeds = (
+            _Placed(new_side[p], hunks, python=spans.indented).seeds(
+                [n for n, _ in _added_lines(hunks)]
+            )
+            if new_side is not None and p in new_side
+            else None
+        )
+        text = _removed_lines(hunks)
+        keys = sorted(text)
+        missed: list[tuple[int, int, Side]] = []
+        by_lines: list[Hunk] = []
+        for hunk in hunks:
+            named = spans.header_row(hunk) if hunk.name and not spans.holds(hunk) else None
+            if named is None:
+                by_lines.append(hunk)
+                continue
+            missed += _changed(list(hunk.removed), text, keys)
+            missed += _added(hunk, seeds)
+        removed = cr.merge_ranges(r for h in by_lines for r in h.removed)
+        inside = _clip(removed, spans.covered)
+        missed += _changed(_outside(removed, inside), text, keys)
+        lines = [n for a, b in inside for n in range(a, b + 1)]
+        owners = spans.owners(lines)
+        missed += [
+            (n, n, "removed")
+            for n in lines
+            if str(owners[n].get("kind")) == "class" and not is_blank(text.get(n, "x"))
+        ]
+        for hunk in by_lines:
+            missed += _added(hunk, seeds)
+        if missed:
+            out[p] = missed
+    return out
+
+
+def _changed(
+    ranges: list[cr.Range], text: dict[int, str], keys: list[int]
+) -> list[tuple[int, int, Side]]:
+    """The old-side lines of `ranges` that are not blank, as `removed` ranges: a range
+    whose every line the diff carries (`text`, its lines `keys` in order) by its lines
+    that are not blank, any other whole."""
+    out: list[tuple[int, int, Side]] = []
+    for a, b in ranges:
+        held = keys[bisect_left(keys, a) : bisect_right(keys, b)]
+        if len(held) < b - a + 1:
+            out.append((a, b, "removed"))
+            continue
+        out += [(n, n, "removed") for n in held if not is_blank(text[n])]
+    return out
+
+
+def _added(hunk: Hunk, seeds: dict[int, str] | None) -> list[tuple[int, int, Side]]:
+    """The lines `hunk` adds that are not blank and that no definition row of the new side
+    holds (`seeds`, the seed of the innermost function that holds each; None when the new
+    side was not read). For a hunk sent without its lines, the old line each run it adds
+    follows, and the new range of one that replaces lines."""
+    if not hunk.blocks:
+        out: list[tuple[int, int, Side]] = [(i.after, i.after, "inserted") for i in hunk.inserted]
+        first, count = hunk.new
+        if hunk.removed and count:
+            out.append((first, first + count - 1, "added"))
+        return out
+    return [
+        (n, n, "added")
+        for n, t in _added_lines([hunk])
+        if not is_blank(t) and not (seeds or {}).get(n)
+    ]
+
+
+def _outside(ranges: list[cr.Range], inside: list[cr.Range]) -> list[cr.Range]:
+    """The parts of `ranges` not in `inside`, the parts of them `_clip` kept."""
+    out: list[cr.Range] = []
+    j = 0
+    for a, b in ranges:
+        at = a
+        while j < len(inside) and inside[j][0] <= b:
+            if inside[j][0] > at:
+                out.append((at, inside[j][0] - 1))
+            at = max(at, inside[j][1] + 1)
+            j += 1
+        if at <= b:
+            out.append((at, b))
+    return out

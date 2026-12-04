@@ -59,8 +59,27 @@ NOT_REACHED = "not reached"
 # A Loom with no git mirror (still cloning, or LOOM_GIT_HISTORY=none) and no post-image
 # in the request.
 NO_GIT_MIRROR = "no_git_mirror"
+# The overlay raised as it loaded (`symbol.edges._pr_overlay`).
+LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
+# In an open brief's `overlay_note`: the overlay parsed another head than the brief's diff.
+HEAD_MOVED = "head moved"
+
+
+def overlay_off(note: str) -> bool:
+    """Whether an `overlay_note` is why the overlay was off (`PrOverlay.reason`), not what
+    a live overlay left out (`_note_left_out`)."""
+    off = (NO_REPO, HEAD_NOT_IN_MIRROR, NO_MERGE_BASE, LOAD_FAILED)
+    return note in off or note.startswith(NO_GIT_MIRROR)
+
+
+def note_may_change(note: str) -> bool:
+    """Whether an `overlay_note` names what a later read may change: the overlay was off,
+    a changed file was not reached (its parse time spent, or its parse could not run
+    here), or another head was parsed. A file whose parse raised or ran past its limits
+    parses the same way again, so a note of that alone is not."""
+    return overlay_off(note) or NOT_REACHED in note or HEAD_MOVED in note
 
 
 @dataclass(frozen=True)
@@ -131,6 +150,9 @@ class PrOverlay:
     reason: str = ""  # '' when the overlay is live
     note: str = ""  # what a live overlay left out
     unreached: int = 0  # changed files whose parse it did not get back: a later request reads them
+    # The changed files whose post-image parsed whole, within its limits: `symbols` holds
+    # every function of each, so a line the diff adds there sits in one of them or in none
+    parsed: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -455,8 +477,10 @@ async def load_pr_overlay(
     try:
         raw = await gitrepo.run(git_dir, "diff", "--no-renames", "-U0", base, head)
     except gitrepo.GitError as e:
+        # no diff is no empty PR: off and not cached, so a later read reads it
         logger.info("pr_overlay: diff of PR %s failed: %s", pr_number, e)
-        raw = ""
+        ov.reason = LOAD_FAILED
+        return ov
     ov.diff, _ = cut_diff(raw, diff_max_bytes)
     ov.hunks = new_side_hunks(ov.diff)
     try:
@@ -552,24 +576,21 @@ class _Facts(NamedTuple):
     symbols: tuple[Any, ...]
     names: frozenset[str]  # the names it defines or calls
     timed_out: bool  # its parse ran past its limits
+    degraded: bool = False  # its parse failed or ran past its limits: `symbols` is not all
 
 
 # Per file, so a push that changes one file of a PR re-parses that file alone, for
-# `code_pr_overlay_file_ttl_s`. Only small results are kept (a parsed file holds its
-# tree and source).
+# `code_pr_overlay_file_ttl_s`: a parse that raised or ran past its limits too, which the
+# same content does again. Only small results are kept (a parsed file holds its tree and
+# source).
 # (path, content digest) -> its facts.
 _FILE_FACTS: TtlCache[tuple[str, str], _Facts] = TtlCache(
     lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
 )
 
 
-class _Edges(NamedTuple):
-    edges: tuple[OverlayEdge, ...]
-    timed_out: bool  # parsing the file again ran past its limits
-
-
 # (path, content digest, digest of the name-table rows its names bind to) -> edges.
-_FILE_EDGES: TtlCache[tuple[str, str, str], _Edges] = TtlCache(
+_FILE_EDGES: TtlCache[tuple[str, str, str], tuple[OverlayEdge, ...]] = TtlCache(
     lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
 )
 # (org, ns, (index head, state generation), name) -> the index's definitions of that name.
@@ -604,15 +625,15 @@ async def _in_turn[T](
     key: Any,
     deadline: float,
     store: Callable[[T], None],
-    fn: Callable[..., T],
+    fn: Callable[..., T | None],
     *args: Any,
 ) -> T | None:
-    """`fn(*args)` on the parse pool, `store`d when it finishes; None when `deadline`
-    passes before it can start, or a parse deadline after that before it ends. Parsing
-    is CPU work: one overlay parse runs at a time per namespace in this process
-    (`scope`; every parse also waits for the others across the process,
-    `bounded_parse`), the event loop runs at each of the parser's reads, and a request
-    asking for the key already running awaits that one."""
+    """`fn(*args)` on the parse pool, `store`d when it finishes with a result; None when
+    `deadline` passes before it can start, a parse deadline after that before it ends, or
+    `fn` returns None, which is not stored. Parsing is CPU work: one overlay parse runs at
+    a time per namespace in this process (`scope`; every parse also waits for the others
+    across the process, `bounded_parse`), the event loop runs at each of the parser's
+    reads, and a request asking for the key already running awaits that one."""
     while (current := _RUNNING.get(scope)) is not None and current[0] != key:
         left = deadline - time.monotonic()
         if left <= 0:
@@ -650,58 +671,85 @@ async def _file_facts(
     scope: tuple[str, str], path: str, source: bytes, digest: str, deadline: float
 ) -> tuple[Any, _Facts] | None:
     """(parsed file or None when cached, facts) of one post-image file; None when it is
-    not cached and `deadline` passes before its parse can start, or its parse has not
-    ended one parse deadline after it."""
+    not cached and `deadline` passes before its parse can start, its parse has not ended
+    one parse deadline after it, or its parse could not run here, which a later read may
+    change and none of which is kept. A parse that raised or ran past its limits is kept:
+    the same content does so again."""
     key = (path, digest)
     hit = _FILE_FACTS.get(key)
     if hit is not None:
         return None, hit
+
+    def keep(result: tuple[Any, _Facts]) -> None:
+        _FILE_FACTS.put(key, result[1])
+
     return await _in_turn(
         scope,
         key,
         deadline,
-        lambda result: _FILE_FACTS.put(key, result[1]),
+        keep,
         _parsed_facts,
         path,
         source,
     )
 
 
-def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts]:
-    from server.code.app.index.ingest_parse import parse_for_ingest, parse_timed_out
+async def parse_symbols(
+    org: str, ns: str, path: str, source: bytes, deadline: float
+) -> tuple[tuple[Any, ...], bool] | None:
+    """(the symbols of one file as the ingest parses it, whether that parse raised or ran
+    past its limits, which the same source does again), on the overlay's parse pool in the
+    namespace's turn and through its per-file cache (`_file_facts`); None when `deadline`
+    passes before the parse starts or one parse deadline after it, or the parse could not
+    run here, which a later read may change."""
+    got = await _file_facts((org, ns), path, source, _digest(source), deadline)
+    return None if got is None else (got[1].symbols, got[1].degraded)
+
+
+def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
+    """(the parse, its facts) of one file; None when the parse could not run here."""
+    from server.code.app.index.ingest_parse import parse_timed_out, parse_with_outcome
     from server.code.domain.extract.edges_treesitter import collect_call_names
 
-    pf, err = parse_for_ingest(path, source)
+    pf, err, ran = parse_with_outcome(path, source)
+    if not ran:
+        return None
     timed_out = parse_timed_out(err)
     if pf is None or not pf.symbols:
-        return None, _Facts((), frozenset(), timed_out)
+        return None, _Facts((), frozenset(), timed_out, bool(err))
     names = {s.name for s in pf.symbols if s.kind in ("function", "method")}
     try:
         names |= collect_call_names(pf)
     except Exception as e:  # noqa: BLE001 — a file whose calls cannot be listed binds nothing
         logger.debug("pr_overlay: call names of %s failed: %s", path, e)
-    return pf, _Facts(tuple(pf.symbols), frozenset(names), timed_out)
+    return pf, _Facts(tuple(pf.symbols), frozenset(names), timed_out, bool(err))
+
+
+def _parsed_edges(
+    path: str, source: bytes, table: dict[str, list[tuple[str, str, str]]]
+) -> tuple[OverlayEdge, ...] | None:
+    """`_file_edges` of a file this request holds no parse of, whose cached facts hold
+    symbols: the same content parsed within its limits, so a parse of it that fails now
+    (past its limits, raised, or could not run) is the machine's, not the file's, and
+    None, which a later read may change."""
+    from server.code.app.index.ingest_parse import parse_for_ingest
+
+    pf, err = parse_for_ingest(path, source)
+    return None if err or pf is None else _file_edges(pf, path, source, table)
 
 
 def _file_edges(
     pf: Any, path: str, source: bytes, table: dict[str, list[tuple[str, str, str]]]
-) -> _Edges:
-    """The calls and inherits edges of one post-image file; `pf` is its parse when this
-    request already holds it."""
-    from server.code.app.index.ingest_parse import parse_for_ingest, parse_timed_out
+) -> tuple[OverlayEdge, ...]:
+    """The calls and inherits edges of one post-image file, from its parse `pf`."""
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 
-    if pf is None:
-        pf, err = parse_for_ingest(path, source)
-        timed_out = parse_timed_out(err)
-        if pf is None or timed_out:
-            return _Edges((), timed_out)
     try:
         edges, _misses = extract_edges_and_misses(pf, table, None)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
         logger.debug("pr_overlay: edges of %s failed: %s", path, e)
-        return _Edges((), False)
-    found = tuple(
+        return ()
+    return tuple(
         OverlayEdge(
             edge_kind=ed.edge_kind,
             from_symbol_id=ed.from_symbol_id,
@@ -715,7 +763,6 @@ def _file_edges(
         for ed in edges
         if ed.edge_kind in ("calls", "inherits")
     )
-    return _Edges(found, False)
 
 
 async def _parse_post_image(
@@ -738,7 +785,7 @@ async def _parse_post_image(
     files: dict[str, tuple[bytes, str, Any, tuple[Any, ...], frozenset[str]]] = {}
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
-    timed_out = 0
+    timed_out = failed = 0
     for p in paths:
         source = await read(p)
         if source is None or len(source) > MAX_FILE_BYTES:
@@ -748,14 +795,17 @@ async def _parse_post_image(
         if got is None:
             ov.unreached += 1
             continue
-        pf, (symbols, file_names, file_timed_out) = got
+        pf, (symbols, file_names, file_timed_out, degraded) = got
         timed_out += file_timed_out
+        failed += degraded and not file_timed_out
+        if not degraded:
+            ov.parsed.append(p)
         if not symbols:
             continue
         files[p] = (source, digest, pf, symbols, file_names)
         names |= file_names
     if not files:
-        _note_left_out(ov, timed_out)
+        _note_left_out(ov, timed_out, failed)
         return
     # one name-keyed read serves both questions: which post-image functions
     # the index already defines (classification) and what the files' call
@@ -780,8 +830,7 @@ async def _parse_post_image(
                 key,
                 deadline,
                 functools.partial(_FILE_EDGES.put, key),
-                _file_edges,
-                None,
+                _parsed_edges,
                 p,
                 source,
                 table,
@@ -789,18 +838,20 @@ async def _parse_post_image(
             if edges is None:
                 ov.unreached += 1
                 continue
-        timed_out += edges.timed_out
-        ov.edges.extend(edges.edges)
-    _note_left_out(ov, timed_out)
+        ov.edges.extend(edges)
+    _note_left_out(ov, timed_out, failed)
 
 
-def _note_left_out(ov: PrOverlay, timed_out: int) -> None:
+def _note_left_out(ov: PrOverlay, timed_out: int, failed: int) -> None:
     parts = []
     if timed_out:
         parts.append(f"{timed_out} changed file(s) whose parse ran past its limits")
+    if failed:
+        parts.append(f"{failed} changed file(s) whose parse failed")
     if ov.unreached:
         parts.append(
             f"{ov.unreached} changed file(s) {NOT_REACHED}: the request's parse time was spent"
+            " or a parse could not run"
         )
     ov.note = "; ".join(parts)
 
@@ -900,7 +951,9 @@ async def overlay_for_namespace(repo: Any, org: str, ns: str, pr_number: int) ->
 
 
 __all__ = [
+    "HEAD_MOVED",
     "HEAD_NOT_IN_MIRROR",
+    "LOAD_FAILED",
     "NO_GIT_MIRROR",
     "NO_MERGE_BASE",
     "NOT_REACHED",
@@ -920,7 +973,9 @@ __all__ = [
     "merge_name_table",
     "new_side_hunks",
     "overlay_for_namespace",
+    "overlay_off",
     "parsable_paths",
+    "parse_symbols",
     "post_image_of",
     "posted",
     "reads_post_image",
