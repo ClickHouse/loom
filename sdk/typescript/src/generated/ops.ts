@@ -4935,7 +4935,7 @@ export interface KnowledgeSourceWorkerPreviewInput {
   connection_id: string;
   /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
   mode: "live" | "snapshot" | "selected_refresh";
-  /** The least seconds between a `selected_refresh` resource's copies, 300 to 86400; a copy is read again only in a sync pass with room in the mirror document bound. */
+  /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400, since a copy is read again only in */
   interval_seconds?: number | null;
   /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
   team_access?: boolean;
@@ -5027,7 +5027,7 @@ export interface KnowledgeSourceWorkerRegisterInput {
   connection_id: string;
   /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
   mode: "live" | "snapshot" | "selected_refresh";
-  /** The least seconds between a `selected_refresh` resource's copies, 300 to 86400; a copy is read again only in a sync pass with room in the mirror document bound. */
+  /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400, since a copy is read again only in */
   interval_seconds?: number | null;
   /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
   team_access?: boolean;

@@ -1,7 +1,7 @@
 """`loom erasure-re-verify --completed-since` against ClickHouse: a saga a previous
 build completed without erasing a table this build added (rolling-upgrades rule 14)
-leaves orphan row links, and only those are deleted. Data written after the
-erasure finished is not touched."""
+leaves orphan row links, and a read receipt can land after any saga's census. Only
+those are deleted. Data written after the erasure finished is not touched."""
 
 from __future__ import annotations
 
@@ -86,32 +86,76 @@ def _memory_row(org: str, key: str, memory_id: str, **over: Any) -> dict[str, An
     return {**row, **over}
 
 
-async def _completed_saga(org: str, now: datetime) -> str:
-    """A namespace saga, completed with every step checkpointed and a clean census."""
+async def _completed_saga(
+    org: str, requested_at: datetime, verified_at: datetime, *, user_id: str = ""
+) -> str:
+    """A saga of the namespace, or with `user_id` of that user, completed with every step
+    checkpointed and a clean census that finished at `verified_at`."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app.saga import checkpoint, request_row_template
-    from server.erasure.app.saga_steps import NAMESPACE_STEPS
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
 
-    request = ErasureRequestInput(
-        org=org,
-        scope_type="namespace_list",
-        scope_value=json.dumps({"namespaces": [NS], "purge": False, "external": False}),
-        requester="itest",
-        external=False,
-    )
+    if user_id:
+        request = ErasureRequestInput(
+            org=org, scope_type="user_id", scope_value=user_id, requester="itest"
+        )
+    else:
+        request = ErasureRequestInput(
+            org=org,
+            scope_type="namespace_list",
+            scope_value=json.dumps({"namespaces": [NS], "purge": False, "external": False}),
+            requester="itest",
+            external=False,
+        )
     erasure_id = str(uuid.uuid4())
-    done = [name for name, _ in NAMESPACE_STEPS] + ["verify.residue"]
+    done = [name for name, _ in (USER_STEPS if user_id else NAMESPACE_STEPS)] + ["verify.residue"]
     await checkpoint(
         row=request_row_template(
-            erasure_id=erasure_id, input=request, actor="itest", requested_at=now, attempts=1
+            erasure_id=erasure_id,
+            input=request,
+            actor="itest",
+            requested_at=requested_at,
+            attempts=1,
         ),
         status="completed",
         steps_completed=done,
         current_step=len(done),
-        completed_at=now,
-        extra={"residue_count": 0, "residue": "{}", "verified_at": now},
+        completed_at=verified_at,
+        extra={"residue_count": 0, "residue": "{}", "verified_at": verified_at},
     )
     return erasure_id
+
+
+def _recorded_and_verified() -> tuple[datetime, datetime]:
+    """An erasure recorded an hour ago whose census finished a minute later, in whole
+    seconds as the ledger and a receipt hold them. Both are in the past: a run that lost
+    a bound would read up to the present second and delete the receipts that must stay."""
+    recorded = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    return recorded, recorded + timedelta(minutes=1)
+
+
+def _receipt(org: str, key: str, ts: datetime, **over: Any) -> dict[str, Any]:
+    """A receipt of a read of `key`, stamped `ts`: by a service account for no end user,
+    unless `over` names the reader."""
+    row = {
+        "ts": ts,
+        "org": org,
+        "namespace": NS,
+        "kind": "memory",
+        "item_key": key,
+        "operation": "memory.get",
+        "actor": "svc",
+        "user_id": "-",
+    }
+    return {**row, **over}
+
+
+async def _receipt_keys(ch: Any, org: str) -> set[str]:
+    rows = await ch.query_all(
+        "SELECT item_key FROM loom.read_receipts WHERE org = {org:String}",
+        params={"org": org},
+    )
+    return {str(r["item_key"]) for r in rows}
 
 
 def _args(org: str, erasure_id: str, since: datetime) -> argparse.Namespace:
@@ -134,7 +178,7 @@ async def test_only_orphan_row_links_go_and_later_writes_stay(ch: Any) -> None:
 
     org = unique_org("re-verify")
     now = datetime.now(UTC).replace(tzinfo=None)
-    erasure_id = await _completed_saga(org, now)
+    erasure_id = await _completed_saga(org, now, now)
     # The link an older build's saga did not know to delete: its memory is gone.
     orphan_id = str(uuid.uuid4())
     # A memory written after the erasure finished, with its own link.
@@ -176,7 +220,7 @@ async def test_a_later_memory_soft_deleted_keeps_its_link(ch: Any) -> None:
 
     org = unique_org("re-verify")
     now = datetime.now(UTC).replace(tzinfo=None)
-    erasure_id = await _completed_saga(org, now)
+    erasure_id = await _completed_saga(org, now, now)
     erased_id = str(uuid.uuid4())
     before = now - timedelta(hours=1)
     await ch.insert(
@@ -198,3 +242,83 @@ async def test_a_later_memory_soft_deleted_keeps_its_link(ch: Any) -> None:
     args.resume = True
     assert await hygiene._re_verify_run(ch, args) == 0
     assert await _triple_rows(ch, org) == {later_id}
+
+
+async def test_a_namespaces_late_receipts_go_and_later_ones_stay(
+    ch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A namespace's receipts stamped before the second its erasure's census finished in
+    are the erasure's; from that second on the namespace may hold other items."""
+    from server.cli import hygiene
+
+    org = unique_org("re-verify")
+    recorded, verified = _recorded_and_verified()
+    erasure_id = await _completed_saga(org, recorded, verified)
+    await ch.insert(
+        "loom.read_receipts",
+        [
+            # Read before the erasure and while it ran: both landed after its census.
+            _receipt(org, "before", recorded - timedelta(seconds=10)),
+            _receipt(org, "while-it-ran", recorded + timedelta(seconds=30)),
+            # The census's own second counts as later.
+            _receipt(org, "census-second", verified),
+            _receipt(org, "after", verified + timedelta(seconds=10)),
+            # Another namespace is not the erasure's.
+            _receipt(org, "elsewhere", recorded - timedelta(seconds=10), namespace="other"),
+        ],
+    )
+    kept = {"census-second", "after", "elsewhere"}
+    args = _args(org, erasure_id, recorded)
+    # Read-only: the two are counted, and nothing is deleted.
+    assert await hygiene._re_verify_run(ch, args) == 1
+    assert "    late read_receipts: 2\n" in capsys.readouterr().out
+    assert await _receipt_keys(ch, org) == kept | {"before", "while-it-ran"}
+
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert "    late read_receipts: deleted 2; left 0\n" in capsys.readouterr().out
+    assert await _receipt_keys(ch, org) == kept
+
+    # Nothing late is left, so a second read-only run is clean.
+    args.resume = False
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert "    late read_receipts: 0\n" in capsys.readouterr().out
+
+
+async def test_a_users_late_receipts_go_and_later_reads_stay(
+    ch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A user's receipts stamped up to the second the erasure was recorded in are the
+    erasure's, as its census counts them; the user's reads after it are later activity."""
+    from server.cli import hygiene
+
+    org = unique_org("re-verify")
+    reader = f"reader-{uuid.uuid4().hex[:12]}"
+    recorded, verified = _recorded_and_verified()
+    erasure_id = await _completed_saga(org, recorded, verified, user_id=reader)
+    await ch.insert(
+        "loom.read_receipts",
+        [
+            # The user's reads up to the recorded second, as the end user and as the token.
+            _receipt(org, "as-user", recorded - timedelta(seconds=10), user_id=reader),
+            _receipt(org, "as-actor", recorded, actor=reader),
+            # Reads the user made after asking, the census not yet finished.
+            _receipt(org, "next-second", recorded + timedelta(seconds=1), user_id=reader),
+            _receipt(org, "while-it-ran", recorded + timedelta(seconds=30), user_id=reader),
+            # Another reader's receipt is not the erasure's.
+            _receipt(org, "another-reader", recorded - timedelta(seconds=10), user_id="other"),
+        ],
+    )
+    kept = {"next-second", "while-it-ran", "another-reader"}
+    args = _args(org, erasure_id, recorded)
+    assert await hygiene._re_verify_run(ch, args) == 1
+    assert "    late read_receipts: 2\n" in capsys.readouterr().out
+    assert await _receipt_keys(ch, org) == kept | {"as-user", "as-actor"}
+
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert "    late read_receipts: deleted 2; left 0\n" in capsys.readouterr().out
+    assert await _receipt_keys(ch, org) == kept
+
+    args.resume = False
+    assert await hygiene._re_verify_run(ch, args) == 0

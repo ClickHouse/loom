@@ -339,6 +339,17 @@ account or approval row. A worker source counts with connected sources, as a sou
 person's own account, toward the namespace's and the person's quotas. Both refuse tokens
 restricted to one user or session.
 
+## Command line
+
+`loom knowledge source worker-profiles`, `worker-approve`, `worker-enroll`,
+`worker-preview` and `worker-register` call these five operations on a running server
+with the CLI's token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each
+prints the answer as JSON and exits 1 when its `status` is not `ok`. The preview and the
+registration read the selection from a JSON file (`--selection-file`), and the
+registration reads the fingerprint and evidence from the preview's saved answer
+(`--preview-file`). The CLI sends no session protection declaration, so the server
+answers these commands `denied`, as it answers any caller that does not declare one.
+
 ## Worker account stores
 
 The Postgres tables hold collection approvals, worker accounts, their enrollment
@@ -409,7 +420,7 @@ copy needs a check every half of `knowledge_source_acl_stale_seconds`, so the co
 deployment keeps served are bounded by the mirrored phase time in that window divided by
 one check's time (Loom's authority reads and the worker's upstream session). Past that
 bound the oldest listings lapse and those copies stop being served, which fails closed;
-the source's sync state reads `pass bound reached`. A `selected_refresh` copy is read
+a turn the bound cuts reads `pass bound reached`, and a source the phase does not reach keeps its last state. A `selected_refresh` copy is read
 again at most once a pass and spends the mirror document bound even when its digest is
 unchanged, so `interval_seconds` is the least time between copies, not a schedule. This
 feature is experimental and off by default.

@@ -972,7 +972,7 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `profile_digest` | `str` | required | Digest of the approved profile. |
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
 | `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
-| `interval_seconds` | `int \| None` | `None` | The least seconds between a `selected_refresh` resource's copies, 300 to 86400; a copy is read again only in a sync pass with room in the mirror document bound. |
+| `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400, since a copy is read again only in a sync pass with room in the mirror document bound. |
 | `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
 
@@ -1021,7 +1021,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `profile_digest` | `str` | required | Digest of the approved profile. |
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
 | `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
-| `interval_seconds` | `int \| None` | `None` | The least seconds between a `selected_refresh` resource's copies, 300 to 86400; a copy is read again only in a sync pass with room in the mirror document bound. |
+| `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400, since a copy is read again only in a sync pass with room in the mirror document bound. |
 | `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
 | `fingerprint` | `str` | required | The preview's `fingerprint`. |

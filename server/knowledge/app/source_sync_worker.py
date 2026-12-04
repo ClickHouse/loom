@@ -39,7 +39,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 from uuid import UUID
 
 from server.core.ch import sequential_reads
@@ -157,7 +157,7 @@ async def account_current(src: KnowledgeSource, directory: LiveSourceDirectory) 
     return await authority(src, directory) == "current"
 
 
-async def _end_registration(src: KnowledgeSource, directory: LiveSourceDirectory) -> None:
+async def _end_registration(src: KnowledgeSource, directory: LiveSourceDirectory) -> NoReturn:
     """The registration's approval or worker account is gone: write it inactive with its
     copies queued for retirement, under the sources lease, unless a read there finds it
     changed or its authority back. Raises SourceGone either way the turn cannot go on."""
@@ -493,7 +493,7 @@ async def _sync_copies(
         # This process's routes file does not provision the profile: an operator's matter.
         result.fail("unavailable", "unavailable")
         return
-    if held != "current" or not await owner_standing(src):
+    if not await owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     work = _Turn(src, directory, run, result)
