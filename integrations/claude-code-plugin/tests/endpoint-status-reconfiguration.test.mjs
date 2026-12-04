@@ -13,7 +13,10 @@ const token = `a.${Buffer.from(JSON.stringify({ sub: "fixture", org: "fixture-or
 // Exercise real child entry points without a listener or external request.
 const replies = String.raw`
 import fs from "node:fs";
-globalThis.fetch = async (input) => {
+import http from "node:http";
+import https from "node:https";
+import { Readable } from "node:stream";
+http.request = https.request = (input, options, answered) => {
   fs.appendFileSync(process.env.FIXTURE_REQUESTS, String(input) + "\n");
   const url = new URL(String(input));
   if (url.origin !== "https://loom.example") throw new Error("Unexpected destination");
@@ -23,7 +26,8 @@ globalThis.fetch = async (input) => {
     : op === "namespace.list_mine" ? {rows: [{namespace: "work", role: "writer", status: "active"}]}
     : null;
   if (body === null) throw new Error("Unexpected operation");
-  return new Response(JSON.stringify(body), {status: 200});
+  const answer = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {statusCode: 200, headers: {}});
+  return {on() {}, end: () => answered(answer)};
 };
 `;
 

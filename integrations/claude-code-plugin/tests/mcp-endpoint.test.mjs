@@ -1,8 +1,24 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import https from "node:https";
+import { Readable } from "node:stream";
 import { claudeEndpoint, EndpointError, parseEndpoint } from "../lib/mcp-endpoint.mjs";
 import { planeEnabled, pluginMode, postBoundedResult, resolveServerUrl } from "../lib/loom-client.mjs";
+
+/** For this test, node:https answers every request 200 with `answer` and keeps the bodies sent. */
+function answering(t, answer) {
+  const bodies = [];
+  const sent = t.mock.method(https, "request", (url, options, answered) => ({
+    on() {},
+    end(body) {
+      bodies.push(body);
+      const text = Buffer.from(JSON.stringify(answer));
+      answered(Object.assign(Readable.from([text]), { statusCode: 200, headers: {} }));
+    },
+  }));
+  return { sent, bodies };
+}
 
 test("the endpoint keeps a proxy base and the server's union spelling", () => {
   for (const query of ["coding+tracker", "coding%2Btracker", "Coding%20Tracker", "coding,tracker,coding"]) {
@@ -152,10 +168,7 @@ test("an accepted endpoint can send to its own derived base without changing the
   ]) {
     await t.test(endpoint, async (t) => {
       process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL = endpoint;
-      const mockedFetch = t.mock.method(globalThis, "fetch", async () => ({
-        status: 200,
-        json: async () => ({ rendered: "primer" }),
-      }));
+      const { sent, bodies } = answering(t, { rendered: "primer" });
       assert.equal(parseEndpoint(endpoint).base, base);
       assert.equal(resolveServerUrl(), base);
       assert.deepEqual(
@@ -166,16 +179,16 @@ test("an accepted endpoint can send to its own derived base without changing the
         ),
         { status: 200, body: { rendered: "primer" } },
       );
-      assert.equal(mockedFetch.mock.callCount(), 1);
-      const [url, options] = mockedFetch.mock.calls[0].arguments;
-      assert.equal(url, expectedUrl);
+      assert.equal(sent.mock.callCount(), 1);
+      const [url, options] = sent.mock.calls[0].arguments;
+      assert.equal(String(url), expectedUrl);
       assert.equal(options.headers.authorization, "Bearer dummy");
-      assert.deepEqual(JSON.parse(options.body), { query: "checkout" });
+      assert.deepEqual(JSON.parse(bodies[0]), { query: "checkout" });
     });
   }
 });
 
-test("an endpoint with a trailing-slash base still rejects other destinations before fetch", async (t) => {
+test("an endpoint with a trailing-slash base still rejects other destinations before a request", async (t) => {
   const previous = {
     LOOM_CLIENT: process.env.LOOM_CLIENT,
     CLAUDE_PLUGIN_OPTION_SERVER_URL: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL,
@@ -188,7 +201,7 @@ test("an endpoint with a trailing-slash base still rejects other destinations be
   });
   process.env.LOOM_CLIENT = "claude-code";
   process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL = "https://loom.example/proxy//mcp?toolset=coding";
-  const mockedFetch = t.mock.method(globalThis, "fetch", async () => ({ status: 200, json: async () => ({}) }));
+  const { sent } = answering(t, {});
   for (const serverUrl of [
     "https://other.example/proxy/",
     "https://loom.example/other/",
@@ -201,5 +214,5 @@ test("an endpoint with a trailing-slash base still rejects other destinations be
       EndpointError,
     );
   }
-  assert.equal(mockedFetch.mock.callCount(), 0);
+  assert.equal(sent.mock.callCount(), 0);
 });
