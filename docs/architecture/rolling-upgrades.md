@@ -1092,7 +1092,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     answer cited), and N-1 credits the same keys as N.
     `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
     check N's side, and the mixed-version gate does not check this rule.
-73. **Knowledge reports** (`loom.knowledge_reports`, migration
+
+73. **Owner erasure covers worker sources** (`connected_accounts._erase_worker_owners`):
+    N's SCIM user delete erases the user's worker source rows, which N-1 only preserves.
+    N-1 still answers such a delete 409 `PRECONDITION_FAILED` for an owner with worker
+    rows, after it has stopped and revoked their accounts and erased their Postgres
+    worker rows, and erases none of the owner's registry rows, native or worker. The
+    errors reference marks that 409 not retryable, so a provider need not send the
+    delete again: once N serves every replica, the operator sends each such delete
+    again, which N completes (step 20 of the [upgrade
+    procedure](../operations/upgrades.md#upgrade-procedure)). Each build erases only rows
+    of the deleted owner, so neither undoes the other. N-1 refuses
+    `knowledge.source.remove` of a worker source with `SOURCE_WORKER_OWNED`, which N
+    serves. No gate holds the rollout, and the mixed-version gate does not check this
+    rule.
+
+74. **Knowledge reports** (`loom.knowledge_reports`, migration
     `122_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
     any live replica, in every deployment sharing the database, has a schema version
     below 122, or no heartbeat has been read, `knowledge.reports.submit`, `update` and

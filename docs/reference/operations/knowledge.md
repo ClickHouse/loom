@@ -958,7 +958,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source because its counts are withheld, or without `delete_documents` for a namespace source. |
+| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source because its counts are withheld, without `delete_documents` for a namespace source, or for a worker source. |
 
 ## `knowledge.source.rotate`
 

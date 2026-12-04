@@ -31,7 +31,7 @@ from fastapi import HTTPException
 from server.code.app import memory_links as code
 from server.code.domain.anchor import Definition, bare_name, code_spans, mentions
 from server.code.domain.declaration import fingerprint_version
-from server.code.domain.index.repos import configured_repos, repo_for_namespace
+from server.code.domain.index.repos import configured_repos, derived_once, repo_for_namespace
 from server.core.errors import LoomServerError
 from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
@@ -91,10 +91,11 @@ async def planned(
             by_memory[a["memory_id"]].append(a)
     read = {str(h["mid"]): h for h in heads if _quotable(h)}
     memories: list[_Linked] = []
-    for mid in ids:
-        links = code_link_reads.current(org, read[mid], by_memory[mid]) if mid in read else []
-        if any(a["state"] == "moved" for a in links):
-            memories.append((read[mid], links))
+    with derived_once():  # each memory is asked for its trunk
+        for mid in ids:
+            links = code_link_reads.current(org, read[mid], by_memory[mid]) if mid in read else []
+            if any(a["state"] == "moved" for a in links):
+                memories.append((read[mid], links))
     # planning is CPU work: off the loop
     return await asyncio.to_thread(_rows, memories, await _index(org, memories))
 

@@ -99,7 +99,6 @@ async def _chunk_count(_ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _history(ch: RecordingCH, c: dict[str, Any]) -> None:
     kind = "notion"
     await sources.worker_history_exists(ch=ch)
-    await sources.worker_history_exists(owner=(ORG, "reader"), ch=ch)
     await sources.worker_history_owners(org=ORG, ch=ch)
     await sources.worker_history_owners(ch=ch)
     await sources.connected_history(ch=ch)
@@ -107,6 +106,10 @@ async def _history(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.connected_owner_namespaces(ORG, "reader", kind, ch=ch)
     await sources.erase_connected_owner(ORG, NS, "reader", kind, ch=ch)
     await census.connected_source_residue(ORG, NS, "reader", kind, ch=ch)
+    for before in (None, 300):
+        await sources.worker_owner_namespaces(ORG, "reader", before=before, ch=ch)
+        await sources.erase_worker_owner(ORG, NS, "reader", before=before, ch=ch)
+        await census.worker_source_residue(ORG, "reader", before=before, ch=ch)
     await census.connected_restore_residue(ch=ch)
 
 
