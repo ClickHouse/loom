@@ -113,9 +113,8 @@ Open **Namespaces in your org**
 a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
 an entity to see its connections. See [entity graph](entity-graph.md).
 
-**Documentation** (`/help`) opens the docs that ship with the running build. Loom
-reads them with `help.get` under the signed-in session. Assistant citations can open
-a section directly with `/help?page=<page>#<section>`.
+**Documentation** opens the [Loom docs site](../index.md) in a new tab. The
+site describes the latest `main`, which can be ahead of the running release.
 
 On Namespaces in your org, a search for the exact name of a namespace the list does not
 show offers **Request access**, which is how a private namespace is asked for by name; a
@@ -188,19 +187,19 @@ answer streams in as text with Markdown emphasis, lists, tables and code (no HTM
 links), each citation drawn as a number by where it first appears, as the search's card
 numbers it, then its **Sources**, one row per citation as the server checked it, led by the
 same number, which in the text links to its row once the check ends, named as the reader
-knows it (a memory by its key, with its kind and version in the row's tooltip), a memory,
-document or help citation found in Loom opening where the dashboard shows it (a help
-citation on the Help page at its section) and any citation not found reading "not confirmed"
-with why, and a label for the answer's [support](../architecture/assistant.md#support), none
-on an answer that makes no claim, such as a greeting or an abstention. While it answers, its
-working line names the latest call it made ("Read the audit"), or "Answering…" before the
-first; a call that failed or was refused reads "Couldn't read …", muted. Under the finished
-answer the disclosure **What it read (n)** lists every call (see
-[steps](../architecture/assistant.md#steps)). **Stop** ends an answer; closing the panel or
-leaving the page does not. Once the text is complete Stop goes, and the answer shows
-"Checking sources…" until its check ends; the next question waits for that check. An answer
-whose check never came back (the connection was lost, or the page was left) reads "Check
-didn't finish". Each question goes with the conversation's newest 50 messages.
+knows it (a memory by its key, with its kind and version in the row's tooltip), a memory
+or document citation found in Loom opening where the dashboard shows it, a help citation
+found in the build's docs linking its section on the docs site, and any citation not found
+reading "not confirmed" with why, and a label for the answer's
+[support](../architecture/assistant.md#support), none on an answer that makes no claim,
+such as a greeting or an abstention. While it answers, its working line names the latest call
+it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
+reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
+lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;
+closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
+answer shows "Checking sources…" until its check ends; the next question waits for that check.
+An answer whose check never came back (the connection was lost, or the page was left) reads
+"Check didn't finish". Each question goes with the conversation's newest 50 messages.
 
 An answer's actions are small named icon buttons under it (44 px under a coarse pointer).
 **Copy** copies a finished answer as stored, Markdown and citation markers included. The

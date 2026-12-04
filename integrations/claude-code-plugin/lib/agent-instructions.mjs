@@ -15,7 +15,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
-import { planeEnabled, pluginMode, promptPointersSetting } from "./loom-client.mjs";
+import { planeEnabled, pluginMode, promptPointersSetting, realPath } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
@@ -159,8 +159,9 @@ function agentsFile(root) {
   return files.find(holdsBlock) || files[0];
 }
 
-/** `file` with its symbolic links resolved, as given where there is none. */
-function real(file) {
+/** `file` with its symbolic links resolved and its letter case kept, unlike
+ *  `realPath`; as given where the file is missing. */
+function linksResolved(file) {
   try {
     return realpathSync(file);
   } catch {
@@ -168,10 +169,29 @@ function real(file) {
   }
 }
 
+/** `p` in the file system's letter case where it holds no symbolic link and
+ *  differs from the file system's name in letter case alone, which the file
+ *  system ignores; as written otherwise, so a path through a link stays
+ *  apart: Claude Code does not follow an import from a file above the
+ *  checkout through a linked home folder. */
+function diskCase(p) {
+  const disk = realPath(p);
+  return linksResolved(p) === p && disk.toLowerCase() === p.toLowerCase() ? disk : p;
+}
+
+/** The CLAUDE.md of Claude Code's own configuration folder, spelled as the
+ *  client knows it: HOME (USERPROFILE on Windows) or CLAUDE_CONFIG_DIR as
+ *  written. */
+function clientFile() {
+  return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md");
+}
+
 /** Whether a line of `file` imports `target`: `@` and the path, from the
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
- *  fenced code block is none: Claude Code evaluates no import there. */
-function imports(file, target) {
+ *  fenced code block is none: Claude Code evaluates no import there. Both
+ *  sides are named by `spelling`. */
+function imports(file, target, spelling) {
+  const want = spelling(target);
   let fence = "";
   return read(file)
     .split(/\r?\n/)
@@ -182,31 +202,43 @@ function imports(file, target) {
       if (mark && !fence) fence = mark;
       else if (mark?.startsWith(fence)) fence = "";
       const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
-      return Boolean(to) && real(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === real(resolve(target));
+      return Boolean(to) && spelling(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want;
     });
 }
 
 /** The file outside the repository's CLAUDE.md that makes Claude Code leave
  *  the repository's `agents` file unread, undefined where there is none: a
  *  CLAUDE.local.md at the root, or a CLAUDE.md (also under `.claude/`) or a
- *  CLAUDE.local.md in a folder above the root, with text in it. Where one
- *  of them imports `agents`, the client reads it through that line and
- *  there is none. The CLAUDE.md of the client's own configuration folder
- *  (`~/.claude`, or the one CLAUDE_CONFIG_DIR names) is not one, also above
- *  the checkout: the client reads it in every checkout, and AGENTS.md
- *  beside it. Checked on Claude Code 2.1.333, whose listing of loaded files
- *  shows the rule. */
+ *  CLAUDE.local.md in a folder above the root, with text in it. Where one of
+ *  them imports `agents`, the client reads it through that line and there is
+ *  none. The CLAUDE.md of the client's own configuration folder (`~/.claude`,
+ *  or the one CLAUDE_CONFIG_DIR names) is not one, also above the checkout:
+ *  the client reads it in every checkout, and AGENTS.md beside it (Claude
+ *  Code 2.1.333, whose listing of loaded files shows the rule). The client
+ *  knows that file only as `clientFile` spells it: a file above the checkout
+ *  is that one where its path, or the path its links resolve to, is that
+ *  spelling. So a dotfiles link in its place is the client's own, and so is
+ *  another file that links to a plain one; a file that reaches a dotfiles
+ *  file, and a file under another letter case or through a linked folder,
+ *  are ones above the checkout (checked on Claude Code 2.1.335 on macOS). An
+ *  import line is named as `diskCase` names it, or from the root's
+ *  CLAUDE.local.md as `localSpelling` does. */
 function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
-  const files = [join(root, "CLAUDE.local.md")];
+  const local = join(root, "CLAUDE.local.md");
+  // From the root's CLAUDE.local.md the client follows an import of a path inside the checkout through a
+  // symbolic link there or under another letter case (Claude Code 2.1.335 on macOS); a path outside it is
+  // named as from a file above the checkout.
+  const localSpelling = (p) => (p.startsWith(root + sep) ? realPath(p) : diskCase(p));
+  const files = [local];
   let dir = root;
   while (dir !== dirname(dir)) {
     dir = dirname(dir);
     files.push(...names.map((name) => join(dir, name)));
   }
-  const user = real(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
-  const own = files.filter((file) => hasText(file) && real(file) !== user);
-  return own.some((file) => imports(file, agents)) ? undefined : own[0];
+  const user = clientFile();
+  const own = files.filter((file) => hasText(file) && file !== user && linksResolved(file) !== user);
+  return own.some((file) => imports(file, agents, file === local ? localSpelling : diskCase)) ? undefined : own[0];
 }
 
 /** The file the block belongs in, the same one on every machine: no file
@@ -228,7 +260,10 @@ export function instructionFile(root, client) {
     if (repoAgents) return repoAgents;
     return files.find((f) => existsSync(f)) || files[0];
   }
-  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f));
+  // The repository's own import by its letter case as written, so a file system
+  // that folds case picks no other file, and through a symbolic link inside it,
+  // which Claude Code 2.1.335 follows on macOS.
+  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f, linksResolved));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
 
@@ -242,17 +277,27 @@ function blockOnlyClaude(root, client) {
   return holdsBlock(present[0]) && !ownText(present[0]) ? present[0] : "";
 }
 
-/** The CLAUDE.md that has to import the repository's AGENTS.md for Claude
- *  Code to read it on this machine, "" where the client reads that file
- *  already or the repository has none: the root's, where no CLAUDE.md holds
- *  text and a file of the person's own keeps AGENTS.md unread
- *  (`agentsUnreadFor`). With the import every machine reads both files, so
- *  the layout is one to commit. */
+/** {importer, because, spelled}: the CLAUDE.md that has to import the
+ *  repository's AGENTS.md for Claude Code to read it on this machine, the
+ *  root's, where no CLAUDE.md holds text and a file of the person's own
+ *  (`because`, `agentsUnreadFor`) keeps AGENTS.md unread; undefined where the
+ *  client reads that file already or the repository has none. `spelled` is
+ *  the client's spelling of its own CLAUDE.md, set where `because`, or the
+ *  path its links resolve to, is that file in its folder as the file system
+ *  names that folder. With the import every machine reads both files, so the
+ *  layout is one to commit. */
 function missingImport(root, client) {
   const files = claudeFiles(root);
   const agents = agentsFile(root);
-  if (client === "codex" || !agents || files.some(hasText)) return "";
-  return agentsUnreadFor(root, agents) ? files[0] : "";
+  if (client === "codex" || !agents || files.some(hasText)) return undefined;
+  const because = agentsUnreadFor(root, agents);
+  if (!because) return undefined;
+  // `because` is not the client's file as the client spells it (`agentsUnreadFor`), so a match with that file
+  // in its folder as the file system names that folder is the spelling's doing.
+  const user = clientFile();
+  const known = join(realPath(dirname(user)), "CLAUDE.md");
+  const respelled = because === known || linksResolved(because) === known;
+  return { importer: files[0], because, ...(respelled ? { spelled: user } : {}) };
 }
 
 /** The install's mode as a script in the agent's shell knows it. Claude Code
@@ -291,22 +336,25 @@ export function noBlockReason(dir, mode, asked = {}) {
   return cachedUnindexed(dir, { asked }) ? "no Loom code index holds this checkout" : "";
 }
 
-/** Where the repository's block stands for `client` and for prompts that
- *  get the index's pointers or do not (`blockPointers`): {file, state,
- *  client}. The state is the block's
- *  (`blockState`), "alone" for a CLAUDE.md that holds only the block beside
- *  the repository's AGENTS.md (`blockOnlyClaude`), or "unread" for a current
- *  block in an AGENTS.md that Claude Code reads on this machine only through
- *  a CLAUDE.md that imports it (`missingImport`). With `either`, the block
- *  of the other text is current too: under `auto` the text follows each
- *  checkout's index, and the file is one the repository's checkouts share (a
- *  clone of it and a clone of a fork of it). */
+/** Where the repository's block stands for `client` and for prompts that get
+ *  the index's pointers or do not (`blockPointers`): {file, state, client},
+ *  and `because` and `spelled` for "unread" (`missingImport`). The state is
+ *  the block's (`blockState`), "alone" for a CLAUDE.md that holds only the
+ *  block beside the repository's AGENTS.md (`blockOnlyClaude`), or "unread"
+ *  for a current block in an AGENTS.md that Claude Code reads on this
+ *  machine only through a CLAUDE.md that imports it. With `either`, the
+ *  block of the other text is current too: under `auto` the text follows
+ *  each checkout's index, and the file is one the repository's checkouts
+ *  share (a clone of it and a clone of a fork of it). */
 export function instructionStatus(root, client, pointers = false, either = false) {
   const file = instructionFile(root, client);
   if (blockOnlyClaude(root, client)) return { file, state: "alone", client };
   const state = blockState(read(file), pointers);
   if (either && state === "outdated") return instructionStatus(root, client, !pointers);
-  return { file, state: state === "current" && missingImport(root, client) ? "unread" : state, client };
+  const unread = state === "current" && missingImport(root, client);
+  if (!unread) return { file, state, client };
+  const { importer, ...cause } = unread;
+  return { file, state: "unread", client, ...cause };
 }
 
 /** What a run that wrote or kept the block did, by the state it found. */
@@ -318,14 +366,15 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  AGENTS.md holds the block and the CLAUDE.md that held only the block
  *  beside it is deleted, so Claude Code reads the repository's instructions
  *  again. "imported": the AGENTS.md holds the block and the root's CLAUDE.md
- *  (`importer`) ends with the line that imports it (`line`, see
- *  `missingImport`), in a new file or after the comments the file held;
- *  `deleted` is the other CLAUDE.md that held only the block, when there
- *  was one. A removal leaves that line: a person may have written it. Throws, with the files untouched, when the block's
- *  file holds a marker outside a whole block (a start marker whose end was
- *  lost, or the reverse) or more than one block: where the block ends, and
- *  which one stays, is the person's to say. Throws when the file cannot be
- *  read as UTF-8 text or cannot be written. */
+ *  (`importer`) ends with the line that imports it (`line`, and `because` and
+ *  `spelled`, see `missingImport`), in a new file or after the comments the
+ *  file held; `deleted` is the other CLAUDE.md that held only the block, when
+ *  there was one. A removal leaves that line: a person may have written it.
+ *  Throws, with the files untouched, when the block's file holds a marker
+ *  outside a whole block (a start marker whose end was lost, or the reverse)
+ *  or more than one block: where the block ends, and which one stays, is the
+ *  person's to say. Throws when the file cannot be read as UTF-8 text or
+ *  cannot be written. */
 export function applyInstructions(root, { client, remove = false, pointers = false }) {
   const alone = remove ? "" : blockOnlyClaude(root, client);
   const file = alone ? agentsFile(root) : instructionFile(root, client);
@@ -349,22 +398,43 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
   }
   if (state !== "current") writeFileSync(file, withBlock(text, instructionBlock(pointers)));
   if (alone) rmSync(alone);
-  const importer = missingImport(root, client);
-  if (!importer) return { file, action: alone ? "moved" : ACTION[state] };
+  const missing = missingImport(root, client);
+  if (!missing) return { file, action: alone ? "moved" : ACTION[state] };
+  const { importer, ...cause } = missing;
   const kept = read(importer).trimEnd();
   const line = importLine(importer, file);
   writeFileSync(importer, `${kept}${kept && "\n"}${line}\n`);
-  return { file, action: "imported", importer, line, ...(alone && alone !== importer ? { deleted: alone } : {}) };
+  return {
+    file,
+    action: "imported",
+    importer,
+    line,
+    ...cause,
+    ...(alone && alone !== importer ? { deleted: alone } : {}),
+  };
 }
 
-/** What a check says about a repository without the current block, with the
- *  command the person types: the skill runs only when invoked. */
-export function missingBlockMessage(file, state, client) {
+/** Why the block's file goes unread, from `missingImport`'s `because` and
+ *  `spelled`: the file that holds text, and where that file, or the path its
+ *  links resolve to, is the client's own CLAUDE.md under another spelling of
+ *  its folder, the spelling the client knows. */
+export function unreadCause({ because, spelled }) {
+  return spelled
+    ? `${because} holds text (Claude Code knows its own CLAUDE.md only as ${spelled}, ` +
+        "so it reads this one as a file above the checkout)"
+    : `${because} holds text`;
+}
+
+/** What a check says about a repository without the current block
+ *  (`instructionStatus`), with the command the person types: the skill runs
+ *  only when invoked. */
+export function missingBlockMessage(status) {
+  const { file, state, client } = status;
   const run = client === "codex" ? "$loom-setup" : "/loom:loom-setup";
   if (state === "alone")
     return `${file} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; \`${run}\` moves the block into AGENTS.md`;
   if (state === "unread")
-    return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; \`${run}\` adds the line that imports it to the root's CLAUDE.md`;
+    return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where ${unreadCause(status)}; \`${run}\` adds the line that imports it to the root's CLAUDE.md`;
   return state === "outdated"
     ? `${file} holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; \`${run}\` updates it`
     : `${file} has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`${run}\` writes it`;
@@ -377,10 +447,11 @@ export function missingBlockMessage(file, state, client) {
  *  nothing to the repository: the person runs the skill. */
 export function setupNotice(root, { client, tmp, pointers = false, either = false } = {}) {
   if (!root) return "";
-  const { file, state } = instructionStatus(root, client, pointers, either);
+  const status = instructionStatus(root, client, pointers, either);
+  const { file, state } = status;
   if (state === "current") return "";
   const marker = tmpStatePath("setup-notice", file, { tmp });
   if (readJsonFile(marker, null)) return "";
   writeJsonFile(marker, { state });
-  return `Loom: ${missingBlockMessage(file, state, client)}. Tell the user once.`;
+  return `Loom: ${missingBlockMessage(status)}. Tell the user once.`;
 }
