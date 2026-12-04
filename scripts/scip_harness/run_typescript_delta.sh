@@ -186,17 +186,14 @@ JSONEOF
   fi
   local ws=() modern_yarn
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
-  # scip-typescript lists a yarn workspace by running `yarn`. As in the dependency install,
-  # neither Yarn runs the repository's own Yarn binary (`yarn-path`, `yarnPath`). Yarn
-  # classic refuses a tree that pins a modern Yarn (`packageManager`), so a modern lockfile
-  # gets the shipped modern Yarn, with the repository's rc file (its plugins) ignored. The
-  # rc name takes WORK's random suffix: a name the repository can guess would load its own
-  # rc file.
+  # scip-typescript lists a yarn workspace by running `yarn`. Yarn classic refuses a tree
+  # pinning a modern Yarn; the shipped one lists it. The rc name takes WORK's random suffix
+  # so the repository cannot commit a file under it.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
     export YARN_IGNORE_PATH=1
     if grep -qF '__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
       modern_yarn=$(command -v yarn-modern) || {
-        echo ">> yarn-modern is not on PATH; install it with sh scripts/install-code-toolchains.sh and put \$LOOM_CODE_TOOLCHAIN_PREFIX/bin (default var/code-toolchains/bin) on PATH" >&2
+        echo ">> yarn-modern is not on PATH; install it with sh scripts/install-code-toolchains.sh and put the absolute path of \$LOOM_CODE_TOOLCHAIN_PREFIX/bin (default: var/code-toolchains/bin in the Loom checkout) on PATH" >&2
         exit 1
       }
       mkdir -p "$WORK/modern-yarn"
