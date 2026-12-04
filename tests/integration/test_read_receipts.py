@@ -12,6 +12,8 @@ receipts off a read still answers.
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import os
 import sys
 import uuid
@@ -34,8 +36,6 @@ pytestmark = pytest.mark.asyncio
 ORG = unique_org("read-receipts")
 FIRST = "the nightly backup of the orders cluster runs at 02:00 UTC"
 SECOND = "the nightly backup of the orders cluster runs at 04:30 UTC"
-# Each web process answers some of a run of calls; this many reach every one.
-_WEB_PROCESS_LOOKUPS = 6
 QUERY = "when does the nightly backup of the orders cluster run"
 
 _COLUMNS = (
@@ -268,16 +268,6 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
         out = await _read(a, "memory.for_file", run, path=path, tags=[repo])
         return [hit["namespace"] for hit in out["hits"]] == [records]
 
-    async def shipped(a: Any) -> bool:
-        """Clear the override, again when a clear was refused, and say whether no lookup
-        prints the row any more: each web process answers some of them, and takes the
-        cleared override at its next refresh."""
-        cleared = await default_scope(clear=True)
-        # After a clear that took, the next one answers that no override is left.
-        if cleared.status_code != 200 and "no override to reset" not in cleared.text:
-            return False
-        return not any([await printed(a) for _ in range(_WEB_PROCESS_LOOKUPS)])
-
     async with Agent(
         org=ORG, namespace=home, agent="w", base_url=control_plane_url, api_key=owner
     ) as a:
@@ -298,12 +288,9 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
                 description="the file's block prints the caller's row of another namespace",
             )
         finally:
-            await eventually(
-                lambda: shipped(a),
-                max_wait=30.0,
-                interval=0.5,
-                description="every server process serves the shipped scope again",
-            )
+            cleared = await default_scope(clear=True)
+            assert cleared.status_code == 200, cleared.text
+            await overrides_adopted()  # every process serves the shipped scope again
 
     stored = await _stored(ch_client, records, "backup_window")
     rows = await _landed(ch_client, records, run_id=run)
@@ -742,6 +729,46 @@ async def test_a_user_erasure_removes_the_reads_the_user_made(
     )
 
 
+def _token_id(token: str) -> str:
+    """The id a minted token carries: its `jti` claim."""
+    claims = token.split(".")[1]
+    return str(json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["jti"])
+
+
+@pytest.mark.slow
+async def test_a_user_erasure_removes_the_reads_made_under_the_users_token(
+    control_plane_url: str, ch_client: Any, admin: Any, mint_test_token: Any
+) -> None:
+    """A read made under a token and as no end user is filed under the token's subject
+    and id. Erasing that subject as a user removes it, and leaves another subject's."""
+    from loom import Agent
+
+    ns = _ns("token")
+    erased, kept = f"dana-{uuid.uuid4().hex[:6]}", f"erin-{uuid.uuid4().hex[:6]}"
+    read: dict[str, tuple[str, str]] = {}
+    for subject in (erased, kept):
+        token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject=subject)
+        async with Agent(
+            org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
+        ) as a:
+            await a.memory.set(f"editor_{subject}", f"{subject} edits in a terminal")
+            rid = _request_id("token")
+            got = await _read(a, "memory.get", request_id=rid, memory_key=f"editor_{subject}")
+            assert got["found"] is True
+        read[subject] = (rid, _token_id(token))
+
+    for subject, (rid, token_id) in read.items():
+        [receipt] = await _landed(ch_client, ns, request_id=rid)
+        reader = (receipt["actor"], receipt["token_id"], receipt["user_id"])
+        assert reader == (subject, token_id, "-")
+
+    result = await admin.erasure.request_user_id(erased, requester="ops@example.com")
+    assert result["status"] == "completed"
+    assert _receipts_deleted(result) >= 1
+    assert _receipts(ch_client, ns, request_id=read[erased][0]) == []
+    assert [r["actor"] for r in _receipts(ch_client, ns, request_id=read[kept][0])] == [kept]
+
+
 def _receipts_deleted(result: dict[str, Any]) -> int:
     """How many receipts a completed erasure's last run deleted."""
     steps = {s["step"]: s for s in result["steps"]}
@@ -769,26 +796,31 @@ async def test_a_user_who_keeps_reading_is_still_erased(
         await _landed(ch_client, ns, request_id=before)
         erased = asyncio.Event()
 
-        async def keep_reading() -> int:
-            reads = 0
+        async def keep_reading() -> list[str]:
+            """Read until the erasure answers: the request id of each read, in order."""
+            made: list[str] = []
             while not erased.is_set():
-                await _read(a, "knowledge.get", source_uri=uri, user_id=user)
-                reads += 1
+                made.append(_request_id("busy"))
+                await _read(a, "knowledge.get", request_id=made[-1], source_uri=uri, user_id=user)
                 await asyncio.sleep(0.05)
-            return reads
+            return made
 
         reader = asyncio.create_task(keep_reading())
         try:
             result = await admin.erasure.request_user_id(user, requester="ops@example.com")
         finally:
             erased.set()
-            reads = await reader
+            made = await reader
         if result["status"] != "completed":  # a failed run lists its residue and no steps
             assert set(result["residue"]) == {"loom.read_receipts"}, result
+            # The second run is recorded at a new second. The reads have stopped, and a
+            # process sends its receipts in the order of their reads: once the last one
+            # has landed, none is left to land behind the second run's step.
+            await _landed(ch_client, ns, request_id=made[-1])
             result = await admin.erasure.request_user_id(user, requester="ops@example.com")
         await _read(a, "knowledge.get", request_id=after, source_uri=uri, user_id=user)
 
-    assert reads > 0
+    assert made
     assert (result["status"], result["residue_count"]) == ("completed", 0)
     assert _receipts_deleted(result) >= 1
     # the read made before the erasure is gone; one made after it is the user's new activity

@@ -37,7 +37,7 @@ from typing import Any, Protocol
 
 from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
-from server.core.hashing import as_valid_unicode
+from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.memory.app import after_write
 from server.memory.app.served_reads import reader
@@ -165,8 +165,7 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
         key = str(row.get("memory_key") or "")
         if not key:
             continue
-        sha = row.get("content_sha256")
-        text = sha.decode("ascii", "replace") if isinstance(sha, bytes) else str(sha or "")
+        text = hash_text(row.get("content_sha256"))
         noted = Noted(
             int(row.get("version") or 0),
             text if is_content_hash(text) else "",

@@ -514,7 +514,8 @@ async def search_sections(
 
 # The key `search_sections` returns the search models of the served memory rows under.
 # It is no section of the answer: the op's handler takes it off the payload and keeps the
-# models on the output (`SearchOutput._memory_hits`).
+# models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
+# beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
 
 

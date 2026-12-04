@@ -178,6 +178,12 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
   count, `memory.brief` nothing of them, a context pack cites namespace, URI and
   section, and a stack entry names the URI. The memory rows of the same answer get their
   receipts. `knowledge.search`, `knowledge.get` and `search.query` receipt documents.
+- **A hit that is no stored memory row**: a summary, a record, an observation, a derived
+  or a computed row. It names no row of `loom.memory` at a version; the stored rows of
+  the same answer get their receipts.
+- **A `memory.ask` answer reused from an earlier one** (`memory_ask_precedents`, off by
+  default). It returns the keys the earlier answer cited and no hits, and reads no row,
+  so nothing is noted.
 - **A `memory.get` of a `chunk:` key**, which serves a passage and its neighbours.
 - **Reads that list or inspect rather than recall**: `memory.list`, `memory.keys`,
   `memory.inspect`, exports, version history, `memory.related`, `memory.recall`,

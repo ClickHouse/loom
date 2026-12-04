@@ -122,8 +122,9 @@ def row_content_sha256(row: Any) -> str:
     """A MemoryRow's live hash (`live_sha256`); its `value` is decoded, so it is re-encoded
     to hash a row whose column is unset, and only such a row."""
     stored = getattr(row, "content_sha256", None)
-    if hash_is_set(hash_text(stored)):
-        return live_sha256(stored, None)
+    text = hash_text(stored)
+    if hash_is_set(text):
+        return text
     value = getattr(row, "value", None)
     whole = value is not None and not getattr(row, "value_truncated", False)
     return live_sha256(stored, json.dumps(value, default=str) if whole else None)
