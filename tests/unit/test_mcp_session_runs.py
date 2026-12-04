@@ -37,9 +37,11 @@ def _fresh(monkeypatch):
     monkeypatch.setattr(settings, "mcp_session_run_idle_seconds", 1800)
     mcp_runs.reset()
     run_context.set_ledger_run("")
+    run_context.set_session_run("")
     yield
     mcp_runs.reset()
     run_context.set_ledger_run("")
+    run_context.set_session_run("")
 
 
 class _Ledger:
@@ -118,6 +120,120 @@ def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
         assert not mcp_runs.takes_run(ops[name]), name
     code = [o for n, o in ops.items() if n.startswith("code.")]
     assert code and not any(mcp_runs.takes_run(o) for o in code)
+
+
+def _writes_receipts(handler: Any) -> bool:
+    """Whether `records_receipts` wraps the handler, under any wrapper applied over it."""
+    from server.memory.app import read_receipts
+
+    while handler is not None:
+        code = getattr(handler, "__code__", None)
+        if code is not None and (code.co_filename, code.co_name) == (
+            read_receipts.__file__,
+            "handle",
+        ):
+            return True
+        handler = getattr(handler, "__wrapped__", None)
+    return False
+
+
+def test_receipted_reads_without_a_run_id_field_take_the_session_run() -> None:
+    """A receipt is filed under the label of its request and cannot take one later, so
+    every op that writes one takes the session run: through its `run_id` field, or by
+    name when its input has none. It is labelled, never stamped."""
+    ops = OPERATIONS_BY_NAME
+    receipted = {name for name, op in ops.items() if _writes_receipts(op.handler)}
+    by_name = {
+        "knowledge.search",
+        "knowledge.get",
+        "memory.get_by_id",
+        "procedure.match",
+        "memory.for_file",
+        "search.query",
+    }
+    assert by_name | {"memory.get", "memory.search", "memory.ask", "context.pack"} <= receipted
+    for name in receipted:
+        assert mcp_runs.takes_run(ops[name]), name
+        assert not mcp_runs.stamps_run(ops[name]), name
+    without_field = {n for n in receipted if "run_id" not in ops[n].input_model.model_fields}
+    assert without_field == by_name <= mcp_runs._LABELLED_READS
+    # A name in the list has no `run_id` to stamp: a write there would be refused for
+    # the argument the transport added.
+    for name in mcp_runs._LABELLED_READS:
+        assert ops[name].read_only and "run_id" not in ops[name].input_model.model_fields, name
+
+
+def test_the_label_is_the_id_the_sessions_run_has_and_needs_a_session_and_an_org() -> None:
+    assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject) == rid("s")
+    assert mcp_runs.session_label("s", DEFAULTS, "sa:t") == session_run_id(
+        "clickhouse", "sa:t", "s"
+    )
+    assert mcp_runs.session_label("", DEFAULTS, CALLER.subject) == ""
+    assert mcp_runs.session_label(None, DEFAULTS, CALLER.subject) == ""
+    assert mcp_runs.session_label("s", None, CALLER.subject) == ""
+    assert mcp_runs.session_label("s", {**DEFAULTS, "org": "-"}, CALLER.subject) == ""
+
+
+def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledger) -> None:
+    """`run.begin` takes no session run, so its call begins none. It still carries the
+    id the session's reads are labelled with, which the run it opens records: the id a
+    labelled read of the session is filed under."""
+    from server.transport import mcp_call
+
+    begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.search"]
+
+    async def _run() -> None:
+        caller, stamped = mcp_call._stamp_session_run(begin, {"goal": "g"}, DEFAULTS, "s")
+        assert caller is None and not stamped
+        await mcp_call._bind_session_run(begin, DEFAULTS, "s", caller)
+        await mcp_runs.drain_ledger_writes()
+        assert run_context.current_session_run() == rid("s")
+        assert run_context.current_ledger_run() == "" and ledger.begins == []
+
+        arguments = {"query": "q"}
+        caller, stamped = mcp_call._stamp_session_run(read, arguments, DEFAULTS, "s")
+        await mcp_call._bind_session_run(read, DEFAULTS, "s", caller)
+        await mcp_runs.drain_ledger_writes()
+        assert not stamped and "run_id" not in arguments
+        assert run_context.current_ledger_run() == run_context.current_session_run() == rid("s")
+        assert [b.run_id for b in ledger.begins] == [rid("s")]
+
+    asyncio.run(_run())
+
+
+def test_a_call_with_no_session_carries_no_label(ledger: _Ledger) -> None:
+    from server.transport import mcp_call
+
+    async def _run() -> str:
+        run_context.set_session_run(rid("an-earlier-call"))
+        await mcp_call._bind_session_run(OPERATIONS_BY_NAME["run.begin"], DEFAULTS, "", None)
+        return run_context.current_session_run()
+
+    assert asyncio.run(_run()) == ""
+
+
+def test_an_assistant_call_carries_no_session_label() -> None:
+    """An assistant call opens no session run: its reads are filed under its answer."""
+    from server.transport import mcp_call
+    from server.transport.assistant_call import set_answer_run, set_assistant_call
+
+    async def _run() -> tuple[str, str]:
+        set_assistant_call(True)
+        set_answer_run("chatcmpl-1")
+        await mcp_call._bind_session_run(OPERATIONS_BY_NAME["memory.search"], DEFAULTS, "s", None)
+        return run_context.current_ledger_run(), run_context.current_session_run()
+
+    assert asyncio.run(_run()) == ("chatcmpl-1", "")
+
+
+def test_each_call_of_a_batch_starts_with_no_session_label() -> None:
+    """A batch runs its entries in one task: an entry that is refused before it is
+    admitted must not carry the label the entry before it bound."""
+    from server.transport._common import begin_call
+
+    run_context.set_session_run(rid("s"))
+    begin_call()
+    assert run_context.current_session_run() == ""
 
 
 # ---- ensure: one run per session, begun once ----

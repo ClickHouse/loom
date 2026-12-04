@@ -453,10 +453,13 @@ async def _bind_session_run(
     caller: _mcp_runs.Caller | None,
 ) -> None:
     """Begin (or join) the session's implicit run for an admitted call and bind it
-    for the ledger, so a refused call never writes a run row."""
+    for the ledger, so a refused call never writes a run row. Every admitted call also
+    carries the id its session's reads are labelled with, whether or not it takes that
+    label itself: `run.begin` records it on the run it opens."""
     session_run_id = ""
     try:
-        from server.observability.run_context import set_ledger_run
+        from server.auth.context import current_auth
+        from server.observability.run_context import set_ledger_run, set_session_run
 
         if caller is not None:
             run = await _mcp_runs.ensure(mcp_session_id, defaults, caller)
@@ -465,6 +468,9 @@ async def _bind_session_run(
         if assistant_call():
             # An assistant call opens no session run: it is labelled with its answer's id.
             session_run_id = answer_run()
+        else:
+            subject = _mcp_runs.subject_of(current_auth())
+            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject))
         set_ledger_run(session_run_id)
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)

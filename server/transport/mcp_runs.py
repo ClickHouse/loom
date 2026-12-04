@@ -37,9 +37,19 @@ _RUN_SCOPED_PREFIXES = ("working_memory.",)
 # The same, by op name: a conversation thread's `run_id` is its binding, so an
 # update that names none keeps it.
 _RUN_SCOPED_OPS = frozenset({"conversation.update"})
-# Reads the session run labels although their input carries no `run_id`:
-# `search.query` (the `loom_search` tool) is the read agents call most.
-_LABELLED_READS = frozenset({"search.query"})
+# Reads the session run labels although their input carries no `run_id`: every op of
+# that kind that writes a read receipt. A receipt is filed under the label of its request
+# and cannot take one later, so one written without it joins no run.
+_LABELLED_READS = frozenset(
+    {
+        "search.query",
+        "knowledge.search",
+        "knowledge.get",
+        "memory.get_by_id",
+        "procedure.match",
+        "memory.for_file",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -142,6 +152,16 @@ def stamps_run(op: Any) -> bool:
 
 def current(run_id: str) -> SessionRun | None:
     return _RUNS.get(run_id)
+
+
+def session_label(session_id: str | None, defaults: dict[str, str] | None, subject: str) -> str:
+    """The id the session's reads are labelled with, for a call that takes no run itself
+    (`run.begin` records it on the run it opens). It begins no run. '' with no session or
+    no default org."""
+    org = str((defaults or {}).get("org") or "")
+    if not session_id or org in ("", "-"):
+        return ""
+    return session_run_id(org, subject, session_id)
 
 
 def run_id_for(
@@ -318,6 +338,7 @@ __all__ = [
     "ensure",
     "reset",
     "run_id_for",
+    "session_label",
     "stamps_run",
     "subject_of",
     "takes_run",

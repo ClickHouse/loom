@@ -502,10 +502,12 @@ def test_compact_coding_grep_context_bounds_apply_to_the_advertised_type():
 
 def test_run_begin_names_writes_for_run_id_in_every_tier():
     """A body run_id on a read filters to the run's rows, so no tier tells an agent to
-    pass it on every memory call."""
+    pass it on every memory call. Its reads carry the session's run, which the run it
+    opens records."""
     for text in (TOOL_DESCRIPTIONS["run.begin"], ATOMIC_TOOL_DESCRIPTIONS["run.begin"]):
         assert "every memory call" not in text and "memory.ask" not in text
-        assert "memory.set" in text and "session's own run" in text
+        assert "memory.set" in text
+        assert "labelled with the session's run, which this run records" in text
     assert "carries your run_id" not in ATOMIC_TOOL_DESCRIPTIONS["memory.ask"]
 
 

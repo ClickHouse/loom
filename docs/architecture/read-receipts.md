@@ -190,6 +190,14 @@ A receipt, the op ledger row and the exposure row of one request therefore name 
 A read's `run_id` also filters the rows it reads, so a read that filters on another run's
 rows is filed under that run.
 
+Over MCP the bound run is the session's, for every receipted op, the ones whose input
+takes no `run_id` included (`_LABELLED_READS` in `server/transport/mcp_runs.py`). A run
+opened there with `run.begin` has an id of its own that no read carries, so its row
+names the session's run in `metadata.session_run` (`_begin_metadata` in
+`server/tasks/app/run.py`), and its reads are the session's receipts made while it was
+open. The label is set when the request runs: a receipt filed without it joins no run
+later.
+
 **Lifetime.** A receipt is a trace, not memory. Rows expire 180 days after `ts`; whole
 monthly parts are dropped, so a row can outlive that by the rest of its month.
 
@@ -232,6 +240,28 @@ WHERE org = {org:String} AND run_id = {run:String}
 GROUP BY namespace, kind, item_key, version, content_sha256
 ORDER BY first_read
 ```
+
+What a run opened over MCP read: its session's receipts from its start to its close.
+`ts` is a whole second, so the window starts at the second the run opened in.
+
+```sql
+WITH run AS (
+    SELECT JSONExtractString(metadata, 'session_run') AS session_run,
+           toStartOfSecond(started_at) AS opened,
+           ifNull(completed_at, now64(3)) AS closed
+    FROM loom.agent_runs FINAL
+    WHERE org = {org:String} AND namespace = {namespace:String} AND run_id = {run:String}
+)
+SELECT namespace, kind, item_key, version, content_sha256, min(ts) AS first_read
+FROM loom.read_receipts
+WHERE org = {org:String} AND run_id = (SELECT session_run FROM run)
+  AND ts >= (SELECT opened FROM run) AND ts <= (SELECT closed FROM run)
+GROUP BY namespace, kind, item_key, version, content_sha256
+ORDER BY first_read
+```
+
+The statement returns nothing for a run whose row names no `session_run`. A run opened
+over HTTP has its reads under its own id.
 
 - **Count revisions, not rows.** `request_id` is the caller's when the caller sends one,
   so it is not unique, and a request sent again writes its rows again. Group by
@@ -354,6 +384,8 @@ replica serves, for what this build wrote in between
   the same key.
 - A receipt holds no content, no prompt and no query text.
 - A request that runs a mirror leg writes no receipt.
+- Over MCP every receipted op is labelled with the session's run: an op whose input takes
+  no `run_id` is in `_LABELLED_READS`.
 - A receipt never fails the read it describes, and receipts hold one connection of the
   process and send at most two inserts a second, so they do not take connections from
   reads.
@@ -365,6 +397,9 @@ replica serves, for what this build wrote in between
 - `server/memory/domain/read_receipts.py` (`Item`, `Noted`, `revision_of`, `receipts`)
 - `server/memory/store/read_receipts.py`
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
+- `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
+  `server/tasks/domain/run_metadata.py` (`session_run_of`): the run an MCP read is filed
+  under
 
 ## Related
 

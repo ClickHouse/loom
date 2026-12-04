@@ -11,8 +11,13 @@ one's writes carry its own, and each one's DELETE completes only its own.
 A DELETE right after a call, on another connection, completes the run without
 freezing a count the ledger had not caught up with: every call is there by id.
 
-Needs a server that enforces auth (the isolation step of CI); skips otherwise,
-and without LOOM_BASE_URL (tests/integration/conftest.py).
+Those need a server that enforces auth (the isolation step of CI) and skip otherwise.
+
+A read whose input has no `run_id` is filed under the session's run like any other
+read, and a run opened in the session with `run.begin` records that run, so the
+session's reads made while it was open join it. These two run with auth on or off.
+
+All skip without LOOM_BASE_URL (tests/integration/conftest.py).
 """
 
 from __future__ import annotations
@@ -28,13 +33,19 @@ from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 USER, APP_SESSION = "user-s", "app-session-1"
+FACT = "the nightly backup of the orders cluster runs at 02:00 UTC"
+KEY, URI, PATH = "backup_window", "doc://runbooks/backup", "src/backup.py"
 
 
-def _mint(org: str, ns: str, **claims: Any) -> str:
+def _subject() -> str:
+    return f"sa:mcp-scope-{uuid.uuid4().hex[:6]}"
+
+
+def _mint(org: str, ns: str, subject: str = "", **claims: Any) -> str:
     from server.auth.jwt import mint_token
 
     return mint_token(
-        subject=f"sa:mcp-scope-{uuid.uuid4().hex[:6]}",
+        subject=subject or _subject(),
         org=org,
         namespaces=[ns],
         roles=["writer"],
@@ -219,3 +230,181 @@ async def test_a_runs_goal_never_shows_what_a_call_sent(
     ).result_rows
     assert len(rows) == 3 and {namespace for namespace, _, _ in rows} == {"ns-a"}
     assert all(goal == f"mcp session ({agent})" for _, agent, goal in rows), rows
+
+
+async def _http(c: httpx.AsyncClient, token: str, op: str, **body: Any) -> dict[str, Any]:
+    r = await c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text[:400]
+    return r.json()
+
+
+async def _op(
+    c: httpx.AsyncClient, token: str, session: str, op: str, **arguments: Any
+) -> dict[str, Any]:
+    """One op by name in the MCP session (`loom_op`): its structured answer."""
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}},
+    }
+    r = await c.post("/mcp", json=body, headers=_headers(token, session))
+    assert r.status_code == 200 and "error" not in r.json(), r.text[:400]
+    result = r.json()["result"]
+    assert result["isError"] is False, r.text[:400]
+    return result["structuredContent"]
+
+
+async def _stored_fact(c: httpx.AsyncClient, token: str, org: str, ns: str) -> str:
+    """A memory row anchored to a file and a document, written over HTTP outside any
+    session, once the reads a session makes serve them. Returns the row's id."""
+    identity = {"org": org, "namespace": ns, "agent": "w"}
+    written = await _http(
+        c, token, "memory.set", **identity, memory_key=KEY, value=FACT, files=[PATH]
+    )
+    memory_id = str(written["memory_id"])
+    await _http(c, token, "knowledge.add", **identity, source_uri=URI, content=FACT)
+
+    async def readable() -> bool:
+        document = await _http(c, token, "knowledge.get", org=org, namespace=ns, source_uri=URI)
+        row = await _http(c, token, "memory.get_by_id", org=org, memory_id=memory_id)
+        block = await _http(c, token, "memory.for_file", org=org, namespace=ns, path=PATH)
+        return bool(document["found"] and row["found"] and block["hits"])
+
+    await eventually(readable, description="the fact and the document read back")
+    return memory_id
+
+
+@pytest.mark.asyncio
+async def test_reads_with_no_run_id_field_are_filed_under_the_sessions_run(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The input of these reads has no `run_id`, so the session's run is the only label
+    their receipts and ledger rows can carry. A receipt names the token as its reader
+    and the connection as its session, and a session that only reads has a run row."""
+    from server.tasks.domain.session_runs import session_run_id
+
+    org, ns, session, subject = unique_org("mcp-label"), "ns", uuid.uuid4().hex, _subject()
+    token = _mint(org, ns, subject)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        memory_id = await _stored_fact(c, token, org, ns)
+        document = await _op(c, token, session, "knowledge.get", namespace=ns, source_uri=URI)
+        row = await _op(c, token, session, "memory.get_by_id", memory_id=memory_id)
+        block = await _op(c, token, session, "memory.for_file", namespace=ns, path=PATH)
+        await _op(c, token, session, "procedure.match", namespace=ns, situation="a deploy fails")
+    assert document["found"] and row["memory_key"] == KEY
+    assert [hit["memory_key"] for hit in block["hits"]] == [KEY]
+
+    label = session_run_id(org, subject, session)
+    reads = {"knowledge.get", "memory.get_by_id", "memory.for_file"}
+
+    async def receipts() -> set[tuple[Any, ...]]:
+        rows = ch_client.query(
+            "SELECT operation, kind, item_key, run_id, actor FROM loom.read_receipts"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND session_id = {session:String}",
+            parameters={"org": org, "ns": ns, "session": session},
+        ).result_rows
+        return set(rows) if reads <= {r[0] for r in rows} else set()
+
+    assert await eventually(receipts, description="the session's receipts land") == {
+        ("knowledge.get", "document", URI, label, subject),
+        ("memory.get_by_id", "memory", KEY, label, subject),
+        ("memory.for_file", "memory", KEY, label, subject),
+    }
+
+    async def ledgered() -> set[tuple[Any, ...]]:
+        rows = ch_client.query(
+            "SELECT operation, run_id FROM loom.agent_events"
+            " WHERE org = {org:String} AND transport = 'mcp'",
+            parameters={"org": org},
+        ).result_rows
+        return set(rows) if len(rows) == 4 else set()
+
+    assert await eventually(ledgered, description="the session's four calls in the ledger") == {
+        (op, label) for op in (*reads, "procedure.match")
+    }
+
+    async def session_run() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "SELECT run_id, environment, session_id FROM loom.agent_runs FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                parameters={"org": org, "ns": ns},
+            ).result_rows
+        )
+
+    begun = await eventually(session_run, description="the session's run row lands")
+    assert begun == [(label, "mcp", session)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_opened_over_mcp_records_the_run_its_sessions_reads_carry(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """`run.begin` answers an id of its own, which no read of the session carries. Its
+    row names the session's run, so the receipts the session wrote while the run was
+    open join it; a `session_run` the client sends is dropped."""
+    from server.tasks.domain.session_runs import session_run_id
+
+    org, ns, session, subject = unique_org("mcp-begin"), "ns", uuid.uuid4().hex, _subject()
+    token = _mint(org, ns, subject)
+    label, forged = session_run_id(org, subject, session), "mcp-" + "0" * 40
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        memory_id = await _stored_fact(c, token, org, ns)
+        begun = await _op(
+            c,
+            token,
+            session,
+            "run.begin",
+            namespace=ns,
+            goal="say when the backup runs",
+            metadata={"session_run": forged, "case_id": "backup-window"},
+        )
+        run_id = begun["run_id"]
+        await _op(c, token, session, "memory.get_by_id", memory_id=memory_id)
+        await _op(
+            c,
+            token,
+            session,
+            "run.complete",
+            namespace=ns,
+            run_id=run_id,
+            status="completed",
+            memories_used=[KEY],
+            metadata={"session_run": forged},
+        )
+    assert run_id not in (label, forged)
+
+    ((status, used, metadata),) = ch_client.query(
+        "SELECT status, memories_used, metadata FROM loom.agent_runs FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run:String}",
+        parameters={"org": org, "ns": ns, "run": run_id},
+    ).result_rows
+    assert (status, used) == ("completed", [KEY])
+    assert json.loads(metadata) == {"session_run": label, "case_id": "backup-window"}
+
+    # The window docs/architecture/read-receipts.md reads a run opened over MCP by, with
+    # each receipt's op and run in place of its revision.
+    async def read_while_open() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "WITH run AS ("
+                "    SELECT JSONExtractString(metadata, 'session_run') AS session_run,"
+                "           toStartOfSecond(started_at) AS opened,"
+                "           ifNull(completed_at, now64(3)) AS closed"
+                "    FROM loom.agent_runs FINAL"
+                "    WHERE org = {org:String} AND namespace = {namespace:String}"
+                "      AND run_id = {run:String}"
+                ") "
+                "SELECT operation, kind, item_key, run_id FROM loom.read_receipts"
+                " WHERE org = {org:String} AND namespace = {namespace:String}"
+                "   AND run_id = (SELECT session_run FROM run)"
+                "   AND ts >= (SELECT opened FROM run) AND ts <= (SELECT closed FROM run)",
+                parameters={"org": org, "namespace": ns, "run": run_id},
+            ).result_rows
+        )
+
+    # No receipt carries the run's own id, and the reads made before it opened stay out.
+    read = await eventually(read_while_open, description="the read's receipt lands")
+    assert read == [("memory.get_by_id", "memory", KEY, label)]
