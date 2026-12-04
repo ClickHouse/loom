@@ -292,9 +292,7 @@ async def _governed(
     """The governed ones of `definitions`, by key, with their full values. Read
     without sequential consistency: a promotion another replica just made may miss a
     search."""
-    values = await shared_repo.definition_values(
-        org, namespace, [d.memory_key for d in definitions]
-    )
+    values = await shared_repo.shared_values(org, namespace, [d.memory_key for d in definitions])
     full = []
     for d in definitions:
         if d.memory_key not in values:

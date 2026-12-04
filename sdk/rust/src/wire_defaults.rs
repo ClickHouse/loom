@@ -1384,6 +1384,9 @@ pub(crate) fn default_code_coverage_claim_output_measured(
 pub(crate) fn default_code_coverage_claim_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+pub(crate) fn default_code_symbol_output_lead() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
 pub(crate) fn default_code_unit_unit_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -1700,6 +1703,9 @@ pub(crate) fn default_code_grep_output_lessons() -> Vec<std::collections::HashMa
 }
 pub(crate) fn default_code_grep_output_lessons_left_out() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+pub(crate) fn default_code_grep_output_lead() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
 }
 pub(crate) fn default_related_grep_evidence_contexts(
 ) -> Vec<std::collections::HashMap<String, Value>> {
@@ -2408,6 +2414,9 @@ pub(crate) fn default_code_search_output_retrieval_confidence() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
 pub(crate) fn default_code_search_output_pick_confidence() -> CodeSearchOutputPickConfidence {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+pub(crate) fn default_code_search_output_pick_cause() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 pub(crate) fn default_code_search_output_route_agreement() -> f64 {
@@ -4057,6 +4066,21 @@ pub(crate) fn default_knowledge_source_update_output_probe() -> KnowledgeSourceP
         "{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false}",
     )
     .expect("schema default")
+}
+pub(crate) fn default_worker_approve_output_approval_generation() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_enroll_output_connection_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_enroll_output_connection_generation() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_profiles_output_profiles() -> Vec<WorkerProfileChoice> {
+    serde_json::from_str("[]").expect("schema default")
+}
+pub(crate) fn default_worker_profiles_output_next_page() -> Option<WorkerProfileCursor> {
+    serde_json::from_str("null").expect("schema default")
 }
 pub(crate) fn default_knowledge_synthesize_output_citations() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

@@ -288,6 +288,19 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
+      "name": "a sentence about the cause is printed only beside a pick that said high: an answer with no word gets the block alone",
+      "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "uploads",
+        "pick_cause": "retry_upload returns after the first TransientError, so an upload is never tried again."
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
+    },
+    {
       "name": "a named lookup whose name is an article is a search",
       "prompt": "Where is the defined retry policy for uploads kept?",
       "query": "Where is the defined retry policy for uploads kept?",

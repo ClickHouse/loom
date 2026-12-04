@@ -276,6 +276,24 @@ def test_recursive_ref_is_refused() -> None:
         em.wire_type({"$ref": "#/$defs/Node"}, "Root")
 
 
+def test_a_referenced_string_enum_is_an_enum_not_a_model() -> None:
+    em = gen.Emitter()
+    em.defs = {"Mode": {"type": "string", "enum": ["live", "selected_refresh"]}}
+    em.model(
+        "Request",
+        {
+            "properties": {"modes": {"type": "array", "items": {"$ref": "#/$defs/Mode"}}},
+            "required": ["modes"],
+        },
+        request=False,
+    )
+    text = em.declarations["Mode"]
+    assert "pub enum Mode {" in text and "pub struct Mode" not in text
+    assert '#[serde(rename = "live")]\nLive,' in text
+    assert '#[serde(rename = "selected_refresh")]\nSelectedRefresh,' in text
+    assert "pub modes: Vec<Mode>" in em.declarations["Request"]
+
+
 def test_string_literals_use_rust_escapes() -> None:
     assert gen.rust_string('é\n"\x08') == '"é\\n\\"\\u{8}"'
 

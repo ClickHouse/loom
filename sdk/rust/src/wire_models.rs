@@ -759,6 +759,27 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.source.worker_profiles",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.source.worker_approve",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.source.worker_enroll",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("connection.list", true, true, &["org"], &[]),
     ("connection.disconnect", true, false, &["org"], &[]),
     (
@@ -9449,6 +9470,8 @@ pub struct CodeEditReadSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeSymbolOutput {
+    #[serde(default = "default_code_symbol_output_lead")]
+    pub lead: Vec<std::collections::HashMap<String, Value>>,
     pub definitions: Vec<CodeUnit>,
     #[serde(default = "default_code_symbol_output_lessons_left_out")]
     pub lessons_left_out: Integer,
@@ -10275,6 +10298,8 @@ pub struct CodeGrepOutput {
     pub lessons: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_grep_output_lessons_left_out")]
     pub lessons_left_out: Integer,
+    #[serde(default = "default_code_grep_output_lead")]
+    pub lead: Vec<std::collections::HashMap<String, Value>>,
     pub matches: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_grep_output_related")]
     pub related: Option<RelatedGrepEvidence>,
@@ -10543,6 +10568,12 @@ pub struct CodeGrepInput {
         deserialize_with = "present_nullable"
     )]
     pub deadline_ms: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub lead: Option<bool>,
 }
 impl CodeGrepInput {
     pub fn new(pattern: CodeGrepInputPattern) -> Self {
@@ -10576,6 +10607,7 @@ impl CodeGrepInput {
             neighbours: None,
             neighbour_k: None,
             deadline_ms: None,
+            lead: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -10709,6 +10741,10 @@ impl CodeGrepInput {
     }
     pub fn deadline_ms_null(mut self) -> Self {
         self.deadline_ms = Some(None);
+        self
+    }
+    pub fn lead(mut self, lead: bool) -> Self {
+        self.lead = Some(lead);
         self
     }
     pub async fn send(
@@ -14481,6 +14517,8 @@ pub struct CodeSearchOutput {
     pub retrieval_confidence: f64,
     #[serde(default = "default_code_search_output_pick_confidence")]
     pub pick_confidence: CodeSearchOutputPickConfidence,
+    #[serde(default = "default_code_search_output_pick_cause")]
+    pub pick_cause: String,
     #[serde(default = "default_code_search_output_route_agreement")]
     pub route_agreement: f64,
     #[serde(default = "default_code_search_output_calibration_explanation")]
@@ -15305,6 +15343,12 @@ pub struct CodeSymbolInput {
         deserialize_with = "present_value"
     )]
     pub neighbour_k: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub lead: Option<bool>,
 }
 impl Default for CodeSymbolInput {
     fn default() -> Self {
@@ -15340,6 +15384,7 @@ impl CodeSymbolInput {
             presence: None,
             neighbours: None,
             neighbour_k: None,
+            lead: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -15455,6 +15500,10 @@ impl CodeSymbolInput {
     }
     pub fn neighbour_k(mut self, neighbour_k: impl Into<Integer>) -> Self {
         self.neighbour_k = Some(neighbour_k.into());
+        self
+    }
+    pub fn lead(mut self, lead: bool) -> Self {
+        self.lead = Some(lead);
         self
     }
     pub async fn send(
@@ -28333,6 +28382,325 @@ impl KnowledgeSourceUpdateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeSourceUpdateOutput>, crate::CallFailure> {
         client.call("knowledge.source.update", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerApproveOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerApproveOutput {
+    pub status: WorkerApproveOutputStatus,
+    #[serde(default = "default_worker_approve_output_approval_generation")]
+    pub approval_generation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerMode {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "selected_refresh")]
+    SelectedRefresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerApproveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub modes: Vec<WorkerMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub team_access: Option<bool>,
+    pub expected_generation: String,
+}
+impl WorkerApproveInput {
+    pub fn new(
+        worker_id: impl Into<String>,
+        profile_digest: impl Into<String>,
+        modes: Vec<WorkerMode>,
+        expected_generation: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+            modes,
+            team_access: None,
+            expected_generation: expected_generation.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn team_access(mut self, team_access: bool) -> Self {
+        self.team_access = Some(team_access);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerApproveOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_approve", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerEnrollOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerEnrollOutput {
+    pub status: WorkerEnrollOutputStatus,
+    #[serde(default = "default_worker_enroll_output_connection_id")]
+    pub connection_id: Option<String>,
+    #[serde(default = "default_worker_enroll_output_connection_generation")]
+    pub connection_generation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerEnrollInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub connection_id: String,
+    pub connection_generation: String,
+}
+impl WorkerEnrollInput {
+    pub fn new(
+        worker_id: impl Into<String>,
+        profile_digest: impl Into<String>,
+        connection_id: impl Into<String>,
+        connection_generation: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+            connection_id: connection_id.into(),
+            connection_generation: connection_generation.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerEnrollOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_enroll", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerProfilesOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerProfilesOutputWorkerMode {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "selected_refresh")]
+    SelectedRefresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerProfileChoice {
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub provisioned_modes: Vec<WorkerProfilesOutputWorkerMode>,
+    pub approved_modes: Vec<WorkerProfilesOutputWorkerMode>,
+    pub provisioned_team_access: bool,
+    pub approved_team_access: bool,
+    pub enrollment_configured: bool,
+    pub approval_active: bool,
+    pub approval_generation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerProfileCursor {
+    pub worker_id: String,
+    pub profile_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerProfilesOutput {
+    pub status: WorkerProfilesOutputStatus,
+    #[serde(default = "default_worker_profiles_output_profiles")]
+    pub profiles: Vec<WorkerProfileChoice>,
+    #[serde(default = "default_worker_profiles_output_next_page")]
+    pub next_page: Option<WorkerProfileCursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerProfilesInputWorkerProfileCursor {
+    pub worker_id: String,
+    pub profile_digest: String,
+}
+impl WorkerProfilesInputWorkerProfileCursor {
+    pub fn new(worker_id: impl Into<String>, profile_digest: impl Into<String>) -> Self {
+        Self {
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerProfilesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub after: Option<Option<WorkerProfilesInputWorkerProfileCursor>>,
+}
+impl Default for WorkerProfilesInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl WorkerProfilesInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            limit: None,
+            after: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn after(mut self, after: WorkerProfilesInputWorkerProfileCursor) -> Self {
+        self.after = Some(Some(after));
+        self
+    }
+    pub fn after_null(mut self) -> Self {
+        self.after = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerProfilesOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_profiles", &self, options)
+            .await
     }
 }
 

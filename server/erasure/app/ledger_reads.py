@@ -1,17 +1,20 @@
 """What other planes read of the erasure registry and ledger: the tables a namespace's
 rows live in, which the in-use check of a new name reads; the erasures still open in an
 org, which the knowledge plane's move of originals to the bucket is fenced by; those
-that may reach one namespace's rows, which a document restore checks; and the namespace
-erasures that will still run, which a document source's add waits for."""
+that may reach one namespace's rows, which a document restore checks; the namespace
+erasures that will still run, which a document source's add waits for; and the
+unfinished namespace erasures that source worker setup writes (an approval, an account
+enrollment) are fenced by."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.erasure.domain.scopes import applied_purge
-from server.erasure.store import census, ledger, steps_pg
+from server.erasure.domain.scopes import applied_purge, may_cover
+from server.erasure.store import census, ledger, pg_ledger, steps_pg
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
+_OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
 
 
 def namespace_tables() -> list[str]:
@@ -35,6 +38,16 @@ async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str,
     """The org's namespace erasures that will still run (`ledger.open_namespace_erasures`):
     a source add waits for them."""
     return await ledger.open_namespace_erasures(org, ch=ch)
+
+
+async def namespace_erasure_open_on(conn: Any, org: str, namespace: str) -> bool:
+    """Whether Postgres's ledger, read on the caller's transaction, holds an unfinished
+    erasure that may delete the namespace's rows; an unreadable list may, and so may a
+    full page. User erasures are left out: they delete no collection-owned row."""
+    rows = await pg_ledger.open_namespace_scopes_on(conn, org, namespace, _OPEN_SCOPE_ROWS)
+    return len(rows) >= _OPEN_SCOPE_ROWS or any(
+        may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows
+    )
 
 
 async def unfinished_reaching(

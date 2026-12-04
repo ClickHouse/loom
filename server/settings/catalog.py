@@ -2004,7 +2004,9 @@ class CodeSettings(BaseModel):
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
-    # Seconds one enrichment of a code result may take before it is left empty.
+    # Seconds one enrichment of a code result may take before it is left empty. A code.grep
+    # that reads lessons holds it back from its `lead` budget (1 s), so a value near that
+    # serves such a call no `lead` block.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
     # Incoming call sites read before ranking usage examples. The coverage lookup
     # accepts up to 50 paths.
@@ -4326,8 +4328,10 @@ class ModelSettings(BaseModel):
     code_search_concept_expand_model: str = ""
     # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
     # issue-shaped query it reads one line for each of the first 100 ranked units and
-    # names the definitions a fix changes, with how sure it is. The provider's smallest
-    # model is the one measured. The coding-agent plugins ask for it on every
+    # names the definitions a fix changes, with how sure it is. After a pick it is sure
+    # of, a second call of the model reads the report and the text of the first three
+    # picks and states the cause in one sentence. The provider's smallest model is the
+    # one the pick was measured on. The coding-agent plugins ask for it on every
     # issue-shaped prompt they search. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
@@ -6639,6 +6643,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
+    "knowledge.source.worker_approve": 400,
+    "knowledge.source.worker_enroll": 5000,
+    "knowledge.source.worker_profiles": 400,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,
     "knowledge.source.rotate": 30000,
@@ -6965,8 +6972,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
+    # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
+    # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
     "code.grep": {
         "files": 600,
+        "lead": 1000,
         "message": 2000,
     },
     "code.search": {
@@ -6975,8 +6986,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     },
     # A lookup ranked by the change at hand (near_paths / pr_number) reads the
     # PR's files and the candidates' neighbourhoods; the compact uses block adds a
-    # mention leg. Each is priced from its served p99.
+    # mention leg. Each is priced from its served p99; `lead` is described above.
     "code.symbol": {
+        "lead": 600,
         "ranked": 3000,
         "uses_brief": 1500,
     },
@@ -7048,6 +7060,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "code_answer_identifiers": 60,
     # code.bisect_candidates: the rerank over the fused top candidates.
     "code_bisect_rerank": 700,
+    # code.search's cause sentence after a confident pick: one sentence, asked for in 30
+    # words, with room for a longer one; an answer cut here is served as none.
+    "code_cause": 150,
     # code.search's listwise pick: at most 8 candidate numbers and a confidence word, with
     # room for a small model's reasoning before its reserve is learned.
     "code_pick": 800,
