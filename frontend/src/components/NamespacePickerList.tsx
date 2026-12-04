@@ -21,9 +21,10 @@ import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
 import { isNamespaceAdmin } from "../lib/role";
+import { needsRole } from "../lib/namespaceRole";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
-import { Loading, Tip } from "./ui";
+import { Loading, Tip, Unavailable } from "./ui";
 
 // Each loads when first opened.
 const CreateNamespaceDialog = lazy(() =>
@@ -473,16 +474,20 @@ export function NamespacePickerList({
         )}
         {/* Inviting is offered where the namespace is picked, for the one in use; the name is
           in the trigger above, so the label stays one line whatever its length. */}
-        {known != null && current !== "—" && isNamespaceAdmin(whoami, known, current) && (
-          <Button
-            type="empty"
-            htmlType="button"
-            iconLeft="users"
-            align="left"
-            onClick={() => onInvite(current, known.find((r) => r.namespace === current)?.kind)}
+        {known != null && current !== "—" && (
+          <Unavailable
+            reason={isNamespaceAdmin(whoami, known, current) ? null : needsRole("admin", current)}
           >
-            Invite people to this namespace
-          </Button>
+            <Button
+              type="empty"
+              htmlType="button"
+              iconLeft="users"
+              align="left"
+              onClick={() => onInvite(current, known.find((r) => r.namespace === current)?.kind)}
+            >
+              Invite people to this namespace
+            </Button>
+          </Unavailable>
         )}
         <Button type="empty" htmlType="button" iconLeft="plus" align="left" onClick={onCreate}>
           Create namespace

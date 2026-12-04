@@ -20,6 +20,7 @@ import { needsMaintainer, scopedUnseen, serverDecides } from "../lib/callReason"
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
+import { SubjectHelp } from "../components/SubjectHelp";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
@@ -189,8 +190,9 @@ const COLLECTION_ROLES: Array<{ value: GrantRole; label: string; desc: string }>
   },
 ];
 
-// The add field's error, which its description names too.
+// The add field's error and help, which its description names.
 const ADD_ERROR_ID = "add-member-error";
+const ADD_HELP_ID = "add-member-help";
 
 const ROLES: Array<{ value: GrantRole; label: string; desc: string }> = [
   { value: "viewer", label: "Viewer", desc: "Read only" },
@@ -674,7 +676,7 @@ export function MembersDialog({
                 autoFocus
                 onKeyDown={(e) => e.key === "Enter" && onAdd()}
                 {...fieldError(ADD_ERROR_ID, err)}
-                aria-describedby={err ? `${ADD_ERROR_ID} add-member-help` : "add-member-help"}
+                aria-describedby={err ? `${ADD_ERROR_ID} ${ADD_HELP_ID}` : ADD_HELP_ID}
               />
             </div>
             <div className="w-36 shrink-0">
@@ -692,12 +694,7 @@ export function MembersDialog({
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
           {/* An email no verified account holds is stored as typed and reaches nobody: say so
               before the add, not after. */}
-          <p id="add-member-help" className="text-xs text-text-muted">
-            A login handle is the name a person signs in with, shown in their account menu under Signed in as; it may be
-            an email. Any other email reaches them only once they sign in with it through single sign-on, or an operator
-            links it to their account. A service account is <code className="code-inline text-xs">sa:&lt;name&gt;</code>
-            .
-          </p>
+          <SubjectHelp id={ADD_HELP_ID} />
         </div>
       )}
 

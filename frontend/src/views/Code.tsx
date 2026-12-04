@@ -32,6 +32,7 @@ import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
+import { SubjectHelp } from "../components/SubjectHelp";
 import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -3548,8 +3549,9 @@ export function AccessTab({
                 <TextField
                   value={subject}
                   onChange={(v) => setSubject(v)}
-                  placeholder="login handle (sign-in namespace), verified email or service-account subject"
-                  aria-label="Subject to add"
+                  placeholder="login handle or email"
+                  aria-label="Login handle or email of the reader to add"
+                  aria-describedby="add-reader-help"
                   disabled={!canManage}
                 />
               </div>
@@ -3583,9 +3585,12 @@ export function AccessTab({
                   Add
                 </Button>
               </Unavailable>
-              <span className="text-xs text-text-muted basis-full">
-                Adding someone by name works under every rule. Agents read with a token that names this repository.
-              </span>
+              <div className="basis-full space-y-1">
+                <SubjectHelp id="add-reader-help" />
+                <p className="text-xs text-text-muted">
+                  Adding someone by name works under every rule. Agents read with a token that names this repository.
+                </p>
+              </div>
             </form>
           )}
         </section>

@@ -6,8 +6,8 @@ import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
 import { NamespacePicker } from "./NamespacePicker";
 
-// The picker offers to invite people to the namespace in use, to its admins only, and the
-// invite opens the members dialog on its add field.
+// The picker offers to invite people to the namespace in use, unavailable with the reason to
+// any role but admin, and the invite opens the members dialog on its add field.
 
 const row = (
   namespace: string,
@@ -90,11 +90,25 @@ describe("NamespacePicker invite", () => {
     expect(await screen.findByRole("dialog", { name: /Readers of repo-main/ })).toBeInTheDocument();
   });
 
-  it("is not offered on a namespace you only read", async () => {
+  it("is unavailable, with the reason, on a namespace you only read", async () => {
     const user = userEvent.setup();
     showPicker("team");
     await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
-    await screen.findByRole("button", { name: "Create namespace" });
-    expect(screen.queryByRole("button", { name: "Invite people to this namespace" })).toBeNull();
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).toHaveAttribute("aria-disabled", "true");
+    expect(invite).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+    await user.click(invite);
+    expect(screen.queryByRole("dialog", { name: /Members of team/ })).toBeNull();
+  });
+
+  it("gives the focus back to the picker as the create dialog closes", async () => {
+    const user = userEvent.setup();
+    showPicker("alerts");
+    await user.click(screen.getByRole("button", { name: /Namespace: alerts/ }));
+    await user.click(await screen.findByRole("button", { name: "Create namespace" }));
+    await screen.findByRole("dialog", { name: /Create namespace/ });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: /Create namespace/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Namespace: alerts/ })).toHaveFocus();
   });
 });

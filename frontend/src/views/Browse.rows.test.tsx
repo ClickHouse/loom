@@ -91,8 +91,8 @@ vi.mock("../flows/NamespaceSettingsDialog", () => ({
     open ? <div role="dialog" aria-label={`Settings for ${namespace}`} /> : null,
 }));
 vi.mock("../flows/MembersDialog", () => ({
-  MembersDialog: ({ open, namespace }: { open: boolean; namespace: string }) =>
-    open ? <div role="dialog" aria-label={`Members of ${namespace}`} /> : null,
+  MembersDialog: ({ open, namespace, startAdding }: { open: boolean; namespace: string; startAdding?: boolean }) =>
+    open ? <div role="dialog" aria-label={`Members of ${namespace}`} data-start-adding={String(!!startAdding)} /> : null,
 }));
 
 beforeEach(() => {
@@ -139,7 +139,8 @@ describe("Namespaces in your org: the rows", () => {
     expect(within(r).getByText("Private")).toBeInTheDocument();
     expect(within(r).getByText("The platform team")).toBeInTheDocument();
     await user.click(within(r).getByRole("button", { name: "Invite people to team" }));
-    expect(screen.getByRole("dialog", { name: "Members of team" })).toBeInTheDocument();
+    // Invite opens the members on the add field.
+    expect(screen.getByRole("dialog", { name: "Members of team" })).toHaveAttribute("data-start-adding", "true");
     await user.click(within(r).getByRole("button", { name: "Actions for team" }));
     const menu = await screen.findByRole("menu", { name: "Actions for team" });
     expect(

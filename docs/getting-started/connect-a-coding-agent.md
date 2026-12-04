@@ -6,9 +6,11 @@ description: Share persistent project memory across Claude Code, Codex and Curso
 # Shared memory for Claude Code, Codex and Cursor
 
 Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
-tools connected to the same self-hosted server. Give each teammate a token with access
-to the team's namespace so their agents can find the facts others save. Install the
-plugin or MCP entry below; the next session can recall what an agent saved. What the Claude Code and Codex
+tools connected to the same self-hosted server. Invite each teammate to the team's
+namespace (**Invite** in the dashboard's namespace picker), and each makes their own token
+so their agents can find the facts others save; on a server without sign-in an operator
+mints one per person. Install the plugin or MCP entry below; the next session can recall
+what an agent saved. What the Claude Code and Codex
 plugins send to Loom is in [data
 handling](../features/integrations/claude-code.md#data-handling). Conversation recording
 is off by default; the namespace owner turns it on with the **Record conversations**

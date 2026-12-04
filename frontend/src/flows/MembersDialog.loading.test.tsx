@@ -78,3 +78,20 @@ describe("MembersDialog times", () => {
     expect(asked.querySelector("time")).not.toHaveAttribute("tabindex");
   });
 });
+
+// Opened on the add field, an empty list does not point at the Add button it hides.
+describe("MembersDialog opened on the add field", () => {
+  it("says there are no members, without naming the hidden Add button", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" startAdding />);
+    expect(await screen.findByText(/^No members yet\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /member to add/ })).toHaveFocus();
+  });
+
+  it("names the Add button when it opens on the list", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" />);
+    expect(await screen.findByText(/^No members yet\. Click .+ below to invite the first one\.$/)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
+  });
+});
