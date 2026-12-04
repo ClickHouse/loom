@@ -566,8 +566,9 @@ model says one word for how sure it is. On `high` (it is confident of its first 
 or `medium` (one of its picks probably is the place) at most its first three results,
 which open with the picks, are sent, and none when the first is no place to edit: one
 rule for both words, by choice.
-Where the index labels such an answer `medium` or `high` risk, its first pick alone is
-sent: the label bands the scores of the search, which ran before the pick model read the
+Where the index labels such an answer `medium` or `high` risk and
+`LOOM_PROMPT_PACK_MIN_CONF` is unset, only the model's word admits it and its first pick
+alone is sent: the label bands the scores of the search, which ran before the pick model read the
 candidates, and the reply marks no unit after the first as a pick.
 On `low` none is sent, and a reply with no word is sent as any other prompt's (a server
 that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at the
@@ -579,7 +580,8 @@ of the first three picks its reply carries and states which definition is at fau
 and why. It reads no fix, so the sentence is a candidate to check, as the pointers
 are. It can name a definition with no pointer above it: the call reads the reply's
 picks, and the block lists only those that pass the place test, one for a range and
-the ranges inside it, and only the first at a `medium` or `high` risk. The prompt waits
+the ranges inside it, and only the first where only the model's word admits the answer.
+The prompt waits
 for that call too, inside the same bound, and the server skips
 it when the pick left it under 2.6 s of the search's deadline: the pointers then come
 without it.

@@ -661,8 +661,8 @@ background command ends (one that opens with `<task-notification>`). Ambiguous o
 not trigger another automatic lookup. Search pointers are sent only when
 the index labels its own answer low-risk (or, with `LOOM_PROMPT_PACK_MIN_CONF`
 set, from that confidence) and never when it abstains. An answer the server's pick
-worded `high` or `medium` is not held to the label, and sends its first pick alone where
-the label is not low
+worded `high` or `medium` is not held to the label: with the variable unset it sends its
+first pick alone where the label is not low
 ([model-picked pointers](#model-picked-pointers-for-a-bug-report)). Under either gate each unit of
 the answer is held to the place test on its own, and only the units that pass, the
 answer's places to edit, are sent, one pointer per place, because the model re-reads the
@@ -732,11 +732,12 @@ the first variable says, and a repository lookup that is not cached can end up t
 ([the pick](#model-picked-pointers-for-a-bug-report)). A search with no semantic leg
 reads `medium` (confidence 0.5), so it sends no search pointer but the first pick of an
 answer the pick worded `high` or `medium`: a server with no embedding model, or a vector leg
-that failed or missed its deadline. `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends them for
+that failed or missed its deadline. `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends search pointers for
 every indexed-code answer whose confidence is 0.5 or more, such a search's included, but not
 for one the pick worded `low`. A code namespace an
 administrator has not calibrated can read answerable prompts `medium` or `high` risk,
-and then sends only the first pick of an answer the pick worded `high` or `medium`
+and with the variable unset then sends only the first pick of an answer the pick worded
+`high` or `medium`
 ([`code.calibrate`](../../operations/code-index-operations.md#first-index)). Supply a task inside `<issue>...</issue>` when a harness adds instructions;
 the existing query helper extracts that block. It also reads a prompt that opens as labelled
 lines (`repo: ...`, `base_commit: ...`, `problem_statement: ...`): one to twelve labelled lines
@@ -1343,11 +1344,11 @@ would change first and says one word for how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
 The hook reads that word, `pick_confidence`:
 
-| The reply says   | The hook sends                                                                                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `high`, `medium` | at most its first three results, which open with the picks, or the first alone at a `medium` or `high` risk, when the first is a place to edit ([what a prompt gets](#what-a-prompt-gets)) |
-| `low`            | nothing                                                                                                                                                                                    |
-| no word          | the answer as any other prompt's                                                                                                                                                           |
+| The reply says   | The hook sends                                                                                                                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `high`, `medium` | at most its first three results, which open with the picks, or the first alone where only the word admits the answer, when the first is a place to edit ([what a prompt gets](#what-a-prompt-gets)) |
+| `low`            | nothing                                                                                                                                                                                             |
+| no word          | the answer as any other prompt's                                                                                                                                                                    |
 
 `high` says the first pick is a definition the fix changes, `medium` that one of the
 picks probably is, `low` that probably none is. On `high` or `medium` the first pick
@@ -1382,7 +1383,7 @@ reads no fix, so the sentence is a candidate to check, as the pointers are, and 
 line's label tells the session so: a model wrote the sentence and nothing checked it. It can name
 a definition with no pointer above it: the call reads the reply's picks, and the block
 lists only those that pass the place test, one for a range and the ranges inside it, and
-only the first at a `medium` or `high` risk. A reply
+only the first where only the pick's word admits the answer. A reply
 with no sentence leaves the block as it is: a `medium` answer, a model that could not tell from the code,
 a call the server skipped, cut or lost, and a server that sends none. The hook prints a
 sentence of at most 600 characters, the most the server serves, and drops a longer one.

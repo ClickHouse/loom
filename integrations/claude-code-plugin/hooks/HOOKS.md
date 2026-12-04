@@ -843,8 +843,8 @@ in.
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
   value instead. An answer the pick model worded `high` or `medium`
-  (**The listwise pick**, below) is not held to the label: where the label
-  is not low it sends its first pick alone. The search reads the request as one line, cut at 2,000
+  (**The listwise pick**, below) is not held to the label: with the variable
+  unset and a label that is not low it sends its first pick alone. The search reads the request as one line, cut at 2,000
   characters. A request that holds three or more Markdown heading lines (`#`
   to `######`, then text) outside fenced blocks is a filled-in form, and the
   search reads it without those lines and without the `_No response_` lines
@@ -935,7 +935,7 @@ in.
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointer but the first pick of an answer the pick
   worded `high` or `medium`; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
-  them there for every answer but one the pick worded `low`. The pointers are candidates: the text never tells the
+  pointers there for every answer but one the pick worded `low`. The pointers are candidates: the text never tells the
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms; for a bug report
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`, **The listwise pick** below): when the
@@ -969,7 +969,8 @@ in.
   definitions it would change first, with one word for how sure it is
   (`pick_confidence`). The hook reads that word.
   `high` (the first pick is a definition the fix changes) or `medium` (one of
-  the picks probably is): at most 3 of those pointers are sent, and none
+  the picks probably is): at most its first 3 results, which open with the
+  picks, are sent, and none
   when the first is no place to edit. `medium` does not say that much of its
   first pick; both words are held to the one rule by choice. Such an answer
   is sent at a `medium` or `high` `retrieval_risk` too, as its first pick
@@ -1004,8 +1005,8 @@ in.
   sentence is a candidate to check, as the pointers are. It is written from
   the reply's picks and the block can list fewer of them: a pick that fails
   the place test has no pointer, a range and the ranges inside it send
-  one, and at a medium or high `retrieval_risk` only the first pick is
-  listed. So the sentence can name a definition that has no pointer above it.
+  one, and where only the pick's word admits the answer only the first pick
+  is listed. So the sentence can name a definition that has no pointer above it.
   A reply with no
   sentence leaves
   the block as it is: the model could not tell from the code, the call
