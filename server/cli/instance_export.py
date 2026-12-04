@@ -65,14 +65,14 @@ async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str]) -> None:
     keep them: finish or settle every erasure of the selected orgs first."""
     rows = await ch.query_all(
         """
-        SELECT toString(id) AS id, org, scope_type, toString(status) AS status
+        SELECT toString(id) AS id, org, scope_type, toString(status) AS state
         FROM loom.erasure_requests FINAL
         WHERE org IN {orgs:Array(String)} AND status != 'completed'
         """,
         params={"orgs": list(orgs)},
     )
     if rows:
-        listed = ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['status']})" for r in rows)
+        listed = ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['state']})" for r in rows)
         raise SystemExit(
             f"erasures that have not completed reach the selected orgs: {listed}. "
             "Export once each completes (loom doctor lists failed ones)."
@@ -237,7 +237,8 @@ async def _identity_sections(
         ch,
         "revoked",
         f"SELECT lower(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
-        "FROM loom.revoked_tokens FINAL WHERE subject IN {lowered:Array(String)} "
+        "FROM loom.revoked_tokens FINAL "
+        f"WHERE lower(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
         "AND issued_before IS NULL AND expires_at > now()",
         {**p, "lowered": sorted({s.lower() for s in p["subjects"]})},
     )

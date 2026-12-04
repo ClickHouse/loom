@@ -42,7 +42,7 @@ from server.cli.instance_plan import (
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
 DONE = "instance.import.done"
-_BATCH = 500
+_BATCH = 500  # not a setting: rows per write call; each writer bounds its statements
 # Settings that name the source's own services or rows: cleared, the target's owners set
 # them again.
 _CLEARED: dict[str, Any] = {
@@ -292,10 +292,12 @@ def refusals(patterns: Iterable[Mapping[str, Any]], d: NsDecision) -> list[Any]:
 async def _typed(ch: Any, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Bundle rows (JSON values) as the typed insert takes them: the columns this
     deployment's table has, each DateTime read back from its ISO text."""
+    from server.core import ch_names
+
     cols = await ch.query_all(
-        "SELECT name, type FROM system.columns WHERE database = 'loom' AND table = {t:String} "
-        "AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
-        params={"t": table},
+        "SELECT name, type FROM system.columns WHERE database = {db:String} "
+        "AND table = {t:String} AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
+        params={"db": ch_names.database(), "t": table},
     )
     types = {str(r["name"]): str(r["type"]) for r in cols}
     out = []
