@@ -589,14 +589,13 @@ async def handle_knowledge_reports_update(
                 next_row["assignee"] = maintainer
             elif input.action in ("release", "reopen"):
                 next_row["assignee"] = ""
-            next_row["reason"] = input.reason.strip()
-            next_row["resolution_revision"] = input.resolution_revision.strip()
-            # Who wrote the maintainer's words, which later versions carry: the reason, and a
-            # resolution with no target, which no revision check bounds. Erasure clears both.
-            words = next_row["reason"] or (
-                not row["target_kind"] and next_row["resolution_revision"]
-            )
-            next_row["reason_by"] = maintainer if words else ""
+            reason, resolution = input.reason.strip(), input.resolution_revision.strip()
+            if input.action in ("resolve", "reopen"):  # reopen clears the resolution
+                next_row["resolution_revision"] = resolution
+            # A reason, and a resolution with no target, are words `reason_by` wrote: an action
+            # with words replaces them, one without carries them forward. Erasure clears both.
+            if reason or (input.action == "resolve" and not row["target_kind"]):
+                next_row["reason"], next_row["reason_by"] = reason, maintainer
         if input.related:
             next_row["related"] = await _linked(
                 input.org,

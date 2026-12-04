@@ -147,8 +147,11 @@ number readers are served now, which must be newer than the reported one. Memory
 come from the clock, so a number between the two may never have been published. An
 unchanged or gone target is not resolved (dismiss it with a reason). A report with no
 target has no revision to check, so its resolution is the maintainer's words, and
-`reason_by` names who wrote them as it does a reason. `expected_version` refuses an update
-made from a stale read (409).
+`reason_by` names who wrote them as it does a reason. An action with words of its own (a
+reason, or that resolution) replaces the reason and `reason_by`. One without, such as
+`take`, `release` or the resolution of a report about a target, carries them forward, so
+a question asked with `request_evidence` stays after the report is released. `reopen`
+clears the resolution. `expected_version` refuses an update made from a stale read (409).
 
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found. A report waiting for evidence goes back to `taken`

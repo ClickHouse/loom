@@ -1238,9 +1238,44 @@ def test_a_reason_names_the_maintainer_who_wrote_it(
     row = store.rows[rid]
     assert (row["reason"], row["reason_by"]) == ("Which invoice?", "maria")
     assert row["actor"] == "human:alice"
+
+
+def test_an_action_without_words_keeps_the_reason_the_report_holds(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
     _as(monkeypatch, "maria", Role.ADMIN)
     _update(report_id=rid, action="take")
-    assert (store.rows[rid]["reason"], store.rows[rid]["reason_by"]) == ("", "")
+    _update(report_id=rid, action="request_evidence", reason="Which invoice?")
+    _as(monkeypatch, "alice")
+    asyncio.run(
+        reports_app.handle_knowledge_reports_evidence(
+            KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"])
+        )
+    )
+    # Release, take and a resolution with a target bring no words of their own.
+    _as(monkeypatch, "mark", Role.ADMIN)
+    _update(report_id=rid, action="release")
+    _update(report_id=rid, action="take")
+    _target(monkeypatch, (7, "b" * 64))
+    _update(report_id=rid, action="resolve", resolution_revision="7")
+    row = store.rows[rid]
+    assert (row["reason"], row["reason_by"], row["resolution_revision"]) == (
+        "Which invoice?",
+        "maria",
+        "7",
+    )
+    assert _get(rid).report.reason == "Which invoice?"
+    # Reopening says why, and the report is no longer resolved.
+    _update(report_id=rid, action="reopen", reason="Section 3 still says $10.")
+    row = store.rows[rid]
+    assert (row["reason"], row["reason_by"], row["resolution_revision"]) == (
+        "Section 3 still says $10.",
+        "mark",
+        "",
+    )
 
 
 def test_a_targetless_resolution_names_the_maintainer_who_wrote_it(
@@ -1252,11 +1287,18 @@ def test_a_targetless_resolution_names_the_maintainer_who_wrote_it(
     rid = _submit(**missing, problem="No refund policy.").report_id
     linked = _submit(**missing, problem="No returns page.").report_id
     about_memory = _submit().report_id
+    _as(monkeypatch, "mark", Role.ADMIN)
+    _update(report_id=rid, action="request_evidence", reason="Which page did you expect?")
     _as(monkeypatch, "maria", Role.ADMIN)
-    # Nothing checks a resolution with no target against a revision: it is maria's words.
+    # Nothing checks a resolution with no target against a revision: it is maria's words,
+    # and the one author `reason_by` names, so mark's question does not stay beside them.
     _update(report_id=rid, action="resolve", resolution_revision="See the billing FAQ.")
     row = store.rows[rid]
-    assert (row["resolution_revision"], row["reason_by"]) == ("See the billing FAQ.", "maria")
+    assert (row["resolution_revision"], row["reason"], row["reason_by"]) == (
+        "See the billing FAQ.",
+        "",
+        "maria",
+    )
     # Linking carries the words forward under mark's version, still naming maria.
     _as(monkeypatch, "mark", Role.ADMIN)
     asked = _erasures(monkeypatch, [])
