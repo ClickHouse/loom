@@ -617,11 +617,11 @@ def _optional(value: Any, path: tuple[str, ...] | None) -> Any:
     absent, null or empty."""
     if path is None:
         return None
-    if path:
-        parent = _path(value, path[:-1])
-        if not isinstance(parent, dict):
-            raise MCPSourceError("schema")
-        value = parent.get(path[-1])
+    # Setup refuses an empty field path, so `path` names a key inside the document.
+    parent = _path(value, path[:-1])
+    if not isinstance(parent, dict):
+        raise MCPSourceError("schema")
+    value = parent.get(path[-1])
     return None if value is None or value == "" else value
 
 
