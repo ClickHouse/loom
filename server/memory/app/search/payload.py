@@ -21,7 +21,7 @@ from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
-from server.memory.domain.sensitivity import reads_high
+from server.memory.domain.sensitivity import reads_high, value_reads_high
 
 log = logging.getLogger(__package__)
 
@@ -467,14 +467,17 @@ def _fills(bodied: _Bodied, cap: int) -> set[int]:
 async def _copy_reads_high(h: Any, text: str) -> bool:
     """Whether `h` is a shared copy whose text holds a high shape. loom.shared holds no
     label, and the sweep that labels a source row never reaches its copy, so a copy is
-    judged by its text, as a passage is. Only a copy a fill placed is read, so a fill reads
-    at most its budget's characters; the scan reads up to about a second per megabyte, and
-    the loop gets a turn before each copy. One copy is one scan, as one passage is: a copy
-    the size of the largest budget (128,000 characters) holds the loop up to about 0.13 s."""
+    judged by its text: as raw text, as a passage is (`reads_high`), and decoded, as a
+    stored value is (`value_reads_high`). Each reads a shape the other misses: a keyed
+    secret longer than a raw-text pair is read, and a JSON fragment inside a string. Only a
+    copy a fill placed is read, so a fill reads at most its budget's characters; the scan
+    reads up to about a second per megabyte, and the loop gets a turn before each copy. One
+    copy is one scan, as one passage is: a copy the size of the largest budget (128,000
+    characters) holds the loop up to about 0.13 s."""
     if getattr(h, "governed", None) or not is_shared_row(h):
         return False
     await asyncio.sleep(0)
-    return reads_high(text)
+    return reads_high(text) or value_reads_high(text)
 
 
 async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:

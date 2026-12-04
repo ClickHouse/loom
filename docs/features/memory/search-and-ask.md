@@ -194,9 +194,11 @@ from the tags the search legs already read with each hit:
   `loom.memory` returns the fact, not the record. Under `unit` a record keeps the text the
   records leg renders from its own row, the text `full` serves: up to 12 of its fields, with
   no length clip. It is not marked `body_truncated`.
-- Under `source`, a shared row other than a governed definition, and a record, are served
-  the passage linked to their key, as a fact is. A governed definition keeps its whole
-  value.
+- Under `source`, a shared row other than a governed definition, and a record, are
+  served the passage linked to their key, as a fact is; a governed definition keeps its
+  whole value. A shared row's `next` there is the one the `unit` step named, which
+  weighs the copies a larger budget would serve and not the passages, so a row whose
+  passage only a larger budget would serve can have an empty `next`.
 - A row served short with an empty `next` ends with `[cut here]` alone.
 
 ### Ranking terms beyond relevance

@@ -339,6 +339,30 @@ async def test_a_copy_holding_a_high_shape_past_the_clip_is_not_served(monkeypat
     assert counts == (0, 1, 0)
 
 
+@pytest.mark.parametrize(
+    "copy",
+    [
+        {"api_key": "a1B2" * 750},  # a keyed secret longer than a raw-text pair is read
+        'config: {"password": "hunter2xyz"}',  # a string holding a JSON fragment
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_copy_is_read_both_as_text_and_as_a_stored_value(monkeypatch, copy):
+    # Each reader sees a shape the other misses, so a copy that either reads as high keeps
+    # its clip.
+    from server.memory.store import shared as shared_repo
+
+    async def fake_shared_values(org, namespace, keys):
+        return {k: json.dumps(copy) for k in keys}
+
+    monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
+    h = _hit("runbook", session_id="-")
+    h._row_identity = ("_shared", "-", "-")
+    counts = await _expand_unit_bodies([h], _input())
+    assert (h.content_excerpt, h.body_truncated, h.next) == (CLIP, True, "")
+    assert counts == (0, 1, 0)
+
+
 def _scanned_copies(monkeypatch, copies: dict[str, str]) -> list[int]:
     """Serve `copies` (key -> JSON text) from loom.shared and record the length of each
     text the high-shape scan reads."""

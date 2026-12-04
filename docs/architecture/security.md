@@ -1414,7 +1414,8 @@ one a later sweep may not have set yet, is checked whatever the setting (`reads_
 also reads text holding JSON, such as a chunk of an object value, with its string escapes
 undone): `memory.export_evidence` (chunks, and digests with their key facts decoded),
 `bodies: "source"`, the shared copy in `loom.shared` that `bodies: "unit"`, and `"source"`
-where no linked passage is served, serve whole (a copy that reads as high keeps its clip,
+where no linked passage is served, serve whole (also read decoded, as a stored value is,
+since each reading sees a shape the other misses; a copy that reads as high keeps its clip,
 which no check reads), the observations `observe_extract` sends its model, the entity
 extractor's input, the existing memories an extraction prompt shows, the rows
 `memory.consolidate`, the profile fold and the structured profile send their models, and a
