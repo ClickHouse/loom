@@ -599,6 +599,19 @@ end
     ]
 
 
+def test_a_class_named_like_its_base_in_another_file_inherits_from_it() -> None:
+    base = parse_ruby("app/models/user.rb", b"class User; end\n")
+    sub = parse_ruby(
+        "app/models/admin/user.rb", b"module Admin\n  class User < ::User\n  end\nend\n"
+    )
+    (edge,) = bind_sites(sub, reference_sites(sub), _table(base, sub), SITE_RULES)
+    assert (edge.edge_kind, edge.from_qualified_name, edge.to_qualified_name) == (
+        "inherits",
+        "app.models.admin.user::Admin::User",
+        "app.models.user::User",
+    )
+
+
 def test_a_base_class_in_another_file_binds_at_the_repository_rung() -> None:
     base = parse_ruby("lib/base.rb", b"module Ledger\n  class Account; end\nend\n")
     sub = parse_ruby("lib/report.rb", b"module Ledger\n  class Report < Account; end\nend\n")

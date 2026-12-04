@@ -336,7 +336,13 @@ def bind_sites(
         elif mine:
             continue  # several same-file definitions: ambiguous
         elif rule.allow_repo_wide:
-            cands = [c for c in name_table.get(name, []) if c[2] in rule.target_kinds]
+            # nothing inherits from itself: `class Admin::User < ::User` names another User
+            cands = [
+                c
+                for c in name_table.get(name, [])
+                if c[2] in rule.target_kinds
+                and not (rule.edge_kind == "inherits" and c[1] == src.qualified_name)
+            ]
             if len({c[1] for c in cands}) != 1:
                 continue
             to_id, to_qn, conf = cands[0][0], cands[0][1], REPO_WIDE_CONFIDENCE
