@@ -57,6 +57,20 @@ Writes use the server's configured embedding provider. Indexing may still be
 pending when a search runs. `operations.rs` and `blocking.rs` print search results
 without requiring an immediate hit; `memory.rs` requires its saved key to appear.
 
+## renew_login.rs
+
+The [renew_login.rs](renew_login.rs) example uses a stored login profile to read
+the `preference` memory key. Select a namespace that the login can access:
+
+```bash
+loom login --profile team
+LOOM_NAMESPACE=my-namespace cargo run --manifest-path sdk/rust/Cargo.toml --example renew_login -- team
+```
+
+The profile supplies the server and tokens. The profile argument defaults to
+`default`; `LOOM_NAMESPACE` has no default and must be nonblank. The example
+prints `found: true` or `found: false`.
+
 ## memory.rs
 
 The [memory.rs](memory.rs) example saves a value under an agent identity, reads
