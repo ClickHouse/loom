@@ -355,7 +355,9 @@ in.
 - **The instruction block follows `prompt_pack` and the checkout's index.**
   Where prompts get pointers there is none: under `on`, and under `auto`
   where the last repository lookup found the checkout's own repository in
-  an index. The pointer block of a search answer says of itself that its
+  an index; under neither where that lookup found an index still being
+  built or stopped on an error, whose prompts get none. The pointer block
+  of a search answer says of itself that its
   lines are candidates to check and that a search is for a task none fits,
   so a block would say it again on every request. A prompt that gets no such
   block has no line there that names the search: one the hook sends nothing
@@ -524,7 +526,8 @@ in.
   most once a day for each instruction file (a marker among the tmp state
   files, which the daily sweep removes). Where this session's prompts get
   pointers (under `on`, and under `auto` where the index is the checkout's
-  own repository's, whatever `prompt_context` says) setup writes no block:
+  own repository's; under neither while the index is being built or after
+  it stopped on an error; whatever `prompt_context` says) setup writes no block:
   the line says nothing of a file without one, and names a block the file
   holds as one setup removes; under `auto` only a block that is not the
   current text, or one alone in a CLAUDE.md beside an AGENTS.md with text of

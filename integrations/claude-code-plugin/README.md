@@ -428,8 +428,9 @@ Claude Code (keychain where available) and reaches the hooks as an environment v
 ([where the token is read](#where-the-token-is-read)).
 
 Then set Loom up in each repository whose prompts get no code pointers
-(`prompt_pack` is `off`, or at its default the index the checkout matched is
-another repository's): run `/loom:loom-setup` in a session
+(`prompt_pack` is `off`, at its default the index the checkout matched is
+another repository's, or the index is still being built or stopped on an
+error): run `/loom:loom-setup` in a session
 there. It writes a short block into the repository's `CLAUDE.md` (`AGENTS.md`
 where `CLAUDE.md` imports it, and where the repository has no `CLAUDE.md`:
 there setup adds one that imports `AGENTS.md` if a `CLAUDE.md` of your own
@@ -437,10 +438,11 @@ keeps Claude Code from reading it). The block says `loom_code_search` is for
 code the agent's own search misses and for a task that names no file or
 symbol. Without it the agent rarely searches the index: it
 follows its project's instruction file, not a tool listing. Where prompts get the index's pointers
-(`prompt_pack` at its default where the checkout's own repository is indexed, or `on`) the
+(`prompt_pack` at its default where the checkout's own repository is indexed, or `on`; in
+both, an index that is ready) the
 checkout needs no block, since the pointer block of a search answer says what to do with it:
 setup writes none there and removes the one it finds. Run setup again after changing the option or once the
-repository is indexed (`prompt_context` does not change
+repository's index is ready (`prompt_context` does not change
 the block). `/loom:loom-setup --remove`
 takes it out. Memory needs no line, since the hooks put it in the
 session, so setup writes nothing in `memory` [mode](#modes) or in a checkout

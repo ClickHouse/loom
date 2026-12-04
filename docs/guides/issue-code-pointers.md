@@ -254,7 +254,7 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
   `prompt_pack` option and whether the checkout's own repository is indexed
   ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
   so turning the prompt context off changes neither the file nor what the plugin says
-  about it. A checkout whose own repository is indexed holds no block unless
+  about it. A checkout whose own repository is in an index that is ready holds no block unless
   `prompt_pack` is `off`: the pointer block the pipeline puts in the prompt says what to
   do with it, and the plugin asks for nothing more. Where a pipeline install sets
   `prompt_pack=off` in such a repository, the SessionStart line and the

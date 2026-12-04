@@ -42,7 +42,7 @@ import {
   useHooksServer,
 } from "../lib/plugin-options.mjs";
 import { pointersStatus } from "../lib/pointers-status.mjs";
-import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
+import { lastLookup } from "../lib/repo-scope.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -254,7 +254,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
           ? instructionStatus(
               root,
               fixed ? "codex" : "claude-code",
-              promptsGetPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
+              promptsGetPointers(setting, lastLookup(root, undefined, asked)),
               setting === "auto",
             )
           : undefined,

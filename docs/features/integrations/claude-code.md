@@ -392,8 +392,9 @@ does not import is the one Codex reads: setup under Claude Code writes its own i
 `CLAUDE.md`, and `--remove` there leaves the `AGENTS.md` one to the Codex plugin's
 `$loom-setup --remove`.
 
-Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, or at its
-default a checkout whose own repository no lookup has found in an index) the block is:
+Where prompts get no code pointers ([`prompt_pack`](#what-a-prompt-gets) off, at its
+default a checkout whose own repository no lookup has found in an index, or an index
+that is still being built or stopped on an error) the block is:
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -440,7 +441,7 @@ What a run of setup does and leaves alone:
 
 - **Idempotent.** A second run changes nothing. After a plugin update changes the
   wording the same command replaces the block in place; after the `prompt_pack` option
-  changes, or the repository becomes indexed, it writes the block or removes it.
+  changes, or the repository's index becomes ready, it writes the block or removes it.
 - **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
   leaves empty, which its line then names as deleted.
 - **A file it cannot change safely stops it.** Setup names the file, exits with an
@@ -473,7 +474,10 @@ its default in a checkout whose own repository is indexed, or `on`) setup writes
 block, and removes the one it finds as `--remove` does. Where that deletes a `CLAUDE.md`
 that held only the block, Claude Code reads the `AGENTS.md` beside it, so a block in
 that file goes in the same run. A line that imports `AGENTS.md` stays, also where the
-removal deleted that file: it may be your own. The prompt hook has searched the
+removal deleted that file: it may be your own. Neither setting covers an index that is
+still being built or that stopped on an error: the `pointers` line of
+`/loom:loom-status` warns that its prompts get none, and setup writes the block there
+until a lookup finds the index ready. The prompt hook has searched the
 index with the prompt before the agent reads it and put what it found beside the prompt
 ([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`). The pointer block of
 a search answer says on its first line that its paths and line ranges are candidates to
@@ -502,7 +506,8 @@ have no option: there setup reads `LOOM_PROMPT_PACK`. Under `on` it writes no bl
 Under `auto`, the default, it writes none where the hooks' last repository lookup found
 the checkout's own repository in an index of the Loom they talk to, which is where its
 prompts get pointers, and the block anywhere else; it makes no lookup of its own. Under
-`off` it writes the block. Under `on` a block the file holds counts as one to remove:
+`off` it writes the block, and under either other setting where that lookup found an
+index that is not ready. Under `on` a block the file holds otherwise counts as one to remove:
 the SessionStart line and `/loom:loom-status` say so, and `/loom:loom-setup` takes it
 out. Under `auto` both leave a current block alone: the block is in a file of the
 repository that a clone of it and a clone of a fork of it share, and the fork's prompts
@@ -511,8 +516,8 @@ get no pointers. They still name a block from an older plugin or with edits, and
 the file as the checkouts most of the team works in need it. Setup's line names what it
 read: the `prompt_pack` setting and, under `auto`, that Loom indexes the checkout's own
 repository. Under `on` the choice between writing the block and removing it depends on
-no lookup; setup still writes and removes nothing in a checkout that a lookup of the
-last ten minutes found in no index.
+the lookup only for an index that is not ready; setup still writes and removes nothing
+in a checkout that a lookup of the last ten minutes found in no index.
 
 [`prompt_context`](#what-a-prompt-gets) changes none of this. A session that turns
 its prompt context off reads the file the repository holds, hears at SessionStart what

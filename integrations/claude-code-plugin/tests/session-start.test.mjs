@@ -1134,6 +1134,26 @@ test("where a session's prompts get pointers its checkout needs no block: none i
   }
 });
 
+test("while its index is being built, or after it stopped on an error, a checkout's prompts get no pointers: the block is one it needs", async (t) => {
+  for (const standing of [{ stage: "embedding", searchable: false }, { stage: "error" }]) {
+    const loom = await fakeLoom({ repos: { repos: [{ ...REPOS.repos[0], ...standing }] } });
+    t.after(loom.close);
+    for (const setting of ["auto", "on"]) {
+      const env = { LOOM_PROMPT_PACK: setting };
+      const held = checkout(t);
+      fs.writeFileSync(path.join(held.dir, "AGENTS.md"), `${instructionBlock()}\n`);
+      const kept = await startSession(loom.url, held.dir, held.home, { client: "codex", env });
+      assert.doesNotMatch(kept, /instruction block/, `${standing.stage} ${setting}`);
+      const bare = checkout(t);
+      assert.match(
+        await startSession(loom.url, bare.dir, bare.home, { client: "codex", env }),
+        /^Loom: [^\n]*AGENTS\.md has no Loom instruction block[^\n]*`\$loom-setup` writes it\./,
+        `${standing.stage} ${setting}`,
+      );
+    }
+  }
+});
+
 test("a session that turns the prompt's context off hears about the block what one with it on would", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);

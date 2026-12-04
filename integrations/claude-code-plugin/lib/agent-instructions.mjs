@@ -30,7 +30,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { planeEnabled, promptPointersSetting, realPath } from "./loom-client.mjs";
-import { cachedUnindexed } from "./repo-scope.mjs";
+import { cachedUnindexed, indexStanding, ownIndexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 const START = "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->";
@@ -305,10 +305,15 @@ export function setupPointers(env = process.env, saved = undefined) {
 /** Whether a checkout's prompts get the index's pointers, where setup
  *  writes no block and removes the one it finds: under `on`, and under
  *  `auto` where the server holds the checkout's own repository in an index
- *  the session reads (`own`: `ownIndexed`). `prompt_context` is not asked:
- *  it silences a session, and the block is a committed file. */
-export function promptsGetPointers(setting, own) {
-  return setting === "on" || (setting === "auto" && Boolean(own));
+ *  the session reads (`ownIndexed`). `entry` is the checkout's last lookup,
+ *  null where there is none. An index that is still being built, or whose
+ *  first index stopped on an error (`indexStanding`), is none under either
+ *  setting: the `pointers` check reads its prompts as getting no pointers
+ *  (`lib/pointers-status.mjs`). `prompt_context` is not asked: it silences a
+ *  session, and the block is a committed file. */
+export function promptsGetPointers(setting, entry) {
+  if (entry?.indexed && indexStanding(entry) !== "ready") return false;
+  return setting === "on" || (setting === "auto" && ownIndexed(entry));
 }
 
 /** Why a checkout gets no block, "" when it gets one. The block names a code

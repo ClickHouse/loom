@@ -39,7 +39,7 @@ import {
 import { gitToplevel } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, hooksServerUrl, installMode, installPointers, useHooksServer } from "../lib/plugin-options.mjs";
-import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
+import { lastLookup } from "../lib/repo-scope.mjs";
 
 const SAID = {
   written: "wrote the Loom block to",
@@ -94,12 +94,13 @@ if (args.some((a) => a !== "--remove")) {
 } else {
   try {
     const setting = setupPointers(process.env, installPointers());
-    const pointers = !remove && promptsGetPointers(setting, ownIndexed(lastLookup(root, undefined, asked)));
+    const pointers = !remove && promptsGetPointers(setting, lastLookup(root, undefined, asked));
     const apply = () =>
       applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove: remove || pointers });
     // What setup read, not what a prompt gets: under `on` the choice depends
-    // on no lookup (one that found the checkout in no index ended the run
-    // above), and `prompt_context` is not read.
+    // on the lookup only for an index that is not ready (one that found the
+    // checkout in no index ended the run above), and `prompt_context` is not
+    // read.
     const why = pointers
       ? `\`prompt_pack\` is \`${setting}\`` +
         (setting === "auto" ? " and Loom indexes this checkout's own repository" : "") +

@@ -174,7 +174,7 @@ export async function runSession({
   const server = await stub(indexed ? listed : null);
   // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
-  const box = sandbox(promptsGetPointers(setting, indexed && own), origin);
+  const box = sandbox(promptsGetPointers(setting, { indexed, own }), origin);
   const sid = `mode-${process.pid}-${Date.now()}`;
   const endpoint = new URL(`${server.url}/mcp?toolset=coding&schema_profile=plugin`);
   if (mode !== undefined) endpoint.searchParams.set("mode", mode);

@@ -243,13 +243,28 @@ test("setupPointers: what the last session saved, else the environment's pointer
   assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }, "auto"), "auto");
 });
 
-test("promptsGetPointers: prompts get pointers under on, and under auto where the checkout is indexed", () => {
-  assert.equal(promptsGetPointers("on", false), true);
-  assert.equal(promptsGetPointers("on", true), true);
-  assert.equal(promptsGetPointers("auto", true), true);
-  assert.equal(promptsGetPointers("auto", false), false);
-  assert.equal(promptsGetPointers("off", true), false);
-  assert.equal(promptsGetPointers("off", false), false);
+test("promptsGetPointers: prompts get pointers under on, and under auto where the checkout's own repository is indexed, in an index that is ready", () => {
+  const own = { indexed: true, own: true };
+  const other = { indexed: true, own: false };
+  // No lookup, and one the server did not answer.
+  const unknown = [null, { indexed: false, unresolved: true }];
+  for (const entry of [own, other, ...unknown]) assert.equal(promptsGetPointers("on", entry), true);
+  assert.equal(promptsGetPointers("auto", own), true);
+  assert.equal(promptsGetPointers("auto", { ...own, stage: "ready", searchable: true }), true);
+  for (const entry of [other, ...unknown]) assert.equal(promptsGetPointers("auto", entry), false);
+  for (const entry of [own, other, ...unknown]) assert.equal(promptsGetPointers("off", entry), false);
+  // An index still being built, or one whose first index stopped: no pointers under either setting.
+  const unready = [
+    { stage: "queued" },
+    { stage: "embedding", searchable: false },
+    { searchable: false },
+    { stage: "error" },
+  ];
+  for (const standing of unready) {
+    for (const setting of ["on", "auto"]) {
+      assert.equal(promptsGetPointers(setting, { ...own, ...standing }), false, JSON.stringify([setting, standing]));
+    }
+  }
 });
 
 test("a start marker that lost its end marker never takes the text after it into the block", () => {
@@ -1284,6 +1299,17 @@ test("loom-setup under auto writes no block where the last lookup found the chec
   assert.equal(text(held), `${BLOCK}\n`);
   assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "on" }, held.tmp).stdout, DELETED);
   assert.equal(fs.existsSync(file(held)), false);
+  // An index still being built, or one whose first index stopped, sends no
+  // pointers: the block, under either setting, until a lookup finds it ready.
+  for (const standing of [{ stage: "embedding", searchable: false }, { stage: "error" }]) {
+    for (const env of [{}, { LOOM_PROMPT_PACK: "on" }]) {
+      writeCache(held.root, { ts: Date.now(), indexed: true, own: true, ...standing }, held.tmp, ASKED);
+      assert.match(setup(held.root, [], env, held.tmp).stdout, /^loom: wrote the Loom block to/, standing.stage);
+      assert.equal(text(held), `${BLOCK}\n`);
+      writeCache(held.root, { ts: Date.now(), indexed: true, own: true, stage: "ready" }, held.tmp, ASKED);
+      assert.match(setup(held.root, [], env, held.tmp).stdout, DELETED);
+    }
+  }
 
   // Not known to be indexed (no lookup, or one the server did not answer): the
   // block. One a lookup found in no index gets none (the test above).
