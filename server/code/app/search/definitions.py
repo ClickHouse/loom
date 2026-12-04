@@ -368,7 +368,7 @@ async def _literal_leg(
     waits `seconds` for it and ClickHouse stops it after as long: the literals of a
     read that runs longer name nothing. That is an answer, not a fault of the store, so it
     is not noted; a slow store can cut a rare literal's read too, so the run counts it
-    (`literal_read_cut`) and is not memoised."""
+    (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)."""
     if not literals:
         return []
     try:
@@ -390,6 +390,7 @@ async def _literal_leg(
             raise
         logger.info("code.search literal lookup stopped at its bound of %g s", seconds)
         work["literal_read_cut"] = 1
+        degradations.unkeepable()
         return []
     return literal_definitions(literals, rows)
 

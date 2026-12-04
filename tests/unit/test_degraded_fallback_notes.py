@@ -134,8 +134,12 @@ async def _live_publish(mp: pytest.MonkeyPatch) -> Any:
 async def _repo_docs_renewal(mp: pytest.MonkeyPatch) -> Any:
     from server.knowledge.app import repo_docs
 
-    extra = SimpleNamespace(proofs=None, lost=False, ordinary=_boom, current=_boom)
-    search = repo_docs.RepoSearch(SimpleNamespace(), SimpleNamespace(), extra)  # type: ignore[arg-type]
+    extra = SimpleNamespace(
+        proofs=None, lost=False, ordinary=_boom, current=_boom, discard=lambda: None
+    )
+    # under a plan that reads mirrors too: only a timeout goes unnamed there
+    base = SimpleNamespace(marked=True)
+    search = repo_docs.RepoSearch(SimpleNamespace(), base, extra)  # type: ignore[arg-type]
     return await search._renew_extra()
 
 

@@ -93,8 +93,10 @@ class CheckedPassages:
                 try:
                     wide = (await self._wide.ordinary()).results
                 except Exception:  # noqa: BLE001 — the first complete ordinary pass still answers
-                    self._wide = None
+                    self._wide = None  # its failed render took its notes back
             self.hits = await self._select(first, wide)
+            if self._wide is not None and not self._used_wide:
+                self._wide.discard()  # the ordinary answer is final and serves the first alone
             self._ordinary_ready = True
         except BaseException:
             self._failed = True

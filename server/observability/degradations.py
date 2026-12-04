@@ -20,8 +20,9 @@ cases:
 - a provider failed, and its own client already recorded the failure.
 
 An answer kept for a later call (a memo, a stored brief) is built inside `unit()`, and
-kept only when the unit's own notes are empty: an earlier note of the request is not
-the answer's. An answer a later step may still replace lists its notes through `hold()`,
+kept only when the unit's own notes are empty and nothing in it called `unkeepable()`
+(`keepable`): an earlier note of the request is not the answer's. An answer a later step
+may still replace lists its notes through `hold()`,
 and the replacement swaps them, so a discarded answer's notes go with it.
 
     degraded: ["classify: caller_type_kept (HTTPStatusError)",
@@ -58,27 +59,46 @@ class Held:
         self.entries = list(entries)
 
 
-_notes: contextvars.ContextVar[list[str | Held] | None] = contextvars.ContextVar(
+class _Unkept:
+    """In a note list: what the unit built is the answer for this call, but a later one
+    may read more, so no cache keeps it. `degraded` does not list it."""
+
+    __slots__ = ()
+
+
+_UNKEPT = _Unkept()
+
+_notes: contextvars.ContextVar[list[str | Held | _Unkept] | None] = contextvars.ContextVar(
     "loom_degradations", default=None
 )
 
 
-def _flat(lst: list[str | Held] | None) -> list[str]:
+def _flat(lst: list[str | Held | _Unkept] | None) -> list[str]:
     """The distinct notes of a list, a held group's in its place, at most `_MAX_NOTES`."""
     out: list[str] = []
     for item in lst or ():
+        if isinstance(item, _Unkept):
+            continue
         for entry in item.entries if isinstance(item, Held) else (item,):
             if entry not in out and len(out) < _MAX_NOTES:
                 out.append(entry)
     return out
 
 
-def _bound() -> list[str | Held]:
+def _bound() -> list[str | Held | _Unkept]:
     lst = _notes.get()
     if lst is None:
         lst = []
         _notes.set(lst)
     return lst
+
+
+def _add(lst: list[str | Held | _Unkept], entry: str) -> None:
+    """List a note once, at most `_MAX_NOTES` of them, counting only the request's own
+    notes: a held group a later swap may empty does not stand in for one."""
+    own = [item for item in lst if isinstance(item, str)]
+    if entry not in own and len(own) < _MAX_NOTES:
+        lst.append(entry)
 
 
 def begin() -> None:
@@ -131,10 +151,7 @@ def note(provider: str, effect: str, reason: object = "", *, health: bool = True
         entry = f"{provider}: {effect}" + (f" ({text})" if text else "")
         # No transport bound a list (a worker, a test): still count it for health, and
         # start a list so a later reader sees it.
-        lst = _bound()
-        listed = _flat(lst)
-        if entry not in listed and len(listed) < _MAX_NOTES:
-            lst.append(entry)
+        _add(_bound(), entry)
         if not health:
             return
         try:
@@ -165,18 +182,32 @@ def restore(entries: Any) -> None:
     """List `entries`, the notes of the request whose stored answer this one serves (a
     later page), as they were. Provider health counted them when they happened. Bounded
     like `note`; anything but a list is ignored. A `Held` group (a unit's own list) is
-    listed as the group, so a later swap still replaces it."""
+    listed as the group, so a later swap still replaces it, and an `unkeepable` mark
+    carries to the caller's unit."""
     if not isinstance(entries, list):
         return
     lst = _bound()
     for item in entries:
-        if isinstance(item, Held):
+        if isinstance(item, Held | _Unkept):
             if not any(item is held for held in lst):
                 lst.append(item)
             continue
-        entry, listed = str(item), _flat(lst)
-        if entry not in listed and len(listed) < _MAX_NOTES:
-            lst.append(entry)
+        _add(lst, str(item))
+
+
+def unkeepable() -> None:
+    """Keep what this unit builds out of every cache without naming anything: a read its
+    own bound cut is the answer for this call, but a later one may read more."""
+    lst = _bound()
+    if _UNKEPT not in lst:
+        lst.append(_UNKEPT)
+
+
+def keepable() -> bool:
+    """Whether a cache may keep what this unit built: it noted nothing and called no
+    `unkeepable()`."""
+    lst = _notes.get() or []
+    return not _flat(lst) and _UNKEPT not in lst
 
 
 def hold(entries: list[str]) -> Held:
@@ -209,10 +240,12 @@ __all__ = [
     "begin",
     "current",
     "hold",
+    "keepable",
     "note",
     "on_response",
     "partial",
     "restore",
     "scoped",
     "unit",
+    "unkeepable",
 ]

@@ -610,12 +610,13 @@ async def _audit_answer(
     if codes_only():
         return verdict, note, premise_text, None
     # An answer a fallback served is no precedent: its reuse would drop the `degraded`.
+    # Nor is one a cut read built (a code grounding search's literal read).
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
         and not ans.deep_fired
         and not _policy.cheap_answer_failed(ans.answer, ans.cited)
-        and not degradations.current()
+        and degradations.keepable()
     )
     _prec_synth_model = _LAST_SYNTH_MODEL.get() or str(getattr(ans.client, "model", "") or "")
     _prec_cited, _prec_answer = list(ans.cited), ans.answer

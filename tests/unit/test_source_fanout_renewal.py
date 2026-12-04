@@ -241,3 +241,21 @@ async def test_expired_extra_can_remove_widen_need_without_losing_the_first_base
     wider.base.proofs.check.assert_not_awaited()
     wider_renderer.render.assert_not_awaited()
     first_renderer.render.assert_not_awaited()
+
+
+@pytest.mark.parametrize("wider_case", ["unused", "failed"])
+async def test_a_wider_pass_the_ordinary_section_does_not_serve_takes_its_notes_with_it(
+    wider_case,
+):
+    from server.observability import degradations
+
+    degradations.begin()
+    first, _ = result("first", ordinary_full=wider_case == "unused")
+    wider, wider_renderer = result("wider", fail_render=wider_case == "failed")
+    wider.base.held = degradations.hold(["rerank: input_order_kept (TimeoutError)"])
+    with private_work():
+        know = await fanout._ordinary_knowledge(first, wider, "reader")
+    served = ["ordinary-a", "ordinary-b"] if wider_case == "unused" else ["ordinary-a"]
+    assert [h["source_uri"] for h in know["results"]] == served
+    assert wider_renderer.render.await_count == (wider_case == "failed")
+    assert "rerank: input_order_kept (TimeoutError)" not in degradations.current()

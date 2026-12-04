@@ -408,10 +408,9 @@ async def _finish_search(
         memo_key is not None
         and not (res.history or {}).get("failed")
         and not res.retrieval_work.get("pick_failed")
-        and not res.retrieval_work.get("literal_read_cut")
         and not out.partial
         and not res.epistemic
-        and not degradations.current()
+        and degradations.keepable()
     ):
         from server.code.app import search_memo as memo
 

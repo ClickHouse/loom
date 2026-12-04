@@ -55,10 +55,17 @@ def decrypt_password(enc: str) -> str:
 _LOADED_AT = 0.0
 
 
-def _namespaces_of(raw: Any) -> dict[str, dict[str, Any]]:
+def _namespaces_of(raw: Any, *, org: str, name: str) -> dict[str, dict[str, Any]]:
     try:
         data = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
-    except Exception:  # noqa: BLE001 — an unparseable stored map links no namespace
+    except Exception as e:  # noqa: BLE001 — an unparseable stored map links no namespace
+        # The kind only: the stored text names the source's namespaces.
+        logger.warning(
+            "tracker source %s/%s: stored namespace map did not parse (%s); it links no namespace",
+            org,
+            name,
+            type(e).__name__,
+        )
         return {}
     out: dict[str, dict[str, Any]] = {}
     for ns, spec in (data or {}).items():
@@ -96,7 +103,9 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         database=str(r.get("database") or ""),
         user=str(r.get("user") or ""),
         password=decrypt_password(str(r.get("password_enc") or "")),
-        namespaces=_namespaces_of(r.get("namespaces_json")),
+        namespaces=_namespaces_of(
+            r.get("namespaces_json"), org=str(r.get("org") or ""), name=str(r.get("name") or "")
+        ),
         created_by=str(r.get("created_by") or ""),
         mapping_json=str(r.get("mapping_json") or ""),
         created_at=r.get("created_at") if isinstance(r.get("created_at"), datetime) else None,

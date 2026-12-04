@@ -327,10 +327,17 @@ error's kind only; the full text is in the server log.
   `code.review_brief` serves the brief unstored (`stored: false`). Each judges the
   entries its own reads recorded, so one the request recorded before it does not stop
   the cache.
+- A `code.search` literal read cut at its bound lists nothing, since a literal that many
+  functions hold names no definition, and counts `retrieval_work.literal_read_cut`. A slow
+  store can cut a rare literal's read too, so `code.search` and `code.ask` do not cache an
+  answer built on it, `memory.ask` stores no precedent from it, and a decision's code
+  discovery is deferred.
 - An answer replaced before it is served does not list what it recorded: a document
   search that lost access to a mirrored document mid-request and answers from its
   ordinary pass, and the `memory.ask` attempt discarded for the same reason, list only
-  the served answer's entries.
+  the served answer's entries. So does a search pass the answer leaves out: a wider pass
+  it did not need, a repository-docs leg dropped past its deadline, or an ordinary render
+  that failed, whose failure the caller names.
 - Some caches keep a fallback with its entries and name them on each answer served from
   it, for:
   - `LOOM_CODE_STATUS_TTL_S`: a `code.index_status` or `code.repos` status;

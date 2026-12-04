@@ -398,11 +398,26 @@ def _handle(
     monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     if literal_cut:
-        from server.code.app.search import gather
+        from server.code.app.search import definitions, gather
+
+        class _Slow:
+            async def literal_function_chunks(self, *_a: Any, **_k: Any) -> list[Any]:
+                await asyncio.sleep(60)
+                return []
 
         async def cut(*_a: Any, work: dict[str, int], **_k: Any) -> list[dict[str, Any]]:
-            work["literal_read_cut"] = 1  # what `_literal_leg` counts at its bound
-            return []
+            # the literal read, past its bound
+            return await definitions._literal_leg(
+                _Slow(),  # type: ignore[arg-type]
+                "o",
+                "n",
+                "m",
+                ["quota-exceeded"],
+                seconds=0.001,
+                work=work,
+                path_prefix="",
+                scope=None,
+            )
 
         monkeypatch.setattr(gather, "_definition_leg", cut)
     monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())

@@ -993,7 +993,7 @@ reader's canonical subject and verified emails among them) fail shows no mirrore
 document and lists `knowledge: mirror_unread` in the answer's `degraded`; a read it
 issues only for candidates (the lists, the members rows, the heads) that fails drops
 every mirrored result without the marker, so the marker says nothing about what matched.
-For the same reason a repository-docs search or listing that passes
+For the same reason a repository-docs search, its renewal or a listing that passes
 `knowledge_repo_docs_timeout_s` under a plan that reads mirrors is dropped without
 `knowledge: repo_docs_dropped` or `repo_docs_unlisted`: its candidate checks run inside
 that bound. Each leg reads the registry row and the listing row first and then the

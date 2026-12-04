@@ -196,12 +196,15 @@ async def test_candidates_outside_current_code_evidence_are_rejected(monkeypatch
 
 
 @pytest.mark.parametrize(
-    "change", ["partial", "failed_leg", "unknown", "stale", "branch", "commit", "tier"]
+    "change",
+    ["partial", "failed_leg", "literal_cut", "unknown", "stale", "branch", "commit", "tier"],
 )
 @pytest.mark.asyncio
 async def test_incomplete_retrieval_is_deferred_not_empty_success(monkeypatch, index, change):
     if change == "partial":
         index.result.retrieval_work["vector_leg_failed"] = 1
+    elif change == "literal_cut":  # names nothing, but a later pass may read the literal
+        index.result.retrieval_work["literal_read_cut"] = 1
     elif change == "failed_leg":
         index.result.epistemic = "partial"
     elif change == "tier":

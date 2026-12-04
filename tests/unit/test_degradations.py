@@ -77,6 +77,48 @@ def test_a_held_group_is_listed_until_its_swap_and_another_holder_keeps_its_copy
     assert len(D.current()) == D._MAX_NOTES
 
 
+def test_a_note_a_held_group_also_lists_stays_after_the_swap():
+    rerank = "rerank: input_order_kept (TimeoutError)"
+    D.begin()
+    held = D.hold([rerank])
+    D.partial("rerank", "input_order_kept", TimeoutError())
+    assert D.current() == [rerank]
+    held.swap([])
+    assert D.current() == [rerank]
+    # A unit's notes reach the caller through restore, which counts the same way.
+    D.begin()
+    held = D.hold([rerank])
+    with D.unit():
+        D.partial("rerank", "input_order_kept", TimeoutError())
+    held.swap([])
+    assert D.current() == [rerank]
+
+
+def test_an_unkeepable_unit_names_nothing_and_keeps_its_callers_answer_out():
+    D.begin()
+    with D.unit():
+        assert D.keepable()
+    with D.unit():
+        with D.unit():  # a code.search run inside the ask that builds on it
+            D.unkeepable()
+            assert not D.keepable()
+        assert not D.keepable() and D.current() == []
+    with D.unit():
+        assert D.keepable()  # an earlier unit's mark is not this one's
+    assert not D.keepable() and D.on_response({}) == {}
+
+
+def test_a_held_group_at_the_cap_keeps_no_note_out():
+    D.begin()
+    full = [f"x: {i}" for i in range(D._MAX_NOTES)]
+    held = D.hold(full)
+    D.partial("x", "0")  # listed by the group too
+    D.partial("memory", "first")  # past the cap while the group is held
+    assert D.current() == full
+    held.swap([])
+    assert D.current() == ["x: 0", "memory: first"]
+
+
 def test_notes_feed_provider_health():
     D.note("classify", "caller_type_kept", "HTTP 502")
     st = provider_health.status()

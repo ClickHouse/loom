@@ -241,20 +241,26 @@ async def _ordinary_knowledge(
     agent: str,
 ) -> dict[str, Any]:
     await first.ordinary()
+    served_wider = False
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
+        nonlocal served_wider
         if wider is not None:
             # A wider fallback is additive; served_hits keeps the first on failure.
             await wider.ordinary()
+            served_wider = True
             return wider.output
         request = first.request.wider(k)
         # The saved authorized scopes run without any new mirror discovery.
         ordinary = await repo_docs.run_repo_search(request, ReadPlan(request.base.input.org))
         return await ordinary.current()
 
-    return await _filtered_knowledge(
+    section = await _filtered_knowledge(
         first.output, expanded, agent, int(first.request.base.input.top_k)
     )
+    if wider is not None and not served_wider:
+        wider.discard()  # unused or failed: its renders' notes go with it
+    return section
 
 
 async def _knowledge_section(

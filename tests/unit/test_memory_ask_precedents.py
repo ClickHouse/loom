@@ -364,6 +364,45 @@ async def test_an_answer_a_fallback_served_is_no_precedent(
 
 
 @pytest.mark.asyncio
+async def test_an_answer_whose_code_search_cut_its_literal_read_is_no_precedent(
+    prec_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cut names nothing, but a later ask's grounding may read the definition it
+    dropped, so the answer is not kept for reuse."""
+    import server.memory.app.code_grounding as grounding
+    from server.code.app.search import definitions
+    from server.observability import degradations
+
+    class _Slow:
+        async def literal_function_chunks(self, *a: Any, **k: Any) -> list[Any]:
+            await asyncio.sleep(60)
+            return []
+
+    async def grounded(query: str, search_input: Any, pool: list[Any], settings: Any):
+        with degradations.unit():  # the code.search run the grounding calls
+            work: dict[str, int] = {}
+            literal = ["quota-exceeded"]
+            await definitions._literal_leg(
+                _Slow(),
+                "o",
+                "n",
+                "m",
+                literal,
+                seconds=0.001,
+                work=work,
+                path_prefix="",
+                scope=None,
+            )
+        return pool
+
+    monkeypatch.setattr(grounding, "apply_code_grounding", grounded)
+    degradations.begin()
+    out = await _ask()
+    assert out.source == "synthesized" and prec_env.inserts == []
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
 async def test_an_answer_whose_code_grant_was_unread_is_no_precedent(
     prec_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

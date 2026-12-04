@@ -178,3 +178,65 @@ async def test_a_later_fallback_replaces_the_served_renders_notes(monkeypatch):
     output = await result.current()
     assert [h.source_uri for h in output.results] == ["ordinary:one"]
     assert degradations.current() == []
+
+
+async def test_a_fallback_whose_render_fails_names_nothing_of_the_discarded_render(monkeypatch):
+    """The ordinary render raised: nothing of the search is served, so the mixed render's
+    rerank note goes; the caller names the failure."""
+    from server.observability import degradations
+
+    result = await _rerank_fails_then(monkeypatch, None, None, None, LostCorpus())
+
+    async def fails(*_a):
+        raise RuntimeError("ordinary render failed")
+
+    result._renderer = SimpleNamespace(marked=True, render=fails)
+    with pytest.raises(RuntimeError):
+        await result.current()
+    assert degradations.current() == []
+    with pytest.raises(LostCorpus):  # failed for good
+        await result.ordinary()
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["unused", "failed"])
+async def test_a_wide_pass_the_ordinary_passages_drop_takes_its_notes_with_it(fail):
+    from server.knowledge.api.models_knowledge import _SearchHit
+    from server.knowledge.app.source_passages import CheckedPassages
+    from server.observability import degradations
+
+    def hit(uri):
+        return _SearchHit(
+            source_uri=uri,
+            content=uri,
+            chunk_idx=0,
+            tags=[],
+            distance=0.2,
+            similarity=0.8,
+            score=0.8,
+        )
+
+    def checked(uris, effect, *, fail_render=False, held=()):
+        out = KnowledgeSearchOutput(results=[hit(u) for u in uris], embedding_model="m")
+
+        async def render(*_a):
+            if fail_render:
+                raise RuntimeError("render failed")
+            degradations.partial("knowledge", effect)
+            return out
+
+        proof = SimpleNamespace(mirrored=True, check=AsyncMock(), fresh=lambda: False)
+        renderer = SimpleNamespace(marked=True, render=render)
+        return app.CheckedSearch(out, proof, renderer, [], 0, held=degradations.hold(list(held)))
+
+    degradations.begin()
+    first = checked(["a", "b"], "spans_unnarrowed")
+    wide = checked(
+        ["a", "b", "c"],
+        "wide_spans_unnarrowed",
+        fail_render=fail,
+        held=["rerank: input_order_kept (TimeoutError)"],
+    )
+    passages = CheckedPassages(first, wide, "reader", 2, None, [])
+    assert [h.source_uri for h in await passages.ordinary()] == ["a", "b"]
+    # the first pass's ordinary render is served with its note; the wide pass is not
+    assert degradations.current() == ["knowledge: spans_unnarrowed"]

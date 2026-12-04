@@ -114,9 +114,10 @@ class RepoSearch:
                         await extra.ordinary()
                     else:
                         await extra.current()
-        except Exception:  # noqa: BLE001 — an additive renewal failure leaves the base search intact
-            degradations.partial("knowledge", "repo_docs_dropped")
+        except Exception as e:  # noqa: BLE001 — an additive renewal failure leaves the base search intact
+            _note_dropped("repo_docs_dropped", e, marked=self.base.marked)
             self._lost |= extra.lost
+            extra.discard()
             self.extra = None
             log.info("repo docs search did not answer")
 
@@ -127,7 +128,13 @@ class RepoSearch:
             and asyncio.get_running_loop().time() >= self.request.extra_deadline
         ):
             self._lost |= self.extra.lost
+            self.extra.discard()
             self.extra = None
+
+    def discard(self) -> None:
+        """Take both legs' notes back: the caller serves nothing of this search."""
+        for child in self.children:
+            child.discard()
 
     async def _ordinary(self) -> KnowledgeSearchOutput:
         self._lost = True

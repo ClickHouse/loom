@@ -121,7 +121,7 @@ class CheckedSearch:
     lost: bool = False
     ordinary_rerank_possible: bool = False
     # The served render's notes; the ordinary fallback swaps in its own.
-    held: degradations.Held | None = None
+    held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.hold([]))
     _failed: bool = dataclasses.field(default=False, init=False)
     _checking: asyncio.Lock = dataclasses.field(
         default_factory=asyncio.Lock, init=False, repr=False
@@ -152,12 +152,14 @@ class CheckedSearch:
                 )
             except BaseException:
                 self._failed = True
+                self.discard()  # nothing of it is served; the caller names the failure
                 raise
-            if self.held is not None:
-                self.held.swap(noted)  # the discarded render's notes go with it
-            else:
-                degradations.restore(noted)
+            self.held.swap(noted)  # the discarded render's notes go with it
         return self.output
+
+    def discard(self) -> None:
+        """Take the served render's notes back: the caller serves nothing of this search."""
+        self.held.swap([])
 
     async def ordinary(self) -> KnowledgeSearchOutput:
         async with self._checking:
