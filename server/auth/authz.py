@@ -643,13 +643,18 @@ async def _platform_covers(
 ) -> bool:
     """Whether own platform authority covers (org, namespace), as a `*` claim covers its
     own org's: any namespace of any org but a repository, which keeps the read-only
-    authority of `_platform_repository_read`. An `ns_write` claim still bounds a write.
-    The gate asks after it has sent mirrors and code stores, collections, delegated
-    tokens and restricted namespaces to their own checks. Kinds that cannot be read
-    cover nothing: the claim and grant checks decide, and a refusal is unverified."""
+    authority of `_platform_repository_read`. The gate asks after it has sent mirrors
+    and code stores, collections, delegated tokens and restricted namespaces to their
+    own checks. A read leaves out the configured entries alone, so the read check of a
+    member write (`member_writes`) stays the grant's; a repository outside them is one
+    platform authority reads anyway. A write also leaves out an active registry row read
+    now, and an `ns_write` claim still bounds it. A registry that cannot be read covers
+    no write: the claim and grant checks decide, and a refusal is unverified."""
     if org is None or namespace is None or not is_own_platform_admin(auth):
         return False
-    if required_role.value >= Role.WRITER.value and auth.write_namespaces:
+    if required_role.value < Role.WRITER.value:
+        return not _is_code_namespace(org, namespace)
+    if auth.write_namespaces:
         return False
     try:
         return not await directory().is_repository(org, namespace)

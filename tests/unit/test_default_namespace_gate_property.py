@@ -113,6 +113,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.auth.delegation as delegation
     import server.auth.personal_namespace as personal_namespace
     import server.auth.service_accounts as service_accounts
+    import server.code.app.index.repo_registry as repo_registry
     import server.code.domain.index.repos as repos
     import server.core.ch as chmod
     import server.core.grant_cache as grant_cache
@@ -139,8 +140,11 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
             raise ClassificationUnavailable("down")
         return WORLD.restricted
 
-    async def _kinds(org: str, *, fail_closed: bool = False) -> dict[str, str]:
+    async def _kinds(org: str) -> dict[str, str]:
         return dict(WORLD.kinds)
+
+    async def _registered(org: str, namespace: str) -> bool:
+        return False  # the configured entries are the world's only repositories
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject]
@@ -172,6 +176,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(delegation, "creator_account_active", _active)
     monkeypatch.setattr(nc, "restricted_set", _restricted_set)
     monkeypatch.setattr(nk, "kind_map", _kinds)
+    monkeypatch.setattr(repo_registry, "registered", _registered)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
     monkeypatch.setattr(caller_defaults, "saved_default", _saved)
     monkeypatch.setattr(caller_defaults, "ranked_grants", _ranked)

@@ -64,9 +64,9 @@ class NamespaceDirectory(Protocol):
         ...
 
     async def is_repository(self, org: str, namespace: str) -> bool:
-        """Whether (org, namespace) is a repository: a configured code-plane entry, or a
-        directory row of kind `code` (one this process's registry snapshot may not hold
-        yet). Raises `ClassificationUnavailable` when the kinds cannot be read."""
+        """Whether (org, namespace) is a repository: a configured code-plane entry, or an
+        active registry row read now (one this process's snapshot may not hold yet). Raises
+        `ClassificationUnavailable` when the registry cannot be read."""
         ...
 
     def restricted_code_namespaces(self, org: str) -> set[str]:

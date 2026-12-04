@@ -292,11 +292,13 @@ authenticated call, from `gates.authorize` in both transports:
    administrator's own unscoped authority (`authz.is_own_platform_admin`) covers every
    namespace of every org that reaches this step but a repository, whatever its claims
    name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its writes.
-   A repository is a configured or registry entry, or a directory row of kind `code`
-   (`NamespaceDirectory.is_repository`), so one this process's registry snapshot has not
-   read yet is still one. The kinds are cached per org for 30 s, as the classifications
-   are, and kinds that cannot be read cover nothing. Otherwise a
-   live grant in `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
+   For a read, a repository is an entry this process's configuration or registry
+   snapshot holds (`NamespaceDirectory.code_entry`). For a write, it is also a namespace
+   with an active registry row read at the write (`NamespaceDirectory.is_repository`), so
+   one another replica added a moment ago is one, and a registry that cannot be read
+   covers no write. A directory row's `kind` makes no repository. Where neither the
+   claims nor platform authority cover the namespace, a live grant in
+   `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
    creator's. A grant raises a flat token's role, never lowers it. A failed read of
    the grant map serves a cached entry younger than
@@ -400,8 +402,8 @@ snapshot. This includes restricted, approval and closed repositories across the 
 deployment holds. `authz.is_own_platform_admin` excludes scoped tokens, delegated tokens
 and impersonated subjects, even when their flat roles contain `platform_admin`. Namespace
 `admin` and `org_admin` confer no such authority. A name beginning with `code-` is no
-repository without a repository entry or a directory row of kind `code`: it is an ordinary
-namespace ([the gate](#the-gate), step 8).
+repository without a repository entry: it is an ordinary namespace
+([the gate](#the-gate), step 8).
 
 Repository indexes are deployment reference data, so platform administrators need a read
 authority independent of repository membership. Requiring a separate claim and direct

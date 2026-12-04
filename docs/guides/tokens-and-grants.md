@@ -175,10 +175,10 @@ A call on `(org, namespace)` is allowed when:
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
    for writes) and a role in `roles` reaches the op's role, or a live grant on the
    namespace does. A platform admin's own authority (a flat token that is not delegated
-   and acts for no other subject) covers every namespace of every org but a repository (a
-   code namespace, `kind=code`),
-   whatever `namespaces` names and whatever grant its subject holds there, as a `*` claim
-   covers its own org's; `ns_write` still bounds its writes.
+   and acts for no other subject) covers every namespace of every org but a repository
+   (a namespace with a repository entry), whatever `namespaces` names and whatever grant
+   its subject holds there, as a `*` claim covers its own org's; `ns_write` still bounds
+   its writes.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
@@ -481,7 +481,7 @@ An authenticated platform administrator using its own unscoped authority can rea
 registered repository, including restricted entries. This authority remains subject to
 deployment tenancy, token validity, classification availability and `LOOM_RESTRICTED_SERVE`.
 It does not extend to scoped or delegated tokens, impersonated subjects, writes or
-restricted namespaces of other kinds
+restricted namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
 No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
 the generic "cannot access" message, so it does not reveal whether the namespace exists.
