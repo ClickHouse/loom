@@ -434,6 +434,17 @@ def test_a_search_naming_another_org_addresses_that_orgs_fanout(
         return SimpleNamespace(namespaces=fanout)
 
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    import server.transport.mcp_call as mcp_call
+    from server.transport.mcp_identity import default_namespace_note
+
+    notes: list[dict[str, str]] = []
+    note = mcp_call.note_default_namespace
+
+    def _note(filled: bool, ns: str, a: Any) -> None:
+        note(filled, ns, a)
+        notes.append(default_namespace_note())
+
+    monkeypatch.setattr(mcp_call, "note_default_namespace", _note)
     args: dict[str, Any] = {"org": "acme", "namespace": "alice", "query": "q"}
     req = {"params": {"name": "loom_search", "arguments": args}}
     assert asyncio.run(_screen_tool_call(req, auth)) is None
@@ -442,3 +453,36 @@ def test_a_search_naming_another_org_addresses_that_orgs_fanout(
         asked.clear()
         bound = _bind(monkeypatch, "search.query", {**args, "namespace_scope": scope}, auth)
         assert (bound["org"], bound.get("namespace"), asked) == ("acme", namespace, ["acme"])
+        # The result notes a namespace the search landed on that is not the caller's own.
+        away = namespace not in (None, home)
+        assert notes[-1] == ({"namespace_defaulted": namespace} if away else {})
+
+
+def test_a_search_naming_another_org_raises_when_its_fanout_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No default stands in there, so a failed fan-out read is the server's 503, not a
+    validation failure telling the caller to name a namespace it cannot name."""
+    import server.auth.fanout as fanout_mod
+
+    async def _down(org: str, *a: Any, **k: Any) -> Any:
+        raise BackendUnavailableError("grants could not be read", operation="grant_map")
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _down)
+    with pytest.raises(BackendUnavailableError):
+        _bind(monkeypatch, "search.query", {"org": "acme", "query": "q"}, _platform_admin())
+    # In the caller's org the default stands: the search runs on it.
+    bound = _bind(monkeypatch, "search.query", {"query": "q"}, _platform_admin())
+    assert (bound["org"], bound["namespace"]) == ("o", "alice")
+
+
+def test_an_optional_namespace_op_naming_another_org_runs_org_wide_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    model = OPERATIONS_BY_NAME["learnings.quality"].input_model
+    assert not model.model_fields["namespace"].is_required()
+    bound = _bind(monkeypatch, "learnings.quality", {"org": "acme"}, _platform_admin())
+    assert (bound["org"], bound.get("namespace")) == ("acme", None)
+    model.model_validate(bound)  # valid as filled: the handler runs its org-wide rollup

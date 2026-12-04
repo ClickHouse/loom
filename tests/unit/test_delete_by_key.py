@@ -246,7 +246,7 @@ def test_every_unaddressed_search_takes_the_home_namespace() -> None:
     from server.transport import mcp_call
 
     bind = inspect.getsource(mcp_call._bind_caller_identity)
-    assert "filled_ns or not (in_home_org or present(arguments.get(\"namespace\")))" in bind
+    assert 'filled_ns or (not in_home_org and not present(arguments.get("namespace")))' in bind
     assert "home_namespace(" in inspect.getsource(mcp_call._address_home)
 
 
