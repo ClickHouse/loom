@@ -1,4 +1,5 @@
-"""Apply an administrator's approval within the deployment's worker provision."""
+"""Check a source worker setup caller, an administrator or a collection member, and apply
+an administrator's approval within the deployment's worker provision."""
 
 from __future__ import annotations
 
@@ -31,12 +32,12 @@ if TYPE_CHECKING:
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 
 
-class WorkerApprovalRefused(ValueError):
+class WorkerSetupRefused(ValueError):
     def __init__(self) -> None:
-        super().__init__("source worker approval unavailable")
+        super().__init__("source worker setup unavailable")
 
 
-class WorkerApprovalStale(WorkerApprovalRefused):
+class WorkerApprovalStale(WorkerSetupRefused):
     """The approval changed after the administrator read its generation: read it again."""
 
 
@@ -74,7 +75,7 @@ def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
 async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -> str:
     """The sign-in subject of a collection administrator whose token writes there."""
     if not auth.can_write(org, namespace):
-        raise WorkerApprovalRefused()
+        raise WorkerSetupRefused()
     return await _require_caller(auth, org, namespace, Role.ADMIN)
 
 
@@ -82,7 +83,7 @@ async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str
     """The sign-in subject of anyone who may read the collection, as a live read's reader
     may: an account they link serves only their own live reads there."""
     if not auth.can_access(org, namespace):
-        raise WorkerApprovalRefused()
+        raise WorkerSetupRefused()
     return await _require_caller(auth, org, namespace, Role.VIEWER)
 
 
@@ -98,21 +99,21 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
         or not settings.knowledge_mirrored_sources_enabled
         or not protected_for(auth)
     ):
-        raise WorkerApprovalRefused()
+        raise WorkerSetupRefused()
     try:
         await session_admission.require(auth)
         if not await authz.row_in_scope(org, namespace, role):
-            raise WorkerApprovalRefused()
+            raise WorkerSetupRefused()
         owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):
-        raise WorkerApprovalRefused() from None
+        raise WorkerSetupRefused() from None
     except ValidationError as error:
         # An expired sign-in or a lost standing; any other refusal is not the caller's.
         if error.to_detail()["code"] != "CONNECTION_UNAVAILABLE":
             raise
-        raise WorkerApprovalRefused() from None
+        raise WorkerSetupRefused() from None
     if owner_org != org:
-        raise WorkerApprovalRefused()
+        raise WorkerSetupRefused()
     return subject
 
 
@@ -134,7 +135,7 @@ async def apply_worker_approval(
     with private_work():
         auth = current_auth()
         if auth is None:
-            raise WorkerApprovalRefused()
+            raise WorkerSetupRefused()
         # The admin checks read stores the scope lock does not fence, and some borrow a
         # pooled connection, so they run once before it. The erasure fence, which the
         # lock does fence, runs on the transaction's own connection.
@@ -143,10 +144,10 @@ async def apply_worker_approval(
             raise WorkerSetupUnavailable()
         # The routes file is in memory, so an unprovisioned change never takes the lock.
         if not _can_approve(change, routes):
-            raise WorkerApprovalRefused()
+            raise WorkerSetupRefused()
         async with approvals.scope_transaction(change.key) as conn:
             if not await not_erasing(change.key.org, change.key.namespace, subject, conn):
-                raise WorkerApprovalRefused()
+                raise WorkerSetupRefused()
             # The approving admin is the row's writer; the approval is the collection's.
             origin = write_origin(auth)
             saved = await approvals.replace_on(

@@ -55,7 +55,7 @@ async def test_an_approval_answers_its_new_exact_generation(monkeypatch) -> None
 async def test_a_stale_generation_is_told_apart_from_a_refusal(monkeypatch) -> None:
     _apply(monkeypatch, side_effect=approve.WorkerApprovalStale())
     assert (await approve.handle_worker_approve(_input())).status == "stale"
-    _apply(monkeypatch, side_effect=approve.WorkerApprovalRefused())
+    _apply(monkeypatch, side_effect=approve.WorkerSetupRefused())
     result = await approve.handle_worker_approve(_input())
     assert result.status == "denied" and result.approval_generation is None
 

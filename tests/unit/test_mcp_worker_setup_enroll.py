@@ -11,7 +11,7 @@ from server.core.errors import ValidationError
 from server.knowledge.api.models_worker_setup import WorkerEnrollInput, WorkerEnrollOutput
 from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app import mcp_worker_setup_enroll as enroll
-from server.knowledge.app.mcp_worker_approval import WorkerApprovalRefused, require_worker_member
+from server.knowledge.app.mcp_worker_approval import WorkerSetupRefused, require_worker_member
 from server.knowledge.app.mcp_worker_authority import CurrentConnection
 from server.knowledge.app.mcp_worker_enrollment import EnrollmentRefused
 from server.knowledge.app.mcp_worker_routes import WorkerProfile, WorkerRoutes
@@ -83,7 +83,7 @@ class _Member:
 
     async def _member(self, auth, org, namespace) -> str:
         if not self.subjects:
-            raise WorkerApprovalRefused()
+            raise WorkerSetupRefused()
         return self.subjects.pop(0) if len(self.subjects) > 1 else self.subjects[0]
 
     def _routes(self) -> WorkerRoutes | None:
@@ -324,7 +324,7 @@ async def test_a_member_check_refuses_a_collection_outside_the_token(
     monkeypatch, org, namespace
 ) -> None:
     caller = _Caller(monkeypatch)
-    with pytest.raises(WorkerApprovalRefused):
+    with pytest.raises(WorkerSetupRefused):
         await require_worker_member(_auth(), org, namespace)
     assert caller.roles == []
 

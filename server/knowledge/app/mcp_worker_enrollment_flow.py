@@ -20,9 +20,9 @@ from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 
 log = logging.getLogger(__name__)
 # not a setting: how long an issued challenge stays live; the store refuses over 120
-_CHALLENGE_SECONDS = 30
+CHALLENGE_SECONDS = 30
 # A best-effort cleanup past the caller's deadline; an unspent challenge still expires
-# after `_CHALLENGE_SECONDS`.
+# after `CHALLENGE_SECONDS`.
 _SPEND_SECONDS = 1.0  # not a setting: bounds a cleanup, not a tunable wait
 
 if TYPE_CHECKING:
@@ -106,7 +106,7 @@ def _challenge(
         connection_id,
     )
     now = int(time.time())
-    challenge = enrollment.Challenge(account, generation, uuid4(), now, now + _CHALLENGE_SECONDS)
+    challenge = enrollment.Challenge(account, generation, uuid4(), now, now + CHALLENGE_SECONDS)
     wire = EnrollmentChallenge(
         org=account.org,
         requester=account.requester,

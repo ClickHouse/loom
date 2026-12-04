@@ -22,7 +22,7 @@ _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 _Counter = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
 
-# `denied` covers every refusal; the others say the attempt may be retried as it is.
+# `denied` covers every refusal; `overloaded` and `timeout` may be retried as they are.
 type EnrollmentFailure = Literal["denied", "overloaded", "timeout", "unavailable"]
 # The worker read failures an enrollment answers as they are; any other is `denied`.
 _WORKER_FAILURES: dict[str, EnrollmentFailure] = {

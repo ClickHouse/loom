@@ -435,6 +435,15 @@ async def test_a_spent_challenge_frees_its_connection_and_cannot_be_consumed(
                 # refused retry's nonce, never inserted, matches nothing.
                 assert not await accounts.issue_challenge(conn, retry, origin)
                 assert not await accounts.spend_challenge(conn, retry)
+                # The refusal is retryable only for the account itself: another subject,
+                # collection or profile holding the same connection ID sees no live one.
+                assert await accounts.challenge_live(conn, account)
+                for other in (
+                    replace(account, requester="someone-else"),
+                    replace(account, namespace="elsewhere"),
+                    replace(account, profile_digest="b" * 64),
+                ):
+                    assert not await accounts.challenge_live(conn, other)
                 live = await conn.fetchval(
                     "SELECT NOT consumed FROM loom.mcp_worker_enrollment_challenges"
                     " WHERE org = $1 AND nonce = $2",

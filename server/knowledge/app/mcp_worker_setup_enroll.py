@@ -15,12 +15,16 @@ from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.knowledge.api.models_worker_setup import WorkerEnrollInput, WorkerEnrollOutput
 from server.knowledge.app.mcp_worker_approval import (
-    WorkerApprovalRefused,
+    WorkerSetupRefused,
     require_worker_member,
     write_origin,
 )
 from server.knowledge.app.mcp_worker_enrollment import EnrollmentRefused
-from server.knowledge.app.mcp_worker_enrollment_flow import EnrollmentAuthority, link_worker_account
+from server.knowledge.app.mcp_worker_enrollment_flow import (
+    CHALLENGE_SECONDS,
+    EnrollmentAuthority,
+    link_worker_account,
+)
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
@@ -32,8 +36,6 @@ if TYPE_CHECKING:
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 
 _MAX_GENERATION = 2**63 - 1  # the account table's bigint
-# not a setting: an enrollment challenge expires after 30 s, so a later answer cannot link
-_ENROLL_SECONDS = 30
 
 
 async def handle_worker_enroll(input: WorkerEnrollInput) -> WorkerEnrollOutput:
@@ -46,12 +48,13 @@ async def handle_worker_enroll(input: WorkerEnrollInput) -> WorkerEnrollOutput:
             return WorkerEnrollOutput(status="denied")
         try:
             owner = await require_worker_member(auth, input.org, input.namespace)
-        except WorkerApprovalRefused:
+        except WorkerSetupRefused:
             return WorkerEnrollOutput(status="denied")
         authority = await _authority(input, auth, owner)
         if authority is None:
             return WorkerEnrollOutput(status="unavailable")
-        deadline = asyncio.get_running_loop().time() + _ENROLL_SECONDS
+        # A challenge expires after `CHALLENGE_SECONDS`, so a later answer cannot link.
+        deadline = asyncio.get_running_loop().time() + CHALLENGE_SECONDS
         try:
             linked = await link_worker_account(
                 authority,
@@ -99,7 +102,7 @@ async def _authority(
             try:
                 if await require_worker_member(auth, input.org, input.namespace) != owner:
                     return None
-            except WorkerApprovalRefused:
+            except WorkerSetupRefused:
                 return None
             if current_routes() is not routes:
                 return None

@@ -110,8 +110,7 @@ async def current_on(
 async def current_generation(
     org: str, namespace: str, worker_id: UUID, digest: str, mode: WorkerMode, team_reader: bool
 ) -> int | None:
-    key = ApprovalKey(org, namespace, worker_id, digest)
-    approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
+    approval = await current(ApprovalKey(org, namespace, worker_id, digest))
     required = MODE_BITS.get(mode, 0)
     if (
         approval is None

@@ -6,8 +6,8 @@ from server.core.errors import ValidationError
 from server.knowledge.api.models_worker_setup import WorkerApproveInput, WorkerApproveOutput
 from server.knowledge.app.mcp_worker_approval import (
     ApprovalChange,
-    WorkerApprovalRefused,
     WorkerApprovalStale,
+    WorkerSetupRefused,
     WorkerSetupUnavailable,
     apply_worker_approval,
 )
@@ -34,7 +34,7 @@ async def handle_worker_approve(input: WorkerApproveInput) -> WorkerApproveOutpu
         return WorkerApproveOutput(status="unavailable")
     except WorkerApprovalStale:
         return WorkerApproveOutput(status="stale")
-    except WorkerApprovalRefused:
+    except WorkerSetupRefused:
         return WorkerApproveOutput(status="denied")
     return WorkerApproveOutput(status="ok", approval_generation=str(saved.generation))
 
