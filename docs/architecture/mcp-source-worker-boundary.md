@@ -291,11 +291,19 @@ accounts under that knowledge lock taken exclusively before it reads the registr
 either it removed the account first and the registration answers `denied`, or it waits
 behind the transaction and its registry scan finds the row. A wait that outlasts its
 statement timeout answers 503 with nothing deleted, and a retry finds the account and
-erases it. `knowledge.source.live` serves the source to its owner from then on. The
-registration's audit row records the caller. Its owner or the namespace's administrator
-removes it with `knowledge.source.remove`, namespace retirement writes it inactive, and
-its owner's erasure deletes it
-([document sources](document-sources.md#erasure-and-audit)).
+erases it. That hold has a cost, for up to the source lease's write bound plus the send
+bound after an unanswered insert: owner and namespace erasure of the collection wait
+behind it or answer a retryable 503; Postgres queues new shared requests for the
+knowledge lock behind a waiting exclusive one, so the collection's enrollment and
+approval writers can stall for up to their statement timeout on each attempt; and the
+source lock stays exclusive, so live reads of every source in the collection wait or are
+refused. It is accepted because it follows only a ClickHouse insert that went
+unanswered, it is bounded, every refusal it causes may be retried, and erasure needs it:
+a fence released sooner lets an erasure miss a row that lands later.
+`knowledge.source.live` serves the source to its owner from then on. The registration's
+audit row records the caller. Its owner or the namespace's administrator removes it with
+`knowledge.source.remove`, namespace retirement writes it inactive, and its owner's
+erasure deletes it ([document sources](document-sources.md#erasure-and-audit)).
 
 Only `live` is registered, with the `owner_only` reader policy: a snapshot or a selected
 refresh needs a stored copy and its refresh, and team access a linked team reader,

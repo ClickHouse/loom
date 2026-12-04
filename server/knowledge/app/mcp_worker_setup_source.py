@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
+import anyio
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from server.core import rmt_carry
@@ -229,7 +230,11 @@ async def account_fence(
     with nothing deleted and a retry finds the account again. A write that raised with
     its send unanswered may still be applied, so the transaction stays open, whatever
     cancels the request, until the source lease's last send can no longer run
-    (`rmt_carry.lease_writes_end`), at most the lease's TTL and the send bound away.
+    (`rmt_carry.lease_writes_end`), at most the lease's TTL and the send bound away; the
+    caller holds that lease. Meanwhile erasure of the collection waits or answers a
+    retryable 503, its enrollment and approval writers can queue behind a waiting erasure,
+    and its live frames wait on the source lock: the price of an unanswered insert, which
+    erasure's correctness needs paid.
 
     Lock order: the caller already holds the source lease and, on the lease's own
     connection, the source lock exclusively; this takes the knowledge lock shared, then
@@ -240,10 +245,11 @@ async def account_fence(
     while it holds the knowledge lock exclusively, and no wait closes a cycle. The source
     lock is not taken here again: it is held exclusively on the other connection."""
     writes_end = rmt_carry.lease_writes_end()
+    if writes_end is None:
+        raise RuntimeError("a registration fence runs under its namespace's source lease")
     async with row_lock.scope_transaction(setup.org, setup.namespace) as conn:
-        if writes_end is not None:
-            # Idle while the registry write and any wait for it run.
-            await row_lock.allow_idle(conn, writes_end - time.monotonic() + _IDLE_MARGIN_S)
+        # Idle while the registry write and any wait for it run.
+        await row_lock.allow_idle(conn, writes_end - time.monotonic() + _IDLE_MARGIN_S)
         if await namespace_erasing(conn, setup.org, setup.namespace):
             raise SetupRefused("denied")
         authority = await resolve(setup, owner, routes, conn=conn)
@@ -251,18 +257,22 @@ async def account_fence(
             yield authority
         except BaseException:
             if rmt_carry.unanswered_claim_writes():
-                await _hold_until(writes_end if writes_end is not None else time.monotonic())
+                await _hold_until(writes_end)
             raise
 
 
 async def _hold_until(deadline: float) -> None:
-    """Wait until `deadline` (monotonic), through cancellation, which is raised after."""
+    """Wait until `deadline` (monotonic), through cancellation, which is raised after.
+
+    anyio cancels again at every await of a cancelled scope, so the wait is shielded from
+    it; a one-off asyncio cancel (a timeout around the claim) is absorbed and remembered."""
     cancelled = False
-    while (left := deadline - time.monotonic()) > 0:
-        try:
-            await asyncio.sleep(left)
-        except asyncio.CancelledError:
-            cancelled = True
+    with anyio.CancelScope(shield=True):
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                await asyncio.sleep(left)
+            except asyncio.CancelledError:
+                cancelled = True
     if cancelled:
         raise asyncio.CancelledError
 

@@ -1365,16 +1365,20 @@ statements and census keys against these, and its tests pin each one:
   the owner's account row, under the namespace's knowledge lock taken shared, until its
   registry write has landed or can no longer land, so the account delete, which takes
   that lock exclusively, either comes first and the registration is refused, or waits
-  and the registry scan after it finds the row. A registration whose write went unanswered holds the row until
-  the write can no longer land, at most the source lease's TTL and its send bound; an
-  owner erasure meanwhile may answer 503 having deleted nothing, and succeeds on retry.
-  The native rows go last. As for the Postgres rows, a source registered at or after the
-  owner's revocation cutoff is kept (its `created_at`, carried to every version,
-  decides), and an owner with no revocation keeps every row. A team reader's link to an
-  erased source is the reader's row: it names only the opaque source id and stays until
-  the reader's own deletion or the namespace's erasure. The source has no sync state to
-  erase, since no build syncs a worker source. `knowledge.source.worker_register`
-  creates active worker rows
+  and the registry scan after it finds the row. A registration whose write went
+  unanswered holds the row until the write can no longer land, at most the source
+  lease's TTL and its send bound; an owner erasure meanwhile may answer 503 having
+  deleted nothing, and succeeds on retry. The collection's enrollment and approval
+  writers and its live reads can stall or be refused in that time too
+  ([source registration](mcp-source-worker-boundary.md#source-registration)). The native
+  rows go last. As for the Postgres rows, a source registered at or after the owner's
+  revocation cutoff is kept (its `created_at`, carried to every version, decides), and
+  an owner with no revocation keeps every row. A registration's `created_at` is taken
+  before its last caller check, so a cutoff that lands after that check reaches its row.
+  A team reader's link to an erased source is the reader's row: it names only the opaque
+  source id and stays until the reader's own deletion or the namespace's erasure. The
+  source has no sync state to erase, since no build syncs a worker source.
+  `knowledge.source.worker_register` creates active worker rows
   ([source registration](mcp-source-worker-boundary.md#source-registration)), which hold
   no credential; every other writer writes a worker row only inactive, clearing its
   credentials, since namespace retirement rewrites active rows only.

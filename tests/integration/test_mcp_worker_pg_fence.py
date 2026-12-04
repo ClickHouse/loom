@@ -609,6 +609,7 @@ async def test_an_approval_page_reads_stored_rows_in_key_order(pg_conn: Connecti
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("ch_target_required")  # the source lease is a ClickHouse claim
 async def test_owner_erasure_waits_for_a_registration_holding_the_account(
     pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -628,6 +629,7 @@ async def _assert_registration_fence(case: _Case, monkeypatch: pytest.MonkeyPatc
 
     from server.knowledge.api.models_worker_setup import WorkerPreviewInput
     from server.knowledge.app import mcp_worker_setup_source as setup_source
+    from server.knowledge.app.sources import sources_lease
     from server.knowledge.store import pg_mcp_worker_enrollment as accounts
 
     owner = case.scope.source_owner
@@ -643,12 +645,19 @@ async def _assert_registration_fence(case: _Case, monkeypatch: pytest.MonkeyPatc
         mode="live",
         selection=[{"type": "resource", "id": "synthetic-resource"}],
     )
-    async with setup_source.account_fence(setup, owner.owner, routes) as authority:
-        assert authority.account.connection == owner
-        erasure = asyncio.create_task(accounts.erase_subject(case.scope.org, owner.owner))
-        await asyncio.sleep(1)
-        assert not erasure.done()
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    org, namespace = case.scope.org, case.scope.namespace
+    # Under the source lease registration holds, so the fence's idle allowance runs too.
+    async with sources_lease(org, namespace):
+        async with setup_source.account_fence(setup, owner.owner, routes) as authority:
+            assert authority.account.connection == owner
+            erasure = asyncio.create_task(accounts.erase_subject(org, owner.owner))
+            await asyncio.sleep(1)
+            assert not erasure.done()
     assert await erasure >= 1
     with pytest.raises(setup_source.SetupRefused, match="denied"):
-        async with setup_source.account_fence(setup, owner.owner, routes):
-            pass
+        async with sources_lease(org, namespace):
+            async with setup_source.account_fence(setup, owner.owner, routes):
+                pass

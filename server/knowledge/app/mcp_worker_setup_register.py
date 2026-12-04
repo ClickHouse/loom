@@ -9,10 +9,13 @@ them, then writes the one active worker row any path writes
 
 from __future__ import annotations
 
+import dataclasses
 import time
+from datetime import datetime
 
 from server.auth.context import current_auth
 from server.core.ch import sequential_reads
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError
 from server.knowledge.api.models_worker_setup import (
@@ -70,6 +73,10 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
             async with source_ops.sources_lease(input.org, input.namespace):
                 with sequential_reads():
                     await require_registrable(input.org, input.namespace, input.name, owner)
+                # Stamped before the caller's authority is checked: an owner erasure keeps
+                # only rows registered at or after its revocation cutoff, so one whose
+                # authority came before that cutoff must not carry a later stamp.
+                checked_at = naive_utc_now_seconds()
                 # Pooled reads the knowledge lock does not fence run before its transaction.
                 await require_caller(input, auth, owner)
                 async with account_fence(input, owner, routes) as authority:
@@ -79,7 +86,7 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
                     plan = confirm_worker_setup(
                         input.fingerprint, state=state, intent=intent_of(input)
                     )
-                    await _write(input, plan)
+                    await _write(input, plan, checked_at)
         except EvidenceStale:
             return WorkerRegisterOutput(status="stale")
         except SetupRefused as refusal:
@@ -93,7 +100,7 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
     return WorkerRegisterOutput(status="ok", source_id=plan.source_id, name=input.name)
 
 
-async def _write(input: WorkerRegisterInput, plan: WorkerSetupPlan) -> None:
+async def _write(input: WorkerRegisterInput, plan: WorkerSetupPlan, created_at: datetime) -> None:
     """Write the confirmed plan, never the submitted fields, as the registry's row."""
     row = encode_worker_source(
         org=plan.caller.org,
@@ -104,4 +111,4 @@ async def _write(input: WorkerRegisterInput, plan: WorkerSetupPlan) -> None:
         config=plan.config,
         selection=plan.selection,
     )
-    await source_store.insert_worker_registration(row)
+    await source_store.insert_worker_registration(dataclasses.replace(row, created_at=created_at))

@@ -9,15 +9,18 @@ import json
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
+import anyio
 import pydantic
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core import leases, rmt_carry
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
 from server.erasure.store import ledger
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS
@@ -187,6 +190,11 @@ class _Setup:
         monkeypatch.setattr(setup_source.source_ops, "_require_free", self.free)
         monkeypatch.setattr(register.source_ops, "sources_lease", self._lease)
         monkeypatch.setattr(setup_source.row_lock, "scope_transaction", self._transaction)
+        # Registration runs under its source lease, whose sends end a minute away.
+        monkeypatch.setattr(
+            setup_source.rmt_carry, "lease_writes_end", lambda: setup_source.time.monotonic() + 60
+        )
+        monkeypatch.setattr(setup_source.row_lock, "allow_idle", AsyncMock())
         monkeypatch.setattr(setup_source, "namespace_erasing", AsyncMock(return_value=False))
         monkeypatch.setattr(setup_source.approvals, "current_on", self._approval_on)
         monkeypatch.setattr(setup_source.accounts, "reader_account_on", self._account_on)
@@ -909,3 +917,111 @@ async def test_a_cancelled_registration_still_holds_until_the_bound(setup, monke
     with pytest.raises(asyncio.CancelledError):
         await registration
     assert hold.now == 1050.0 and setup.knowledge.readers == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_anyio_scope_neither_spins_nor_ends_the_hold_early(
+    setup, monkeypatch
+) -> None:
+    """anyio cancels again at every await of a cancelled scope; the shielded hold waits
+    once, to its bound, and then raises the insert's own error."""
+    previewed = await setup.preview()
+    hold, sent = _lost_insert(setup, monkeypatch, unanswered=True)
+    scopes: list[anyio.CancelScope] = []
+
+    async def register() -> None:
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await setup.register(previewed)
+
+    registration = asyncio.create_task(register())
+    await sent.wait()
+    scopes[0].cancel()
+    for _ in range(50):
+        await asyncio.sleep(0)
+    assert hold.sleeps == [50.0] and not registration.done()
+    assert setup.knowledge.readers == 1
+    hold.released.set()
+    with pytest.raises(_InsertLost):
+        await registration
+    assert hold.now == 1050.0
+    assert hold.sleeps == [50.0] and setup.knowledge.readers == 0
+
+
+@pytest.mark.asyncio
+async def test_the_registration_is_stamped_before_the_callers_authority_is_checked(
+    setup, monkeypatch
+) -> None:
+    """An owner erasure keeps rows registered at or after its revocation cutoff; a row is
+    stamped no later than the check that admitted it, so a cutoff after that check
+    reaches it."""
+    previewed = await setup.preview()
+    events: list[str] = []
+    stamped = datetime(2030, 1, 2, 3, 4, 5)  # the registry's naive UTC
+
+    def now() -> datetime:
+        events.append("stamp")
+        return stamped
+
+    async def writer(auth, org, namespace) -> str:
+        events.append("check")
+        return "alice"
+
+    monkeypatch.setattr(register, "naive_utc_now_seconds", now)
+    monkeypatch.setattr(register, "require_worker_writer", writer)
+    monkeypatch.setattr(setup_source, "require_worker_writer", writer)
+    assert (await setup.register(previewed)).status == "ok"
+    assert events == ["check", "stamp", "check"]
+    [row] = setup.inserted
+    assert row["created_at"] == stamped
+
+
+def test_an_unanswered_insert_under_a_real_claim_holds_past_its_timeout(monkeypatch) -> None:
+    """Under `leases.holding(settle_writes=True)` the fence holds until the claim's last
+    send can no longer run, past the claim's work timeout, which then answers 503."""
+    from tests.unit.clock_fake import idle_time
+    from tests.unit.test_claim_write_settlement import Keeper
+
+    keeper = Keeper(monkeypatch)
+    clock = keeper.clock
+    monkeypatch.setattr(setup_source, "time", SimpleNamespace(monotonic=clock.monotonic))
+    readers: list[int] = []
+
+    @asynccontextmanager
+    async def transaction(org, namespace):
+        readers.append(1)
+        try:
+            yield SimpleNamespace()
+        finally:
+            readers.append(-1)
+
+    idle = AsyncMock()
+    monkeypatch.setattr(setup_source.row_lock, "scope_transaction", transaction)
+    monkeypatch.setattr(setup_source.row_lock, "allow_idle", idle)
+    monkeypatch.setattr(setup_source, "namespace_erasing", AsyncMock(return_value=False))
+    monkeypatch.setattr(setup_source, "resolve", AsyncMock(return_value="authority"))
+    setup = WorkerPreviewInput(**_body())
+    seen: dict[str, float] = {}
+
+    async def registration() -> None:
+        async with leases.holding("knowledge-source:org:team", ttl_s=60, settle_writes=True):
+            lease = keeper.keys["knowledge-source:org:team"][0]
+            end = min(
+                clock() + leases.work_left(lease, 60),
+                lease.renewed_at + 60 - rmt_carry.send_bound_s(),
+            )
+            seen["end"] = end
+            seen["writes_end"] = rmt_carry.lease_writes_end()
+            async with setup_source.account_fence(setup, "alice", None):
+                keeper.send("registration")
+                raise _InsertLost()
+
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
+        with pytest.raises(leases.ClaimExpired):
+            runner.run(registration())
+    assert seen["writes_end"] == seen["end"] + rmt_carry.send_bound_s()
+    # Held past the claim's work timeout, to the end of its last send's bound.
+    assert clock() >= seen["writes_end"] > seen["end"]
+    assert readers == [1, -1]
+    idle.assert_awaited_once()
+    assert idle.await_args.args[1] == pytest.approx(seen["writes_end"] - 1000.0 + 10)
