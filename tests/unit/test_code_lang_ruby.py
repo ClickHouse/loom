@@ -399,6 +399,25 @@ def name; end
     ]
 
 
+def test_a_multiple_assignment_binds_its_names_and_reads_an_attribute_targets_receiver() -> None:
+    src = b"""def run
+  helper.value, rest = 1, 2
+  items[0], *others = list
+  (a, b), c = pair
+  helper
+  rest + others.size + a + b + c
+end
+"""
+    # `helper.value, … =` writes `value=`, so neither word is a local
+    assert reference_sites(parse_ruby("a.rb", src)) == [
+        (2, "helper", "bare"),
+        (3, "items", "bare"),
+        (3, "list", "bare"),
+        (4, "pair", "bare"),
+        (5, "helper", "bare"),
+    ]
+
+
 def test_a_doc_comment_is_the_comment_lines_right_above_a_definition() -> None:
     src = b"""class A
   def self.d; end # trailing

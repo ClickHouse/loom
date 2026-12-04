@@ -544,8 +544,24 @@ class _Sites:
         if left is None:
             return
         self.skip.add(left.id)  # `a.b = 1` writes `b=`, `a = 1` defines a
-        if left.type in ("identifier", "left_assignment_list", "rest_assignment"):
+        if left.type in ("identifier", "rest_assignment"):
             self._collect(left, scope)
+        elif left.type == "left_assignment_list":
+            self._targets(left, scope)
+
+    def _targets(self, node: Any, scope: int) -> None:
+        """The names a multiple assignment binds; an attribute or element target
+        (`a.b, c = …`, `a[0], c = …`) writes it and reads its receiver."""
+        names = self.locals.setdefault(scope, set())
+        stack = [node]
+        while stack:
+            for kid in stack.pop().named_children:
+                if kid.type == "identifier":
+                    names.add(node_text(kid, self.source))
+                elif kid.type in ("rest_assignment", "destructured_left_assignment"):
+                    stack.append(kid)
+                else:
+                    self.skip.add(kid.id)
 
     def _namespace(self, node: Any, scope: int) -> None:
         """`class X < Y` is a heritage site on its own line."""
