@@ -81,7 +81,7 @@
           "text_equals_approved": true,
           "waited_ms": "<waited_ms>"
         },
-        "revision": "not_recorded"
+        "revision": "not_read"
       },
       {
         "stage": "report",
@@ -125,7 +125,7 @@
           "text_equals_approved": true,
           "waited_ms": "<waited_ms>"
         },
-        "revision": "not_recorded"
+        "revision": "not_read"
       },
       {
         "stage": "evidence",
@@ -353,7 +353,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "read_receipts"
+        "needs": "read_receipts_op"
       },
       "repeated_report": {
         "kind": "criterion",

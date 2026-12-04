@@ -128,7 +128,7 @@ knowledge: no request of the example holds one of them.
 | A `writer` cannot change an active team row without review  | Not enforced                                                                                | A limit, below                                                              |
 | The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                       | The reporter uses a definition only from a governed hit                     |
 | The link from the problem to the correction                 | Not held                                                                                    | Text in the promotion's `rationale` that names run 1                        |
-| The revision a run was served                               | Kept as a read receipt, which no op serves ([runs](../features/runs.md#what-a-run-records)) | Prints `not_recorded`: the hit carries no revision                          |
+| The revision a run was served                               | Kept as a read receipt where one is written; no op serves it ([runs](../features/runs.md))  | Prints `not_read`: it calls ops only                                        |
 | An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                | The reviewer's token grades; the audit row shows who called                 |
 | No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                            | One call; one that gets no usable answer is settled by reads                |
 
@@ -208,7 +208,7 @@ With the names and ids of the result file, each read as the token named:
 | `status`       | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                  |
 | `qualified`    | True when the run passed and every gating coverage entry is exercised                                                                  |
 | `run`          | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects                 |
-| `stages`       | Each stage's status and request ids; a `revision` where the stage read one; `served` for the two runs                                  |
+| `stages`       | Each stage's status and request ids; a `revision` where the stage read one; `served` and `revision: "not_read"` for the two runs       |
 | `runs`         | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                     |
 | `links`        | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it  |
 | `observations` | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                   |
@@ -219,17 +219,21 @@ With the names and ids of the result file, each read as the token named:
 
 A revision is the source row's `version_text` and `content_sha256` from one
 `memory.get`, with `read` saying which. The version is a decimal string: as a number it
-is above 2^53, which a reader holding doubles rounds. A governed hit carries no version
-and no hash, so the two run stages print `revision: "not_recorded"` beside what the
-read did carry. Loom keeps the revision each labelled read held as a read receipt under
-the run's `run_id`; no op serves a receipt, so the result holds none
+is above 2^53, which a reader holding doubles rounds.
+
+A governed hit carries no version and no hash, so the two run stages print
+`revision: "not_read"` beside what the read did carry. `not_read` says that the example
+did not read the revision, not that Loom holds none. Where receipts are written, Loom
+keeps the revision each labelled read held as a read receipt under the run's `run_id`
+([what gets none](../architecture/read-receipts.md#what-gets-none)). No op serves a
+receipt: it is read with SQL
 ([reading the table](../architecture/read-receipts.md#reading-the-table)).
 
-`returned` reads `not_recorded` unless the server keeps the search trace log
-(`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then lists the keys the run's labelled search
-returned, and the run's evidence check fails when the definition's key is not among
-them once the wait is spent. `recalled: -1` on `run.get` means not recorded, not zero
-([runs](../features/runs.md#recalled-is-not-relied-on)).
+`returned` holds what `run.get` reports and nothing else. It reads `not_recorded` unless
+the server keeps the search trace log (`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then lists
+the keys the run's labelled search returned, and the run's evidence check fails when the
+definition's key is not among them once the wait is spent. `recalled: -1` on `run.get`
+means not recorded, not zero ([runs](../features/runs.md#recalled-is-not-relied-on)).
 
 ## Coverage
 

@@ -607,6 +607,13 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
             assert entry["needs"]
     assert "control_unaffected_by_the_correction" in checks(result)
 
+    # Loom keeps the revision a run was served as a read receipt, which no op serves. The
+    # entry needs that op, and a run stage says it read no revision, not that none is kept.
+    assert kf.COVERAGE["revision_receipts"]["needs"] == "read_receipts_op"
+    revisions = {entry["stage"]: entry.get("revision") for entry in result["stages"]}
+    assert (revisions["run_1"], revisions["run_2"]) == ("not_read", "not_read")
+    assert "not_recorded" not in revisions.values()
+
     # `qualified` follows the gating entries and the status, and nothing else.
     for entry in result["coverage"].values():
         entry["exercised"] = entry["exercised"] or entry["gates_qualified"]

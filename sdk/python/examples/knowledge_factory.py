@@ -165,7 +165,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "evidence": _entry("stage", True),
     "control_question": _entry("criterion", True),
     "curation_pass": _entry("criterion", False, needs="curation_pass"),
-    "revision_receipts": _entry("criterion", False, needs="read_receipts"),
+    "revision_receipts": _entry("criterion", False, needs="read_receipts_op"),
     "repeated_report": _entry("criterion", False, needs="knowledge_reports"),
     "interrupted_pass_retry": _entry("criterion", False, needs="curation_pass"),
     "stale_source_refusal": _entry("criterion", False, needs="curation_pass"),
@@ -332,8 +332,9 @@ def governed_definition(found: dict[str, Any]) -> dict[str, Any] | None:
 
 def evidence_of(got: dict[str, Any], grader: Any) -> dict[str, Any]:
     """The three evidence objects of one `run.get` answer, each with its own state: what
-    Loom returned to the run, what the client reported it relied on, and the grade. A
-    value Loom did not record is `not_recorded`, never zero and never another object's."""
+    the answer says Loom returned to the run, what the client reported it relied on, and
+    the grade. `returned` is `not_recorded` when the answer holds no count: never zero,
+    and never filled from another object."""
     run = got.get("run") or {}
     recalled = int(got.get("recalled", -1))
     returned: dict[str, Any] = {"state": "not_recorded"}
@@ -971,7 +972,9 @@ class Factory:
         )
         credit = {field: closed.get(field) for field in expected["credit"]}
         self.check(f"{name}_credit_counts", credit == expected["credit"], json.dumps(credit))
-        self.entry().update(served=served, revision="not_recorded")
+        # Loom keeps the revision the labelled reads held as read receipts, which no op
+        # serves: the run did not read it, which is not to say that Loom holds none.
+        self.entry().update(served=served, revision="not_read")
         self.result["runs"][name] = {
             "run_id": run_id,
             "numbers": expected["numbers"],
