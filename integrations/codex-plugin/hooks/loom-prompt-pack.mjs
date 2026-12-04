@@ -50,7 +50,13 @@
 // run filtered with -k, and to check a change with -k selections. The row is
 // read by its key once a session and checkout, beside the search and inside
 // the prompt's bound, and the line is sent only when that read has answered
-// by the time the search has: it never holds the pointers back. A row whose
+// by the time the search has: under the launcher the read never holds the
+// pointers back. The git calls that resolve the checkout's scope for it can.
+// Where no script of the prompt has resolved the scope in the process, they
+// run in this thread before the read is sent, each bounded at 1,500 ms (one
+// `git config` where the index's match is cached), and the search's answer is
+// taken after them. A script started on its own prints the pointers and then
+// stays until the read has settled or the exit grace has passed. A row whose
 // file the checkout does not hold prints nothing.
 //
 // A search whose query reads as a bug report (twelve words or more, or a word
@@ -227,8 +233,10 @@ async function testLine(pointers, prompt, root, payload, until) {
 }
 
 /** The test cost line of the session's repository, or "" (`costLine` in
- *  lib/test-cost.mjs, loaded only for a bug report). Never rejects: nothing
- *  waits for it when the search answers first. */
+ *  lib/test-cost.mjs, loaded only for a bug report). Never rejects. `main`
+ *  does not wait for it when the search answers first, and neither does the
+ *  launcher, which exits with the answer; a script started on its own stays
+ *  until the read has settled or the exit grace has passed (`scheduleExit`). */
 function costNote(payload, root, cwd, options) {
   return import("../lib/test-cost.mjs")
     .then(({ costLine }) => costLine(payload.session_id, root, () => resolveScope(cwd), options))

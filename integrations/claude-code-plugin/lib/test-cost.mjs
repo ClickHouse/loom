@@ -139,7 +139,7 @@ function settle(state, report) {
  */
 export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
-    const run = located(fileRun(command, output), cwd || process.cwd());
+    const run = located(fileRun(command, output), cwd);
     const state = readSessionState(RUNS, sessionId);
     if (!run && !state.pending) return;
     const cost = report ? runCost(report.head) : null;
@@ -237,7 +237,9 @@ const identity = (scope, agent) => ({
  * `options.timeoutMs`) and kept in the session's state, a miss too, with the
  * agent that wrote it and the checkout it was read in: a session whose
  * folder moved to another checkout reads that one's row. `scopeOf()` is
- * asked only for that read. An answer that does not come and an error give
+ * asked only for that read, before it is sent: where the process has not
+ * resolved the checkout's scope yet, its git calls run then, in the caller's
+ * thread. An answer that does not come and an error give
  * no line, and a later prompt asks again. A row gives none whose value is
  * not `claim`'s text, whose whole run is under `MIN_WHOLE_SECONDS`, or whose
  * file the checkout does not hold.

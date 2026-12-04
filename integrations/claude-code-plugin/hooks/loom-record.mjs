@@ -80,7 +80,6 @@ import {
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
-import { settleRun } from "../lib/test-cost.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
 import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
@@ -233,10 +232,11 @@ async function hook(script, event, client) {
   const raw = await readStdinText();
   // The session's test report goes with the session, whatever else is recorded. A
   // run that had not ended when its command returned wrote the report since: what
-  // it cost is read first, for the session's hand-off to memory.
+  // it cost is read first, for the session's hand-off to memory. The library
+  // that reads it is loaded for this event only.
   if (event === "SessionEnd") {
     const sessionId = parsePayload(raw).session_id;
-    if (planeEnabled("memory") && testReportOn()) settleRun(sessionId);
+    if (planeEnabled("memory") && testReportOn()) (await import("../lib/test-cost.mjs")).settleRun(sessionId);
     endReport(sessionId);
   }
   if (recordedInHook(event)) {

@@ -972,7 +972,14 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   row by its key with one `memory.get`, sent beside the search and inside
   its bound, and never waits for it past the search's answer: an answer
   that has not come by then, an error and a miss print nothing, and the
-  pointers are the same bytes with or without the line. The row as it was
+  pointers are the same bytes with or without the line. Before the read is
+  sent the hook resolves the checkout's scope in its own thread: where no
+  script of the prompt has done so in the process, that is git calls of
+  1,500 ms at most each (one `git config` where the index's match is
+  cached), and the search's answer is taken after them. The launcher
+  exits with the prompt's answer; a script started on its own prints the
+  pointers and stays until the read has settled or its exit grace has
+  passed. The row as it was
   read, a miss too, is kept in the session's state with its hash, the
   agent that wrote it and the checkout it was read in, so a session asks
   once in a checkout; a read that failed or came late is asked again at
@@ -1414,6 +1421,14 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     a run that outlived its shell call has the report alone: such a run of
     a file where more than a tenth of the cases are expected failures is
     not kept.
+    A run pytest ended before its last case is noted as nothing: at a
+    failure limit (`-x`, `--maxfail`), at an error during collection, at an
+    interrupt or at `pytest.exit`. Its last line and its report count the
+    cases it got to, and the line pytest prints above the last one says so
+    (`!!!! stopping after 1 failures !!!!`, `!!!! KeyboardInterrupt !!!!`).
+    Where the command cut that line from its output (`| tail -1`), or the
+    run outlived its shell call, the run is counted with the cases it got
+    to.
     A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
     `--deselect`, which may run every case), a run that only collects or
     prints, and a command with two pytest runs or two paths are noted as

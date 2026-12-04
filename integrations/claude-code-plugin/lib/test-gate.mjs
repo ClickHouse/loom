@@ -1367,6 +1367,11 @@ const PYTHON_FILE = /\.py(?:::|$)/;
 // 0.31s` or `no tests ran in 0.01s`.
 const LAST_LINE =
   /\b(?:\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)|no tests ran)\b.* in [\d.]+s\b/;
+// The line pytest prints above the last line of a run it ended before its
+// last case, whatever ended it: a failure limit, an error at collection, an
+// interrupt, `pytest.exit`. The message stands between two runs of `!`, of
+// one each where the message is as wide as the terminal.
+const CUT_SHORT = /^!+ .+ !+$/;
 /** The sum of the counts `line` gives for `kinds`, an alternation of the
  *  words of pytest's last line. */
 const counted = (line, kinds) =>
@@ -1387,7 +1392,9 @@ const counted = (line, kinds) =>
  * holds no such line: the run did not finish inside the call. A run with no
  * `-k` whose last line counts deselected cases is none: a selection its words
  * do not show left cases out (one in `PYTEST_ADDOPTS` or the settings file,
- * or written after `2>&1`, where the words end).
+ * or written after `2>&1`, where the words end). Nor is a run pytest ended
+ * before its last case, which the line above its last one says (`CUT_SHORT`):
+ * its last line and its result file count the cases it got to.
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1430,9 +1437,9 @@ export function fileRun(command, output = "") {
   const other = (word) => !BY_NAME.test(word) && (PARTIAL.test(word) || CLUSTER.test(word) || OWN_REPORT.test(word));
   if (!followed || named.length !== 1 || !/^[^\s:]+\.py$/.test(named[0]) || words.some(other)) return null;
   if (values.some((word) => PYTHON_FILE.test(word))) return null;
-  const summary = String(output || "")
-    .split(/\r?\n/)
-    .findLast((line) => line.length < 300 && LAST_LINE.test(line));
+  const lines = String(output || "").split(/\r?\n/);
+  if (lines.some((line) => CUT_SHORT.test(line.trim()))) return null;
+  const summary = lines.findLast((line) => line.length < 300 && LAST_LINE.test(line));
   const whole = !words.some((word) => BY_NAME.test(word));
   if (whole && summary && /\b\d+ deselected\b/.test(summary)) return null;
   return {

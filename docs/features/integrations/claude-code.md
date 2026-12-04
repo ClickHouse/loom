@@ -1708,6 +1708,11 @@ session's private state, by the file:
 - a run with no `-k` in its command whose summary line counts deselected cases counts as
   neither: a selection the command does not show left cases out (one in `PYTEST_ADDOPTS`
   or the repository's pytest settings, or one written after `2>&1`);
+- a run pytest ended before its last case counts as neither: at a failure limit (`-x`,
+  `--maxfail`), at an error during collection, at an interrupt or at `pytest.exit`. The
+  line pytest prints above its summary line says so (`stopping after 1 failures` between
+  two runs of `!`), and the summary line and the result file count the cases the run got
+  to;
 - a run of another part of the file (a node id, `-m`, `--lf`, `--sw`, `--deselect`), a
   command with two pytest runs or two paths, and a run that only collects or prints
   (`--collect-only`, `--fixtures`) count as neither. The word after a long flag is a
@@ -1766,7 +1771,10 @@ The clause about the timeout is printed for a run over 120 s, the default of a s
 under Claude Code, and the middle sentence where a filtered run was measured. The row is
 read with one `memory.get` a session and checkout, sent beside the prompt's search and
 never waited for past its answer: a read that fails or is slow adds nothing, and the
-pointers are printed as they are. The line is made of the row's path and numbers, so a
+pointers are printed as they are. Before the read is sent the hook names the repository
+from the checkout's git remote. Where no other hook of the prompt has done so, that is
+one `git config` call as a rule, bounded at 1,500 ms, and the search's answer is taken
+after it. The line is made of the row's path and numbers, so a
 value someone rewrote is neither printed nor overwritten. A row whose whole run is under
 60 s, or whose file the checkout does not hold, prints nothing.
 
@@ -1798,6 +1806,9 @@ What it does not do:
   the cases are expected failures is not counted. Nor does the result file count the
   deselected cases: such a run with a selection its command does not show is counted as
   a whole run, with the cases it ran;
+- a run pytest ended early is counted with the cases it got to where the command cut
+  pytest's line about it from its output (`| tail -1`), or where the run outlived its
+  shell call;
 - a run in which a case's teardown raised an error after the case passed or failed is not
   counted: pytest's summary line counts that case twice and the result file once;
 - the result file of a run of the same file that something else started while a run that

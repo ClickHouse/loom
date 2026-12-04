@@ -215,6 +215,22 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     assert.equal(fileRun(command, FILTERED_OUTPUT), null, command);
     assert.equal(fileRun(command, "8000 deselected in 1.20s"), null, command);
   }
+  // A run pytest ended before its last case: the line above its last one says
+  // so, between runs of `!` that are one long where the message is wide.
+  for (const [command, banner, line] of [
+    [`pytest ${FILE} -q`, `${"!".repeat(30)} KeyboardInterrupt ${"!".repeat(31)}`, "120 passed in 30.00s"],
+    [`pytest ${FILE}`, "!!!!!!!! _pytest.outcomes.Exit: enough !!!!!!!!", "120 passed in 30.00s"],
+    [`pytest ${FILE}`, `! _pytest.outcomes.Exit: ${"x".repeat(120)} !`, "120 passed in 30.00s"],
+    [
+      `pytest ${FILE} -k parse -x`,
+      "!!!!!! stopping after 1 failures !!!!!!",
+      "1 failed, 3 passed, 7988 deselected in 0.52s",
+    ],
+    [`pytest ${FILE} -k parse`, "!!!!! Interrupted: 1 error during collection !!!!!", "1 error in 0.52s"],
+  ]) {
+    assert.equal(fileRun(command, line).seconds > 0, true, command);
+    assert.equal(fileRun(command, `collected 8000 items\n${banner}\n${line}`), null, banner);
+  }
 });
 
 test("the stored claim and the prompt's line, byte for byte", () => {
@@ -416,6 +432,22 @@ test("a report is the command's whose output shows the summary with the report's
     // A case whose teardown raised is twice on the summary and once in the report.
     const raised = report({ tests: 12, time: "2.3", failures: 1 });
     note(FILTERED_COMMAND, "12 passed, 7988 deselected, 1 error in 2.31s", raised);
+    // A run pytest ended early is neither: its last line and its report count the cases it got to.
+    const early = "!!!!!!!! KeyboardInterrupt !!!!!!!!\n";
+    note(WHOLE_COMMAND, `${early}8000 passed in 500.00s`, report({ tests: 8000, time: "500.0" }));
+    const stopped = report({ tests: 4, time: "0.5", failures: 1 });
+    note(
+      `${FILTERED_COMMAND} -x`,
+      "!!!!! stopping after 1 failures !!!!!\n1 failed, 3 passed, 7996 deselected in 0.52s",
+      stopped,
+    );
+    // A -k run that failed and ran its whole selection is a filtered run.
+    note(
+      FILTERED_COMMAND,
+      "1 failed, 29 passed, 7970 deselected in 3.61s",
+      report({ tests: 30, time: "3.6", failures: 1 }),
+    );
+    filtered.push([30, 4]);
     // A run the option did not reach wrote no report: the one read after it is an
     // earlier run's, and its seconds are not the summary's.
     note(`PYTEST_ADDOPTS=-q pytest ${FILE} -k parse`, FILTERED_OUTPUT, report({ tests: 8000, time: "600.0" }));
@@ -611,8 +643,13 @@ const LINE = renderCost({ path: FILE, tests: 8000, seconds: 140, filtered: 2 });
 // Reads as a bug report: the prompt hook asks for the pick, and for the cost line.
 const BUG = "Nested record prefixes raise an error before validation when the parser is given an empty prefix.";
 
+// The two requests of the hooks and the reply the prompt hook reads, as a
+// checkout of ORIGIN sends and gets them: tests/unit/test_plugin_memory_contract.py
+// holds them to the server's wire models.
+const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/test-cost-wire.json", import.meta.url), "utf8"));
+
 /** The repository's row as memory.get answers it. */
-const row = (value = BOTH, agent = "claude-code") => ({ found: true, value, content_sha256: "abc", agent });
+const row = (value = BOTH, agent = "claude-code") => ({ ...WIRE.responses["memory.get"], value, agent });
 
 /** A stub Loom server. `get` is what memory.get answers, a function of the
  *  request's body that gives it, or a status for a failure; `getStall` holds
@@ -782,18 +819,12 @@ test("a slow whole run and a filtered one are noted, and the session's end store
   await arrived(server, box, "memory.set");
   const [stored] = server.sent("memory.set");
   assert.equal(server.sent("memory.set").length, 1);
-  assert.deepEqual(stored.body, {
-    org: "default",
-    namespace: "coding",
-    agent: "claude-code",
-    memory_key: KEY,
-    value: BOTH,
-    tags: [`repo:${REPO}`, "source:claude-code", "test-cost"],
-    files: [],
-    source_class: "external",
-    // The session's read was a miss: the server writes only where there is no row.
-    if_match_sha256: "absent",
-  });
+  // The session's read was a miss: the server writes only where there is no row.
+  assert.deepEqual(stored.body, WIRE.requests["memory.set"]);
+  assert.deepEqual(
+    [stored.body.memory_key, stored.body.value, stored.body.if_match_sha256, stored.body.files],
+    [KEY, BOTH, "absent", []],
+  );
   assert.equal(stored.headers["x-loom-session-protection"], undefined);
   // The session's cost state went with the hand-off, and nothing was read again.
   assert.equal(fs.existsSync(box.runs), false);
@@ -979,12 +1010,16 @@ test("a pytest run that ends before a hook read the pending run's report replace
   assert.equal(fs.existsSync(box.runs), false);
 });
 
-test("a run that skipped most of its cases, or left cases out by a selection its command does not show, does not lower the row", {
+test("a run that pytest ended early, that skipped most of its cases, or that left cases out by a selection its command does not show, does not lower the row", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t, { get: row() });
   const box = sandbox(t, server);
   assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  // An interrupt ended the run 120 cases in: the line above its last one says so.
+  const early = `!!!!!!!! KeyboardInterrupt !!!!!!!!\n${FILE}:4: KeyboardInterrupt\n120 passed in 30.00s`;
+  await afterCommand(box, `python -m pytest ${FILE} -q`, early, report({ tests: 120, time: "30.0" }));
+  assert.equal(readJsonFile(box.runs, null), null);
   // The command's words end at `2>&1`: its last line says cases were left out.
   await afterCommand(box, `python -m pytest ${FILE} 2>&1 -k parse | tail -3`, FILTERED_OUTPUT, FILTERED);
   assert.equal(readJsonFile(box.runs, null), null);
@@ -1042,13 +1077,10 @@ test("a bug report carries the repository's cost line under its pointers, from o
   assert.deepEqual({ code: first.code, stderr: first.stderr }, { code: 0, stderr: "" });
   assert.equal(context(first), `${BLOCK}\n${LINE}`);
   const [read] = server.sent("memory.get");
-  assert.deepEqual(read.body, {
-    org: "default",
-    namespace: "coding",
-    agent: "claude-code",
-    memory_key: KEY,
-    fields: ["value", "content_sha256", "agent"],
-  });
+  assert.deepEqual(read.body, WIRE.requests["memory.get"]);
+  assert.equal(read.body.memory_key, KEY);
+  // The reply the fixture holds is the row this line was made of.
+  assert.deepEqual(row(), WIRE.responses["memory.get"]);
   assert.equal(read.headers["x-loom-session-protection"], undefined);
   // The next bug report has the line from the session's state.
   assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
