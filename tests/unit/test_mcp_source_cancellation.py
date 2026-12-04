@@ -1973,7 +1973,7 @@ async def test_a_session_that_spent_its_request_budget_still_closes(
     # still ends its remote session and reports no failure.
     monkeypatch.setattr(source, "pinned_target", pin)
 
-    async def session(max_requests: int) -> tuple[StateRaceFixture, Any]:
+    async def session(max_requests: int) -> tuple[StateRaceFixture, source.MCPSourceClient, int]:
         fixture = StateRaceFixture(
             "resources", block=False, phase="sse", background_status=405, delete_status=200
         )
@@ -1986,9 +1986,9 @@ async def test_a_session_that_spent_its_request_budget_still_closes(
             await asyncio.wait_for(fixture.denied.wait(), 1)
             assert (await remote.read(IDENTITY)).text == TEXT
             used = remote._transport.requests
-        return fixture, (remote, used)
+        return fixture, remote, used
 
-    _, (_, used) = await session(64)
-    fixture, (remote, _) = await session(used)
+    *_, used = await session(64)
+    fixture, remote, _ = await session(used)
     assert fixture.deletes == 1
     assert remote._transport.failure is None
