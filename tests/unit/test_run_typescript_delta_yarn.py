@@ -22,6 +22,7 @@ _FAKE_SCIP = """#!/usr/bin/env bash
 echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-}\
  rc=${YARN_RC_FILENAME-}${YARN_ENABLE_TELEMETRY:+ telemetry=$YARN_ENABLE_TELEMETRY}\
  work=${TMPDIR##*/}" >>"$CALLS"
+[[ -z "${SCIP_FAIL-}" ]] || exit 3
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
@@ -105,7 +106,7 @@ def _workspace(
         "REAL_PYTHON": shutil.which("python3") or "python3",
         "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
     }
-    for name in ("YARN_IGNORE_PATH", "YARN_RC_FILENAME"):
+    for name in ("YARN_IGNORE_PATH", "YARN_RC_FILENAME", "YARN_ENABLE_TELEMETRY"):
         env.pop(name, None)
     return repo, head, env
 
@@ -180,6 +181,14 @@ def test_a_yarn_modern_found_through_a_relative_path_entry_stops_and_says_so(
     assert result.returncode == 1
     assert "the first one is not at an absolute path" in result.stderr
     assert not Path(env["CALLS"]).exists(), "scip-typescript must not run"
+
+
+def test_a_failing_root_scip_typescript_fails_the_pass(tmp_path: Path) -> None:
+    repo, head, env = _workspace(tmp_path, MODERN)
+    env["SCIP_FAIL"] = "1"
+    result = _run(repo, "--full", head, env)
+    assert result.returncode != 0
+    assert not Path(env["DELTA_OUT"]).exists()
 
 
 def test_a_delta_with_no_typescript_change_needs_no_modern_yarn(tmp_path: Path) -> None:
