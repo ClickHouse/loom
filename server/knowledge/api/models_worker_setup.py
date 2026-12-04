@@ -210,7 +210,9 @@ class WorkerSourceSetup(BaseModel):
         # Raises WorkerSetupRejected, a ValueError, which the model answers as invalid input.
         checked_worker_selection(tuple(self.selection), self.mode)
         if (self.interval_seconds is None) == (self.mode == "selected_refresh"):
-            raise ValueError("interval_seconds is required for selected_refresh alone")
+            raise ValueError(
+                "interval_seconds is required for selected_refresh and refused for the other modes"
+            )
         return self
 
 

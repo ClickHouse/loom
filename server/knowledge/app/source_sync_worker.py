@@ -176,8 +176,9 @@ def _stale() -> timedelta:
 
 def _lapsing() -> timedelta:
     """The age at which an unconfirmable copy goes: its confirmation would lapse before the
-    next pass could confirm it. No copy is retired before half the stale window: a copy goes only
-    when a peer was confirmed after its own check fell due (`_confirmed_since_due`)."""
+    next pass could confirm it. No copy is retired before half the stale window: a copy
+    goes only when a peer was confirmed after its own check fell due
+    (`_confirmed_since_due`)."""
     return _stale() - timedelta(seconds=settings.knowledge_source_sync_interval_seconds)
 
 
