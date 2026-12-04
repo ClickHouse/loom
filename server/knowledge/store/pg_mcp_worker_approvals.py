@@ -93,6 +93,11 @@ def _result(row: Record | None) -> WorkerApproval | None:
     return None if row is None else _approval(row)
 
 
+async def current(key: ApprovalKey) -> WorkerApproval | None:
+    """The committed approval, read outside any transaction."""
+    return _result(await pg.fetchrow(_CURRENT, *key.arguments()))
+
+
 async def current_on(
     conn: Connection, key: ApprovalKey, *, lock: bool = False
 ) -> WorkerApproval | None:

@@ -72,13 +72,28 @@ def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
 
 
 async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -> str:
-    """The sign-in subject of a collection administrator in a protected session under
-    their own sign-in; anyone else is refused the same way, whatever the collection holds."""
+    """The sign-in subject of a collection administrator whose token writes there."""
+    if not auth.can_write(org, namespace):
+        raise WorkerApprovalRefused()
+    return await _require_caller(auth, org, namespace, Role.ADMIN)
+
+
+async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The sign-in subject of anyone who may read the collection, as a live read's reader
+    may: an account they link serves only their own live reads there."""
+    if not auth.can_access(org, namespace):
+        raise WorkerApprovalRefused()
+    return await _require_caller(auth, org, namespace, Role.VIEWER)
+
+
+async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) -> str:
+    """The caller's subject when they hold `role` in the collection, in a protected session
+    under their own sign-in; anyone else is refused the same way, whatever the collection
+    holds."""
     if (
         auth.org != org
         or auth.impersonated_by
         or is_answer_token(auth)
-        or not auth.can_write(org, namespace)
         or not settings.auth_actually_required()
         or not settings.knowledge_mirrored_sources_enabled
         or not protected_for(auth)
@@ -86,7 +101,7 @@ async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -
         raise WorkerApprovalRefused()
     try:
         await session_admission.require(auth)
-        if not await authz.row_in_scope(org, namespace, Role.ADMIN):
+        if not await authz.row_in_scope(org, namespace, role):
             raise WorkerApprovalRefused()
         owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):
@@ -99,6 +114,16 @@ async def require_worker_setup_admin(auth: AuthInfo, org: str, namespace: str) -
     if owner_org != org:
         raise WorkerApprovalRefused()
     return subject
+
+
+def write_origin(auth: AuthInfo) -> WriteOrigin:
+    """The calling agent, session, actor and source class a worker setup row records."""
+    return WriteOrigin(
+        auth.agent_principal.removeprefix("agent:") or "-",
+        auth.session_id or "-",
+        writer_actor(),
+        source_class_for(default="asserted"),
+    )
 
 
 async def apply_worker_approval(
@@ -123,12 +148,7 @@ async def apply_worker_approval(
             if not await not_erasing(change.key.org, change.key.namespace, subject, conn):
                 raise WorkerApprovalRefused()
             # The approving admin is the row's writer; the approval is the collection's.
-            origin = WriteOrigin(
-                auth.agent_principal.removeprefix("agent:") or "-",
-                auth.session_id or "-",
-                writer_actor(),
-                source_class_for(default="asserted"),
-            )
+            origin = write_origin(auth)
             saved = await approvals.replace_on(
                 conn,
                 change.key,

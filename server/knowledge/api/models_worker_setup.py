@@ -1,5 +1,6 @@
-"""Source worker setup for a collection administrator: the operator's provisioned
-profiles, and the collection's approval of one."""
+"""Source worker setup: for a collection administrator, the operator's provisioned
+profiles and the collection's approval of one; for a collection member, linking their
+own worker account."""
 
 from typing import Annotated, Literal
 from uuid import UUID
@@ -13,6 +14,7 @@ _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 # A Postgres bigint as exact decimal text, which a JSON number cannot carry past 2**53.
 _Generation = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,18})$")]
+_PositiveGeneration = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$")]
 
 
 class WorkerProfileCursor(BaseModel):
@@ -101,4 +103,37 @@ class WorkerApproveOutput(BaseModel):
     )
     approval_generation: _Generation | None = Field(
         default=None, description="The approval's new generation when `status` is `ok`."
+    )
+
+
+class WorkerEnrollInput(BaseModel):
+    """Link the caller's own operator-provisioned worker account to an approved profile."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection whose approval the account serves.")
+    worker_id: UUID = Field(description="Worker of the approved profile, as the operator names it.")
+    profile_digest: _ProfileDigest = Field(description="Digest of the approved profile.")
+    connection_id: UUID = Field(
+        description="Opaque ID of the caller's worker account, as the operator gave it."
+    )
+    connection_generation: _PositiveGeneration = Field(
+        description="Exact decimal generation of that account, as the operator gave it."
+    )
+
+
+class WorkerEnrollOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "timeout", "unavailable"] = Field(
+        description=(
+            "`ok`: the account is linked; `denied`: it cannot be linked here; `overloaded`"
+            " (enrollment busy) and `timeout` may be retried; `unavailable`: this"
+            " collection's profile cannot enroll accounts now."
+        )
+    )
+    connection_id: UUID | None = Field(
+        default=None, description="The linked account's opaque ID when `status` is `ok`."
+    )
+    connection_generation: _Generation | None = Field(
+        default=None, description="Its exact decimal generation when `status` is `ok`."
     )

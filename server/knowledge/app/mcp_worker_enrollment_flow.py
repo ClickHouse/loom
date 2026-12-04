@@ -78,7 +78,7 @@ async def link_worker_account(
             async with asyncio.timeout_at(deadline):
                 return await _link(authority, connection_id=connection_id, generation=generation)
         except TimeoutError:
-            raise EnrollmentRefused() from None
+            raise EnrollmentRefused("timeout") from None
 
 
 def _challenge(
@@ -146,10 +146,14 @@ async def _link(
     issued = False
     try:
         async with enrollment.owner_transaction(account) as conn:
-            if not await authority.is_current(conn) or not await enrollment.issue_challenge(
-                conn, challenge, authority.origin
-            ):
+            if not await authority.is_current(conn):
                 raise EnrollmentRefused()
+            if not await enrollment.issue_challenge(conn, challenge, authority.origin):
+                # The owner's own enrollment of this account is still in flight. A live
+                # challenge of anyone else's for the connection ID is refused as any
+                # other refusal is, so it says nothing about their accounts.
+                busy = await enrollment.challenge_live(conn, account)
+                raise EnrollmentRefused("overloaded" if busy else "denied")
             issued = True
         return await enroll_worker_connection(
             wire,
