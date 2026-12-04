@@ -6901,6 +6901,7 @@ class CodeImpactInput(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -6927,6 +6928,7 @@ class CodeImpactBody(TypedDict, total=False):
     per_hop_limit: NotRequired[int]
     offset: NotRequired[int]
     pr_number: NotRequired[int]
+    new_side_sha: NotRequired[str]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -7779,6 +7781,10 @@ class CodeReviewBriefBody(TypedDict, total=False):
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
+    verdict: NotRequired[
+        Literal["", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"]
+    ]
+    verdict_causes: NotRequired[list[str]]
     pr_number: NotRequired[int]
     merge_sha: NotRequired[str]
     source: NotRequired[Literal["precomputed", "built", "built_from_mirror", "missing"]]

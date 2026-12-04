@@ -121,20 +121,29 @@ def test_verdict_needs_the_control_before_a_negative() -> None:
     assert sf.verdict_of(facts, control_ok=True) == ("not_a_setting", ["no_declaration"])
     facts.declaration = sf.Declaration(file="f", type="Bool")
     assert sf.verdict_of(facts, control_ok=True) == ("known", [])
+    # the control gates only the negative: no control configured (the default) or one not
+    # found leaves a declared setting known
+    assert sf.verdict_of(facts, control_ok=False) == ("known", [])
 
 
 # ---- handler -----------------------------------------------------------------
 
 
 class _Repo:
-    def __init__(self, *, history_fails: bool = False) -> None:
+    def __init__(self, *, history_fails: bool = False, fails: frozenset[str] = frozenset()) -> None:
         self.history_fails = history_fails
+        # `declaration` (the subject's), `control` (the control's), `randomizer`
+        self.fails = fails
         self.calls: list[tuple[str, Any]] = []
 
     async def grep_chunks(
         self, org, ns, pattern, *, regex=False, path_prefix="", limit=60, scope=None
     ):
         self.calls.append(("grep_chunks", pattern))
+        if "declaration" in self.fails and "use_skip_indexes_if_final" in pattern:
+            raise TimeoutError("grep down")
+        if "control" in self.fails and "max_threads" in pattern:
+            raise TimeoutError("grep down")
         if "max_threads" in pattern or "use_skip_indexes_if_final" in pattern:
             if pattern.startswith("MAKE_OBSOLETE"):
                 return []
@@ -156,6 +165,8 @@ class _Repo:
 
     async def chunk_contains(self, org, ns, path, literal, *, limit=10):
         self.calls.append(("chunk_contains", literal))
+        if "randomizer" in self.fails:
+            raise TimeoutError("chunks down")
         if "use_skip_indexes_if_final" in literal:
             return [
                 {
@@ -249,6 +260,39 @@ async def test_one_failing_read_is_named_not_fatal(wired) -> None:
     )
     assert out.verdict == "known" and out.causes == ["history_unread"] and out.history == []
     assert out.randomized_in_ci["randomized"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_declaration_or_randomizer_read_is_named(wired) -> None:
+    """An unread declaration is no absent one: the name may be a setting, so it is
+    `unknown`, not `not_a_setting`. An unread randomizer is no proof CI leaves the setting
+    alone. Each names the read it failed open."""
+    name = "use_skip_indexes_if_final"
+    wired(_Repo(fails=frozenset({"declaration"})))
+    out = await h.handle_code_setting_facts(CodeSettingFactsInput(org=ORG, namespace=NS, name=name))
+    assert (out.verdict, out.causes) == ("unknown", ["declaration_unread"])
+    wired(_Repo(fails=frozenset({"randomizer"})))
+    out = await h.handle_code_setting_facts(CodeSettingFactsInput(org=ORG, namespace=NS, name=name))
+    assert (out.verdict, out.causes) == ("known", ["randomizer_unread"])
+    assert not out.randomized_in_ci["randomized"]
+
+
+@pytest.mark.asyncio
+async def test_a_control_read_that_raised_is_unread_not_failed(wired) -> None:
+    """A control whose read raised says nothing of the index, where one that found no
+    declaration does: for a name with no declaration it is `control_unread`, the read a
+    later call may make, and the answer stays `unknown`. A declared setting is known
+    whatever the control says, and names no control cause."""
+    wired(_Repo(fails=frozenset({"control"})))
+    out = await h.handle_code_setting_facts(
+        CodeSettingFactsInput(org=ORG, namespace=NS, name="zz_not_declared")
+    )
+    assert (out.verdict, out.causes) == ("unknown", ["control_unread"])
+    assert out.control == {"setting": "max_threads", "ok": False}
+    out = await h.handle_code_setting_facts(
+        CodeSettingFactsInput(org=ORG, namespace=NS, name="use_skip_indexes_if_final")
+    )
+    assert (out.verdict, out.causes) == ("known", [])
 
 
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:

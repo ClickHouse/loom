@@ -21,9 +21,12 @@ tokens, truncated}`:
 - `paths` — the class of every changed path and whether
                 the change is test-only;
 - `symbols`   — the functions the hunks touch, with hop-1 call sites and
-                weekly fan-in;
-- `tests`     — a coverage claim per touched function and setting, and the
-                test file this PR's fingerprint belongs in;
+                weekly fan-in; the wiring the PR adds that nothing but a registry
+                or its own class reaches (`WIRING_KINDS`) is a count per kind in
+                `collapsed`, not a row, and is claimed like any other row;
+- `tests`     — a coverage claim per touched function and setting, with the
+                claim's strongest evidence tier and only the tests of that tier,
+                and the test file this PR's fingerprint belongs in;
 - `settings`  — the facts of every setting the diff declares, changes in the
                 history file or uses in a new stateless test;
 - `history`   — each touched function's regression record;
@@ -42,7 +45,8 @@ tokens, truncated}`:
                 (`rationale_section`).
 
 Tiers select sections; a positive request budget trims whole rows, largest section
-first. A trimmed section keeps its verdict and says `truncated`.
+first. A trimmed section keeps its verdict and says `truncated`. The read answers
+with one `verdict` before any section (`brief_verdict`), from the whole brief.
 
 Pure helpers (diff parsing, section verdicts, tiering, canonical JSON) are
 module functions; the reads go through the caller's `call(op, body)` — the op
@@ -59,14 +63,19 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
+from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
+from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
 
-PAYLOAD_VERSION = 1
+# The payload's shape. A stored brief is served as it was built, and one of a lower
+# version does not record its fan-out caps or the reads that raised, so its verdict
+# cannot settle (`brief_verdict`).
+PAYLOAD_VERSION = 2
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -119,10 +128,13 @@ MAX_SETTINGS = 8
 MAX_COVERAGE_SETTINGS = 4
 MAX_BLAME_RANGES = 5
 MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's cap
-# The changed files the brief's impact read seeds from; the stored paths section lists
-# these plus the files of the diff's hunks, so a list this long may be cut.
+# The changed files the brief's impact read seeds from.
 # not a setting: CodeImpactInput.files' max_length
 IMPACT_SEED_FILES = 50
+# The paths section stores the first this many changed paths as rows (impact's
+# `paths_seen` cut); `rows_total` counts them all, and its verdict and causes read all.
+# not a setting: it bounds a stored row list
+PATHS_ROWS = 200
 MAX_BLAME_RANGE_LINES = 400  # code.blame_range's own cap
 
 CallOp = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -153,17 +165,20 @@ _TEST_SET_MORE_RE = re.compile(r",\s*([a-z][a-z0-9_]{2,80})\s*=")
 
 @dataclass
 class DiffFacts:
-    """What the brief reads off the unified diff: the paths (new side), the
-    OLD-side ranges of deleted lines per path (for blame at the parent), the
-    setting names the diff declares / changes / uses (with the class of the
-    evidence), and the bare source stems for the test-home fingerprint."""
+    """What the brief reads off the unified diff: the paths (the new side's, the old
+    side's for a file the diff deletes), the old-side ranges of the lines it deletes per
+    path (blame reads them at the parent), the new-side runs of lines it adds where it
+    deletes none (`_Insertions`: a definition inside one is one the PR adds, not one it
+    changes), and the setting names it declares, changes or uses, with the class of the
+    evidence."""
 
     paths: list[str] = field(default_factory=list)
     deleted: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    added: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     settings: list[tuple[str, str]] = field(default_factory=list)  # (name, source)
 
 
-_HUNK_HEADER = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+_HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)")
 # What may follow a hunk whose counted lines ran out (`--- ` starts the next file of a
 # plain `diff -u` with no `diff` lines).
 _AFTER_HUNK = ("diff ", "@@", "--- ")
@@ -242,9 +257,32 @@ def _between_hunks(cur: _Cursor, line: str) -> None:
         if m is None:
             cur.malformed = True
             return
-        cur.old_left = int(m.group(1) if m.group(1) is not None else 1)
-        cur.new_left = int(m.group(2) if m.group(2) is not None else 1)
+        cur.old_left = int(m.group(2) if m.group(2) is not None else 1)
+        cur.new_left = int(m.group(4) if m.group(4) is not None else 1)
         cur.ended = not cur.in_hunk()
+
+
+@dataclass
+class _Insertions:
+    """The `+` lines of the change block being read (the `-` and `+` lines between two
+    context lines), kept in `runs` only when the block deletes nothing: a block that
+    deletes a line and adds one changed it."""
+
+    runs: dict[str, list[tuple[int, int]]]
+    path: str = ""
+    lines: list[int] = field(default_factory=list)
+    deletes: bool = False
+
+    def end(self) -> None:
+        if self.lines and self.path and not self.deletes:
+            self.runs.setdefault(self.path, []).append((self.lines[0], self.lines[-1]))
+        self.lines, self.deletes = [], False
+
+
+def _side_path(header: str, prefix: str) -> str:
+    """The path a `--- a/x` or `+++ b/x` header names; '' for `/dev/null`."""
+    p = header[4:].strip()
+    return "" if p == "/dev/null" else (p[len(prefix) :] if p.startswith(prefix) else p)
 
 
 def parse_diff(diff: str) -> DiffFacts:
@@ -255,29 +293,29 @@ def parse_diff(diff: str) -> DiffFacts:
     hunk's span with its context."""
     facts = DiffFacts()
     old_path = new_path = ""
-    old_cursor = 0
+    old_cursor = new_cursor = 0
     in_hunk = False
     seen_settings: dict[str, str] = {}
-    for line in diff.splitlines():
-        if line.startswith("diff --git "):
+    inserted = _Insertions(facts.added)
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")  # a form feed in a line is no line break
+        if not line.startswith(("+", "-", "\\")) or line.startswith(("+++ ", "--- ")):
+            inserted.end()  # a context line or a header ends the change block
+        if line.startswith(("diff --git ", "--- ", "+++ ")):
             in_hunk = False
-            continue
-        if line.startswith("--- "):
-            p = line[4:].strip()
-            old_path = "" if p == "/dev/null" else (p[2:] if p.startswith("a/") else p)
-            in_hunk = False
-            continue
-        if line.startswith("+++ "):
-            p = line[4:].strip()
-            new_path = "" if p == "/dev/null" else (p[2:] if p.startswith("b/") else p)
-            if new_path and new_path not in facts.paths:
-                facts.paths.append(new_path)
-            in_hunk = False
+            if line.startswith("--- "):
+                old_path = _side_path(line, "a/")
+            elif line.startswith("+++ "):
+                new_path = _side_path(line, "b/")
+                changed = new_path or old_path
+                if changed and changed not in facts.paths:
+                    facts.paths.append(changed)
             continue
         if line.startswith("@@"):
-            m = re.match(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", line)
+            m = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,\d+)? @@", line)
             in_hunk = bool(m)
             old_cursor = int(m.group(1)) if m else 0
+            new_cursor = int(m.group(3)) if m else 0
             continue
         if not in_hunk:
             continue
@@ -286,17 +324,66 @@ def parse_diff(diff: str) -> DiffFacts:
         marker = line[:1]
         if marker == " " or line == "":
             old_cursor += 1
+            new_cursor += 1
             continue
         if marker == "-":
             if old_path:
                 _add_deleted(facts.deleted.setdefault(old_path, []), old_cursor)
+            inserted.deletes = True
             old_cursor += 1
-        elif marker != "+":
+        elif marker == "+":
+            inserted.path = new_path
+            inserted.lines.append(new_cursor)
+            new_cursor += 1
+        else:
             continue
         for name, source in _setting_names(line[1:], marker=marker, path=new_path or old_path):
             seen_settings.setdefault(name, source)
+    inserted.end()
     facts.settings = list(seen_settings.items())
     return facts
+
+
+def reversed_diff(diff: str) -> str:
+    """`diff` read from its new side to its old one: each `+` line a `-` line and back,
+    each hunk's ranges swapped, both file headers naming the file, and the `-` lines of a
+    block that replaces lines ahead of its `+` lines, as git writes them. A merged PR's
+    diff reversed has the merge commit, which the index holds, as its old side: its added
+    and changed lines fall on the definitions the index holds there, and the lines it
+    removed are inserted where they were. Hunks are walked as `_walk_hunks` walks them, so
+    a body line that looks like a header (`--- x` removing a SQL comment) stays one, and a
+    "\\ No newline at end of file" stays after its line."""
+    out: list[str] = []
+    old = last = ""
+    # The block's lines by their marker in `diff`; `+` lines are written first, flipped
+    block: dict[str, list[str]] = {"+": [], "-": []}
+    cur = _Cursor()
+    for line in diff.split("\n"):
+        if line.startswith("\\") and last:
+            block[last].append(line)
+            continue
+        body = cur.in_hunk() and _hunk_line(cur, line)
+        if body and line[:1] in ("+", "-"):
+            last = line[0]
+            block[last].append(("-" if last == "+" else "+") + line[1:])
+            continue
+        out += block["+"] + block["-"]
+        block, last = {"+": [], "-": []}, ""
+        m = None if body else _HUNK_HEADER.match(line)
+        if not body:
+            _between_hunks(cur, line)
+        if m:
+            new_range = m.group(3) + (f",{m.group(4)}" if m.group(4) is not None else "")
+            old_range = m.group(1) + (f",{m.group(2)}" if m.group(2) is not None else "")
+            out.append(f"@@ -{new_range} +{old_range} @@{m.group(5)}")
+        elif not body and line.startswith("--- "):
+            old = line
+        elif not body and line.startswith("+++ "):
+            path = _side_path(line, "b/") or _side_path(old, "a/")
+            out += [f"--- a/{path}", f"+++ b/{path}"]
+        else:
+            out.append(line)
+    return "\n".join(out + block["+"] + block["-"])
 
 
 def _setting_names(body: str, *, marker: str, path: str) -> list[tuple[str, str]]:
@@ -386,7 +473,11 @@ def section(
     causes: list[str] | None = None,
     rows: list[dict[str, Any]] | None = None,
     note: str = "",
+    failed: list[str] | None = None,
 ) -> dict[str, Any]:
+    """One section. `failed` names the reads of it that raised (`failure_cause`), which are
+    among its `causes` too unless no verdict rests on the read (`code.test_home`); the key
+    rides only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
@@ -400,11 +491,39 @@ def section(
     }
     if note:
         out["note"] = note
+    if failed:
+        out["failed"] = list(failed)
     return out
 
 
+def failure_cause(op: str, exc: BaseException) -> str:
+    """The cause a section names for a read that raised: `<op>:<exception class>`."""
+    return f"{op}:{type(exc).__name__}"
+
+
+def refused(exc: BaseException) -> bool:
+    """Whether a read raised because its request is invalid, as it will on every build (a
+    compiler-tier name past an op's 300-character field): the subject is left out as a
+    cap is, and the brief is stored, where a read that failed is not."""
+    from pydantic import ValidationError as PydanticValidationError
+
+    from server.core.errors import ValidationError
+
+    return isinstance(exc, PydanticValidationError | ValidationError)
+
+
+def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
+    """`<section>:<read>` for each read of the brief's sections that raised (a section's
+    `failed`). A brief with any is served and not stored, so the next read builds it
+    again."""
+    return [
+        f"{name}:{c}" for name, sec in sections.items() for c in (sec or {}).get("failed") or []
+    ]
+
+
 def failed_section(op: str, exc: BaseException) -> dict[str, Any]:
-    return section(FAILED, verdict="unknown", causes=[f"{op}:{type(exc).__name__}"])
+    cause = failure_cause(op, exc)
+    return section(FAILED, verdict="unknown", causes=[cause], failed=[cause])
 
 
 def tier_sections(
@@ -475,6 +594,208 @@ def decisions_of(sections: dict[str, dict[str, Any]]) -> dict[str, bool]:
         "deleted_lines_blamed": v["blame"] == "candidates",
     }
     return out
+
+
+# The brief's one answer, in the order `brief_verdict` tries them.
+BriefVerdict = Literal[
+    "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
+]
+BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
+# The causes a build adds when a fan-out cap, or a request the op refuses (`refused`),
+# left subjects out: `not_claimed:<n>` on `tests` (touched functions and settings no
+# coverage claim was read for), `not_read:<n>` on `symbols` (touched functions past
+# `MAX_SYMBOL_ROWS`), `history`, `settings` and `blame`.
+NOT_CLAIMED = "not_claimed"
+NOT_READ = "not_read"
+# Symbols causes for lines mapped onto no row at their commit: changed source files that
+# differ between the commit the diff's old side is and the one the index rows are at
+# (`drifted:<n>`), changed source files the index holds no row of (`ungraphed:<n>`), and
+# changed files whose row records an index error, whose symbol rows are an older
+# commit's or none (`index_error:<n>`)
+DRIFTED = "drifted"
+UNGRAPHED = "ungraphed"
+INDEX_ERROR = "index_error"
+# A history or settings row that did not decide (`unknown:<n>`)
+UNDECIDED = "unknown"
+# Section verdicts that leave nothing open.
+_SETTLED_HISTORY = frozenset({"clean", "file_fixes", "no_symbols"})
+_SETTLED_SETTINGS = frozenset({"none", "known", "not_a_setting"})
+_SETTLED_RATIONALE = frozenset({"clear", "none"})
+# A symbols verdict under which the brief cannot say which functions the PR touched: the
+# section failed (`unknown`) or the index could not answer.
+_UNREAD_SYMBOLS = frozenset({"unknown", *ABSTAIN_VERDICTS})
+
+
+def brief_verdict(
+    sections: dict[str, dict[str, Any]],
+    *,
+    overlay_note: str = "",
+    version: int = PAYLOAD_VERSION,
+) -> tuple[BriefVerdict, list[str]]:
+    """(verdict, causes) of a brief over every section it holds, served or not, in order:
+
+    - `gaps`: a touched function or setting is uncovered, a touched function has a
+      regression record, a setting CI randomizes, or a design decision to read against
+      the diff (`rationale` says `check`); the causes name each, as the `decisions`
+      key that holds it or `rationale_check`;
+    - `unsettled`, when what the brief is of was not read in full: no changed path
+      (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
+      could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
+      or was cut (`symbols:not_read:<n>`), a changed source line in no function it
+      holds (`symbols:unmapped_changes`), a changed source file whose new side was not
+      read to place the lines the diff adds (`symbols:new_side_unread`), whose lines are
+      mapped onto rows of another commit (`symbols:drifted:<n>`) or that has no row
+      (`symbols:ungraphed:<n>`), a changed file whose row records an index error
+      (`symbols:index_error:<n>`), an open PR's overlay that was off
+      (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
+      payload `version`, which records no cap or failed read (`brief:v<n>`);
+    - `no_source_change`: every changed path is a test, a document, configuration or
+      outside the index;
+    - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
+      `settings` that raised or was cut (`<section>:<cause>`), `rationale` unread on
+      this call or `unknown` (`rationale:<verdict>`), or a claim, record or setting
+      that did not decide (`<section>:<verdict>`);
+    - `nothing_to_check`: the PR's source lines are all in no function and leave no
+      cause (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
+      language the call graph is not built for, `symbols:<verdict>`) is `unsettled`;
+    - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
+      or file-level, every setting is known and the rationale clear.
+
+    `rationale` is never stored: it counts where this read served it, so a read without
+    it (the trivial tier, or `sections` that leave it out) answers `gaps`, `unsettled` or
+    `no_source_change` only."""
+    v = {n: str((sections.get(n) or {}).get("verdict") or "") for n in SERVED_ORDER}
+    hits = (
+        ("uncovered_symbol", v["tests"] == "uncovered"),
+        ("symbol_with_regressions", v["history"] == "regressions"),
+        ("randomized_setting", v["settings"] == "randomized"),
+        ("rationale_check", v[RATIONALE] == "check"),
+    )
+    gaps = [name for name, hit in hits if hit]
+    if gaps:
+        return "gaps", gaps
+    symbols = sections.get("symbols") or {}
+    unread = [f"paths:{c}" for c in (sections.get("paths") or {}).get("causes") or []]
+    if v["paths"] == "no_paths":
+        unread.append("paths:no_paths")
+    if v["symbols"] in _UNREAD_SYMBOLS:
+        unread.append(f"symbols:{v['symbols']}")
+    # a read that raised, a cap, lines mapped to no function (outside every definition, in
+    # a class body or in a source file with none, or added on a side nobody read) or onto
+    # rows of another commit or none
+    failed = set(symbols.get("failed") or [])
+    unread += [
+        f"symbols:{c}"
+        for c in symbols.get("causes") or []
+        if c.startswith((NOT_READ, DRIFTED, UNGRAPHED, INDEX_ERROR))
+        or c in (CAUSE_UNMAPPED, CAUSE_NEW_SIDE_UNREAD)
+        or c in failed
+    ]
+    if overlay_note:
+        from server.code.app.index.pr_overlay import overlay_off
+
+        # why the overlay is off (`no_merge_base`), or that it did not read every file
+        off = overlay_off(overlay_note)
+        unread.append(f"overlay:{overlay_note.split(':', 1)[0] if off else 'partial'}")
+    if version < PAYLOAD_VERSION:
+        unread.append(f"brief:v{version}")
+    if unread:
+        return "unsettled", list(dict.fromkeys(unread))
+    if v["paths"] in ("test_only", "no_src"):
+        return "no_source_change", []
+    checks = [
+        f"{n}:{c}"
+        for n in ("tests", "history", "settings")
+        for c in (sections.get(n) or {}).get("causes") or []
+    ]
+    if v[RATIONALE] not in _SETTLED_RATIONALE:
+        checks.append(f"rationale:{v[RATIONALE] or 'unread'}")
+    if v["tests"] not in ("covered", "no_subjects"):
+        checks.append(f"tests:{v['tests']}")
+    if v["history"] not in _SETTLED_HISTORY:
+        checks.append(f"history:{v['history']}")
+    if v["settings"] not in _SETTLED_SETTINGS:
+        checks.append(f"settings:{v['settings']}")
+    if checks:
+        return "unsettled", list(dict.fromkeys(checks))  # each failed read named once
+    if v["tests"] == "no_subjects":
+        if v["symbols"] == VERDICT_NO_SEEDS_IN_HUNKS:
+            return "nothing_to_check", []
+        return "unsettled", [f"symbols:{v['symbols']}"]
+    return "covered_no_gaps", []
+
+
+# Touched functions that wire a class into a registry rather than carry what a review
+# checks. The symbols section counts the ones the PR adds in `collapsed` instead of a row
+# each, when nothing reaches them but a registration (a factory and a constructor: or a
+# method of their own class); the claims and records are read for them all the same
+# (`review_brief_build._collapse`).
+WIRING_REGISTRATION = "registration"  # `REGISTER_FUNCTION(X)`, `registerStorageFoo`
+WIRING_FACTORY = "factory"  # `create`, the method a registry builds its class through
+WIRING_CONSTRUCTOR = "constructor"  # `A::A`, `__init__`, `__new__`
+WIRING_ONE_LINE = "one_line"  # a definition the parser holds as one line
+WIRING_KINDS: tuple[str, ...] = (
+    WIRING_REGISTRATION,
+    WIRING_FACTORY,
+    WIRING_CONSTRUCTOR,
+    WIRING_ONE_LINE,
+)
+_PY_CONSTRUCTORS = ("__init__", "__new__")
+
+
+def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
+    """The wiring kind of a touched function by the index's own name rules, '' for any
+    other function: a registration function of a C++ file (the registry convention
+    `registration.is_registration_caller` models, and the one the edge extractor binds),
+    a factory (the `create` of `registration.INTERFACE_METHODS`), a constructor
+    (`edges_treesitter.is_constructor_name`, or a Python `__init__` / `__new__`), or a
+    definition `lines` (its parser extent; 0 when unknown) says is one line, such as
+    `bool isDeterministic() const override { return false; }`."""
+    from server.code.domain.extract.edges_treesitter import is_constructor_name
+    from server.code.domain.extract.registration import is_registration_caller
+    from server.code.domain.extract.treesitter import lang_for_path
+
+    if lang_for_path(path) == "cpp" and is_registration_caller(qualified_name):
+        return WIRING_REGISTRATION
+    bare = class_member(qualified_name)[1]
+    if bare == "create":  # the factory among `registration.INTERFACE_METHODS`
+        return WIRING_FACTORY
+    if is_constructor_name(qualified_name) or bare in _PY_CONSTRUCTORS:
+        return WIRING_CONSTRUCTOR
+    return WIRING_ONE_LINE if lines == 1 else ""
+
+
+def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
+    """The lines of each file the diff deletes (`+++ /dev/null`), by its old path, or with
+    `added` of each file it adds (`--- /dev/null`), by its new path."""
+    out: dict[str, list[str]] = {}
+    old = path = ""
+    lines: list[str] = []
+    left = 0  # lines left in a whole file's hunk, read by its count: `-- x` is one
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if left:
+            if not line.startswith("\\"):  # `\ No newline at end of file` counts none
+                left -= 1
+                lines.append(line[1:])
+        elif line.startswith("--- "):
+            old = _side_path(line, "a/")
+        elif line.startswith("+++ "):
+            new = _side_path(line, "b/")
+            path = (new if not old else "") if added else (old if not new else "")
+            lines = out.setdefault(path, []) if path else []
+        elif path and (m := _HUNK_HEADER.match(line)):
+            left = int(m.group(4 if added else 2) or 1)
+    return out
+
+
+def class_member(qualified_name: str) -> tuple[str, str]:
+    """(class, member) of a qualified name: its last two `::` parts, a parameter list
+    dropped; the class is '' for a name with one part. The compiler tier scopes a
+    file-local class under `$anonymous_namespace_<path>`, the parser does not, and both
+    agree on these two."""
+    parts = qualified_name.split("(", 1)[0].strip().split("::")
+    return (parts[-2] if len(parts) > 1 else "", parts[-1])
 
 
 def paths_verdict(rows: list[dict[str, Any]]) -> str:
@@ -742,6 +1063,14 @@ class BriefInputs:
     indexed_commit: str = ""
     path_prefixes: tuple[str, ...] = ()
     author: str = ""  # The PR author's login, for the revert prior
+    # An open PR: its diff is the head's, which the index does not hold
+    open: bool = False
+    head_sha: str = ""  # an open PR's head: the commit its diff is read at
+    # The changed paths inside the indexed prefixes, tests aside, that differ between the
+    # commit the diff's old side is and the one the index rows are at, and the read of
+    # them that raised (`failure_cause`)
+    drifted: tuple[str, ...] = ()
+    drift_failed: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -766,33 +1095,50 @@ def serve(
 
 
 __all__ = [
+    "BRIEF_VERDICTS",
     "DEFAULT_TIER",
+    "DRIFTED",
     "EMPTY",
     "FAILED",
     "IMPACT_SEED_FILES",
+    "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",
+    "NOT_CLAIMED",
+    "NOT_READ",
     "OPTIONAL_SECTIONS",
+    "PATHS_ROWS",
     "RATIONALE",
     "RESTRICTED",
     "SECTION_ORDER",
     "SERVED",
     "SERVED_ORDER",
     "TIERS",
+    "UNDECIDED",
+    "UNGRAPHED",
+    "WIRING_KINDS",
     "BriefInputs",
     "DiffFacts",
     "added_text",
     "apply_budget",
+    "brief_verdict",
     "canonical",
     "checked_names",
+    "class_member",
     "decisions_of",
     "deleted_ranges",
+    "failed_reads",
+    "failure_cause",
     "has_check",
     "names_in",
     "parse_diff",
     "rationale_section",
+    "refused",
+    "reversed_diff",
     "row_names",
     "serve",
     "source_stems",
     "tier_sections",
+    "whole_files",
+    "wiring_kind",
 ]

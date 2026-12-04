@@ -348,11 +348,64 @@ async def test_impact_diff_shape_sizes_floor_and_names_external_files(intel) -> 
     repo = _Repo(misses={"insert": {"unresolved": 0, "ambiguous": 2}})
     out = await _impact(impact, repo, diff=DIFF)
     assert out.ambiguous_calls == 2, "the diff shape sizes its floor too"
-    # Unindexed.cpp is a graphed language the index does not hold: external.
-    # Constants.h is indexed but defines nothing; the .sh test is a leaf; the
-    # .md is not code. None of those three is a cause.
-    assert out.causes == ["ambiguous_calls", "external_calls"]
+    # Unindexed.cpp is a graphed language the index does not hold: external. Constants.h
+    # is indexed but defines nothing, so its changed line sits in no function, as
+    # Unindexed.cpp's do; the .sh test is a leaf and the .md is not code.
+    assert out.causes == ["ambiguous_calls", "external_calls", "unmapped_changes"]
     assert repo.coverage_asked == [], "coverage is proven from the seed row; nothing to read"
+
+
+async def test_impact_names_a_changed_source_line_no_function_holds(
+    intel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed line outside every function, or in a class body, is `unmapped_changes` and
+    the answer a floor; a change inside the touched function on both of the diff's sides
+    names none. With no new side to read, a line the diff adds is in no function."""
+    from server.code.app.symbol.diff import _parse_unified_diff_full, unmapped_lines
+
+    async def parsed_at(org: str, ns: str, sha: str, paths: list[str]) -> Any:
+        return {p: [(10, 20, "DB::A::insert", "")] for p in paths}, False
+
+    monkeypatch.setattr(impact, "_parsed_at", parsed_at)
+    inside = "diff --git a/src/A.cpp b/src/A.cpp\n--- a/src/A.cpp\n+++ b/src/A.cpp\n"
+    inside += "@@ -12,1 +12,1 @@\n-a\n+b\n"
+    out = await _impact(impact, _Repo(), diff=inside, new_side_sha="c" * 40)
+    assert (out.epistemic, out.causes) == ("exact", [])
+    out = await _impact(
+        impact, _Repo(), diff=inside + "@@ -40,1 +40,1 @@\n-c\n+d\n", new_side_sha="c" * 40
+    )
+    assert (out.epistemic, out.causes) == ("lower_bound", ["unmapped_changes"])
+    out = await _impact(impact, _Repo(), diff=inside)
+    assert (out.epistemic, out.causes) == ("lower_bound", ["unmapped_changes"])
+    # line 40 of a class that spans the file is the class body
+    seed = _Repo().seed
+    cls = {**_sym("DB::A", "cA", "src/A.cpp"), "kind": "class", "start_line": 1, "end_line": 60}
+    _, _, changes = _parse_unified_diff_full(inside.replace("-12,1 +12,1", "-40,1 +40,1"))
+    assert unmapped_lines([cls, seed], changes)
+
+
+def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:
+    """A file only the compiler tier holds: `f`'s row has its start line alone. The hunk
+    git's header credits to `void f()` touches `f` for its claim, but no line number puts
+    the `static` it removes from `f`, so that line is a change in no function. The line
+    it adds is `f`'s where the new side's `f` spans it."""
+    from server.code.app.symbol.diff import (
+        _parse_unified_diff_full,
+        _touched_rows_for_diff,
+        unmapped_lines,
+    )
+
+    f = {**_sym("DB::f", "sf", "src/R.cpp"), "kind": "function", "start_line": 10, "end_line": 10}
+    diff = "diff --git a/src/R.cpp b/src/R.cpp\n--- a/src/R.cpp\n+++ b/src/R.cpp\n"
+    diff += "@@ -20 +20 @@ void f()\n-static int retries = 3;\n+static int retries = 5;\n"
+    _, _, changes = _parse_unified_diff_full(diff)
+    touched, _, _ = _touched_rows_for_diff([f], changes)
+    assert [(t["qualified_name"], t["via"]) for t in touched] == [("DB::f", "header")]
+    side = {"src/R.cpp": [(10, 30, "sf")]}
+    assert unmapped_lines([f], changes, new_side=side) == {"src/R.cpp": [(20, 20, "removed")]}
+    assert unmapped_lines([f], changes, new_side={}) == {
+        "src/R.cpp": [(20, 20, "removed"), (20, 20, "added")]
+    }
 
 
 async def test_callers_carries_envelope_and_hop_counts(intel) -> None:
