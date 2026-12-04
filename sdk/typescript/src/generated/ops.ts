@@ -4661,6 +4661,43 @@ export interface KnowledgeSourceListOutput {
   self_service?: boolean;
 }
 
+export interface KnowledgeSourceLiveInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection that owns the source. */
+  namespace: string;
+  /** Name of the registered source in the collection. */
+  name: string;
+  /** Exact selected resource identifier returned by source setup. */
+  resource_id: string;
+}
+
+export interface KnowledgeSourceLiveDocument {
+  /** Registered source that served the read. */
+  source_id: string;
+  /** The selected resource identifier. */
+  resource_id: string;
+  /** Stable source URI to cite; never fetched. */
+  uri: string;
+  /** Upstream display link, when the worker supplied one. */
+  source_link: string | null;
+  /** Unix seconds when the worker read the document. */
+  fetched_at: number;
+  /** Document title. */
+  title: string;
+  /** Current document text, up to 4,000,000 bytes. */
+  text: string;
+  /** Media type of the text. */
+  mime_type: string;
+}
+
+export interface KnowledgeSourceLiveOutput {
+  /** `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. */
+  status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
+  /** The document when `status` is `ok`. */
+  document?: KnowledgeSourceLiveDocument | null;
+}
+
 export interface KnowledgeSourceParseLinksInput {
   /** The org. */
   org: string;
@@ -8920,6 +8957,25 @@ export interface OpsHealthOutput {
   overall: "ok" | "warn" | "fail";
 }
 
+export interface OpsIncidentsInput {
+  org?: string;
+}
+
+export interface OpsIncident {
+  kind: "readiness" | "provider" | "worker" | "requests";
+  subject: string;
+  severity: "warn" | "error";
+  detail: string;
+  age_s?: number | null;
+}
+
+export interface OpsIncidentsOutput {
+  status: "ok" | "degraded";
+  incidents?: OpsIncident[];
+  window_minutes: number;
+  requests: "read" | "not_permitted" | "unread";
+}
+
 export interface OpsProjectionFailuresListInput {
   org: string;
   namespace?: string | null;
@@ -10964,6 +11020,7 @@ export type OpName =
   | "knowledge.source.check"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
+  | "knowledge.source.live"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
   | "knowledge.source.push_confirm"
@@ -11095,6 +11152,7 @@ export type OpName =
   | "observe.record"
   | "ops.capabilities"
   | "ops.health"
+  | "ops.incidents"
   | "ops.projection_failures.list"
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
@@ -11347,6 +11405,7 @@ export interface OpMap {
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
+  "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
   "knowledge.source.push_confirm": { input: KnowledgeSourcePushConfirmInput; output: PushStatusOutput };
@@ -11478,6 +11537,7 @@ export interface OpMap {
   "observe.record": { input: ObserveRecordInput; output: ObserveRecordOutput };
   "ops.capabilities": { input: OpsCapabilitiesInput; output: OpsCapabilitiesOutput };
   "ops.health": { input: OpsHealthInput; output: OpsHealthOutput };
+  "ops.incidents": { input: OpsIncidentsInput; output: OpsIncidentsOutput };
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
@@ -11730,6 +11790,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -11861,6 +11922,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "ops.health", group: "ops", method: "health", idempotent: true, role: "org_admin", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
+  { name: "ops.incidents", group: "ops", method: "incidents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -11956,4 +12018,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 380;
+export const GENERATED_OP_COUNT = 382;

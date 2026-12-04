@@ -20,6 +20,7 @@ from server.memory.app.search.filters import read_filters
 from server.memory.domain.query_spelling import apply_spellings, pick_spellings, spelling_candidates
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store.query_spellings import spelling_rows
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__package__)
@@ -100,6 +101,7 @@ async def _lookup(
             with statement_timeout(settings.memory_search_spelling_lookup_timeout_s):
                 rows = await spelling_rows(get_client(), q, tokens)
     except Exception as e:  # noqa: BLE001 — the spelling is a recall aid; the query embeds as typed
+        degradations.partial("memory.search", "query_spellings_skipped", e)
         # Read after the await. A failure recorded since this lookup started
         # (or a back-off begun) is the same slow moment, so it counts once.
         failures, retry_at = _failed.get(where, (0, 0.0))
@@ -171,6 +173,7 @@ async def embed_query(
         try:
             return await embed(apply_spellings(text, spellings)), spellings
         except Exception as e:  # noqa: BLE001 — the rewrite is a recall aid; the vector as typed serves
+            degradations.partial("memory.search", "query_spellings_skipped", e)
             failure = e
         if as_typed is None and isinstance(failure, EmbedTimeoutError):
             # The provider hangs: only an embedding-cache hit can still answer

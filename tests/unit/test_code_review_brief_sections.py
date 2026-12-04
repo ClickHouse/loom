@@ -18,6 +18,8 @@ import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, review_brief_sources
+from server.core.errors import caller_text
+from server.observability import degradations
 from tests.unit import clickhouse_local
 
 pytestmark = pytest.mark.usefixtures("mirror_here")
@@ -1267,6 +1269,9 @@ class _WiringRepo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return SHA
 
+    async def pr_merge_facts(self, *a: Any, **kw: Any) -> None:
+        return None  # the merge ledger has no row of the PR
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         return None
 
@@ -1452,13 +1457,15 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     assert rb.brief_verdict(secs) == ("unsettled", ["symbols:unmapped_changes"])
 
     # callers read failed: a constructor whose one site is unread stays
-    payload = await review_brief_build.build_brief(
-        _wiring_inputs(),
-        call=_WiringCalls(),
-        repo=_WiringRepo(edges_fail=True),
-        tracker_rows=_tracker_not_bound,
-        now=_fixed_now,
-    )
+    with degradations.unit():
+        payload = await review_brief_build.build_brief(
+            _wiring_inputs(),
+            call=_WiringCalls(),
+            repo=_WiringRepo(edges_fail=True),
+            tracker_rows=_tracker_not_bound,
+            now=_fixed_now,
+        )
+        assert "code_index: wiring_callers_unread (RuntimeError)" in degradations.current()
     assert payload["sections"]["symbols"]["collapsed"] == {
         "registration": 2,
         "factory": 1,
@@ -1912,7 +1919,17 @@ async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_o
 
     # with every read up, the brief settles
     assert rb.brief_verdict(await sections("")) == ("covered_no_gaps", [])
-    secs = await sections(down)
+    with degradations.unit():
+        secs = await sections(down)
+        effect = {
+            "file_rows_for_paths": "file_rows_unread",
+            "functions_for_paths": "function_rows_unread",
+            "caller_counts": "caller_counts_unread",
+        }[down]
+        why = {"file_rows_for_paths": "files", "functions_for_paths": "symbols"}.get(down, "edges")
+        assert degradations.current() == [
+            f"code_index: {effect} ({caller_text(TimeoutError(f'{why} down'))})"
+        ]
     assert secs["symbols"]["failed"] == [f"{down}:TimeoutError"]
     assert rb.failed_reads(secs) == [f"symbols:{down}:TimeoutError"]
     verdict, causes = rb.brief_verdict(secs)
@@ -2008,6 +2025,12 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
 
     async def build(
         moved: list[str] | None, *, headless: bool = False, **kw: Any
+    ) -> tuple[Any, bool, list[Any], list[str]]:
+        with degradations.unit():
+            return await built(moved, headless=headless, **kw), degradations.current()
+
+    async def built(
+        moved: list[str] | None, *, headless: bool = False, **kw: Any
     ) -> tuple[Any, bool, list[Any]]:
         run, seen = _mirror(_SHIFT_DIFF, moved)
         monkeypatch.setattr(gitrepo, "run", run)
@@ -2030,13 +2053,21 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
         secs = {**payload["sections"], "rationale": {"verdict": "none"}}
         return rb.brief_verdict(secs), payload.get("stored", True), seen
 
-    assert (await build([]))[:2] == (("covered_no_gaps", []), True)
-    assert (await build([_SHIFT]))[:2] == (("unsettled", ["symbols:drifted:1"]), True)
-    assert (await build(None))[:2] == (("unsettled", ["symbols:git_diff:GitError"]), False)
-    unread = (("unsettled", ["symbols:git_head:unread"]), False)
-    assert (await build([], headless=True))[:2] == unread
+    def answer(got: tuple[Any, list[str]]) -> tuple[Any, bool]:
+        return got[0][0], got[0][1]
+
+    got = await build([])
+    assert answer(got) == (("covered_no_gaps", []), True) and got[1] == []
+    assert answer(await build([_SHIFT])) == (("unsettled", ["symbols:drifted:1"]), True)
+    got = await build(None)
+    assert answer(got) == (("unsettled", ["symbols:git_diff:GitError"]), False)
+    bad = caller_text(gitrepo.GitError("fatal: bad object"))
+    assert got[1] == [f"git_mirror: drift_unread ({bad})"]
+    got = await build([], headless=True)
+    assert answer(got) == (("unsettled", ["symbols:git_head:unread"]), False)
+    assert f"code_index: head_unread ({caller_text(TimeoutError('state down'))})" in got[1]
     if not open_pr:
-        verdict, stored, seen = await build(None, rows_at="m" * 40)
+        (verdict, stored, seen), _ = await build(None, rows_at="m" * 40)
         assert (verdict, stored) == (("covered_no_gaps", []), True)
         assert not [a for a in seen if "--name-only" in a]
 
@@ -2377,7 +2408,13 @@ async def test_a_script_whose_language_parse_could_not_run_is_unread(
 
     monkeypatch.setattr(bounded_parse, "_check_in_child", silent)
     failed: list[str] = []
-    assert await review_brief_build._path_kinds(inp, None, [_SCRIPT], failed) == {_SCRIPT: "unread"}
+    with degradations.unit():
+        kinds = await review_brief_build._path_kinds(inp, None, [_SCRIPT], failed)
+        assert degradations.current() == [
+            "code.review_brief: detect_lang_failed"
+            f" ({caller_text(bounded_parse.ParseTimeout('x', ran=False))})"
+        ]
+    assert kinds == {_SCRIPT: "unread"}
     assert failed == ["detect_lang:ParseTimeout"]
     repo = _FileRowsRepo({})
     payload = await review_brief_build.build_brief(
@@ -3127,3 +3164,129 @@ def test_review_brief_builder_imports_no_handler_or_operation() -> None:
         for m in names
         if m.startswith(("server.code.app.review_brief", "server.code.api", "server.operations"))
     ]
+
+
+class _FailingRepo(_Repo):
+    """`_Repo` whose `failing` read raises; the merge ledger has no row."""
+
+    def __init__(self, failing: str) -> None:
+        super().__init__()
+        self.failing = failing
+
+    def _check(self, read: str) -> None:
+        if read == self.failing:
+            raise TimeoutError
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        self._check("functions_for_paths")
+        return await super().functions_for_paths(*a, **kw)
+
+    async def caller_counts(self, *a: Any) -> dict[str, dict[str, int]]:
+        self._check("caller_counts")
+        return await super().caller_counts(*a)
+
+    async def symbol_stats(self, *a: Any) -> dict[str, dict[str, Any]]:
+        self._check("symbol_stats")
+        return await super().symbol_stats(*a)
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        if key != "git_head":
+            self._check("fit")
+        return await super().get_state(org, ns, key)
+
+    async def pr_merge_facts(self, *a: Any, **kw: Any) -> dict[str, Any]:
+        self._check("pr_merge_facts")
+        return {}
+
+
+def _merge_reads(monkeypatch: pytest.MonkeyPatch, tracker: Any) -> None:
+    """The mirror's parent and diff, the tracker section's reader, and the stored row as
+    its payload."""
+    from server.code.app.index import gitrepo, packs
+
+    async def run(git_dir: str, *args: str) -> str:
+        return PARENT if args[0] == "rev-parse" else DIFF
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    monkeypatch.setattr(packs, "tracker_section_rows", tracker)
+    monkeypatch.setattr(review_brief_build, "brief_row", lambda org, ns, payload: payload)
+
+
+@pytest.mark.parametrize(
+    ("failing", "note"),
+    [
+        ("code.impact", "code.review_brief: symbols_failed (RuntimeError)"),
+        ("functions_for_paths", "code_index: function_rows_unread (TimeoutError)"),
+        ("caller_counts", "code_index: caller_counts_unread (TimeoutError)"),
+        ("symbol_stats", "code_index: fan_in_unread (TimeoutError)"),
+        ("code.coverage_claim", "code.review_brief: coverage_claim_failed (RuntimeError)"),
+        ("code.test_home", "code.review_brief: test_home_failed (RuntimeError)"),
+        ("code.setting_facts", "code.review_brief: setting_facts_failed (RuntimeError)"),
+        ("code.symbol_history", "code.review_brief: symbol_history_failed (RuntimeError)"),
+        ("code.blame_range", "code.review_brief: blame_range_failed (RuntimeError)"),
+        ("tracker", "code.review_brief: tracker_failed (TimeoutError)"),
+        ("fit", "code.review_brief: risk_failed (TimeoutError)"),
+        ("pr_merge_facts", "code_index: pr_author_unread (TimeoutError)"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_merged_brief_whose_read_failed_names_it_and_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch, failing: str, note: str
+) -> None:
+    from server.observability import degradations
+
+    async def tracker(*a: Any) -> tuple[str, list[dict[str, Any]]]:
+        if failing == "tracker":
+            raise TimeoutError
+        return await _tracker_not_bound(*a)
+
+    _merge_reads(monkeypatch, tracker)
+    repo = _FailingRepo(failing)
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            repo,
+            ORG,
+            NS,
+            git_dir="/x",
+            pr_number=117354,
+            title="t",
+            merge_sha=SHA,
+            changed_paths=PATHS,
+            call=_Calls(fail={failing}),
+        )
+        assert degradations.current() == [note]
+    assert payload["stored"] is False and repo.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_built_brief_whose_tracker_read_failed_names_it_and_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its provenance is read before the build: stored, every later read would serve
+    `tracker: failed` without the note."""
+    from server.observability import degradations
+
+    async def down(*a: Any) -> Any:
+        raise TimeoutError
+
+    _merge_reads(monkeypatch, _tracker_not_bound)
+    monkeypatch.setattr(review_brief_sources, "tracker_pr_facts", down)
+    repo = _FailingRepo("")
+    with degradations.unit():
+        facts: dict[str, Any] = {"pr_number": 117354, "title": "t"}
+        provenance = await review_brief_sources.mirror_provenance(ORG, NS, facts)
+        payload = await review_brief_build.build_for_merge(
+            repo,
+            ORG,
+            NS,
+            git_dir="/x",
+            pr_number=117354,
+            title="t",
+            merge_sha=SHA,
+            changed_paths=PATHS,
+            call=_Calls(),
+            provenance=provenance,
+        )
+        assert degradations.current() == ["code.review_brief: reviewers_unread (TimeoutError)"]
+    assert payload["provenance"]["tracker"] == rb.FAILED
+    assert payload["stored"] is False and repo.inserted == []

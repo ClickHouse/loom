@@ -1223,7 +1223,9 @@ async def test_a_refusal_is_the_servers_only_when_a_failed_read_decided_it(
 
 @pytest.mark.parametrize("op", ["rotate", "set_mapping", "remove", "inspect"])
 @pytest.mark.asyncio
-async def test_a_source_whose_namespaces_did_not_parse_is_refused(_cfg, monkeypatch, op) -> None:
+async def test_a_source_whose_namespaces_did_not_parse_is_refused(
+    _cfg, monkeypatch, op, caplog
+) -> None:
     """A damaged `namespaces_json` reads as no namespace; "every namespace" of none
     admits nobody, so each op refuses rather than reading `all([])` as admin."""
     from server.auth import fail_closed
@@ -1252,10 +1254,14 @@ async def test_a_source_whose_namespaces_did_not_parse_is_refused(_cfg, monkeypa
             TrackerSourceInspectInput(org=ORG, name="clickstack")
         ),
     }
-    with pytest.raises(AuthInsufficientError):
-        await calls[op]()
+    with caplog.at_level("WARNING", logger="loom.tracker.registry_sources"):
+        with pytest.raises(AuthInsufficientError):
+            await calls[op]()
     found = rs.find(ORG, "clickstack")
     assert found is not None and found.namespaces == {}  # still registered, no namespace
+    # the operator is told which source, and not what the stored map held
+    assert f"tracker source {ORG}/clickstack: stored namespace map did not parse" in caplog.text
+    assert "not json" not in caplog.text
     assert fail_closed.answered_unverified() is False  # the caller's refusal, not the server's
 
 

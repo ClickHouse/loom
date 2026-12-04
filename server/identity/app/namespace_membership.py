@@ -28,6 +28,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.domain import join_policy as _jp
+from server.observability import degradations
 from server.operations.base import grant_rank
 
 
@@ -463,8 +464,8 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
     the gate's rule), so `namespace.list_mine` must list those too, or
     the doctor and any client asking "what can I read" would see only the token's own rows.
     Returns the creator's rows for namespaces not in `skip`, minus restricted ones —
-    inheritance never reads a restricted namespace. Fails open to [] on any error: the list
-    stays what it was."""
+    inheritance never reads a restricted namespace. Fails open to [] on any error, noted:
+    the list stays what it was."""
     from server.auth.service_accounts import inheriting_creator
 
     creator = await inheriting_creator(org, caller, ch=ch)
@@ -489,6 +490,7 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
             logging.getLogger(__name__).warning(
                 "namespace.list_mine: restricted set unreadable (%s); no inherited rows", e
             )
+            degradations.partial("namespace.list_mine", "inherited_rows_unread", e)
             return []
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -501,7 +503,8 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
             skip.add(ns)
             out.append(r)
         return out
-    except Exception:  # noqa: BLE001 — inherited rows are extra; list_mine keeps its own rows
+    except Exception as e:  # noqa: BLE001 — inherited rows are extra; list_mine keeps its own rows
+        degradations.partial("namespace.list_mine", "inherited_rows_unread", e)
         return []
 
 
@@ -610,7 +613,7 @@ async def handle_namespace_list_mine(
 
 
 async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str, dict[str, str]]:
-    """kind/visibility/title/description for a handful of namespaces; {} on error
+    """kind/visibility/title/description for a handful of namespaces; {} on error, noted
     (fail-open to the private defaults and the name's kind — never sink list_mine)."""
     try:
         rows = await ch.query_all(
@@ -621,7 +624,8 @@ async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str,
             """,
             params={"org": org, "ns": namespaces},
         )
-    except Exception:  # noqa: BLE001 — rows list without metadata
+    except Exception as e:  # noqa: BLE001 — rows list without metadata
+        degradations.partial("namespace.list_mine", "metadata_defaulted", e)
         return {}
     return {
         str(r["namespace"]): {

@@ -70,6 +70,7 @@ from server.memory.app.search.telemetry import (
 )
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits
+from server.observability import degradations
 
 
 async def _run_retrieval_stages(
@@ -173,7 +174,13 @@ async def _run_retrieval_stages(
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     if getattr(input, "page", ""):
         return await _serve_parked_page(input)
+    # Inside the unit `current()` reads this pass's notes alone, which its parked pages
+    # keep; a reread re-enters in a unit of its own.
+    with degradations.unit():
+        return await _search_pass(input)
 
+
+async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
     input, caller_hyde_explicit, _top_k_ceiling, search_budget = await _resolve_search_input(input)
 
     # A reread re-enters on the capped input, where the cap lowers nothing: the ceiling the
@@ -347,6 +354,9 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
         final_hits, calibration, abstain_verdict = await _verdict(
             ctx, run, final_hits, evidence_support_count
         )
+        # The ranked pool's notes, the term leg's included, which its later pages name
+        # again; the tags and bodies filled below are each page's own.
+        ctx.pool_degraded = degradations.current()
 
         final_hits, _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(

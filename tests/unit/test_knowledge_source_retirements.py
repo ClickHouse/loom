@@ -13,10 +13,11 @@ from uuid import UUID
 
 import pytest
 
+from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
+from server.knowledge.app import source_push, sources
 from server.knowledge.app import source_retirements as cleanup
-from server.knowledge.app import sources
-from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
 from tests.unit.test_knowledge_sources import NS, ORG, _add
@@ -76,6 +77,96 @@ def test_namespace_retirement_queues_mirrors_before_inactivation(
     assert asyncio.run(sources.deactivate_namespace_sources(ORG, NS)) == ["design-decks"]
     assert queued == [fake.rows[key].source_id]
     assert fake.rows[key].pending_delete
+
+
+def _seed_worker_row(fake: Any, legacy_only: bool) -> tuple[Any, Any]:
+    asyncio.run(sources.handle_knowledge_source_add(_add()))
+    native_key = (ORG, NS, "design-decks")
+    worker_key = (ORG, NS, "worker-source")
+    fake.rows[worker_key] = dataclasses.replace(
+        fake.rows[native_key],
+        name=worker_key[2],
+        source_id=str(UUID(int=2)),
+        kind="notion" if legacy_only else "mcp",
+        credential_mode="connected" if legacy_only else "worker",
+        access=MIRRORED_ACCESS,
+        worker_history=WorkerSourceHistory(
+            "mcp" if legacy_only else "", "notion" if legacy_only else "mcp", "{}", "[]", "{}"
+        ),
+    )
+    return native_key, worker_key
+
+
+@pytest.mark.parametrize("legacy_only", [False, True])
+def test_namespace_retirement_retires_a_worker_row_in_place(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool
+) -> None:
+    native_key, worker_key = _seed_worker_row(fake, legacy_only)
+    before = fake.rows.copy()
+
+    async def forbidden(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError("native retirement cannot queue worker cleanup")
+
+    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    push_retired: list[str] = []
+
+    async def retire_push(src: Any) -> None:
+        push_retired.append(src.name)
+
+    monkeypatch.setattr(source_push, "retire", retire_push)
+    # A namespace that goes away retires its worker row in place, so erasure proceeds.
+    retired = asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
+    assert sorted(push_retired) == retired, "every row's push setup is retired"
+
+    assert retired == sorted([native_key[2], worker_key[2]])
+    worker = fake.rows[worker_key]
+    assert not worker.active and not fake.rows[native_key].active
+    assert not worker.credential_enc and not worker.secret_enc
+    assert before[worker_key].credential_enc
+    assert worker.worker_history == before[worker_key].worker_history
+
+
+def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
+    fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, worker_key = _seed_worker_row(fake, False)
+    fake.rows[worker_key] = dataclasses.replace(
+        fake.rows[worker_key],
+        credential_mode="crawl",
+        approval_enc="sealed-approval",
+        registrant_subject="admin",
+    )
+
+    async def forbidden(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError("native retirement cannot queue worker cleanup")
+
+    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
+    worker = fake.rows[worker_key]
+    assert not worker.active and not worker.approval_enc and not worker.registrant_subject
+
+
+@pytest.mark.parametrize("legacy_only", [False, True])
+def test_remove_refuses_a_worker_row_before_authorization(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool
+) -> None:
+    _, worker_key = _seed_worker_row(fake, legacy_only)
+    before = fake.rows.copy()
+
+    async def not_admin(*args: Any) -> bool:
+        return False
+
+    # The worker refusal comes before authorization, so a non-admin learns nothing more.
+    monkeypatch.setattr(sources.authz, "row_in_scope", not_admin)
+    remove = sources.handle_knowledge_source_remove(
+        KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=worker_key[2], confirm=worker_key[2])
+    )
+    with pytest.raises(
+        ValidationError, match="worker source, which this build does not manage"
+    ) as refused:
+        asyncio.run(remove)
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    assert fake.rows == before
 
 
 @pytest.fixture
@@ -212,6 +303,34 @@ def test_replacement_preserves_old_cleanup_and_new_documents(work: Any) -> None:
     assert work.cleared == [old.source_id]
     assert work.current[(new.org, new.namespace, new.name)].active
     assert work.identities == [((cleanup.WORKER,), {"org": old.org, "namespace": old.mirror})]
+
+
+@pytest.mark.parametrize("marked_at", ["never", "start", "finish"])
+def test_pending_mirror_retirement_rechecks_worker_history(
+    work: Any, monkeypatch: pytest.MonkeyPatch, marked_at: str
+) -> None:
+    item = _item()
+    _put(work, item, "private-address")
+    native = dataclasses.replace(item.source(), active=False, pending_delete=True)
+    worker = dataclasses.replace(
+        native, worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    )
+    rereads = iter(
+        [worker if marked_at == "start" else native, worker if marked_at == "finish" else native]
+    )
+    key = (item.org, item.namespace, item.name)
+
+    async def latest(*_args: Any) -> Any:
+        current = next(rereads)
+        work.current[key] = current
+        return current
+
+    monkeypatch.setattr(cleanup.store, "latest_source", latest)
+    asyncio.run(cleanup.run_once())
+
+    assert len(work.retired) == (0 if marked_at == "start" else 1)
+    assert work.pending == ({item.source_id} if marked_at != "never" else set())
+    assert work.current[key].pending_delete is (marked_at != "never")
 
 
 def test_crash_before_inactivation_never_deletes_active_source(work: Any) -> None:

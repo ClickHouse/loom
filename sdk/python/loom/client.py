@@ -1579,6 +1579,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.list", body, **options),
         )
 
+    async def source_live(
+        self, body: _ops.KnowledgeSourceLiveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceLiveOutput:
+        """`knowledge.source.live`."""
+        return cast(
+            "_ops.KnowledgeSourceLiveOutput",
+            await self._agent.call("knowledge.source.live", body, **options),
+        )
+
     async def source_parse_links(
         self, body: _ops.KnowledgeSourceParseLinksBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceParseLinksOutput:
@@ -2752,6 +2761,14 @@ class OpsOps:
     ) -> _ops.OpsHealthOutput:
         """`ops.health`."""
         return cast("_ops.OpsHealthOutput", await self._agent.call("ops.health", body, **options))
+
+    async def incidents(
+        self, body: _ops.OpsIncidentsBody | None = None, /, **options: Any
+    ) -> _ops.OpsIncidentsOutput:
+        """`ops.incidents`."""
+        return cast(
+            "_ops.OpsIncidentsOutput", await self._agent.call("ops.incidents", body, **options)
+        )
 
     async def projection_failures_list(
         self, body: _ops.OpsProjectionFailuresListBody | None = None, /, **options: Any

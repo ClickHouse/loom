@@ -1,0 +1,455 @@
+"""Check the source worker's frame handoff against real Postgres revocations."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+import pytest
+
+from tests.integration._eventually import eventually
+from tests.integration._resources import unique_org
+from tests.integration.test_pg_authority import pg_authority as pg_authority
+from tests.integration.test_pg_authority import pg_conn as pg_conn
+
+if TYPE_CHECKING:
+    from asyncpg import Connection
+
+    from server.knowledge.app.mcp_worker_read import WorkerReadScope
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+    from server.knowledge.store import pg_mcp_worker_readers as readers
+
+
+@dataclass(frozen=True)
+class _Case:
+    scope: WorkerReadScope
+    approval_key: approvals.ApprovalKey
+    origin: accounts.WriteOrigin
+    reader: accounts.AccountKey
+    link_key: readers.LinkKey
+    link: readers.Link
+    realm: str
+
+
+async def _account(
+    conn: Connection, account: accounts.AccountKey
+) -> tuple[str, accounts.AccountState] | None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    return await accounts.reader_account_on(
+        conn,
+        account.org,
+        account.namespace,
+        account.requester,
+        account.worker_id,
+        account.connection_id,
+    )
+
+
+async def _seed_accounts(
+    conn: Connection,
+    owner: accounts.AccountKey,
+    reader: accounts.AccountKey,
+    origin: accounts.WriteOrigin,
+    realm: str,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    issued_at = await conn.fetchval(
+        "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+    )
+    for account in (owner, reader):
+        challenge = accounts.Challenge(account, 1, uuid4(), issued_at, issued_at + 60)
+        assert await accounts.issue_challenge(conn, challenge, origin)
+        assert await accounts.consume_challenge(conn, challenge, resource_space=realm)
+        assert await _account(conn, account) == (
+            account.profile_digest,
+            accounts.AccountState(1, True, realm),
+        )
+
+
+async def _seed_source(org: str) -> _Case:
+    from server.knowledge.app.mcp_worker_read import WorkerReadScope
+    from server.knowledge.domain.mcp_worker_source import ReaderConnection
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+    from server.knowledge.store import pg_mcp_worker_readers as readers
+
+    namespace, worker_id, source_id = "team", uuid4(), uuid4()
+    profile, realm = "a" * 64, "b" * 64
+    key = approvals.ApprovalKey(org, namespace, worker_id, profile)
+    owner = accounts.AccountKey(org, namespace, "owner", worker_id, profile, uuid4())
+    reader = accounts.AccountKey(org, namespace, "reader", worker_id, profile, uuid4())
+    link_key = readers.LinkKey(org, namespace, source_id, reader.requester)
+    origin = accounts.WriteOrigin("pg-fence", "-", "pg-fence", "asserted")
+    async with approvals.scope_transaction(key) as conn:
+        approval = await approvals.replace_on(
+            conn, key, expected_generation=0, modes=approvals.LIVE, team_access=True, origin=origin
+        )
+        assert approval is not None
+        assert approval == approvals.WorkerApproval(approval.generation, approvals.LIVE, True, True)
+        await _seed_accounts(conn, owner, reader, origin, realm)
+        link_gen = await readers.set_on(
+            conn,
+            link_key,
+            selection_generation=1,
+            connection_id=reader.connection_id,
+            connection_generation=1,
+            expected_link_generation=0,
+            origin=origin,
+        )
+        assert link_gen is not None
+        link = readers.Link(1, reader.connection_id, 1, link_gen, True)
+        assert await readers.current_on(conn, link_key) == link
+    scope = WorkerReadScope(
+        worker_id=worker_id,
+        org=org,
+        namespace=namespace,
+        source_id=source_id,
+        selection_generation=1,
+        requester=reader.requester,
+        connection_id=reader.connection_id,
+        connection_generation=1,
+        profile_digest=profile,
+        approval_generation=approval.generation,
+        resource_id="synthetic-resource",
+        enrollment_generation=link_gen,
+        source_owner=ReaderConnection(owner.requester, worker_id, owner.connection_id, 1, profile),
+    )
+    return _Case(scope, key, origin, reader, link_key, link, realm)
+
+
+async def _apply_revocation(conn: Connection, case: _Case, revocation: str) -> None:
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+    from server.knowledge.store import pg_mcp_worker_readers as readers
+
+    if revocation == "unlink":
+        assert await readers.revoke_on(
+            conn,
+            case.link_key,
+            expected_link_generation=case.link.link_generation,
+            origin=case.origin,
+        )
+    elif revocation == "account":
+        assert await accounts.revoke_account(conn, case.reader, generation=1, origin=case.origin)
+    else:
+        generation = case.scope.approval_generation
+        retired = await approvals.replace_on(
+            conn,
+            case.approval_key,
+            expected_generation=generation,
+            modes=0,
+            team_access=False,
+            origin=case.origin,
+        )
+        assert retired is not None and retired.generation > generation
+        assert retired == approvals.WorkerApproval(retired.generation, 0, False, False)
+
+
+async def _assert_revoked(pg_conn: Connection, case: _Case, revocation: str) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+    from server.knowledge.store import pg_mcp_worker_readers as readers
+
+    if revocation == "unlink":
+        unlinked = await readers.current_on(pg_conn, case.link_key)
+        assert unlinked is not None and unlinked.link_generation > case.link.link_generation
+        assert unlinked == replace(
+            case.link, active=False, link_generation=unlinked.link_generation
+        )
+    elif revocation == "account":
+        assert await _account(pg_conn, case.reader) == (
+            case.reader.profile_digest,
+            accounts.AccountState(1, False, case.realm),
+        )
+
+
+async def _assert_publication_order(pg_conn: Connection, case: _Case, revocation: str) -> None:
+    from server.knowledge.app.mcp_worker_pg_directory import fence_live_delivery
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+
+    loop = asyncio.get_running_loop()
+    frame_entered, release_frame = asyncio.Event(), asyncio.Event()
+    revoker_ready: asyncio.Future[int] = loop.create_future()
+    order: list[str] = []
+
+    async def deliver() -> None:
+        frame_entered.set()
+        await release_frame.wait()
+        order.append("frame")
+
+    async def revoke() -> None:
+        async with approvals.scope_transaction(case.approval_key) as conn:
+            revoker_ready.set_result(conn.get_server_pid())
+            await frame_entered.wait()
+            await _apply_revocation(conn, case, revocation)
+        order.append("revoked")
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(revoke())
+        revoker_pid = await revoker_ready
+
+        async def revoker_blocked() -> bool:
+            return await pg_conn.fetchval(
+                "SELECT cardinality(pg_blocking_pids($1)) > 0", revoker_pid
+            )
+
+        tasks.create_task(fence_live_delivery(case.scope, deliver, loop.time() + 5, _current))
+        await frame_entered.wait()
+        await eventually(
+            revoker_blocked,
+            max_wait=1,
+            interval=0.01,
+            description="Postgres blocks revocation behind the held frame",
+        )
+        release_frame.set()
+    assert order == ["frame", "revoked"]
+    await _assert_revoked(pg_conn, case, revocation)
+    with pytest.raises(WorkerReadRefused, match="^denied$"):
+        await fence_live_delivery(case.scope, deliver, loop.time() + 5, _current)
+    assert order == ["frame", "revoked"]
+
+
+class _RollBack(Exception):
+    """Leaves the uncommitted revocation unapplied."""
+
+
+async def _assert_busy_row_withholds_the_frame(case: _Case, revocation: str) -> None:
+    from server.knowledge.app.mcp_worker_pg_directory import fence_live_delivery
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+
+    loop = asyncio.get_running_loop()
+    delivered: list[str] = []
+
+    async def deliver() -> None:
+        delivered.append("frame")
+
+    with pytest.raises(_RollBack):
+        async with approvals.scope_transaction(case.approval_key) as conn:
+            await _apply_revocation(conn, case, revocation)
+            # The row is locked by the uncommitted revocation: NOWAIT refuses the frame,
+            # where a waiting lock would end in TimeoutError at the deadline.
+            with pytest.raises(WorkerReadRefused, match="^denied$"):
+                await fence_live_delivery(case.scope, deliver, loop.time() + 5, _current)
+            raise _RollBack
+    assert delivered == []
+
+
+async def _current() -> None:
+    """The source row is unchanged; these tests change Postgres authority alone."""
+
+
+async def _assert_writer_waits_for_running_frames_only(pg_conn: Connection, case: _Case) -> None:
+    from server.core import pg
+    from server.knowledge.app.mcp_worker_pg_directory import fence_live_delivery
+    from server.knowledge.store import pg_source_lock
+
+    loop = asyncio.get_running_loop()
+    first_entered, release_first = asyncio.Event(), asyncio.Event()
+    order: list[str] = []
+
+    async def first() -> None:
+        first_entered.set()
+        await release_first.wait()
+        order.append("first frame")
+
+    async def later() -> None:
+        order.append("later frame")
+
+    async def write() -> None:
+        async with pg_source_lock.exclusive(case.scope.org, case.scope.namespace, wait_s=5):
+            order.append("write")
+
+    async def waiting(count: int) -> bool:
+        # Waiters on this namespace's source lock alone (a bigint advisory key).
+        return await pg_conn.fetchval(
+            f"WITH k AS (SELECT {pg.SOURCES_LOCK_KEY} AS key) "
+            "SELECT count(*) = $3 FROM pg_locks, k WHERE locktype = 'advisory' "
+            "AND NOT granted AND objsubid = 1 "
+            "AND classid::bigint = (k.key >> 32) & 4294967295 "
+            "AND objid::bigint = k.key & 4294967295",
+            case.scope.org,
+            case.scope.namespace,
+            count,
+        )
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(fence_live_delivery(case.scope, first, loop.time() + 5, _current))
+        await first_entered.wait()
+        tasks.create_task(write())
+        await eventually(
+            lambda: waiting(1), max_wait=1, interval=0.01, description="the write waits"
+        )
+        # A frame that starts after the write queued waits behind it, not ahead of it.
+        tasks.create_task(fence_live_delivery(case.scope, later, loop.time() + 5, _current))
+        await eventually(
+            lambda: waiting(2), max_wait=1, interval=0.01, description="the later frame waits"
+        )
+        release_first.set()
+    assert order == ["first frame", "write", "later frame"]
+
+
+async def _cleanup(pg_conn: Connection, org: str) -> None:
+    from server.core import pg
+
+    try:
+        async with asyncio.timeout(10), pg_conn.transaction():
+            for statement in (
+                "DELETE FROM loom.mcp_worker_source_readers WHERE org = $1",
+                "DELETE FROM loom.mcp_worker_enrollment_challenges WHERE org = $1",
+                "DELETE FROM loom.mcp_worker_accounts WHERE org = $1",
+                "DELETE FROM loom.mcp_worker_approvals WHERE org = $1",
+            ):
+                await pg_conn.execute(statement, org)
+    finally:
+        async with asyncio.timeout(10):
+            await pg.close_pool()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revocation", ["unlink", "account", "approval"])
+async def test_live_delivery_serializes_with_revocation(
+    pg_conn: Connection, revocation: str
+) -> None:
+    org = unique_org("worker-pg-fence")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_publication_order(pg_conn, await _seed_source(org), revocation)
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+async def test_source_write_waits_for_running_frames_only(pg_conn: Connection) -> None:
+    org = unique_org("worker-pg-source-lock")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_writer_waits_for_running_frames_only(pg_conn, await _seed_source(org))
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revocation", ["unlink", "account", "approval"])
+async def test_a_busy_authority_row_withholds_the_frame(
+    pg_conn: Connection, revocation: str
+) -> None:
+    org = unique_org("worker-pg-busy-row")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_busy_row_withholds_the_frame(await _seed_source(org), revocation)
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    reader, scope = case.reader, case.scope
+    elsewhere = accounts.AccountKey(
+        scope.org, "elsewhere", reader.requester, reader.worker_id, reader.profile_digest, uuid4()
+    )
+    other = approvals.ApprovalKey(scope.org, "elsewhere", reader.worker_id, reader.profile_digest)
+    async with approvals.scope_transaction(other) as conn:
+        # As Loom's own flow requires, the other collection has a current approval first.
+        approval = await approvals.replace_on(
+            conn,
+            other,
+            expected_generation=0,
+            modes=approvals.LIVE,
+            team_access=True,
+            origin=case.origin,
+        )
+        assert approval is not None
+        issued_at = await conn.fetchval(
+            "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+        )
+        challenge = accounts.Challenge(elsewhere, 1, uuid4(), issued_at, issued_at + 60)
+        assert await accounts.issue_challenge(conn, challenge, case.origin)
+        assert await accounts.consume_challenge(conn, challenge, resource_space=case.realm)
+        # The team reader's own connection cannot be enrolled here as well.
+        rebind = accounts.AccountKey(
+            scope.org,
+            "elsewhere",
+            reader.requester,
+            reader.worker_id,
+            reader.profile_digest,
+            reader.connection_id,
+        )
+        second = accounts.Challenge(rebind, 2, uuid4(), issued_at, issued_at + 60)
+        # Issuing succeeds; the (org, connection_id) key refuses the second collection.
+        assert await accounts.issue_challenge(conn, second, case.origin)
+        assert not await accounts.consume_challenge(conn, second, resource_space=case.realm)
+    args = (reader.requester, reader.worker_id)
+    team = await accounts.current_reader_account(scope.org, "team", *args, reader.connection_id)
+    assert team is not None and team[1].generation == 1 and team[1].active
+    # Each collection's account answers only there.
+    assert not await accounts.current_reader_account(
+        scope.org, "elsewhere", *args, reader.connection_id
+    )
+    assert not await accounts.current_reader_account(
+        scope.org, "team", *args, elsewhere.connection_id
+    )
+    assert await accounts.current_reader_account(
+        scope.org, "elsewhere", *args, elsewhere.connection_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_worker_account_serves_only_its_own_collection(pg_conn: Connection) -> None:
+    org = unique_org("worker-pg-collection")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_accounts_stay_in_their_collection(await _seed_source(org))
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+async def test_a_spent_challenge_frees_its_connection_and_cannot_be_consumed(
+    pg_conn: Connection,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    org = unique_org("worker-pg-spend")
+    account = accounts.AccountKey(org, "team", "owner", uuid4(), "a" * 64, uuid4())
+    origin = accounts.WriteOrigin("pg-spend", "-", "pg-spend", "asserted")
+    try:
+        async with asyncio.timeout(15):
+            issued_at = await pg_conn.fetchval(
+                "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+            )
+            first = accounts.Challenge(account, 1, uuid4(), issued_at, issued_at + 60)
+            retry = replace(first, nonce=uuid4())
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.issue_challenge(conn, first, origin)
+            async with accounts.owner_transaction(account) as conn:
+                # A live challenge refuses the next issue until it is spent, and spending the
+                # refused retry's nonce, never inserted, matches nothing.
+                assert not await accounts.issue_challenge(conn, retry, origin)
+                assert not await accounts.spend_challenge(conn, retry)
+                live = await conn.fetchval(
+                    "SELECT NOT consumed FROM loom.mcp_worker_enrollment_challenges"
+                    " WHERE org = $1 AND nonce = $2",
+                    org,
+                    first.nonce,
+                )
+                assert live is True
+                assert await accounts.spend_challenge(conn, first)
+                assert not await accounts.spend_challenge(conn, first)
+                assert not await accounts.consume_challenge(conn, first, resource_space=None)
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.issue_challenge(conn, retry, origin)
+                assert await accounts.consume_challenge(conn, retry, resource_space=None)
+                assert await _account(conn, account) == (
+                    account.profile_digest,
+                    accounts.AccountState(1, True, None),
+                )
+    finally:
+        await _cleanup(pg_conn, org)

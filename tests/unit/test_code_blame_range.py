@@ -17,6 +17,7 @@ import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBlameRangeInput
 from server.code.app.index.gitrepo import GitError
 from server.code.domain.index import blame_range as br
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain.errors import TrackerUnavailable
@@ -276,6 +277,9 @@ class _Repo:
         return []
 
     async def review_comments_for(self, org, ns, paths, *, limit=30, humans_only=True):
+        return []
+
+    async def review_comments_on_prs(self, org, ns, numbers, paths, **_kw):
         return []
 
     async def items_by_number(self, org, ns, numbers):
@@ -542,10 +546,10 @@ async def test_trunk_and_sibling_namespaces_are_read_only_when_the_caller_may_re
     repo.all_state = _recorded_state
     readable = {"code-clickhouse-26-3"}
 
-    async def _only(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _only(org: str, ns: str, role: Any) -> bool:
         return ns in readable
 
-    monkeypatch.setattr(authz, "row_in_scope", _only)
+    monkeypatch.setattr(authz, "row_reach", _only)
     repo.rows[NS] = [
         {
             "pr_number": 100,
@@ -672,20 +676,40 @@ async def test_unresolved_window_and_ledger_failure_are_named(wired) -> None:
     assert not [c for c in git.calls if c[0] == "blame"]
 
     repo.fail_ledger = True
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path=PATH,
-            start_line=10,
-            end_line=12,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == ["code_index: merge_ledger_unread (RuntimeError)"]
     assert out.verdict == "candidates" and out.causes == ["ledger_failed"]
     assert out.legs["ledger"]["status"] == "failed" and out.epistemic == "exact"
     assert [c["evidence"] for c in out.candidates] == ["blame", "blame"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_function_or_comment_read_leaves_its_half_empty_and_named() -> None:
+    class _Down(_Repo):
+        async def functions_for_paths(self, org, ns, paths, *, limit=400, **_kw):
+            raise TimeoutError
+
+        async def review_comments_for(self, org, ns, paths, *, limit=30, humans_only=True):
+            raise RuntimeError("ch down")
+
+    with degradations.unit():
+        got = await h._symbol_and_comments(_Down(), ORG, NS, PATH, 10, 12)  # type: ignore[arg-type]
+        assert degradations.current() == [
+            "code_index: enclosing_function_unread (TimeoutError)",
+            "code_index: review_comments_unread (RuntimeError)",
+        ]
+    assert got == ({}, [])
 
 
 @pytest.mark.asyncio
@@ -705,11 +729,11 @@ async def test_a_window_end_outside_the_indexed_head_does_not_resolve(wired, mon
     async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
         return ancestor != later or descendant == other_head
 
-    async def _only(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _only(org: str, ns: str, role: Any) -> bool:
         return ns in readable
 
     monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
-    monkeypatch.setattr(authz, "row_in_scope", _only)
+    monkeypatch.setattr(authz, "row_reach", _only)
     commit_coverage.reset()
     base = {"stage": "last_touched", "org": ORG, "namespace": NS, "path": PATH}
     lines = {"start_line": 10, "end_line": 12}
@@ -755,11 +779,11 @@ async def test_the_default_window_start_is_a_cut_this_namespaces_head_contains(
     async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
         return ancestor != BASE or descendant == other_head
 
-    async def _all(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _all(org: str, ns: str, role: Any) -> bool:
         return True
 
     monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
-    monkeypatch.setattr(authz, "row_in_scope", _all)
+    monkeypatch.setattr(authz, "row_reach", _all)
     commit_coverage.reset()
     out = await h.handle_code_blame_range(
         CodeBlameRangeInput(

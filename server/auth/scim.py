@@ -334,7 +334,9 @@ def is_primary(value: Any) -> bool:
 
 async def delete(uid: str) -> bool:
     """A SCIM DELETE: the user is deactivated and answers 404 from now on.
-    A retry of one whose token step failed finishes it, and still answers 404."""
+    A retry of one whose token step failed finishes it, and still answers 404. While the
+    user owns source worker history, it and every retry answer 409 after the stops and
+    revocations."""
     cleanup_row: dict[str, Any] | None = None
     try:
         async with _held(_user_lease(uid)):
@@ -414,12 +416,16 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
     # reactivation's or an operator's cutoff stays live.
     from server.auth.account_lifecycle import stop_connections
 
-    await stop_connections(
-        sorted(set(row["subjects"]) | set(previous_subjects)),
-        erase_owner=bool(row["deleted"]),
-        respect_cutoff=True,
-    )
-    await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
+    try:
+        await stop_connections(
+            sorted(set(row["subjects"]) | set(previous_subjects)),
+            erase_owner=bool(row["deleted"]),
+            respect_cutoff=True,
+        )
+    finally:
+        # Service accounts are revoked even when the connection stop or an owner's
+        # erasure fails.
+        await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
 
 
 async def _repair_failed_connections(row: dict[str, Any], *, erase_owner: bool) -> None:
@@ -427,12 +433,11 @@ async def _repair_failed_connections(row: dict[str, Any], *, erase_owner: bool) 
     from server.auth.account_lifecycle import stop_connections
 
     async def repair() -> None:
-        # Directory discovery and every local cleanup write share the same finite bound.
         async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
             subjects = sorted(set(row["subjects"]) | set(await _subjects(row["email"])))
-            await stop_connections(
-                subjects, revoke=False, erase_owner=erase_owner, respect_cutoff=True
-            )
+        # stop_subjects bounds the stop and the owner erasure in a window each; an outer
+        # bound here could spend the erasure's time on the stop.
+        await stop_connections(subjects, revoke=False, erase_owner=erase_owner, respect_cutoff=True)
 
     try:
         await shielded.to_its_end(repair(), name="SCIM connection cleanup")
