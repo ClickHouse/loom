@@ -547,6 +547,8 @@ async def _embedded(monkeypatch: pytest.MonkeyPatch) -> tuple[int, _Chunks]:
     """One embed pass over a chunk stub of each of five namespaces of org `o`: how many
     it embedded, and the store it read and wrote."""
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(REUSING))
+    # the pass notes each namespace whose vectors landed in this process-wide set
+    monkeypatch.setattr(embed_recovery, "_unpublished", set())
     namespaces = ("code-widgets-26-1", "code-widgets", "code-widgets-26-2", "code-gears", "code-x")
     rows = [
         {
