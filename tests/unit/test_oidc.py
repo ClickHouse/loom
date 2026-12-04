@@ -127,6 +127,15 @@ async def test_verify_id_token_rejects_wrong_audience(_signing_key, monkeypatch)
         await oidc.verify_id_token(_id_token(priv, aud="someone-else"), nonce="the-nonce")
 
 
+async def test_verify_id_token_allows_the_providers_clock_a_little_ahead(
+    _signing_key, monkeypatch
+) -> None:
+    priv, pub = _signing_key
+    _inject(monkeypatch, pub)
+    ahead = _id_token(priv, iat=int(time.time()) + 10)
+    assert (await oidc.verify_id_token(ahead, nonce="the-nonce"))["email"] == "user@example.com"
+
+
 async def test_verify_id_token_rejects_expired(_signing_key, monkeypatch) -> None:
     priv, pub = _signing_key
     _inject(monkeypatch, pub)

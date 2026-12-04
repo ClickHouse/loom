@@ -21,6 +21,7 @@ A bot trust's keys never do (`signing_key`).
 from __future__ import annotations
 
 import asyncio
+import http.client
 import logging
 import secrets
 import time
@@ -241,8 +242,9 @@ async def check_callback_issuer(iss: str) -> bool:
 
 
 # What verifying an ID token raises when discovery or the provider's keys cannot be fetched,
-# rather than a token that fails: PyJWT wraps only some transport errors.
-KEYS_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError)
+# rather than a token that fails. PyJWT wraps URLError and TimeoutError (http.client's errors
+# only from 2.15), so a reset or TLS error while it reads the body comes through raw.
+KEYS_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError, http.client.HTTPException)
 
 
 def signing_key(jwks_uri: str, id_token: str, *, sign_in: bool = False) -> Any:
@@ -278,21 +280,17 @@ async def verify_id_token(id_token: str, *, nonce: str) -> dict[str, Any]:
     """Verify the IdP id_token (signature against JWKS with an algorithm the IdP
     lists, iss, aud, exp) and the nonce, returning the claims. Raises on any
     failure."""
-    claims = await _verified_claims(id_token)
+    claims = await verify_refreshed_id_token(id_token)
     if not nonce or not secrets.compare_digest(str(claims.get("nonce") or ""), nonce):
         raise ValueError("id_token nonce mismatch")
     return claims
 
 
 async def verify_refreshed_id_token(id_token: str) -> dict[str, Any]:
-    """`verify_id_token` without the nonce, for the ID token a refresh returns. That one
+    """The claims of an IdP ID token whose signature, issuer, audience and expiry hold:
+    `verify_id_token` without the nonce, for the ID token a refresh returns. That one
     carries the sign-in's nonce or none (OpenID Connect Core 12.2), and it answers Loom's
     own back-channel token request, so no browser can replay one into it."""
-    return await _verified_claims(id_token)
-
-
-async def _verified_claims(id_token: str) -> dict[str, Any]:
-    """The claims of an IdP ID token whose signature, issuer, audience and expiry hold."""
     doc = await _discover()
     algorithms = id_token_algorithms(doc)
     key = await asyncio.to_thread(signing_key, doc["jwks_uri"], id_token, sign_in=True)

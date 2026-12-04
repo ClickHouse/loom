@@ -4,9 +4,9 @@
 the token and revocation endpoints, the IdP callback and the dashboard's SSO
 sign-in; `connect_router` adds MCP one-click connect when
 `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
-`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py), and
-members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as platform_admin. State
-lives in oauth_store.py. The flows, sessions and threat model are in
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py),
+and members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as
+platform_admin. State lives in oauth_store.py. The flows, sessions and threat model are in
 docs/architecture/security.md ("OIDC and OAuth").
 """
 
@@ -673,7 +673,8 @@ async def _exchange_at_idp(
     """The IdP's tokens and verified id_token claims for `code`. A code it
     refuses raises _StartAgain and counts against `address`; a fault on its
     side (its outage, a rejected client secret) answers 502 and counts not.
-    Its discovery or keys away once the code is spent raise _Spent: a reload cannot finish."""
+    Its discovery or keys away once the code is spent raise _Spent: a reload
+    cannot finish."""
     from server.auth import oidc
 
     try:

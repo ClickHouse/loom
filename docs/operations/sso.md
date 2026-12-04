@@ -160,6 +160,12 @@ group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 ```
 
+Loom matches the name exactly as the provider sends it, so pick a group only
+the provider's administrators can create and fill: on a provider that lets
+members create groups, any member who creates one of that name signs in as a
+platform admin. The Okta step above and the Keycloak note below name their
+cases.
+
 With the group set, sign-in asks for the `groups` scope where the provider's
 discovery document lists it (Okta's org authorization server needs it). With a
 custom authorization server, define the groups claim on that server and

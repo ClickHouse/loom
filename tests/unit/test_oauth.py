@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import http.client
 import json
 import secrets
 import time
@@ -632,6 +633,7 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
         jwt.PyJWKClientConnectionError("keys"),
         httpx.ConnectError("provider"),
         ConnectionResetError("reading the keys"),
+        http.client.IncompleteRead(b"{"),  # PyJWT 2.14 does not wrap it
     ],
 )
 async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(
