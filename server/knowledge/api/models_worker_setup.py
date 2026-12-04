@@ -259,8 +259,7 @@ class WorkerRegisterOutput(BaseModel):
             "`ok` carries the new source; `stale`: the preview no longer holds or its evidence"
             " expired, so preview again; `name_taken`: a source holds the name; `overloaded`:"
             " another change to the collection's sources is running, or a writer holds the"
-            " account or approval row, so retry; `denied` and"
-            " `unavailable` as for the preview."
+            " account or approval row, so retry; `denied` and `unavailable` as for the preview."
         )
     )
     source_id: UUID | None = Field(default=None, description="The new source's ID on `ok`.")
