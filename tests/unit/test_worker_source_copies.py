@@ -905,6 +905,16 @@ async def test_a_lapsed_copy_is_kept_by_a_refusal_that_ends_the_turn(world, reas
 
 
 @pytest.mark.asyncio
+async def test_a_lapsing_copy_is_kept_when_a_later_refusal_ends_the_turn(world) -> None:
+    # doc:two was confirmed after doc:one's check fell due, but its own check now ends the turn.
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals = {"doc:one": "unsupported", "doc:two": "reconnect"}
+    result, _ = await world.turn(_lapsed_detail(4000))
+    assert world.worker.calls == [("check", "doc:one"), ("check", "doc:two")]
+    assert not world.retired and result.status == "reconnect"
+
+
+@pytest.mark.asyncio
 async def test_a_lapsed_copy_is_kept_when_the_owners_authority_is_gone(world) -> None:
     world.stored = {_uri(i) for i in _IDS}
     world.worker.refusals["doc:one"] = "unsupported"

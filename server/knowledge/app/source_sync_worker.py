@@ -173,8 +173,8 @@ def _stale() -> timedelta:
 
 def _lapsing() -> timedelta:
     """The age at which an unconfirmable copy goes: its confirmation would lapse before the
-    next pass could confirm it. A copy is checked only from half the stale window on, so
-    none goes sooner."""
+    next pass could confirm it. None goes before half the stale window: a copy goes only
+    when a peer was confirmed after its own check fell due (`_confirmed_since_due`)."""
     return _stale() - timedelta(seconds=settings.knowledge_source_sync_interval_seconds)
 
 
@@ -360,6 +360,8 @@ class _Turn:
         confirmed after its own check fell due: it has failed every check since, so the
         failure is the resource's, not the upstream's or the worker's. The retired copy
         waits as a resource without a copy does."""
+        if self.result.status != "ok":
+            return  # a turn a refusal ended retires nothing and records no listing
         failing = [c for c in self.lapsing if _confirmed_since_due(c, copies)]
         if not failing or self.run.budget.exhausted() or not await self._authority_holds():
             return

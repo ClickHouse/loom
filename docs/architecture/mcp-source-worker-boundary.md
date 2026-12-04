@@ -408,32 +408,32 @@ the worker sends only for the upstream's own HTTP 403 to the resource request it
 the `resources/read` or the mapped read's `tools/call`
 ([source worker responses](../../source_worker/README.md#responses)); a 403 to
 `initialize`, tool discovery, the GET stream or the closing `DELETE` stays a plain
-`denied`. Even then the
-registration, the owner's standing, the approval and the worker account are read again
-and must still hold. Any other `denied` ends the turn with every copy kept: a grant the
-worker refused (a rotated or mismatched grant key, a clock outside the grant's
-lifetime), Loom's own check of authority that changed during the turn, or a reply that
-failed validation. A worker build that names no reason never causes a retirement; its
-copies stop being served once their access goes unconfirmed past the stale window.
-`reconnect`, `overloaded` and `unavailable` end the turn and keep every copy;
-`timeout` and `unsupported` keep that resource's copy and let the turn go on. A
-`timeout` may be the upstream's or the worker's, so it never retires a copy. A stored
-copy that answers `unsupported` once its confirmation would lapse before the next pass
-(older than `knowledge_source_acl_stale_seconds` less
-`knowledge_source_sync_interval_seconds`; it is checked only from half the window on) is
-retired before it can hold back the listing of the others, its state noting
-`copy_unconfirmable`, but only when another copy was confirmed after its own check fell
-due, which shows the failure is the resource's, and with the registration and the
-owner's authority read again and still holding. Removal, namespace retirement, owner
-erasure and the end of a registration (below) also retire every copy of the source. A
-resource left without a copy, denied or unsupported, is read again only after its
-refresh interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`; one
-that timed out, after half of `knowledge_source_acl_stale_seconds`. The
-mirror read gate needs a listing no older than `knowledge_source_acl_stale_seconds`, and
-the turn records the listing at the oldest confirmation among the stored copies, so a
-copy whose access was not confirmed in that window stops every copy of the source being
-served until it is confirmed or retired. Nothing confirms a copy while the owner's
-standing, the approval or the worker account fails, so they fail closed together.
+`denied`. Even then the registration, the owner's standing, the approval and the worker
+account are read again and must still hold. Any other `denied` ends the turn with every
+copy kept: a grant the worker refused (a rotated or mismatched grant key, a clock
+outside the grant's lifetime), Loom's own check of authority that changed during the
+turn, or a reply that failed validation. A worker build that names no reason never
+causes a retirement; its copies stop being served once their access goes unconfirmed
+past the stale window. `reconnect`, `overloaded` and `unavailable` end the turn and keep
+every copy; `timeout` and `unsupported` keep that resource's copy and let the turn go
+on. A `timeout` may be the upstream's or the worker's, so it never retires a copy. A
+stored copy that answers `unsupported` once its confirmation would lapse before the next
+pass (older than `knowledge_source_acl_stale_seconds` less
+`knowledge_source_sync_interval_seconds`; only a copy whose check fell due can have a
+peer confirmed since, so none goes before half the window) is retired before it can hold
+back the listing of the others, its state noting `copy_unconfirmable`, but only when
+another copy was confirmed after its own check fell due, which shows the failure is the
+resource's, and with the registration and the owner's authority read again and still
+holding, in a turn no other refusal ended. Removal, namespace retirement, owner erasure
+and the end of a registration (below) also retire every copy of the source. A resource
+left without a copy, denied or unsupported, is read again only after its refresh
+interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`; one that
+timed out, after half of `knowledge_source_acl_stale_seconds`. The mirror read gate
+needs a listing no older than `knowledge_source_acl_stale_seconds`, and the turn records
+the listing at the oldest confirmation among the stored copies, so a copy whose access
+was not confirmed in that window stops every copy of the source being served until it is
+confirmed or retired. Nothing confirms a copy while the owner's standing, the approval
+or the worker account fails, so they fail closed together.
 
 An approval or worker account read that no longer matches the registration (the
 collection's approval at another generation or gone, the owner's worker account
