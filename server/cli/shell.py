@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import sys
 import urllib.error
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -196,7 +197,7 @@ def _fetch_namespace_policy(
 def _cmd_ingest_project_sessions(
     args: argparse.Namespace,
     *,
-    post_turns: Any,
+    post_turns: Callable[..., tuple[int, int]],
 ) -> int:
     """Batch-import discovered sessions for ``--project`` with redaction and retention."""
     sessions = find_project_sessions(list(args.project))
