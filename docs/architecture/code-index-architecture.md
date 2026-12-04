@@ -90,7 +90,8 @@ repository) derives them all. These calls make one for every entry, or for every
 of a namespace, and run that loop inside `repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
-- `stale_links` and `repo_names`, which ask each entry for its repository's trunk;
+- `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
+  repository's trunk;
 - `namespace_resolve.suggestable`, the namespaces a refusal may name, which asks each
   entry for its classification;
 - the reads behind `namespace.validate`'s code checks (`code_unlinked.unlinked`,
