@@ -1,8 +1,8 @@
 """run_typescript_delta.sh gives scip-typescript the shipped modern Yarn as `yarn` for a
 modern-Yarn workspace, with the Yarn settings that ignore the repository's yarnPath and rc
 file, and leaves a Yarn classic workspace on the `yarn` it found. scip-typescript, both
-Yarns and the converter are stubs; git runs for real. The Docker smoke runs the real
-Yarns over a committed yarnPath and rc plugin."""
+Yarns and the converter are stubs; git runs for real. The Docker smoke runs the shipped
+modern Yarn over a committed yarnPath and rc plugin."""
 
 from __future__ import annotations
 
