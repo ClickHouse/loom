@@ -466,18 +466,18 @@ class _FileSpans:
         self, hunks: list[Hunk], placed: _Placed | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         """(the rows the hunks edit, the changed lines the old side places in none, which
-        code.test_gate counts; `unmapped_lines` places each side's lines). With the new
-        side read (`placed`), the count holds only the removed lines in no definition and
-        the runs of hunks sent without their lines, and nothing reads it. The edited
+        code.test_gate counts; `unmapped_lines` places each side's lines). The edited
         definition is the innermost one whose span holds a changed line. The removed
         ranges are merged before the walk, so its cost follows the file's extent and not
         what the hunk headers claim. With the file's new side read (`placed`), a line a
         hunk adds edits the definition row the function that holds it there pairs with,
-        and a line of a function the index holds none of edits nothing; else, and for a
-        hunk sent without its lines, a run it adds edits the definition `inserted_in`
-        reads off the old side. A run with a line the new side places on no row (a
-        member, a decorator or a method added in a class body) still edits the class
-        `inserted_in` names (`_classes_of`), as code.test_gate reads it."""
+        and a line of a function the index holds none of edits nothing. Without it, and
+        for a hunk sent without its lines, a run it adds edits the definition
+        `inserted_in` reads off the old side. A run with a line the new side places on no
+        row (a member, a decorator or a method added in a class body) still edits the
+        class `inserted_in` names (`_classes_of`), as code.test_gate reads it. With
+        `placed`, the count holds only the removed lines in no definition and the runs of
+        hunks sent without their lines, and nothing reads it."""
         removed = cr.merge_ranges(r for h in hunks for r in h.removed)
         inside = _clip(removed, self.covered)
         lines = [n for a, b in inside for n in range(a, b + 1)]
@@ -528,18 +528,17 @@ def _touched_rows_for_diff(
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """(the touched definition rows in seed order, the ids the walk seeds, the changed
     lines the old side places in no definition, counted in the files `symbol_rows` has a
-    row of: code.test_gate's count, where `unmapped_lines` places each side's; with a
-    `new_side`, only the removed lines and the runs of hunks sent without their lines,
-    which code.impact drops). A
-    file with hunks touches the definitions its changed lines sit in, a line it adds on
-    the diff's `new_side` where that was read (`_FileSpans.edited`); a file without hunks
-    (files-only shape) touches every function in it. `symbol_rows` is one row per
-    definition, as `functions_for_paths` returns them: it folds the two tiers' rows of a
-    definition into one where their spans coincide, and that row carries every tier's id
-    (`tier_ids`). Rows that share a name and sit apart are different definitions (a
-    property's getter and setter, the arms of a conditional definition), and a changed line
-    touches the one it sits in. Pure, so the diff shape's seed rule is testable without a
-    repo."""
+    row of: code.test_gate's count, where `unmapped_lines` places each side's; in a file
+    `new_side` holds, only the removed lines and the runs of hunks sent without their
+    lines, which code.impact drops). A file with hunks touches the definitions its
+    changed lines sit in, a line it adds on the diff's `new_side` where that was read
+    (`_FileSpans.edited`); a file without hunks (files-only shape) touches every function
+    in it. `symbol_rows` is one row per definition, as `functions_for_paths` returns
+    them: it folds the two tiers' rows of a definition into one where their spans
+    coincide, and that row carries every tier's id (`tier_ids`). Rows that share a name
+    and sit apart are different definitions (a property's getter and setter, the arms of
+    a conditional definition), and a changed line touches the one it sits in. Pure, so
+    the diff shape's seed rule is testable without a repo."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in symbol_rows:
         by_path.setdefault(str(r["path"]), []).append(r)
