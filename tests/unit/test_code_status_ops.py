@@ -287,6 +287,53 @@ async def test_a_tier_excluded_after_it_ran_holds_back_no_commit(
 
 
 @pytest.mark.asyncio
+async def test_a_tier_whose_last_build_file_went_holds_back_no_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clang entry's tree called for Go at A, and B removed its last go.mod. The Go
+    worker stops with its watermark at A, so a commit the fast and C++ tiers hold at B
+    is ready."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+    from server.code.app.index.producer_inference import worker_owns
+    from server.code.domain.index.repos import repo_for_namespace
+
+    a, b = "a" * 40, "b" * 40
+
+    class GoModGone(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return {
+                "git_head": {"value": b},
+                "scip_commit": {"value": b},
+                "scip_commit_go": {"value": a},
+            }
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return {"CMakeLists.txt"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", GoModGone)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
+
+    cfg = repo_for_namespace(out.org, out.namespace)
+    assert cfg is not None and not await worker_owns(GoModGone(), cfg, "go")
+    assert out.commit_coverage is not None
+    assert (out.commit_coverage.ready, out.commit_coverage.waiting_on) == (True, [])
+    assert [t.producer for t in out.compiler_tiers] == ["clang"]
+
+
+@pytest.mark.asyncio
 async def test_index_status_uses_repo_entry_branch_not_scalar() -> None:
     from server.code.api.models_status import CodeIndexStatusInput
 

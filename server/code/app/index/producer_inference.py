@@ -18,11 +18,16 @@ tree calls for. A tier the entry names runs even when it also excludes it.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from server.observability import degradations
+
 if TYPE_CHECKING:
     from server.code.domain.index.repos import RepoConfig
+
+logger = logging.getLogger(__name__)
 
 MARKERS: dict[str, tuple[str, ...]] = {
     "go": ("go.mod",),
@@ -72,17 +77,18 @@ def tier_rules(cfg: RepoConfig, tree: Iterable[str]) -> dict[str, str]:
     return {p: selected_by(cfg, p, called_for) or EXCLUDED for p in producers}
 
 
-def runnable_producers(cfg: RepoConfig) -> tuple[str, ...]:
-    """Every tier the entry may run: the ones it names, then each other tier it does not
-    exclude, since its tree can come to call for any of them."""
+def runnable_producers(cfg: RepoConfig, tree: Iterable[str] | None = None) -> tuple[str, ...]:
+    """The tiers the entry runs when its tree calls for the producers in `tree`: the ones
+    it names, then each other one `selected_by` picks. With the tree unknown (None), every
+    tier it may run, since its tree can come to call for any of them."""
     named = tuple(p for p in (cfg.scip_producer, *cfg.scip_extra_producers) if p)
-    rest = (p for p in PRODUCERS if p not in named and p not in cfg.scip_excluded_producers)
-    return (*named, *rest)
+    called_for = PRODUCERS if tree is None else tuple(tree)
+    return (*named, *(p for p in PRODUCERS if p not in named and selected_by(cfg, p, called_for)))
 
 
 def dropped(cfg: RepoConfig) -> tuple[str, ...]:
-    """The tiers the entry excludes and does not name. They never run, so a watermark one
-    left before the exclusion is no tier of the entry's and holds no commit back."""
+    """The tiers the entry excludes and does not name: they never run, whatever its tree
+    holds."""
     return tuple(p for p in cfg.scip_excluded_producers if not selected_by(cfg, p, ()))
 
 
@@ -96,6 +102,17 @@ async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
         below = await repo.live_paths_named(org, ns, "go.mod", limit=1)  # type: ignore[attr-defined]
         paths.extend(below)
     return infer_producers(paths)
+
+
+async def read_tree(repo: object, cfg: RepoConfig) -> list[str] | None:
+    """`tree_producers` of the entry; None when the read fails. A status or coverage answer
+    then waits on every tier the entry may run, so a failed read never makes a commit ready."""
+    try:
+        return await tree_producers(repo, cfg.org, cfg.namespace)
+    except Exception as e:  # noqa: BLE001 — a status or coverage answer must not fail on it
+        degradations.partial("code_index", "compiler_inference_unread", e)
+        logger.debug("compiler inference unavailable for %s: %s", cfg.namespace, e)
+        return None
 
 
 async def worker_owns(
@@ -120,6 +137,7 @@ __all__ = [
     "PRODUCERS",
     "dropped",
     "infer_producers",
+    "read_tree",
     "runnable_producers",
     "selected_by",
     "tier_rules",

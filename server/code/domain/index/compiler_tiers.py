@@ -104,15 +104,15 @@ def normalize_producer(producer: str) -> str:
     return low
 
 
-def primary_producer(entry_producer: str, state: IndexState, dropped: Collection[str] = ()) -> str:
+def primary_producer(entry_producer: str, state: IndexState, runs: Collection[str]) -> str:
     """The tier the entry is configured for; an entry without one (a registry
-    row) is the tier whose watermark is set, in TIERS order, unless the entry
-    drops it; '' when none."""
+    row) is the first tier in TIERS order that it `runs` and whose watermark is
+    set; '' when none."""
     p = normalize_producer(entry_producer)
     if p:
         return p
     for t in TIERS:
-        if t.producer not in dropped and _value(state, t.watermark_key):
+        if t.producer in runs and _value(state, t.watermark_key):
             return t.producer
     return ""
 
@@ -121,17 +121,19 @@ def compiler_tiers(
     entry_producer: str,
     state: IndexState,
     lags: dict[str, int],
-    dropped: Collection[str] = (),
+    runs: Collection[str],
 ) -> list[dict[str, Any]]:
     """The cards: the primary tier always (its watermark may be unset — a
     repository whose first compiler run has not happened yet), then every
-    other tier whose watermark is set and that the entry does not drop
-    (`producer_inference.dropped`). `lags` is keyed by watermark key."""
-    primary = primary_producer(entry_producer, state, dropped)
+    other tier the entry `runs` whose watermark is set. `runs` is
+    `producer_inference.runnable_producers` over the entry's tree: a tier it
+    stopped running keeps a watermark nothing moves, so it gets no card and no
+    readiness check waits on it. `lags` is keyed by watermark key."""
+    primary = primary_producer(entry_producer, state, runs)
     out: list[dict[str, Any]] = []
     for t in TIERS:
         commit = _value(state, t.watermark_key)
-        if t.producer != primary and (not commit or t.producer in dropped):
+        if t.producer != primary and (not commit or t.producer not in runs):
             continue
         row = state.get(t.watermark_key) or {}
         out.append(

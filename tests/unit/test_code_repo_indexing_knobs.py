@@ -104,6 +104,22 @@ async def test_worker_ownership_by_name_or_by_marker() -> None:
     assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "typescript") is False
 
 
+def test_the_tiers_an_entry_runs_follow_its_tree() -> None:
+    cfg = _Entry(scip_producer="clang", scip_excluded_producers=("python",))
+    assert pi.runnable_producers(cfg, ["go", "python"]) == ("clang", "go")
+    assert pi.runnable_producers(cfg, []) == ("clang",)
+    # the tree unknown: every tier the entry may run
+    assert pi.runnable_producers(cfg) == ("clang", "go", "typescript")
+
+
+@pytest.mark.asyncio
+async def test_an_unread_tree_is_none_not_an_empty_one() -> None:
+    """A status or coverage answer then waits on every tier the entry may run."""
+    repo = AsyncMock()
+    repo.live_paths_present.side_effect = RuntimeError("manifest read timed out")
+    assert await pi.read_tree(repo, _Entry(scip_producer="clang")) is None
+
+
 @pytest.mark.asyncio
 async def test_an_excluded_tier_does_not_run_though_the_tree_calls_for_it() -> None:
     repo = AsyncMock()

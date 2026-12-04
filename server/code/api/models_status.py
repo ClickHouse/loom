@@ -164,8 +164,8 @@ class CodeIndexStatusOutput(BaseModel):
     # The primary compiler tier's producer (clang | typescript | go | python); '' when no tier has
     # a watermark.
     scip_producer: str = ""
-    # Every compiler tier with a watermark or configured for the entry but one it excludes,
-    # the primary first.
+    # The entry's configured tier and every other tier it runs over its current tree that
+    # has a watermark, the primary first.
     compiler_tiers: list[CodeCompilerTier] = Field(default_factory=list)
     # The last recorded outcome of each tier that has one (fetch, ingest, the compiler
     # tiers and the weekly C++ full run): a failing tier names its error kind, since

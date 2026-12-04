@@ -58,6 +58,7 @@ class Fake:
         self.watches: dict[tuple[str, str, str, str], CoverageWatch] = {}
         self.events: list[dict[str, Any]] = []
         self.state: dict[str, dict[str, Any]] = {}
+        self.tree: set[str] = {"CMakeLists.txt"}  # the build files in the indexed tree
         self.inboxes = {(ORG, INBOX): {"org": ORG, "inbox": INBOX, "owner_namespace": "bots"}}
         self.fail_watch_writes = 0
 
@@ -141,6 +142,12 @@ def fake(history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch) -> Fak
         async def all_state_many(self, pairs):
             return {p: f.state for p in pairs}
 
+        async def live_paths_present(self, org, ns, paths):
+            return {p for p in paths if p in f.tree}
+
+        async def live_paths_named(self, org, ns, name, *, limit):
+            return [p for p in f.tree if p.rsplit("/", 1)[-1] == name][:limit]
+
     monkeypatch.setattr(code_repo, "CodeRepo", _State)
     cfg = SimpleNamespace(
         org=ORG,
@@ -221,6 +228,30 @@ async def test_a_tier_excluded_after_it_ran_holds_back_no_watch(
 
 
 @pytest.mark.asyncio
+async def test_a_tier_whose_last_build_file_went_holds_back_no_watch(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """The tree called for Go, which indexed up to A, until a later commit removed the
+    last go.mod. The Go worker stops there, so the pass delivers a watch on B once the
+    fast and C++ tiers cover it."""
+    _, (a, b, c) = history
+    fake.tree = {"CMakeLists.txt", "tools/go.mod"}
+    fake.state = {
+        "git_head": {"value": c},
+        "scip_commit": {"value": b},
+        "scip_commit_go": {"value": a},
+    }
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+
+    fake.tree = {"CMakeLists.txt"}
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == []
+
+
+@pytest.mark.asyncio
 async def test_a_crash_between_the_event_and_the_watch_update_does_not_duplicate(
     fake: Fake, history: tuple[str, list[str]]
 ) -> None:
@@ -249,7 +280,8 @@ async def test_two_racing_deliveries_report_one_emitted_event(
     await h.handle_code_coverage_watch(_watch(b))
     fake.set_heads(fast=c, clang=c)
     watch = fake.watches[(ORG, NS, b, INBOX)]
-    coverage = await svc.coverage_for(repos.repo_for_namespace(ORG, NS), b, fake.state)
+    cfg = repos.repo_for_namespace(ORG, NS)
+    coverage = await svc.coverage_for(cfg, b, fake.state, ("clang",))
 
     # The event check yields, so without the delivery's lease both deliverers
     # would check before either posted.
@@ -346,14 +378,10 @@ async def test_a_commit_the_index_has_not_reached_is_watched_by_its_full_sha(
     assert [t.covered for t in coverage.tiers] == [None]
     assert coverage.waiting_on == ["commit not in the index's mirror yet"]
     unknown = await svc.coverage_for(
-        SimpleNamespace(
-            git_dir=fake.git_dir,
-            scip_producer="clang",
-            scip_extra_producers=(),
-            scip_excluded_producers=(),
-        ),
+        SimpleNamespace(git_dir=fake.git_dir, scip_producer="clang"),
         "f" * 40,
         fake.state,
+        ("clang",),
     )
     assert coverage.model_dump() == {**unknown, "commit": c}
 

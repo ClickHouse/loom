@@ -326,7 +326,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     code.index_status (one repo, full detail) and code.repos (every readable repo, summary).
     `state`: the namespace's state when the caller read every namespace's in one statement; the
     shared counts row rides in it."""
-    from server.code.app.index.producer_inference import dropped
+    from server.code.app.index.producer_inference import read_tree, runnable_producers
     from server.code.domain.index.compiler_tiers import WATERMARK_KEYS, compiler_tiers
 
     org, ns = cfg.org, cfg.namespace
@@ -371,9 +371,10 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head))
     else:
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
-    # The entry's own tier is the headline; every tier with a watermark is listed but
-    # one the entry drops. An entry naming no producer defers to whichever is set.
-    tiers = compiler_tiers(cfg.scip_producer, state, lags, dropped(cfg))
+    # The entry's own tier is the headline, then each other tier it runs over its tree
+    # now. An entry naming no producer defers to whichever of those is set.
+    tree = await read_tree(repo, cfg)
+    tiers = compiler_tiers(cfg.scip_producer, state, lags, runnable_producers(cfg, tree))
     primary = next((t for t in tiers if t["primary"]), None)
     scip_commit = str(primary["commit"]) if primary else ""
     scip_lag = int(primary["lag"]) if primary else -1
@@ -411,8 +412,8 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         logger.debug("code status: worker snapshot unavailable: %s", e)
 
     coverage = coverage_fields(counts)
-    candidates, rules, warnings = await _index_quality(
-        repo, cfg, state, git_head=git_head, fetch_overdue=fetch_overdue
+    candidates, rules, warnings = _index_quality(
+        cfg, state, tree or [], git_head=git_head, fetch_overdue=fetch_overdue
     )
 
     return CodeIndexStatusOutput(
@@ -476,23 +477,16 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     ]
 
 
-async def _index_quality(
-    repo: CodeRepo,
+def _index_quality(
     cfg: Any,
     state: IndexState,
+    candidates: list[str],
     *,
     git_head: str,
     fetch_overdue: bool,
 ) -> tuple[list[str], dict[str, str], list[str]]:
-    from server.code.app.index.producer_inference import EXCLUDED, tier_rules, tree_producers
+    from server.code.app.index.producer_inference import EXCLUDED, tier_rules
     from server.code.domain.index.compiler_tiers import TIERS
-
-    try:
-        candidates = await tree_producers(repo, cfg.org, cfg.namespace)
-    except Exception as e:  # noqa: BLE001 — diagnostics must not break status
-        degradations.partial("code_index", "compiler_inference_unread", e)
-        logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
-        candidates = []
 
     def value(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
