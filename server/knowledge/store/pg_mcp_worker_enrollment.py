@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import asyncpg
+
 from server.core import pg
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
@@ -289,8 +291,6 @@ async def erase_subject(org: str, subject: str, *, before: int | None = None) ->
     locks it; a live frame holds that lock shared until it is handed off. A namespace
     that gains a row once the locks are held starts the transaction again holding it
     too, so the locks are always taken in one order."""
-    import asyncpg
-
     if pg.unstorable((org, subject)):
         return 0
     known: set[str] = set()
@@ -305,11 +305,14 @@ async def erase_subject(org: str, subject: str, *, before: int | None = None) ->
                     )
                 if await _namespaces(conn, org, subject) <= known:
                     return await _delete_subject(conn, org, subject, before)
-        except asyncpg.exceptions.DeadlockDetectedError:
-            # A user erasure whose scope grows locks against this order, and Postgres
-            # aborts one side, as namespace erasure retries; the third deadlock raises.
+        except pg.PostgresUnavailableError as e:
+            # A user erasure whose scope grows can lock against this order; Postgres
+            # aborts one side, which pg.transaction answers as a 503. Run again, as
+            # steps_pg._after_deadlocks does; the third deadlock raises.
             deadlocks += 1
-            if deadlocks > 2:
+            if not isinstance(e.__cause__, asyncpg.exceptions.DeadlockDetectedError) or (
+                deadlocks > 2
+            ):
                 raise
 
 

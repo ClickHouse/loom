@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
 from uuid import UUID
 
+import asyncpg
 import pytest
 
 from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
@@ -285,23 +286,46 @@ async def test_issue_outside_a_transaction_refuses_before_checking_its_lifetime(
 async def test_owner_erasure_runs_again_after_a_deadlock(
     monkeypatch: pytest.MonkeyPatch, deadlocks: int, erased: bool
 ) -> None:
-    import asyncpg
-
+    # Through the real pg.transaction, which answers a deadlock in the block as a 503.
     conn = _Erasing([{"a"}])
     left = [deadlocks]
+    original = conn.execute
 
-    @asynccontextmanager
-    async def transaction() -> AsyncIterator[_Erasing]:
+    async def execute(sql: str, *args: object) -> None:
+        await original(sql, *args)
         if left[0]:
             left[0] -= 1
             raise asyncpg.exceptions.DeadlockDetectedError("deadlock detected")
+
+    conn.execute = execute  # type: ignore[method-assign]
+
+    class _Tx:
+        async def start(self) -> None:
+            conn.calls.append(("begin", "", ()))
+
+        async def commit(self) -> None:
+            conn.calls.append(("commit", "", ()))
+
+        async def rollback(self) -> None:
+            conn.calls.append(("rollback", "", ()))
+
+    conn.transaction = lambda: _Tx()  # type: ignore[attr-defined]
+    conn.is_closed = lambda: False  # type: ignore[attr-defined]
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[_Erasing]:
         yield conn
 
-    monkeypatch.setattr(enrollment.pg, "transaction", transaction)
+    monkeypatch.setattr(enrollment.pg, "connection", connection)
     if erased:
         assert await enrollment.erase_subject(_ORG, _REQUESTER) == 2 * len(
             enrollment.SUBJECT_TABLES
         )
+        # Each failed attempt rolled back before its deletes; only the last commits them.
+        kinds = [kind for kind, _, _ in conn.calls]
+        assert kinds.count("rollback") == 2 and kinds.count("commit") == 1
+        assert kinds.count("fetchval") == len(enrollment.SUBJECT_TABLES)
     else:
-        with pytest.raises(asyncpg.exceptions.DeadlockDetectedError):
+        with pytest.raises(enrollment.pg.PostgresUnavailableError) as raised:
             await enrollment.erase_subject(_ORG, _REQUESTER)
+        assert isinstance(raised.value.__cause__, asyncpg.exceptions.DeadlockDetectedError)
