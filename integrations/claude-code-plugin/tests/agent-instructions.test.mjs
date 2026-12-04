@@ -18,14 +18,13 @@ import {
   instructionFile,
   instructionStatus,
   noBlockReason,
-  setupMode,
   setupNotice,
   setupPointers,
   withBlock,
   withoutBlock,
 } from "../lib/agent-instructions.mjs";
-import { realPath } from "../lib/loom-client.mjs";
-import { saveInstall } from "../lib/plugin-options.mjs";
+import { agentTokenPath, proofHash, realPath } from "../lib/loom-client.mjs";
+import { installMode, saveInstall } from "../lib/plugin-options.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
@@ -801,13 +800,21 @@ test("setup changes no file it cannot read whole: bytes that are not UTF-8, or n
   assert.equal(fs.readFileSync(file, "utf8"), rules);
 });
 
-test("setupMode: the option, else the one the last session saved, else LOOM_MODE, else both", () => {
-  assert.equal(setupMode({}, ""), "both");
-  assert.equal(setupMode({}, "code"), "code");
-  assert.equal(setupMode({ LOOM_MODE: "memory" }, ""), "memory");
-  // The saved option outranks the variable, as the option does for the hooks.
-  assert.equal(setupMode({ LOOM_MODE: "memory" }, "code"), "code");
-  assert.equal(setupMode({ CLAUDE_PLUGIN_OPTION_MODE: "code", LOOM_MODE: "memory" }, "both"), "code");
+const endpointFor = (mode) => `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin&mode=${mode}`;
+
+test("installMode uses the live endpoint, saved endpoint mode, or LOOM_MODE", () => {
+  const state = { tmp: scratch() };
+  const memory = { LOOM_MODE: "memory" };
+  assert.equal(installMode({}, state), "both");
+  // Nothing saved: hand-wired hooks, which read the variable.
+  assert.equal(installMode(memory, state), "memory");
+  saveInstall({ CLAUDE_PLUGIN_OPTION_SERVER_URL: endpointFor("code") }, state);
+  assert.equal(installMode(memory, state), "code");
+  assert.equal(installMode({ CLAUDE_CODE_MCP_SERVER_URL: endpointFor("memory") }, state), "memory");
+  assert.equal(installMode({ LOOM_CLIENT: "codex", ...memory }, state), "memory");
+  assert.throws(() => saveInstall({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://localhost:7777" }, state));
+  assert.equal(installMode(memory, state), null);
+  assert.equal(installMode({ CLAUDE_PLUGIN_OPTION_SERVER_URL: endpointFor("code") }, state), "code");
 });
 
 /** The server and token a setup or status script started with no variable asks about. */
@@ -1157,9 +1164,7 @@ test("loom-setup writes nothing where no code index answers, and still removes t
   execFileSync("git", ["init", "-q"], { cwd: root });
   const file = path.join(root, "CLAUDE.md");
   const home = scratch();
-  // Claude Code gives the `mode` option to hooks, not to the shell a skill's
-  // command runs in: the one the last session's hook saved outranks LOOM_MODE.
-  saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_MODE: "memory" }, { tmp: home });
+  saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_SERVER_URL: endpointFor("memory") }, { tmp: home });
   const memory = setup(root, [], { LOOM_MODE: "code" }, home);
   assert.equal(memory.status, 0, memory.stderr);
   assert.equal(
@@ -1167,7 +1172,10 @@ test("loom-setup writes nothing where no code index answers, and still removes t
     "loom: this install runs in memory mode, which leaves Loom's code index out: nothing written\n",
   );
   assert.equal(fs.existsSync(file), false);
-  saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_MODE: "code" }, { tmp: home });
+  const invalid = setup(root, [], { CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://localhost:7777" }, home);
+  assert.match(invalid.stdout, /the installed MCP endpoint is invalid.*nothing written/);
+  assert.equal(fs.existsSync(file), false);
+  saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_SERVER_URL: endpointFor("code") }, { tmp: home });
   assert.match(setup(root, [], { LOOM_MODE: "memory" }, home).stdout, /wrote the Loom block to/);
   assert.match(setup(root, ["--remove"], { LOOM_MODE: "memory" }).stdout, /removed the Loom block from/);
 
@@ -1180,6 +1188,35 @@ test("loom-setup writes nothing where no code index answers, and still removes t
   // One a lookup found in an index gets the block where its prompts get no pointers.
   const held = lookedUp(true);
   assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "off" }, held.tmp).stdout, /wrote the Loom block to/);
+});
+
+test("loom-setup in agent mode reads the hooks' lookup with the agent token saved for their server", () => {
+  const root = scratch();
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const home = scratch();
+  const hooks = "http://hooks.example";
+  saveInstall(
+    { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_SERVER_URL: `${hooks}/mcp?toolset=coding` },
+    { tmp: home },
+  );
+  const agent = { LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "proof" };
+  const tokenFile = agentTokenPath({ ...agent, HOME: home });
+  fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const saved = JSON.stringify({
+    client_id: "ci",
+    server: hooks,
+    proof: proofHash(agent),
+    exp,
+    ttl: 7200,
+    token: "agent-token",
+  });
+  fs.writeFileSync(tokenFile, saved);
+  writeCache(root, { ts: Date.now(), indexed: false }, home, { serverUrl: hooks, token: "agent-token" });
+  // The shell's own base names another server, where no exchange may go.
+  const run = setup(root, [], { ...agent, LOOM_BASE_URL: "http://127.0.0.1:9" }, home);
+  assert.equal(run.stdout, "loom: no Loom code index holds this checkout: nothing written\n", run.stderr);
+  assert.equal(fs.readFileSync(tokenFile, "utf8"), saved);
 });
 
 /** What setup prints where prompts get pointers, ahead of what it did. */
@@ -1316,7 +1353,13 @@ test("loom-setup under the Codex plugin writes AGENTS.md", () => {
   const r = spawnSync(process.execPath, [script], {
     cwd: root,
     encoding: "utf8",
-    env: hostEnv({ PATH: process.env.PATH, HOME: home, TMPDIR: home, LOOM_MODE: "code" }),
+    env: hostEnv({
+      PATH: process.env.PATH,
+      HOME: home,
+      TMPDIR: home,
+      LOOM_MODE: "code",
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: endpointFor("memory"),
+    }),
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), `${BLOCK}\n`);

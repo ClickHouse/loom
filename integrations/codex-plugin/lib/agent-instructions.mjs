@@ -20,7 +20,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
-import { planeEnabled, pluginMode, promptPointersSetting, realPath } from "./loom-client.mjs";
+import { planeEnabled, promptPointersSetting, realPath } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
@@ -285,14 +285,6 @@ function missingImport(root, client) {
   return { importer: files[0], because, ...(respelled ? { spelled: user } : {}) };
 }
 
-/** The install's mode as a script in the agent's shell knows it. Claude Code
- *  gives the `mode` option to hooks and not to that shell, so the one the
- *  last SessionStart saved (`saved`) stands in for it, above `LOOM_MODE` as
- *  the option is for the hooks (`pluginMode`). */
-export function setupMode(env = process.env, saved = "") {
-  return pluginMode({ LOOM_MODE: env.CLAUDE_PLUGIN_OPTION_MODE || saved || env.LOOM_MODE });
-}
-
 /** The setting of the prompt's code pointers (`auto`, `on` or `off`), as a
  *  script in the agent's shell knows it: what the last SessionStart saved
  *  from the options Claude Code gives hooks alone (`saved`), else the
@@ -316,6 +308,7 @@ export function blockPointers(setting, own) {
  *  the checkout; `asked` names the server and token whose lookup is read
  *  (unset, this process's own). */
 export function noBlockReason(dir, mode, asked = {}) {
+  if (mode === null) return "the installed MCP endpoint is invalid";
   if (!planeEnabled("code", { LOOM_MODE: mode }))
     return "this install runs in memory mode, which leaves Loom's code index out";
   return cachedUnindexed(dir, { asked }) ? "no Loom code index holds this checkout" : "";

@@ -146,13 +146,14 @@ async function settled(box, server, timeoutMs = 45000) {
 }
 
 /**
- * Run the scripted session. `mode` is the plugin's `mode` option (unset when
- * undefined); `pointers` is the `prompt_pack` option, `auto`, `on` or `off`
- * (unset when undefined, which reads as `auto`); `indexed` false runs it in a
- * checkout no index holds; `origin` is the checkout's origin remote and
- * `listed` the row the server's code.repos lists, which together make the
- * index the checkout's own repository's (`own`, the default) or another's;
- * `plugin` is the plugin directory, this checkout's by default.
+ * Run the scripted session with an owned endpoint unless `owned` is false.
+ * `mode` is the endpoint's `mode` (unset when undefined); `pointers` is the
+ * `prompt_pack` option, `auto`, `on` or `off` (unset when undefined, which
+ * reads as `auto`); `indexed` false runs it in a checkout no index holds;
+ * `origin` is the checkout's origin remote and `listed` the row the server's
+ * code.repos lists, which together make the index the checkout's own
+ * repository's (`own`, the default) or another's; `plugin` is the plugin
+ * directory, this checkout's by default.
  * Resolves to {ops, requests, startText, promptContext, outputs}: the
  * distinct ops the stub received, sorted, without the health probe; every
  * request as {op, raw}, its body as sent; the SessionStart text; the prompt's
@@ -161,6 +162,7 @@ async function settled(box, server, timeoutMs = 45000) {
 export async function runSession({
   mode,
   pointers,
+  owned = true,
   indexed = true,
   origin = "https://github.com/example/app.git",
   listed = LISTED,
@@ -174,16 +176,15 @@ export async function runSession({
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
   const box = sandbox(blockPointers(setting, indexed && own), origin);
   const sid = `mode-${process.pid}-${Date.now()}`;
+  const endpoint = new URL(`${server.url}/mcp?toolset=coding&schema_profile=plugin`);
+  if (mode !== undefined) endpoint.searchParams.set("mode", mode);
   const env = hostEnv({
     PATH: process.env.PATH,
     HOME: box.home,
     TMPDIR: box.tmp,
-    CLAUDE_PLUGIN_ROOT: plugin,
-    // The folder the client was started in, which its MCP headers helper reads too.
-    CLAUDE_PROJECT_DIR: box.cwd,
-    CLAUDE_PLUGIN_OPTION_SERVER_URL: server.url,
+    LOOM_BASE_URL: server.url,
+    ...(owned ? { CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint.href } : {}),
     LOOM_AUTO_SIGNUP: "off",
-    ...(mode === undefined ? {} : { CLAUDE_PLUGIN_OPTION_MODE: mode }),
     ...(pointers === undefined ? {} : { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers }),
     ...extra,
   });
@@ -231,18 +232,21 @@ export async function runSession({
   };
 
   try {
-    // The client connects the plugin's MCP entry at start: its headers helper
-    // gives the connection the checkout's repository and notes that it did.
-    const url = `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=${mode || "both"}#${box.cwd}`;
-    await new Promise((resolve) => {
-      const helper = spawn(process.execPath, [path.join(plugin, "bin", "loom-mcp-headers.mjs")], {
-        env: { ...env, CLAUDE_CODE_MCP_SERVER_URL: url },
-        cwd: plugin,
-        stdio: "ignore",
-      });
-      helper.on("close", resolve);
-    });
-    const start = await fire("SessionStart", { source: "startup" });
+    const connected = owned
+      ? new Promise((resolve, reject) => {
+          const helper = spawn(process.execPath, [path.join(plugin, "bin", "loom-mcp-headers.mjs")], {
+            env: { ...env, CLAUDE_CODE_MCP_SERVER_URL: endpoint.href },
+            cwd: plugin,
+            stdio: "ignore",
+          });
+          helper.once("error", reject);
+          helper.once("close", (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`loom-mcp-headers.mjs: exit ${code}`));
+          });
+        })
+      : Promise.resolve();
+    const [start] = await Promise.all([fire("SessionStart", { source: "startup" }), connected]);
     const prompt = "Fix f1 in src/app.py so it returns its index plus one. Keep the public behaviour.";
     const asked = await fire("UserPromptSubmit", { prompt });
     line({ type: "user", message: { role: "user", content: prompt } });

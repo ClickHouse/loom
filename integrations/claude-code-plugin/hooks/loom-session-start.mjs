@@ -9,7 +9,7 @@
 // listed with no search: `recallFollows` in lib/session-start.mjs), plus the
 // checkout's
 // line (its code namespace and memory tag), the task inbox line, the recording
-// line for a wiring whose MCP entry may list the conversation tools, and
+// line where the toolset lists the conversation tools, and
 // first-session notices. Each part is one plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
 // in one mode asks for and prints that plane's parts alone; the health probe
@@ -26,14 +26,15 @@
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
 
 import {
+  claudeEntryInUse,
   envNumber,
   envSwitch,
   git,
   gitToplevel,
   hookClient,
   planeEnabled,
-  probeHealth,
   postBounded,
+  probeHealth,
   promptPointersSetting,
   readStdinJson,
   recordRoundTrip,
@@ -44,6 +45,8 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { projectReceiptKey, publishProject, removeExitedProjects } from "../lib/mcp-project.mjs";
+import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
@@ -57,35 +60,46 @@ import {
   codeScopeLine,
   headerMay,
   indexStatusBody,
+  instructionsRouteCode,
   localFirstBlock,
   renderPrimer,
   matchNoteLine,
   notIndexedLine,
   opensConversation,
-  ownsMcpEntry,
   recallFollows,
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import {
-  awaitHeaderCarries,
-  checkoutRemotes,
-  lookupIndexedRepo,
-  ownIndexed,
-  scopeKey,
-  writeCache,
-} from "../lib/repo-scope.mjs";
+import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, ownIndexed, writeCache } from "../lib/repo-scope.mjs";
 import { blockPointers, setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
-import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } from "../lib/plugin-options.mjs";
+import {
+  applyPluginOptions,
+  claudeCodeHooks,
+  endpointModeNotice,
+  helperEnvHidden,
+  installTokenNotice,
+  saveInstall,
+  sessionContextOn,
+} from "../lib/plugin-options.mjs";
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
-import { listBody, renderCollectionsLine } from "../lib/collections-line.mjs";
+import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 async function main() {
+  const payload = await readStdinJson();
+  // First, for the headers helper waiting on it (an invalid endpoint has no code plane).
+  const project = sessionContextOn() ? publishProject(payload) : null;
+  // Every Claude Code start cleans up, also one in memory mode, with the scope
+  // off or with an invalid endpoint: the cleanup makes no request.
+  if (claudeCodeHooks()) removeExitedProjects();
+  // Nor does the sweep of day-old state files.
+  sweepStaleStateFiles();
+  // An invalid endpoint throws here, before any request.
+  saveInstall();
   // A token in LOOM_API_KEY, in the file LOOM_API_KEY_FILE names or given at
   // `claude plugin install --config token=…` reaches the hooks but never the
   // MCP header helper of Claude Code's plugin; write it once to
@@ -96,11 +110,11 @@ async function main() {
   const envHidden = helperEnvHidden();
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
-  saveInstall();
-  sweepStaleStateFiles();
+  const modeNotice = endpointModeNotice();
   // Before the returns below: a session with no primer or no credential still
   // gets pytest's result file (lib/test-report.mjs), which needs no server.
-  const payload = await readStdinJson();
+  // An invalid endpoint has stopped the hook at saveInstall, so neither this
+  // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
@@ -139,12 +153,16 @@ async function main() {
     })
     .catch(() => "");
 
+  // The endpoint the hooks themselves use (`claudeEntryInUse`).
+  const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
   // The model must not log turns itself: the Stop hook does when the owner's
-  // Record conversations switch is on. The plugin's own entry lists no tool
-  // that would, so only another wiring's session is told.
-  const conversationTools = memory && !ownsMcpEntry();
+  // Record conversations switch is on. The plugin's own entry says it only
+  // where its toolset lists the tools that would: `all`, or a toolset the URL
+  // leaves to the server, whose default may be `all` (an extra line costs less
+  // than a turn logged twice).
+  const conversationTools = memory && (!endpoint || endpoint.toolset === "all" || endpoint.toolset === null);
 
   // The primer's parts are independent bounded reads: run them side by side,
   // so a hung server costs the session one request bound, not one per part
@@ -155,12 +173,12 @@ async function main() {
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
     code && envSwitch("LOOM_CODE_MAP", true)
-      ? buildCodeBlock(scope, token, checkoutDir(payload), headerMay(payload))
+      ? buildCodeBlock(scope, token, checkoutDir(payload), endpoint, headerMay(payload) ? project : null)
       : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     conversationTools ? recordingState(scope, token) : null,
-    memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token) : "",
+    memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
   ]);
 
   // A user-scope MCP entry duplicating this plugin's mount.
@@ -187,7 +205,7 @@ async function main() {
       : "";
   process.stdout.write(
     renderPrimer({
-      notices: [firstSessionNotice, versionLine, dup, optionNotice, setup],
+      notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
       project: scope.project,
       // The tag is for a memory save: a session that lists no memory tool is not told
       // it, nor one whose connection the header binds, where the server adds it.
@@ -196,7 +214,7 @@ async function main() {
       codeBlock: codeIndex?.text || "",
       lines: [taskLine, briefsLine, collectionsText],
       recordingLine: conversationTools ? recordingPrimerLine(recording, scope.namespace) : "",
-      ownEntry: ownsMcpEntry(),
+      ownEntry: Boolean(endpoint),
     }),
   );
   scheduleExit(0);
@@ -263,11 +281,13 @@ async function taskInboxLine(scope, token) {
 }
 
 /** Ask the server each session so the line reflects the caller's current collection access. */
-async function collectionsLine(scope, token) {
-  if (!scope || !scope.org) return "";
+async function collectionsLine(scope, token, endpoint) {
+  // A read-only toolset routes no write, and the assistant toolset neither tool the line names.
+  // Without an endpoint, or with a roster left to the server, the line assumes both.
+  if (!scope || !scope.org || (endpoint && !listsCollections(endpoint.toolset))) return "";
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });
   try {
-    return renderCollectionsLine(result);
+    return renderCollectionsLine(result, { writes: endpoint?.toolset !== "readonly" });
   } catch {
     // A Node built without Intl: the primer goes on without the lines.
     return "";
@@ -294,8 +314,9 @@ async function savedBriefsLine(scope, token) {
 /** The primer's code block as {text, indexed, own, bound}: `indexed` is true
  *  when this hook's lookup found the checkout in an index, `own` when that
  *  index is the checkout's own repository's (`ownIndexed`), `bound` when the
- *  MCP connection carries that repository (`may`: `headerMay`). */
-async function buildCodeBlock(scope, token, cwd, may) {
+ *  MCP connection carries that repository (`project`: null unless
+ *  `headerMay`). */
+async function buildCodeBlock(scope, token, cwd, endpoint, project) {
   const serverUrl = resolveServerUrl();
   // `cwd` is the payload's checkout (checkoutDir), never this process's own
   // directory: the hook's process.cwd() is the plugin's, not the project's.
@@ -327,7 +348,7 @@ async function buildCodeBlock(scope, token, cwd, may) {
     timeoutMs: requestTimeoutMs(),
   });
   // Whether the headers helper gave the session's connection this repository.
-  const key = may && entry.indexed ? scopeKey(root) : null;
+  const key = entry.indexed ? projectReceiptKey(project, endpoint?.url) : null;
   const bound = key ? await awaitHeaderCarries(key, entry) : false;
   if (entry.unresolved) {
     const text =
@@ -337,13 +358,13 @@ async function buildCodeBlock(scope, token, cwd, may) {
   }
   if (!entry.indexed) return { text: notIndexedLine(remotes, entry), indexed: false };
   // An index that is not ready says so, also on a connection that carries it.
-  const block = await indexedBlock(scope, token, { entry, status, remotes, bound });
+  const block = await indexedBlock(scope, token, { entry, status, remotes, bound, endpoint });
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
   return { text, indexed: true, own: ownIndexed(entry), bound };
 }
 
 /** The code block of a checkout the lookup found in an index. */
-async function indexedBlock(scope, token, { entry, status, remotes, bound }) {
+async function indexedBlock(scope, token, { entry, status, remotes, bound, endpoint }) {
   const serverUrl = resolveServerUrl();
   const hit = {
     org: entry.org,
@@ -358,7 +379,7 @@ async function indexedBlock(scope, token, { entry, status, remotes, bound }) {
   // A match through anything but origin says so first. A connection the
   // header binds needs neither line; a stalled mirror is still said, after
   // the line it reads with.
-  const ownEntry = ownsMcpEntry();
+  const ownEntry = Boolean(endpoint);
   const quiet = bound && status?.fetch_overdue !== true;
   const scopeLines = (...after) =>
     [
@@ -395,9 +416,10 @@ async function indexedBlock(scope, token, { entry, status, remotes, bound }) {
       ? await postBounded("code.map", { token_budget: budget, ...indexStatusBody(hit) }, { token, serverUrl })
       : null;
   const mapText = map && typeof map.map === "string" ? map.map.trim() : "";
-  // The plugin's own entry says how to route a lookup, so its primer names the
-  // checkout and says when the mirror stalled; another wiring gets the routing here.
-  const head = ownEntry
+  // The plugin's own entry on a toolset with a `coding` part says how to route a
+  // lookup, so its primer names the checkout and says when the mirror stalled;
+  // any other toolset, and another wiring, gets the routing here.
+  const head = instructionsRouteCode(endpoint)
     ? scopeLines(staleMirrorLine(status))
     : [scopeLine, codeArbitration(status).trim()].filter(Boolean).join("\n\n");
   return mapText ? `${head}\n\n${mapText}` : head;

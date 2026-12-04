@@ -14,7 +14,7 @@ disable-model-invocation: true
 
 Setup writes one short block, between two markers: when `loom_code_search`
 is worth a call. Where prompts get Loom's code pointers it writes none and
-removes the one it finds. It calls no server.
+removes any it finds. It does no lookup.
 
 Run it from the repository; add `--remove` when the user asked to take the
 block out:
@@ -32,8 +32,8 @@ It prints one line. Relay it, then tell the user what applies:
   file held only the block and kept AGENTS.md unread. The added one imports
   AGENTS.md, which the file named in setup's line kept unread.
   Both changes are theirs to commit.
-- **Nothing written:** memory mode, a checkout no index holds (run it again
-  once one does), or prompts that get pointers.
+- **Nothing written:** memory mode, an unindexed checkout (rerun once
+  indexed), or an invalid `server_url` (see `/loom:loom-status`).
 - **A marker without its pair:** setup left the file alone. The user deletes
   the stray marker line; do not edit their file unasked.
 

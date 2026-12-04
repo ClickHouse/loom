@@ -40,17 +40,18 @@ Client-side redaction of common credentials is best effort; MCP tool arguments
 and manually saved session briefs bypass it.
 
 The plugin runs Node.js, Git and grep locally, keeps credentials and state under
-`~/.loom/`, and writes temporary state that can contain prompt and reply text.
-The test gate chooses a Python interpreter without starting it. At session start
-the plugin tries to remove most temporary state untouched for a day; it can
-remain longer, especially when no new session starts. Queued writes and the
-shunt log have different retention rules. The `loom-status` skill can install Node.js after
-you agree, and `improve-loom-for-my-repo` searches public issues and asks before
-filing a report. The full
-[data-handling disclosure](https://loom.clickhouse.com/docs/features/integrations/claude-code/#data-handling)
+`~/.loom/`, and writes temporary state that can contain prompt and reply text. The test
+gate chooses a Python interpreter without starting it. At session start the plugin tries
+to remove most temporary state untouched for a day; it can remain longer, especially
+when no new session starts. Queued writes and the shunt log have different retention
+rules. The `loom-status` skill can install Node.js after you agree, and
+`improve-loom-for-my-repo` searches public issues and asks before filing a report. The
+full [data-handling
+disclosure](https://loom.clickhouse.com/docs/features/integrations/claude-code/#data-handling)
 lists what each hook sends, local commands, retention, outside services and off
 switches. Codex's capture differences are listed below; it does not run the
-duplicate-entry check of `~/.claude.json`.
+duplicate-entry check of `~/.claude.json`. Its fixed MCP entry also skips the native
+client process queries and the `loom-mcp-project-<hash>.json` checkout file.
 
 ## Install
 
@@ -80,8 +81,8 @@ repository (the one at its `origin` remote) in its code index, each prompt is
 searched there and up to three pointers are added to it. Such a checkout
 needs no instruction block: each pointer block says what to do with it.
 Anywhere else no prompt text is sent to the code index, and
-`LOOM_PROMPT_PACK=off` stops the pointers. There, run the `loom-setup` skill
-(`$loom-setup`) once in the repository: it writes a short block into
+`LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the
+`loom-setup` skill (`$loom-setup`) once in the repository: it writes a short block into
 `AGENTS.md`, which says `loom_code_search` is for code the agent's own search
 misses and for a task that names no file or symbol, and names
 `loom_code_edit_context` for reading two or more definitions the agent can
