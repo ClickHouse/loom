@@ -128,6 +128,26 @@ async def test_a_first_run_and_a_resume_hold_the_same_passes(world: _World, resu
     assert await _purge(world) == 7
 
 
+@pytest.mark.parametrize("first_pass", [False, True])
+async def test_a_hold_lasts_a_deadline_past_the_recorded_second(
+    world: _World, monkeypatch: pytest.MonkeyPatch, first_pass: bool
+) -> None:
+    """A pass that began late in the recorded second may write for its whole deadline, so
+    the purge waits that long past the second's end: for a worker's newest row and for an
+    enabled worker in its first pass alike."""
+    second = world.recorded = world.recorded.replace(microsecond=0)
+    if first_pass:
+        world.enabled = ["code_ingest", "code_summary"]  # code_summary has no row yet
+        world.ingest_row(second + timedelta(seconds=20))  # a supervisor reports
+    else:
+        world.ingest_row(second - timedelta(seconds=200))  # its pass began before
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=900.5))
+    with pytest.raises(OverloadedError, match="pass that began before"):
+        await _purge(world)
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=901))
+    assert await _purge(world) == 7
+
+
 @pytest.mark.parametrize(
     ("lease", "says"),
     [("scip_entry:o/code-a", "entry lock"), ("code_refresh:o/code-a", "code.refresh")],

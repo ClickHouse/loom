@@ -12,6 +12,8 @@ receipts off a read still answers.
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import os
 import sys
 import uuid
@@ -253,15 +255,14 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
     owner = mint_test_token(org=ORG, namespaces=[home, records], roles=["writer"], subject="w")
     operator = mint_test_token(org="*", roles=["platform_admin"], subject="rr-operator")
 
-    async def default_scope(**body: Any) -> None:
+    async def default_scope(**body: Any) -> httpx.Response:
         """Set or clear the scope a read with no named scope takes (deployment-wide)."""
         async with httpx.AsyncClient(timeout=30.0) as http:
-            r = await http.post(
+            return await http.post(
                 f"{control_plane_url}/v1/admin/settings.set",
                 json={"name": "memory_search_default_namespace_scope", **body},
                 headers={"Authorization": f"Bearer {operator}"},
             )
-        assert r.status_code == 200, r.text
 
     async def printed(a: Any) -> bool:
         out = await _read(a, "memory.for_file", run, path=path, tags=[repo])
@@ -279,7 +280,7 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
             files=[path],
             tags=[repo],
         )
-        await default_scope(value="all_mine")
+        assert (await default_scope(value="all_mine")).status_code == 200
         try:
             await eventually(
                 lambda: printed(a),
@@ -287,8 +288,9 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
                 description="the file's block prints the caller's row of another namespace",
             )
         finally:
-            await default_scope(clear=True)
-            await overrides_adopted()
+            cleared = await default_scope(clear=True)
+            assert cleared.status_code == 200, cleared.text
+            await overrides_adopted()  # every process serves the shipped scope again
 
     stored = await _stored(ch_client, records, "backup_window")
     rows = await _landed(ch_client, records, run_id=run)
@@ -409,6 +411,73 @@ async def test_a_governed_definition_names_the_shared_copy_it_served(
     [later] = await _landed(ch_client, ns, request_id=after, item_key=ARR_KEY)
     assert (earlier["version"], earlier["content_sha256"]) == (first[0], first_hash)
     assert (later["version"], later["content_sha256"]) == (second[0], second_hash)
+
+
+async def _served_whole(reader: Any, key: str, **body: Any) -> tuple[str, dict[str, Any]]:
+    """A search by `reader` that served `key` its whole body: its request id and the hit."""
+
+    async def served() -> tuple[str, dict[str, Any]] | None:
+        rid = _request_id("body")
+        out = await _read(reader, "memory.search", request_id=rid, bodies="unit", **body)
+        hits = [h for h in out["results"] if h["memory_key"] == key]
+        return (rid, hits[0]) if hits and not hits[0].get("body_truncated") else None
+
+    return await eventually(served, description=f"a search serves {key} whole")
+
+
+async def test_a_whole_body_names_the_row_it_was_read_from(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """`bodies="unit"` reads a hit's row after the legs, and the answer carries that
+    read's text: the receipt names the row as that read held it. A row touched since it
+    was indexed is past the version its search document holds."""
+    from loom import Agent
+
+    ns = _ns("body")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        written = await _stored(ch_client, ns, "backup_window")
+        await _read(a, "memory.touch", memory_key="backup_window", ttl_seconds=86_400)
+
+        async def touched() -> tuple[int, str] | None:
+            now = await _stored(ch_client, ns, "backup_window")
+            return now if now[0] > written[0] else None
+
+        stored = await eventually(touched, description="the touch writes a newer row")
+        rid, hit = await _served_whole(a, "backup_window", query=QUERY)
+
+    assert FIRST in hit["content_excerpt"]
+    assert hit["version"] < stored[0]  # the search document is the row as it was indexed
+    [receipt] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
+    assert (receipt["version"], receipt["content_sha256"]) == stored
+
+
+REVENUE_NOTE = "The yearly subscription revenue target is ten million."
+
+
+async def test_a_promoted_rows_whole_body_names_its_shared_copy(
+    control_plane_url: str, ch_client: Any, admin: Any
+) -> None:
+    """Under shared scope a promoted row is served from its copy in `loom.shared`, which
+    stores no hash: the receipt names the copy's version and holds the hash of the value
+    the copy carries, which the row it was promoted from stores."""
+    from loom import Agent
+
+    ns = _ns("copy")
+    row = {"namespace": ns, "agent": "-", "memory_key": "revenue-note"}
+    async with Agent(org=ORG, namespace=ns, agent="bot", base_url=control_plane_url) as bot:
+        await _read(admin, "memory.set", **row, value=REVENUE_NOTE, memory_type="semantic")
+        await _read(admin, "memory.promote", **row)
+        rid, hit = await _served_whole(
+            bot, "revenue-note", query="yearly subscription revenue", scope="shared", top_k=5
+        )
+
+    assert hit["content_excerpt"] == REVENUE_NOTE
+    copy = await _stored(ch_client, ns, "revenue-note", table="loom.shared")
+    source = await _stored(ch_client, ns, "revenue-note", "-")
+    assert copy[0] != source[0]
+    [receipt] = await _landed(ch_client, ns, request_id=rid, item_key="revenue-note")
+    assert (receipt["version"], receipt["content_sha256"]) == (copy[0], source[1])
 
 
 async def test_a_receipt_names_the_run_its_requests_exposure_row_names(
@@ -705,13 +774,61 @@ async def test_a_user_erasure_removes_the_reads_the_user_made(
     )
 
 
+def _token_id(token: str) -> str:
+    """The id a minted token carries: its `jti` claim."""
+    claims = token.split(".")[1]
+    return str(json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["jti"])
+
+
+@pytest.mark.slow
+async def test_a_user_erasure_removes_the_reads_made_under_the_users_token(
+    control_plane_url: str, ch_client: Any, admin: Any, mint_test_token: Any
+) -> None:
+    """A read made under a token and as no end user is filed under the token's subject
+    and id. Erasing that subject as a user removes it, and leaves another subject's."""
+    from loom import Agent
+
+    ns = _ns("token")
+    erased, kept = f"dana-{uuid.uuid4().hex[:6]}", f"erin-{uuid.uuid4().hex[:6]}"
+    read: dict[str, tuple[str, str]] = {}
+    for subject in (erased, kept):
+        token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject=subject)
+        async with Agent(
+            org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
+        ) as a:
+            await a.memory.set(f"editor_{subject}", f"{subject} edits in a terminal")
+            rid = _request_id("token")
+            got = await _read(a, "memory.get", request_id=rid, memory_key=f"editor_{subject}")
+            assert got["found"] is True
+        read[subject] = (rid, _token_id(token))
+
+    for subject, (rid, token_id) in read.items():
+        [receipt] = await _landed(ch_client, ns, request_id=rid)
+        reader = (receipt["actor"], receipt["token_id"], receipt["user_id"])
+        assert reader == (subject, token_id, "-")
+
+    result = await admin.erasure.request_user_id(erased, requester="ops@example.com")
+    assert result["status"] == "completed"
+    assert _receipts_deleted(result) >= 1
+    assert _receipts(ch_client, ns, request_id=read[erased][0]) == []
+    assert [r["actor"] for r in _receipts(ch_client, ns, request_id=read[kept][0])] == [kept]
+
+
+def _receipts_deleted(result: dict[str, Any]) -> int:
+    """How many receipts a completed erasure's last run deleted."""
+    steps = {s["step"]: s for s in result["steps"]}
+    return int(steps["read_receipts.delete"]["rows_affected"])
+
+
 @pytest.mark.slow
 async def test_a_user_who_keeps_reading_is_still_erased(
     control_plane_url: str, ch_client: Any, admin: Any
 ) -> None:
     """Each read the user makes while the saga runs writes a receipt behind its step. The
     census counts the reads stamped up to the second the erasure was recorded in, so the
-    erasure completes and the later receipts stay."""
+    erasure completes and the later receipts stay. A read stamped in that second whose
+    receipt lands behind the step is counted once: the erasure then names the table as
+    its only residue and completes when it is run again."""
     from loom import Agent
 
     ns = _ns("busy")
@@ -724,26 +841,44 @@ async def test_a_user_who_keeps_reading_is_still_erased(
         await _landed(ch_client, ns, request_id=before)
         erased = asyncio.Event()
 
-        async def keep_reading() -> int:
-            reads = 0
+        async def keep_reading() -> list[str]:
+            """Read until the erasure answers: the request id of each read, in order."""
+            made: list[str] = []
             while not erased.is_set():
-                await _read(a, "knowledge.get", source_uri=uri, user_id=user)
-                reads += 1
+                made.append(_request_id("busy"))
+                await _read(a, "knowledge.get", request_id=made[-1], source_uri=uri, user_id=user)
                 await asyncio.sleep(0.05)
-            return reads
+            return made
 
         reader = asyncio.create_task(keep_reading())
         try:
             result = await admin.erasure.request_user_id(user, requester="ops@example.com")
         finally:
             erased.set()
-            reads = await reader
+            made = await reader
+        if result["status"] != "completed":  # a failed run lists its residue and no steps
+            assert set(result["residue"]) == {"loom.read_receipts"}, result
+
+            async def erased_again() -> dict[str, Any] | None:
+                """One more run, recorded at a later second: its result once it completes."""
+                again = await admin.erasure.request_user_id(user, requester="ops@example.com")
+                if again["status"] == "completed":
+                    return again
+                assert set(again["residue"]) == {"loom.read_receipts"}, again
+                return None
+
+            # The reads have stopped. The process that served the last one has sent every
+            # receipt of its own once that one has landed; another process may still hold
+            # one for a send interval, and a run that finds it behind its step is run again.
+            await _landed(ch_client, ns, request_id=made[-1])
+            result = await eventually(
+                erased_again, max_wait=60.0, interval=1.0, description="the erasure completes"
+            )
         await _read(a, "knowledge.get", request_id=after, source_uri=uri, user_id=user)
 
-    assert reads > 0
+    assert made
     assert (result["status"], result["residue_count"]) == ("completed", 0)
-    steps = {s["step"]: s for s in result["steps"]}
-    assert steps["read_receipts.delete"]["rows_affected"] >= 1
+    assert _receipts_deleted(result) >= 1
     # the read made before the erasure is gone; one made after it is the user's new activity
     [kept] = await _landed(ch_client, ns, request_id=after)
     assert kept["user_id"] == user
@@ -760,7 +895,10 @@ async def receipts_switch(control_plane_url: str) -> AsyncIterator[httpx.AsyncCl
             yield c
         finally:
             clear = {"name": "read_receipts_enabled", "clear": True}
-            await c.post("/v1/admin/settings.set", json=clear)
+            cleared = await c.post("/v1/admin/settings.set", json=clear)
+            if "no override to reset" not in cleared.text:  # the test left one set
+                assert cleared.status_code == 200, cleared.text
+                await overrides_adopted()  # every process writes receipts for the next test
 
 
 async def test_with_receipts_off_a_read_still_answers_and_writes_none(

@@ -214,8 +214,9 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     )
 
     # The pool's notes: what ranked it. The risk block, the whole-file expansion and the
-    # index head are each page's own, so a later page reads them again and notes its own.
-    pool_noted = degradations.current()
+    # index head are each page's own, so a later page reads them again and notes its own;
+    # the cause sentence is the first page's, and a later page has none to lose.
+    pool_noted = [note for note in degradations.current() if note not in res.cause_noted]
     if expand_calls:
         # counted as an assist ("query_expand") by the retrieval metrics
         res.retrieval_work["llm_query_expand_calls"] = expand_calls
@@ -382,6 +383,7 @@ async def _finish_search(
         retrieval_risk=res.retrieval_risk,  # type: ignore[arg-type]
         retrieval_confidence=res.retrieval_confidence,
         pick_confidence=res.pick_confidence,  # type: ignore[arg-type]
+        pick_cause=res.pick_cause,
         route_agreement=res.route_agreement,
         calibration_explanation=res.calibration_explanation,
         tokens_returned=res.tokens_returned,
@@ -773,7 +775,8 @@ async def _page_by_research(
     )
     out.tokens_returned += history_tokens
     if offset:
-        out.pick_confidence = ""  # the pick's word is of the first unit, on the first page
+        # the pick's word and its cause sentence are of the first units, on the first page
+        out.pick_confidence = out.pick_cause = ""
     out.route = f"{out.route}+page_fallback"
     out.as_of = paging.disclose(out.as_of, page_commit="", offset=offset, fallback=reason)
     if reason == "search_scope_unrecorded":

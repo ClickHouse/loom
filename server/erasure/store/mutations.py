@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.core.ch_names import split_table
-from server.core.datetimes import as_aware_utc, to_naive_utc_second
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.predicates import NS_EQ, NS_IN
 from server.erasure.store.rows import MutationRow
@@ -123,8 +123,8 @@ def recorded() -> datetime:
 
 
 def recorded_at() -> datetime:
-    """`recorded()` as naive UTC to the second, as a `DateTime` column compares."""
-    return to_naive_utc_second(recorded())
+    """`recorded()` as naive UTC, as a `DateTime` column compares."""
+    return to_naive_utc(recorded())
 
 
 def mutation_tag(

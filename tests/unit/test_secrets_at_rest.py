@@ -135,6 +135,10 @@ def test_every_sealing_purpose_is_resealed() -> None:
 # a Keeper claim with a TTL): nothing stored to reseal. Each with its reason.
 SHORT_LIVED: dict[str, str] = {
     "oidc sign-in in flight": "the state cookie of an SSO round trip, refused after ten minutes",
+    "knowledge_sources.worker_setup_evidence": (
+        "a worker setup preview's evidence, which the caller holds and registration refuses "
+        "after the 300-second evidence age"
+    ),
 }
 
 

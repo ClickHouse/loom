@@ -611,7 +611,9 @@ gateway.
   preserves the work without spending an attempt. A `code.search` whose listwise pick is
   the refused call does not answer them: it keeps its ranking and sets
   `retrieval_work.pick_failed`, as after a failed pick call, since the gateway refused
-  the pick's model and no other call of the search.
+  the pick's model and no other call of the search. The call that writes the cause
+  sentence after a confident pick is a stage of its own (`code_cause`) on the same
+  model: refused, the search keeps its picks and sets `retrieval_work.cause_failed`.
 - **A job's hold.** After that answer, a job's calls (`customer.for_org`) for the identity to
   the same origin, path and model are held: refused by the request hook (`gateway.sending`) with
   nothing sent, for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` after a refusal and the answer's
@@ -731,7 +733,7 @@ the gate the fast posture and `context.pack` use; the other listed guards use
   namespace's `rerank_endpoint` and the code and knowledge search defaults
   (`LOOM_CODE_SEARCH_RERANK_DEFAULT`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) do not run; a
   reranker the request names runs, except `builtin:openai` and code.search's
-  `builtin:pick`, which keep the fused order.
+  `builtin:pick`, which keep the fused order; with no pick there is no cause sentence.
 - `tracker.duplicate_check` and `tracker.answer`: no rerank or uncertainty judge; `code.bisect_candidates`:
   no rerank. Each keeps the deterministic answer it already falls back to.
 - `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the

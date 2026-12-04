@@ -311,8 +311,8 @@ export function lastLookup(root, tmp = os.tmpdir(), asked = {}) {
  *  are the entry's (`own`, by `ownRepository`). A hit through `upstream`, another remote, a
  *  fork's parent or the configured `code_repo`, and a name that matches on
  *  another host, are other repositories' indexes. The prompt's code pointers
- *  under `auto`, and the instruction block setup writes for them, follow
- *  this. */
+ *  under `auto`, and with them whether setup writes the instruction block,
+ *  follow this. */
 export function ownIndexed(entry) {
   return Boolean(entry && entry.indexed === true && entry.own === true);
 }

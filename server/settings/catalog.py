@@ -733,9 +733,9 @@ class ClickHouseSettings(BaseModel):
     # Longest wait, ms, of a batched or waited async insert a request waits on; it holds a
     # pooled connection meanwhile.
     ch_batched_insert_wait_max_ms: Annotated[int, LIVE] = Field(default=50, gt=0, le=1000)
-    # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the
-    # write-mark timer's flush, which no request waits on, except run.retract_credit while
-    # a tick is already sending.
+    # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
+    # write-mark timer's flush and the read-receipt sender's inserts, which no request
+    # waits on, except run.retract_credit while a tick is already sending.
     ch_batched_insert_background_wait_max_ms: Annotated[int, LIVE] = Field(
         default=200, gt=0, le=5000
     )
@@ -2580,12 +2580,14 @@ class KnowledgeSettings(BaseModel):
     # Bytes read from a connected-account token or identity response; larger metadata
     # replies are refused before parsing.
     knowledge_connected_oauth_response_max_bytes: int = Field(default=64 * 1024, ge=1024)
-    # Active document sources (knowledge.source.add) one namespace may register; an
-    # add past it is refused with SOURCE_QUOTA.
+    # Active shared and crawl document sources (knowledge.source.add) one namespace may
+    # register; an add past it is refused with SOURCE_QUOTA.
     knowledge_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=8, ge=1)
-    # Active connected sources per namespace, separate from the shared/crawl quota.
+    # Active connected and worker sources per namespace, separate from the shared/crawl
+    # quota.
     knowledge_connected_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=64, ge=1)
-    # Active connected sources one canonical person may register in one namespace.
+    # Active connected and worker sources one canonical person may register in one
+    # namespace.
     knowledge_connected_sources_max_per_person: Annotated[int, LIVE] = Field(default=8, ge=1)
     # Seconds a document source's probe (add, update, check, rotate) or tracker short-id
     # lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE
@@ -4332,8 +4334,10 @@ class ModelSettings(BaseModel):
     code_search_concept_expand_model: str = ""
     # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
     # issue-shaped query it reads one line for each of the first 100 ranked units and
-    # names the definitions a fix changes, with how sure it is. The provider's smallest
-    # model is the one measured. The coding-agent plugins ask for it on every
+    # names the definitions a fix changes, with how sure it is. After a pick it is sure
+    # of, a second call of the model reads the report and the text of the first three
+    # picks and states the cause in one sentence. The provider's smallest model is the
+    # one the pick was measured on. The coding-agent plugins ask for it on every
     # issue-shaped prompt they search. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
@@ -5731,8 +5735,9 @@ class RuntimeSettings(BaseModel):
     # worker_backoff_base_s).
     worker_backoff_cap_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # A pass with a failed leg on a worker whose interval is longer than this retries
-    # after this long, doubling with each further such pass, up to the interval: a weekly
-    # pass must not leave one namespace's transient failure standing for a week.
+    # after this long, doubling with each further failing pass in a row, up to the
+    # interval: a weekly pass must not leave one namespace's transient failure standing
+    # for a week.
     worker_partial_retry_s: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Seconds one readiness check may take; a slower check fails.
     readiness_check_timeout_s: Annotated[float, LIVE] = Field(default=2.0, gt=0)
@@ -6647,7 +6652,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.live": 8000,
     "knowledge.source.worker_approve": 400,
     "knowledge.source.worker_enroll": 5000,
+    "knowledge.source.worker_preview": 60000,
     "knowledge.source.worker_profiles": 400,
+    "knowledge.source.worker_register": 1000,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,
     "knowledge.source.rotate": 30000,
@@ -7062,6 +7069,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "code_answer_identifiers": 60,
     # code.bisect_candidates: the rerank over the fused top candidates.
     "code_bisect_rerank": 700,
+    # code.search's cause sentence after a confident pick: one sentence, asked for in 30
+    # words, with room for a longer one; an answer cut here is served as none.
+    "code_cause": 150,
     # code.search's listwise pick: at most 8 candidate numbers and a confidence word, with
     # room for a small model's reasoning before its reserve is learned.
     "code_pick": 800,
