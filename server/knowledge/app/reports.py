@@ -618,6 +618,14 @@ async def handle_knowledge_reports_update(
     )
 
 
+async def _own_report(input: KnowledgeReportsEvidenceInput, person: str) -> dict[str, Any]:
+    """The caller's own report, else not found whether it is missing or another's."""
+    row = await reports_store.latest(input.org, input.namespace, input.report_id)
+    if row is None or not _is_reporter(row, person):
+        raise NotFoundError(f"report {input.report_id!r} was not found")
+    return row
+
+
 async def handle_knowledge_reports_evidence(
     input: KnowledgeReportsEvidenceInput,
 ) -> KnowledgeReportsEvidenceOutput:
@@ -627,12 +635,12 @@ async def handle_knowledge_reports_evidence(
     started_s = int(time.time())
     # Resolved before the read, so a refusal never says whether the report exists.
     person = await _person(input.org)
+    # Checked before the claim as well: a busy report answers another caller 404, not 503.
+    await _own_report(input, person)
     async with _claim(input.org, input.namespace, input.report_id) as held:
         if not held:
             raise _busy()
-        row = await reports_store.latest(input.org, input.namespace, input.report_id)
-        if row is None or not _is_reporter(row, person):
-            raise NotFoundError(f"report {input.report_id!r} was not found")
+        row = await _own_report(input, person)
         try:
             evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
             state = rules.after_evidence(row["state"], row["assignee"])

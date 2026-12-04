@@ -162,8 +162,9 @@ a question asked with `request_evidence` stays after the report is released. `re
 clears the resolution. `expected_version` refuses an update made from a stale read (409).
 
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
-other caller is answered not found. A report waiting for evidence goes back to `taken`
-when a maintainer holds it, else to `open`.
+other caller is answered not found, also while another change holds the report's claim,
+since the reporter is checked before the claim. A report waiting for evidence goes back
+to `taken` when a maintainer holds it, else to `open`.
 
 ## Storage
 

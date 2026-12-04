@@ -1516,6 +1516,32 @@ def test_only_the_reporter_adds_evidence(store: _Store, monkeypatch: pytest.Monk
         add(["bad"])
 
 
+def test_evidence_on_a_busy_report_says_nothing_to_another_caller(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+
+    @asynccontextmanager
+    async def held_elsewhere(name: str, **_: Any) -> AsyncIterator[bool]:
+        yield False
+
+    monkeypatch.setattr(reports_app.leases, "holding", held_elsewhere)
+    # A report another writer holds answers carol as a missing one does, never 503.
+    _as(monkeypatch, "carol")
+    for report_id in (rid, "f" * 32):
+        with pytest.raises(NotFoundError):
+            asyncio.run(
+                reports_app.handle_knowledge_reports_evidence(
+                    KnowledgeReportsEvidenceInput(
+                        org=ORG, namespace=NS, report_id=report_id, evidence=["run:r2"]
+                    )
+                )
+            )
+    assert len(store.inserts) == 1
+
+
 def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
