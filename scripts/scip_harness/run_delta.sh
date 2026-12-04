@@ -122,9 +122,9 @@ else
   # "exit 1" whenever a merge window touches only .cpp files.
   { grep -zE '\.(h|hpp|inl|ipp)$' "$WORK/changed.txt" || true; } \
     | while IFS= read -r -d '' hdr; do
-        base_hdr=$(basename "$hdr")
-        git_paths grep -lz -F -e "$base_hdr" -- 'src/*.cpp' 'programs/*.cpp' 'base/*.cpp' || true
-      done | sort -zu >>"$WORK/tus.txt"
+      base_hdr=$(basename "$hdr")
+      git_paths grep -lz -F -e "$base_hdr" -- 'src/*.cpp' 'programs/*.cpp' 'base/*.cpp' || true
+    done | sort -zu >>"$WORK/tus.txt"
   sort -zu "$WORK/tus.txt" -o "$WORK/tus.txt"
 
   N_TUS=$(path_count "$WORK/tus.txt")
