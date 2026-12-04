@@ -1093,9 +1093,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
     check N's side, and the mixed-version gate does not check this rule.
 73. **Knowledge reports** (`loom.knowledge_reports`, migration
-    `121_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
+    `122_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
     any live replica, in every deployment sharing the database, has a schema version
-    below 121, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
+    below 122, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
     `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
     `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
     again after the first N-1 replica serves

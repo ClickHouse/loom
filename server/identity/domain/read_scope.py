@@ -515,9 +515,16 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.query_history.",
     "knowledge.reports.",
 )
-# Single ops refused the same way: a live source read answers only a namespace-scoped
-# caller.
-NARROW_REFUSED_OPS = frozenset({"knowledge.source.live"})
+# Single ops refused the same way: a live source read and worker setup answer only a
+# namespace-scoped caller.
+NARROW_REFUSED_OPS = frozenset(
+    {
+        "knowledge.source.live",
+        "knowledge.source.worker_approve",
+        "knowledge.source.worker_enroll",
+        "knowledge.source.worker_profiles",
+    }
+)
 
 
 def honours_read_scope(op_name: str) -> bool:

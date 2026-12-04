@@ -2147,6 +2147,63 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceLiveOutput>, crate::CallFailure> {
         self.call("knowledge.source.live", &request, options).await
     }
+    /// Call `knowledge.source.worker_profiles`.
+    pub async fn knowledge_source_worker_profiles(
+        &self,
+        request: crate::WorkerProfilesInput,
+    ) -> Result<crate::WorkerProfilesOutput, crate::Error> {
+        self.knowledge_source_worker_profiles_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_profiles` with per-request options and metadata.
+    pub async fn knowledge_source_worker_profiles_with_options(
+        &self,
+        request: crate::WorkerProfilesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerProfilesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_profiles", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker_approve`.
+    pub async fn knowledge_source_worker_approve(
+        &self,
+        request: crate::WorkerApproveInput,
+    ) -> Result<crate::WorkerApproveOutput, crate::Error> {
+        self.knowledge_source_worker_approve_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_approve` with per-request options and metadata.
+    pub async fn knowledge_source_worker_approve_with_options(
+        &self,
+        request: crate::WorkerApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerApproveOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_approve", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker_enroll`.
+    pub async fn knowledge_source_worker_enroll(
+        &self,
+        request: crate::WorkerEnrollInput,
+    ) -> Result<crate::WorkerEnrollOutput, crate::Error> {
+        self.knowledge_source_worker_enroll_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_enroll` with per-request options and metadata.
+    pub async fn knowledge_source_worker_enroll_with_options(
+        &self,
+        request: crate::WorkerEnrollInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerEnrollOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_enroll", &request, options)
+            .await
+    }
     /// Call `connection.list`.
     pub async fn connection_list(
         &self,

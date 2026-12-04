@@ -186,8 +186,8 @@ flowchart LR
 
 1. **Find.** `code.search` for a question in words, `code.grep` for a string you hold.
    Each hit names its enclosing unit, so you rarely open the file.
-2. **Pin the symbol.** `code.symbol` returns definition, signature, body, recent PRs
-   and (with `uses_brief: true`) top call sites.
+2. **Pin the symbol.** `code.symbol` returns definition, signature, body and recent
+   PRs, led by the definition's callers, tests and changing PRs (`lead`).
 3. **Walk the graph.** `code.callers` with `depth` hops. Read `epistemic` to know
    whether the list is exact or a lower bound.
 4. **Measure the change.** `code.impact` with `files` or a unified `diff` returns the

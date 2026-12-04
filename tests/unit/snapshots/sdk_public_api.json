@@ -1043,6 +1043,18 @@
               "body",
               "options"
             ],
+            "source_worker_approve": [
+              "body",
+              "options"
+            ],
+            "source_worker_enroll": [
+              "body",
+              "options"
+            ],
+            "source_worker_profiles": [
+              "body",
+              "options"
+            ],
             "synthesize": [
               "body",
               "options"
@@ -2121,7 +2133,8 @@
           "path_globs",
           "exclude_globs",
           "langs",
-          "namespaces"
+          "namespaces",
+          "lead"
         ],
         "history": [
           "name",
@@ -2226,7 +2239,8 @@
           "near_paths",
           "pr_number",
           "namespaces",
-          "presence"
+          "presence",
+          "lead"
         ],
         "test_gate": [
           "files",

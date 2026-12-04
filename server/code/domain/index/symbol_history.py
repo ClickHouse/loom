@@ -19,6 +19,10 @@ from typing import Any
 HISTORY = "history"
 NO_HISTORY = "no_history"
 UNKNOWN = "unknown"
+# The merged PRs of the definition's file the op reads, newest first: `prs_total`
+# counts those among them that touch the definition, and `limit` serves up to all.
+# not a setting: the op's `limit` bound on the wire is derived from it
+PR_WINDOW = 120
 
 _FIX_RE = re.compile(
     r"(?i)\b(fix|fixes|fixed|fixing|bug|crash|regression|logical error|segfault|"

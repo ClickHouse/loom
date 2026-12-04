@@ -27,6 +27,8 @@ def initial(question: str) -> list[tuple[str, dict[str, object]]]:
                         "name": named[1].split("(", 1)[0],
                         "include_history": False,
                         "include_examples": False,
+                        # the first answer opens the prompt: no wait for the lead's legs
+                        "lead": False,
                     },
                 )
             ]
