@@ -482,3 +482,14 @@ async def test_what_a_block_held_is_not_read_once_it_ends(
     assert await task == []
     assert _namespaces("p") == []
     assert derivations == [3]
+
+
+async def test_a_block_hands_out_copies_of_the_lists_it_holds(derivations: list[int]) -> None:
+    """A caller that changes a list it was handed changes no later answer."""
+    with repos.derived_once():
+        for _ in range(2):  # the call that derives the entries, then one that reads them held
+            repos._operator_entries().clear()
+        repos.configured_repos().clear()
+        assert repos.operator_orgs() == {"o", "p"}
+        assert "code-widgets" in _namespaces()
+    assert derivations == [1]
