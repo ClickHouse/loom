@@ -252,6 +252,25 @@ async def test_writes_wait_while_the_fleet_is_unread(monkeypatch: pytest.MonkeyP
     assert not await _EVERY_REPLICA()
 
 
+def test_a_serving_replica_at_schema_version_120_holds_report_writes(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import ch
+
+    # Migration 120 adds usage-label provenance; a replica there has no report erasure step.
+    at = reports_app.REPORTS_MIGRATION
+    fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (120, at)])
+    monkeypatch.setattr(ch, "get_client", lambda: fleet)
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", _EVERY_REPLICA)
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    with pytest.raises(OverloadedError):
+        _submit()
+    assert store.inserts == []
+    fleet.rows[0]["schema_version"] = at
+    assert _submit().state == "open"
+
+
 def test_submit_refuses_while_an_older_replica_serves(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
