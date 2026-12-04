@@ -383,13 +383,13 @@ async def test_restore_owns_raw_backend_before_initialization(
         nonlocal first_wait
         if first_wait:
             first_wait = False
+            waiting_since = time.monotonic()
             await sleeping.wait()
-            budget.end = time.monotonic() + seconds
-            options["timeout"] = budget.left()
+            budget.end += time.monotonic() - waiting_since
         return await asyncio.wait(tasks, **options)
 
     if ending == "deadline":
-        # Start the deadline while the backend is blocked in initialization.
+        # Keep fixture setup time outside the deadline under test.
         monkeypatch.setattr(
             cell_restore,
             "asyncio",
