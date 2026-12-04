@@ -2,7 +2,6 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listDefinitions, type DefinitionEntry, type DefinitionList } from "../../api/definitions";
-import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
@@ -37,11 +36,8 @@ const answer = (definitions: DefinitionEntry[], over: Partial<DefinitionList> = 
 });
 
 beforeEach(() => {
-  resetNamespaceRoleCache();
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
-    whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"], is_service_account: false },
-    myNamespaces: [{ namespace: "team", role: "admin", status: "active" } as never],
     inspectedMemoryKey: null,
   });
 });
@@ -63,7 +59,15 @@ async function show(list: DefinitionList) {
 const table = () => screen.getByRole("table", { name: "Shared definitions" });
 /** The row whose open button is named `name`: a definition's term, or its key. */
 const rowOf = (name: string) => must(within(table()).getByRole("button", { name }).closest("tr"), `the row of ${name}`);
+/** The row that shows `text`: one with no open button, or one of two with the same term. */
+const rowWith = (text: string) => must(within(table()).getByText(text).closest("tr"), `the row with ${text}`);
 const opens = (container: HTMLElement) => container.querySelectorAll("[data-row-open]");
+/** The drawer made a change and closed, in one update. */
+const closeAfterChange = () =>
+  act(() => {
+    useStore.getState().bumpMemoriesVersion();
+    useStore.getState().inspect(null);
+  });
 
 describe("DefinitionsPanel", () => {
   it("reads once when it opens and makes no other call", async () => {
@@ -75,8 +79,9 @@ describe("DefinitionsPanel", () => {
     expect(fetched).not.toHaveBeenCalled();
     expect(screen.getByRole("heading", { level: 2, name: "Shared definitions" })).toBeInTheDocument();
     expect(screen.getByText("2 shared")).toBeInTheDocument();
-    // The term opens the definition; its aliases sit under it.
-    expect(within(rowOf("ARR")).getByText("annual recurring revenue · yearly revenue")).toBeInTheDocument();
+    // The term opens the definition; its aliases sit under it, on two lines at most.
+    const aliases = within(rowOf("ARR")).getByText("annual recurring revenue · yearly revenue");
+    expect(aliases.className).toContain("line-clamp-2");
   });
 
   it("shows each definition's status, and a lapsed one's reason with what to do", async () => {
@@ -90,6 +95,24 @@ describe("DefinitionsPanel", () => {
       ),
     ).toBeInTheDocument();
     expect(within(rowOf("ARR")).queryByText(/Its definition/)).toBeNull();
+  });
+
+  it("shows a deleted or expired definition with its reason and no open button", async () => {
+    const deleted = entry("definition/nps", "NPS", { verdict: "lapsed", lapse_reason: "gone" });
+    const expired = entry("definition/csat", "CSAT", { verdict: "lapsed", lapse_reason: "expired" });
+    const { container } = await show(answer([ARR, deleted, expired]));
+    expect(
+      within(rowWith("NPS")).getByText(
+        "Its definition was deleted. Restore it from Memories → Recently deleted, or write the definition again under the same key.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(rowWith("CSAT")).getByText("Its definition is past its expiry. Write it again with no expiry."),
+    ).toBeInTheDocument();
+    // The memory drawer finds neither: each term is text, and only ARR opens.
+    expect(within(rowWith("NPS")).queryByRole("button")).toBeNull();
+    expect(within(rowWith("CSAT")).queryByRole("button")).toBeNull();
+    expect(opens(container)).toHaveLength(1);
   });
 
   it("shows a lapsed definition with a reason it does not know as lapsed", async () => {
@@ -143,6 +166,41 @@ describe("DefinitionsPanel", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "Open Bookings" }));
     expect(useStore.getState().inspectedMemoryKey).toBe("definition/bookings");
     expect(useStore.getState().inspectedAgent).toBe("-");
+  });
+
+  it("tells two definitions with one term apart by their keys", async () => {
+    const sales = entry("definition/arr-sales", "ARR");
+    const finance = entry("definition/arr-finance", "ARR", {
+      lost: [{ name: "ARR", winner: "definition/arr-sales" }],
+    });
+    await show(answer([sales, finance, REVENUE]));
+    // Each row shows its own key under the term; a term listed once needs none.
+    expect(within(rowWith("definition/arr-sales")).getByText("—")).toBeInTheDocument();
+    expect(within(rowOf("Revenue")).queryByText("definition/revenue")).toBeNull();
+    const loser = rowWith("definition/arr-finance");
+    await userEvent.click(within(loser).getByRole("button", { name: "Open ARR (definition/arr-sales)" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/arr-sales");
+  });
+
+  it("names each winner by its key in the menu when two winners have one term", async () => {
+    const sales = entry("definition/arr-sales", "ARR");
+    const finance = entry("definition/arr-finance", "ARR", { aliases: ["run rate"] });
+    const loser = entry("definition/arr-ops", "ARR", {
+      aliases: ["run rate"],
+      lost: [
+        { name: "ARR", winner: "definition/arr-sales" },
+        { name: "run rate", winner: "definition/arr-finance" },
+      ],
+    });
+    await show(answer([sales, finance, loser]));
+    const row = rowWith("definition/arr-ops");
+    expect(within(row).getByText(/"ARR" is served by ARR/)).toHaveTextContent(
+      '"ARR" is served by ARR (definition/arr-sales)',
+    );
+    await userEvent.click(within(row).getByRole("button", { name: "Actions for ARR (definition/arr-ops)" }));
+    expect(await screen.findByRole("menuitem", { name: "Open ARR (definition/arr-sales)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open ARR (definition/arr-finance)" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/arr-finance");
   });
 
   it("shows an entry past the ceiling by its key as not checked", async () => {
@@ -233,16 +291,53 @@ describe("DefinitionsPanel", () => {
     vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
     await userEvent.click(screen.getByRole("button", { name: "Churn" }));
     expect(useStore.getState().inspectedMemoryKey).toBe("definition/churn");
-    // The drawer deleted it and closed, in one update.
-    act(() => {
-      useStore.getState().bumpMemoriesVersion();
-      useStore.getState().inspect(null);
-    });
+    // The drawer stopped sharing it.
+    closeAfterChange();
     // The read is still out: the row and the focus stay where they are.
     await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
     expect(container.firstElementChild).not.toHaveFocus();
     await act(async () => land(answer([ARR])));
     expect(within(table()).queryByText("Churn")).toBeNull();
+    expect(container.firstElementChild).toHaveFocus();
+  });
+
+  it("moves focus to the row's term when the link that opened the drawer is gone and its row stays", async () => {
+    const loser = { ...ARR, lost: [{ name: "yearly revenue", winner: "definition/revenue" }] };
+    await show(answer([loser, REVENUE]));
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(within(rowOf("ARR")).getByRole("button", { name: "Open Revenue" }));
+    // The drawer stopped sharing Revenue: ARR loses no name to it.
+    closeAfterChange();
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    await act(async () => land(answer([ARR])));
+    expect(screen.queryByRole("button", { name: "Open Revenue" })).toBeNull();
+    expect(screen.getByRole("button", { name: "ARR" })).toHaveFocus();
+  });
+
+  it("moves focus to the row's term when the menu that opened the drawer is gone and its row stays", async () => {
+    const one = { ...ARR, lost: [{ name: "yearly revenue", winner: "definition/revenue" }] };
+    const two = { ...ARR, lost: [...one.lost, { name: "annual recurring revenue", winner: "definition/bookings" }] };
+    await show(answer([two, REVENUE, BOOKINGS]));
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(within(rowOf("ARR")).getByRole("button", { name: "Actions for ARR" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Open Bookings" }));
+    // The drawer stopped sharing Bookings: one winner is left, and one winner is a link.
+    closeAfterChange();
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    await act(async () => land(answer([one, REVENUE])));
+    expect(screen.queryByRole("button", { name: "Actions for ARR" })).toBeNull();
+    expect(screen.getByRole("button", { name: "ARR" })).toHaveFocus();
+  });
+
+  it("moves focus to the panel when the read after a change fails", async () => {
+    const { container } = await show(answer([ARR, CHURN]));
+    vi.mocked(listDefinitions).mockRejectedValueOnce(new Error("boom"));
+    await userEvent.click(screen.getByRole("button", { name: "Churn" }));
+    closeAfterChange();
+    // The error takes the table's place, and with it the term that held the focus.
+    expect(await screen.findByText("Couldn't load shared definitions")).toBeInTheDocument();
     expect(container.firstElementChild).toHaveFocus();
   });
 
@@ -255,8 +350,9 @@ describe("DefinitionsPanel", () => {
       ],
     };
     const one = { ...BOOKINGS, lost: [{ name: "orders", winner: "definition/revenue" }] };
+    const deleted = entry("definition/nps", "NPS", { verdict: "lapsed", lapse_reason: "gone" });
     const past = entry("definition/old", null, { capped: true, verdict: null });
-    const { container } = await show(answer([loser, REVENUE, one, CHURN, past], { count: 9, ceiling: 4 }));
+    const { container } = await show(answer([loser, REVENUE, one, CHURN, deleted, past], { count: 9, ceiling: 5 }));
     expect(await axeViolations(container)).toEqual([]);
     cleanup();
     const empty = await show(answer([]));

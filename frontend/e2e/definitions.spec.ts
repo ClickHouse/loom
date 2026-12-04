@@ -9,13 +9,25 @@ import { installApi } from "./fixtures";
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
+// As the server answers: the most recently shared first, and a name two governed definitions
+// hold is served by the one shared last.
 const DEFINITIONS = {
-  count: 3,
-  ceiling: 2,
+  count: 4,
+  ceiling: 3,
   definitions: [
     {
-      memory_key: "definition/active-user",
+      memory_key: "definition/engagement",
       promoted_at: ago(5),
+      capped: false,
+      term: "Engagement",
+      aliases: ["engaged user"],
+      verdict: "governed",
+      lapse_reason: null,
+      lost: [],
+    },
+    {
+      memory_key: "definition/active-user",
+      promoted_at: ago(90),
       capped: false,
       term: "Active user",
       aliases: ["active account", "engaged user"],
@@ -24,11 +36,11 @@ const DEFINITIONS = {
       lost: [{ name: "engaged user", winner: "definition/engagement" }],
     },
     {
-      memory_key: "definition/engagement",
-      promoted_at: ago(90),
+      memory_key: "definition/churn",
+      promoted_at: ago(24 * 60),
       capped: false,
-      term: "Engagement",
-      aliases: ["engaged user"],
+      term: "Churn",
+      aliases: [],
       verdict: "lapsed",
       lapse_reason: "changed",
       lost: [],
@@ -75,13 +87,13 @@ for (const width of [1400, 375]) {
     expect(reads).toBe(0);
     await tab.click();
     const table = page.getByRole("table", { name: "Shared definitions", exact: true });
-    await expect(table.locator("tbody tr")).toHaveCount(3);
+    await expect(table.locator("tbody tr")).toHaveCount(4);
     await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
     expect(reads).toBe(1);
     await expect(page.getByRole("heading", { name: "Shared definitions", level: 2 }).locator("xpath=..")).toContainText(
-      "2 of 3 checked",
+      "3 of 4 checked",
     );
-    await expect(table.getByText("Governed", { exact: true })).toBeVisible();
+    await expect(table.getByText("Governed", { exact: true })).toHaveCount(2);
     await expect(table.getByText("Lapsed", { exact: true })).toBeVisible();
     await expect(table.getByText("Not checked", { exact: true })).toBeVisible();
     await expect(table.getByText(/Its definition was edited after it was shared\./)).toBeVisible();

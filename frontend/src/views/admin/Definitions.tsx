@@ -22,10 +22,13 @@ const LAPSE: Record<string, { why: string; next: string }> = {
     why: "It was shared from a memory other than the namespace-wide definition under its key.",
     next: "Stop sharing it, then share the namespace-wide definition.",
   },
-  no_term: { why: "The shared text has no term.", next: "Give the definition a term, then share it again." },
+  no_term: {
+    why: "The shared text has no term, or its aliases are not a list of names.",
+    next: "Give the definition a term and write any aliases as a list of names, then share it again.",
+  },
   gone: {
     why: "Its definition was deleted.",
-    next: "Write the definition again under the same key, or stop sharing it.",
+    next: "Restore it from Memories → Recently deleted, or write the definition again under the same key.",
   },
   superseded: {
     why: "Its definition was retired in favour of another memory.",
@@ -52,6 +55,10 @@ const LAPSE: Record<string, { why: string; next: string }> = {
   },
 };
 
+// The memory drawer finds no memory for a definition that is deleted or past its expiry, so a
+// row with one of these reasons has no open button.
+const NO_DRAWER = new Set(["gone", "expired"]);
+
 const HEADERS = [
   { label: "Term" },
   { label: "Status" },
@@ -72,18 +79,31 @@ const ROWS = {
 };
 
 /** A definition that serves some of an entry's names: its key, its term when the same answer
- *  lists it, and the names as their definition writes them. */
+ *  lists it, whether another listed definition has that term (`keyed`: the key then follows
+ *  the term), and the names as their definition writes them. */
 interface Winner {
   key: string;
   term: string | null;
+  keyed: boolean;
   names: string[];
 }
 
-function winnersOf(entry: DefinitionEntry, terms: Map<string, string | null>): Winner[] {
+function winnersOf(entry: DefinitionEntry, terms: Map<string, string | null>, repeated: Set<string>): Winner[] {
   const names = new Map<string, string[]>();
   for (const { name, winner } of entry.lost) names.set(winner, [...(names.get(winner) ?? []), name]);
-  return [...names].map(([key, held]) => ({ key, term: terms.get(key) ?? null, names: held }));
+  return [...names].map(([key, held]) => {
+    const term = terms.get(key) ?? null;
+    return { key, term, keyed: term !== null && repeated.has(term), names: held };
+  });
 }
+
+/** What a control calls a definition: its term, followed by its key where another listed
+ *  definition has the same term, or its key when it has no term. */
+const nameOf = (key: string, term: string | null, keyed: boolean) =>
+  term === null ? key : keyed ? `${term} (${key})` : term;
+
+/** The key after a term that another listed definition has too. */
+const keyAfter = ({ key, keyed }: Winner) => keyed && <span className="font-mono text-xs"> ({key})</span>;
 
 const servedBy = (names: string[]) =>
   `${names.map((n) => `"${n}"`).join(", ")} ${names.length === 1 ? "is" : "are"} served by`;
@@ -118,7 +138,8 @@ const Status = memo(function Status({ entry, ceiling }: { entry: DefinitionEntry
 function Served({ winners, onOpen }: { winners: Winner[]; onOpen: (key: string) => void }) {
   if (winners.length === 0) return <span className="text-text-muted">—</span>;
   if (winners.length === 1) {
-    const [{ key, term, names }] = winners;
+    const [winner] = winners;
+    const { key, term, keyed, names } = winner;
     return (
       <span>
         {servedBy(names)}{" "}
@@ -127,19 +148,21 @@ function Served({ winners, onOpen }: { winners: Winner[]; onOpen: (key: string) 
           type="button"
           size="sm"
           weight={term === null ? "mono" : undefined}
-          aria-label={`Open ${term ?? key}`}
+          aria-label={`Open ${nameOf(key, term, keyed)}`}
           onClick={() => onOpen(key)}
         >
           {term ?? key}
+          {keyAfter(winner)}
         </Link>
       </span>
     );
   }
   return (
     <div className="min-w-0">
-      {winners.map(({ key, term, names }) => (
-        <div key={key}>
-          {servedBy(names)} {term ?? <span className="font-mono text-xs">{key}</span>}
+      {winners.map((winner) => (
+        <div key={winner.key}>
+          {servedBy(winner.names)} {winner.term ?? <span className="font-mono text-xs">{winner.key}</span>}
+          {keyAfter(winner)}
         </div>
       ))}
     </div>
@@ -150,7 +173,8 @@ function Served({ winners, onOpen }: { winners: Winner[]; onOpen: (key: string) 
  * Definitions: the namespace's shared definitions, the most recently shared first, each with
  * whether it is governed, why a lapsed one lapsed and what brings it back, and the names
  * another definition serves. A row opens its definition in the memory drawer, where an admin
- * edits it, shares it or stops sharing it; the panel writes nothing.
+ * edits it, shares it or stops sharing it; the panel writes nothing. A row whose definition
+ * is deleted or past its expiry has no drawer to open: its line says what brings it back.
  *
  * `listReason` is why the caller cannot read the list (the role it needs, or that the role is
  * not known yet); with one the panel shows it and reads nothing.
@@ -159,7 +183,8 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   const identity = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
-  // Bumped by every write the memory drawer makes: the list is read again.
+  // Bumped by every write the memory drawer makes, and by the header's New memory and New
+  // document: the list is read again.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   const [list, setList] = useState<DefinitionList | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -197,10 +222,25 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   // The terms are one tab stop, as every row list (lib/useRowNav).
   const nav = useRowNav({ enabled: !inspectedMemoryKey && shown.length > 0 });
   const terms = useMemo(() => new Map(definitions.map((d) => [d.memory_key, d.term])), [definitions]);
-  const menus = useMemo(() => definitions.some((d) => winnersOf(d, terms).length > 1), [definitions, terms]);
+  // The terms more than one listed definition has, as written: their rows show the key too.
+  const repeated = useMemo(() => {
+    const seen = new Set<string>();
+    const again = new Set<string>();
+    for (const { term } of definitions) {
+      if (term === null) continue;
+      if (seen.has(term)) again.add(term);
+      seen.add(term);
+    }
+    return again;
+  }, [definitions]);
+  const menus = useMemo(
+    () => definitions.some((d) => winnersOf(d, terms, repeated).length > 1),
+    [definitions, terms, repeated],
+  );
 
   // The row whose control opened the drawer. Once the drawer is closed and the list read, a
-  // row that is gone took that control with it: the focus goes to the panel, not the page.
+  // control that is gone (a winner's link, the menu, the row itself) left the focus on the
+  // page: it goes to that row's term, or to the panel when the row is not drawn.
   const opener = useRef<string | null>(null);
   const open = (row: string, key: string) => {
     opener.current = row;
@@ -210,9 +250,9 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
     const row = opener.current;
     if (row === null || inspectedMemoryKey || reading) return;
     opener.current = null;
-    if (definitions.some((d) => d.memory_key === row)) return;
-    if (document.activeElement === document.body) panel.current?.focus();
-  }, [inspectedMemoryKey, reading, definitions]);
+    if (document.activeElement !== document.body) return;
+    (ROWS.rows(box.current).find(([key]) => key === row)?.[1] ?? panel.current)?.focus();
+  }, [inspectedMemoryKey, reading]);
 
   // One wrapper in every state, so the focus a closed drawer leaves it survives any answer.
   return (
@@ -252,28 +292,39 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
                     size="sm"
                     headers={menus ? HEADERS_WITH_MENU : HEADERS}
                     rows={shown.map((d) => {
-                      const name = d.term ?? d.memory_key;
-                      const winners = winnersOf(d, terms);
+                      const keyed = d.term !== null && repeated.has(d.term);
+                      const winners = winnersOf(d, terms, repeated);
                       return {
                         id: d.memory_key,
                         items: [
                           {
                             label: (
                               <div className="min-w-0">
-                                <Link
-                                  component="button"
-                                  type="button"
-                                  data-row-open=""
-                                  data-key={d.memory_key}
-                                  size="sm"
-                                  weight={d.term === null ? "mono" : undefined}
-                                  className="min-w-0 max-w-full truncate text-left"
-                                  onClick={() => open(d.memory_key, d.memory_key)}
-                                >
-                                  {name}
-                                </Link>
+                                {NO_DRAWER.has(d.lapse_reason ?? "") ? (
+                                  <div className={d.term === null ? "truncate font-mono text-xs" : "truncate"}>
+                                    {d.term ?? d.memory_key}
+                                  </div>
+                                ) : (
+                                  <Link
+                                    component="button"
+                                    type="button"
+                                    data-row-open=""
+                                    data-key={d.memory_key}
+                                    size="sm"
+                                    weight={d.term === null ? "mono" : undefined}
+                                    className="min-w-0 max-w-full truncate text-left"
+                                    onClick={() => open(d.memory_key, d.memory_key)}
+                                  >
+                                    {d.term ?? d.memory_key}
+                                  </Link>
+                                )}
+                                {keyed && (
+                                  <div className="break-all font-mono text-xs text-text-muted">{d.memory_key}</div>
+                                )}
                                 {d.aliases.length > 0 && (
-                                  <div className="text-xs text-text-muted">{d.aliases.join(" · ")}</div>
+                                  <div className="line-clamp-2 break-words text-xs text-text-muted">
+                                    {d.aliases.join(" · ")}
+                                  </div>
                                 )}
                               </div>
                             ),
@@ -290,9 +341,9 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
                                 {
                                   label: winners.length > 1 && (
                                     <RowMenu
-                                      name={name}
+                                      name={nameOf(d.memory_key, d.term, keyed)}
                                       items={winners.map((w) => ({
-                                        label: `Open ${w.term ?? w.key}`,
+                                        label: `Open ${nameOf(w.key, w.term, w.keyed)}`,
                                         onSelect: () => open(d.memory_key, w.key),
                                       }))}
                                     />
