@@ -135,8 +135,9 @@ LOOM_CODE_REPOS_JSON='[
 | `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)            |
 | `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                |
 | `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                        |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick) and its working tree    |
+| `scip_producer`, `scip_checkout_dir` | the primary compiler tier (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick) and its working tree    |
 | `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout |
+| `scip_excluded_producers`            | compiler-tier producers never run although the tree has their build file (a `pyproject.toml` that only serves test tooling)   |
 | `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                 |
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
@@ -480,15 +481,25 @@ index does.
 | Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
 
-An entry that names no `scip_producer` gets every tier whose build file its tree
-carries: `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or
-`package.json` at the root for TypeScript; a root `CMakeLists.txt` for C/C++;
-`pyproject.toml`, `setup.py` or `requirements.txt` at the root for Python.
-`code.index_status` lists them as `compiler_candidates`. Name the producer where a build
-file is incidental, such as a C++ repository whose `pyproject.toml` only serves its test
-tooling; `scip_extra_producers` adds tiers beside a named one. Each tier works in its own
-tree: the named producer (C/C++ when the entry names none) in `scip_checkout_dir`, every
-other one in `<scip_checkout_dir>.<producer>`.
+An entry runs the tiers it names and every tier whose build file its tree carries:
+`go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at
+the root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`,
+`setup.py` or `requirements.txt` at the root for Python. `scip_producer` names the
+primary tier and its checkout, and `scip_extra_producers` adds a tier the tree has no
+build file for, such as TypeScript with no root `package.json`. Where a build file is
+incidental, such as a C++ repository whose `pyproject.toml` only serves its test
+tooling, list that tier in `scip_excluded_producers`. A tier the entry names runs even
+when it is also excluded.
+
+`code.index_status` lists the tiers the tree calls for as `compiler_candidates` and
+names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
+`scip_extra_producers`, `tree` (the build file is in the tree and the entry does not
+exclude it) or `scip_excluded_producers` (the tier does not run). When a tree gains a
+build file, the tier starts on the next pass with no watermark and indexes its modules
+in full, as a first run does. That costs build time and memory, about 4 GB for each Go
+module job (`LOOM_CODE_SCIP_GO_JOBS`). Each tier works in its own tree: the named
+producer (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
+`<scip_checkout_dir>.<producer>`.
 
 All the workers are enabled by default, and the Docker image carries every indexer:
 scip-python, scip-typescript, scip-go, and for C/C++ clang 21, lld, CMake, ninja and
