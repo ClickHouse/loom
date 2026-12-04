@@ -75,6 +75,12 @@ _BODIES: dict[str, dict[str, Any]] = {
         "profile_digest": "a" * 64,
         "expected_generation": "0",
     },
+    "knowledge.source.worker_enroll": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+        "connection_generation": "1",
+    },
 }
 
 
