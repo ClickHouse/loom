@@ -64,7 +64,7 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
         {rows.map((r) => (
           <li key={r.invite_id} className="flex items-center gap-2 text-sm">
             <span className="min-w-0 flex-1 truncate">{r.email}</span>
-            <span className="text-xs text-text-muted">{`${r.role}, until ${absoluteTime(r.expires_at)}`}</span>
+            <span className="text-xs text-text-muted">{`${r.role}, by ${r.created_by}, until ${absoluteTime(r.expires_at)}`}</span>
             <Button
               type="secondary"
               htmlType="button"

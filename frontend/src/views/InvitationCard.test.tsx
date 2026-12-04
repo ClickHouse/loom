@@ -9,8 +9,9 @@ import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { InvitationCard } from "./InvitationCard";
 
-// An invitation link's secret rides in the fragment; boot moves it into the tab's session so
-// a sign-in keeps it, and the card accepts it as the signed-in person.
+// An invitation link's secret rides in the fragment; the card (or a single sign-on as it starts)
+// moves it into the tab's session so a sign-in keeps it, and the card accepts it as the
+// signed-in person.
 
 vi.mock("../api/invites", () => ({ acceptInvite: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({

@@ -10,8 +10,10 @@ tools connected to the same self-hosted server. Invite each teammate to the team
 namespace: **Invite people to this namespace** in the namespace picker, with that namespace
 picked, or **Invite** on Namespaces in your org. Each teammate makes their own token, and
 their agents find the facts others save. A teammate without an account is invited by email
-and accepts once signed up. Where nobody can sign up, an operator makes their token
-(`loom mint-token`). Install the plugin or MCP entry below; the next
+and accepts once signed up; where sign-in is single sign-on only, the email is granted and
+reaches them at their first sign-in. Self sign-up makes accounts in `LOOM_SELF_SIGNUP_ORG`
+only, so for a namespace of another org, or where nobody can sign up, an operator makes
+their token (`loom mint-token`). Install the plugin or MCP entry below; the next
 session can recall what an agent saved. What the Claude Code and Codex plugins send to
 Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
 is off by default; the namespace owner turns it on with the **Record conversations**

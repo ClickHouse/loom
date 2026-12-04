@@ -12,7 +12,7 @@ export interface InviteResult {
   /** The subject granted, for `granted`. */
   subject: string;
   invite_id: string;
-  /** `/invite?org=…&namespace=…#<secret>`, for `invited`: the link without the server's address. */
+  /** `/spaces#invite=<secret>&org=…&namespace=…`, for `invited`: the link without the server's address. */
   link_path: string;
   /** The whole link, when the server knows its public address. */
   url: string;

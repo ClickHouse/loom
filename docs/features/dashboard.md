@@ -125,7 +125,8 @@ email, or a service account `sa:<name>`. A collection's **Share** also takes a g
 `group:<id>`, an agent `agent:<id>` or `everyone`. A login handle no account holds is refused.
 Any other email gets an [invitation](namespaces-and-sharing.md#membership-and-grants). The add
 shows its link to copy, and the server emails it when it sends mail. The members list it under
-**Open invitations**, with **Cancel**, until it is accepted. Whoever opens the link signed in
+**Invited**, with who made it and **Cancel**, until it is accepted. Where sign-in is single
+sign-on only, the email is granted instead and reaches that person at their first sign-in. Whoever opens the link signed in
 accepts it on Namespaces in your org, which then switches to the namespace; a collection opens
 in the Library. With sign-in on, **Settings** ›
 **Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,

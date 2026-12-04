@@ -203,8 +203,14 @@ row), is granted at once through `grants.create`. Any other email gets an invita
 link is the credential. Only the secret's SHA-256 is stored, as the row's `invite_id`, and
 the link works once, for seven days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`, `mail_from` and
 `public_base_url` are set; otherwise, or when the send fails, the answer carries the link
-for the admin to pass on. A handle no account holds is refused with 404, so a typo is never
-kept as a grant for whoever signs up under that handle later.
+for the admin to pass on. An invitation is made only on an active namespace, where its link
+can be accepted. A handle no account holds is refused with 404, so a typo is never kept as
+a grant for whoever signs up under that handle later.
+
+Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
+provider verifies every account's email, so an email no account holds is granted as typed
+through `grants.create` instead, and reaches that person at their first sign-in. There is
+no link to pass on.
 
 The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
 at most 20 invitations an hour per inviter and 3 a day per address, counted in
@@ -214,15 +220,29 @@ the invitation is still made, and its link is the inviter's to pass on.
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
 token accepts: a service account, a grant principal or a token of another org is refused.
-It runs under a lease per invitation (`grant_claims.invite_change`) and marks the
-invitation accepted before the grant, so one link never admits two people; a failed grant
-puts it back open. A higher role the caller holds already stands.
+Under a lease per invitation (`grant_claims.invite_change`) it checks that the link is
+open, the namespace active and the maker still an admin, and marks the invitation
+accepted. It grants after leaving the lease, so the grant's own claims, and an admin
+grant's fan-out to a repository's branches, are never taken under it. One link never
+admits two people: after a failed grant the link opens again only when no grant at or
+above its role stands, so a failure after the grant row landed (a lost reply, a step after
+the write) leaves it used. A higher role the caller holds already stands.
+
+An invitation never outlasts its maker's admin. When the maker held admin through their
+own grant on the namespace (`recheck_maker`), accepting reads that grant again and
+refuses unless it still reaches admin; a failed read refuses. A maker whose token made
+them admin (a platform admin, an operator's token) holds no grant that a later read could
+tell from a revoked one, so their invitations are not read again. The open invitations
+name each maker.
+
+Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
+namespace of another org is accepted by an account an operator made there.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
 got it. The whole link is a fragment, which a browser never sends to a server or puts in a
-Referer; the dashboard moves it into the tab's session storage at boot, so a single
-sign-on round trip keeps it.
+Referer. The dashboard moves it into the tab's session storage when a single sign-on starts
+and when Namespaces in your org shows it, so a single sign-on round trip keeps it.
 
 ## Consistency
 

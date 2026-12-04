@@ -1148,6 +1148,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
+76. **Namespace invitations** (`loom.namespace_invites`, migration
+    `123_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
+    `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
+    unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1
+    serves, an add or an acceptance can fail on an N-1 replica and succeed on a retry that
+    reaches N. N-1's in-use check of a new name does not count an open invitation: a name
+    retired with one outstanding can be registered as new on an N-1 replica, and the link
+    would then grant on the new owner's namespace; cancel open invitations before retiring
+    a name during the rollout. After a rollback the table stays, its rows dropped by TTL a
+    week after they expire. No gate holds the rollout, and the mixed-version gate does not
+    check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
