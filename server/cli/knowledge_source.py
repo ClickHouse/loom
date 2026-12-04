@@ -191,8 +191,18 @@ def _worker_source(p: argparse.ArgumentParser) -> None:
     p.add_argument("--name", required=True, help="The source's name in the namespace")
     _profile(p)
     p.add_argument("--connection-id", required=True, help="Your linked worker account's ID")
-    p.add_argument("--mode", required=True, help="live, snapshot or selected_refresh")
-    p.add_argument("--team-access", action="store_true", help="Let other members read")
+    p.add_argument(
+        "--mode",
+        required=True,
+        help="live, snapshot or selected_refresh; a server that keeps no worker copies "
+        "answers the last two unavailable",
+    )
+    p.add_argument(
+        "--team-access",
+        action="store_true",
+        help="Let other members read; answers unavailable, since no operation links a team "
+        "reader yet",
+    )
     p.add_argument(
         "--selection-file",
         required=True,
@@ -401,7 +411,7 @@ def _cmd_worker_register(args: argparse.Namespace) -> int:
     if preview is None:
         return 2
     if preview.get("status") != "ok":
-        print("--preview-file: not an ok worker-preview answer", file=sys.stderr)
+        print(f"--preview-file: {wrong}", file=sys.stderr)
         return 2
     body["fingerprint"] = preview.get("fingerprint")
     body["evidence"] = preview.get("evidence")

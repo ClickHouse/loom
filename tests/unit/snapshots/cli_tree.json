@@ -5151,7 +5151,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "live, snapshot or selected_refresh",
+               "help": "live, snapshot or selected_refresh; a server that keeps no worker copies answers the last two unavailable",
                "metavar": null
               },
               {
@@ -5166,7 +5166,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Let other members read",
+               "help": "Let other members read; answers unavailable, since no operation links a team reader yet",
                "metavar": null
               },
               {
@@ -5373,7 +5373,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "live, snapshot or selected_refresh",
+               "help": "live, snapshot or selected_refresh; a server that keeps no worker copies answers the last two unavailable",
                "metavar": null
               },
               {
@@ -5388,7 +5388,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Let other members read",
+               "help": "Let other members read; answers unavailable, since no operation links a team reader yet",
                "metavar": null
               },
               {

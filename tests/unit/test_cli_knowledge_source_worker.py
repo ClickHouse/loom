@@ -206,6 +206,23 @@ def test_register_reads_the_preview_from_stdin(
     assert posted[0]["body"]["evidence"] == "sealed"
 
 
+def test_preview_reads_the_selection_from_stdin(
+    posted: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(SELECTION)))
+    assert _run(_source_argv("worker-preview", "-")) == 0
+    assert posted[0]["body"]["selection"] == SELECTION
+
+
+def test_a_selection_file_that_is_not_utf8_is_named(
+    tmp_path: Path, posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "selection.json"
+    path.write_bytes(b"\xff\xfe[]")
+    assert _run(_source_argv("worker-preview", str(path))) == 2 and posted == []
+    assert "(not UTF-8 JSON)" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "name",
     ["worker-profiles", "worker-approve", "worker-enroll", "worker-preview", "worker-register"],
