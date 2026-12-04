@@ -694,10 +694,15 @@ function unboundedOp(box, ...ops) {
   const preload = path.join(box.dir, "unbounded-op.cjs");
   fs.writeFileSync(
     preload,
-    `const real = globalThis.fetch;
+    `const http = require("node:http");
+     const real = http.request;
      const unbounded = ${JSON.stringify(ops.map((op) => `/v1/${op}`))};
-     globalThis.fetch = (url, init) =>
-       real(url, unbounded.some((op) => String(url).endsWith(op)) ? { ...init, signal: undefined } : init);\n`,
+     http.request = (url, ...rest) => {
+       const sent = real(url, ...rest);
+       // The bound ends a request by destroying it.
+       if (unbounded.some((op) => String(url).endsWith(op))) sent.destroy = () => sent;
+       return sent;
+     };\n`,
   );
   return { NODE_OPTIONS: `--require ${preload}` };
 }

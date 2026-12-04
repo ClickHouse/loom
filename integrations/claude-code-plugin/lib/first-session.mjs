@@ -124,7 +124,7 @@ export function signupName({ user, host, client }) {
 export async function ensureCredential({
   env = process.env,
   paths = {},
-  fetchImpl = fetch,
+  fetchImpl,
   hasToken = false,
   client = "claude-code",
   serverUrl,

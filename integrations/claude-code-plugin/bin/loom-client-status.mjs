@@ -91,7 +91,7 @@ export async function clientStatus({
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
-  fetchImpl = fetch,
+  fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
 } = {}) {

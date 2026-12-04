@@ -1,7 +1,7 @@
 // The plugin's shared client: settings, credentials and scope, the host
 // payload, tool-shape normalization, and the one bounded transport.
 //
-// Zero dependencies, Node >= 18 (global fetch, AbortSignal.timeout): this
+// Zero dependencies, Node >= 18 (AbortSignal.timeout): this
 // runs inside the user's coding-agent environment and must start at once.
 // A hook runs on the agent's critical path against a remote server, so no
 // request may outlast its bound and nothing here throws.
@@ -19,6 +19,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -911,6 +912,49 @@ const _hookScript = new AsyncLocalStorage();
 // Every request the plugin makes goes through requestJson: one bound, one
 // header set, one error shape. Nothing here throws or rejects.
 
+const require = createRequire(import.meta.url);
+
+/**
+ * One request over node:http or node:https, by the URL's scheme, answered in
+ * the part of fetch's shape the plugin reads: `status`, `ok` and `json()`.
+ * Not fetch itself: a process that called fetch stays alive tens of
+ * milliseconds after its last write, and a hook's client waits for its exit.
+ * It sends the headers fetch added that a server or a proxy in front of it
+ * acts on, and reads a gzip answer. A redirect is answered as its 3xx status
+ * and never followed, so nothing sent reaches another host. The modules load
+ * at the first request, through require: importing node:http as an ES module
+ * loads fetch's client with it.
+ */
+export function httpFetch(url, { method = "GET", headers = {}, body, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const { request } = require(target.protocol === "https:" ? "node:https" : "node:http");
+    const sent = { accept: "*/*", "accept-encoding": "gzip", "user-agent": "node", ...headers };
+    const req = request(target, { method, headers: sent }, (res) => {
+      const read = new Promise((done, failed) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => done(Buffer.concat(chunks)));
+        res.on("error", failed);
+      });
+      read.catch(() => {}); // a caller that reads no body must not see a broken one as an unhandled rejection
+      resolve({
+        status: res.statusCode,
+        ok: res.statusCode >= 200 && res.statusCode < 300,
+        json: async () => {
+          const raw = await read;
+          const gzip = res.headers["content-encoding"] === "gzip";
+          return JSON.parse(String(gzip ? require("node:zlib").gunzipSync(raw) : raw));
+        },
+      });
+    });
+    req.on("error", reject);
+    // The signal's own reason, so a timeout reads as one; this ends a body still arriving too.
+    signal?.addEventListener("abort", () => req.destroy(signal.reason), { once: true });
+    req.end(body);
+  });
+}
+
 /**
  * One bounded JSON request: `{ status, body, error }`, status 0 when no
  * response arrived (refused, reset, timed out); body null when the response
@@ -918,7 +962,7 @@ const _hookScript = new AsyncLocalStorage();
  */
 export async function requestJson(
   url,
-  { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = fetch } = {},
+  { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
   try {
     const res = await fetchImpl(url, {
@@ -1310,8 +1354,8 @@ export function runHookMain(main) {
 
 /**
  * Schedule a hard, unref'd process exit. The timer does NOT keep the event
- * loop alive (unref), so the process exits naturally once fetch settles —
- * but if fetch hangs past the grace window, this guarantees termination.
+ * loop alive (unref), so the process exits naturally once a request settles —
+ * but if one hangs past the grace window, this guarantees termination.
  */
 export function scheduleExit(code = 0, ms = exitGraceMs()) {
   if (shared) return;
