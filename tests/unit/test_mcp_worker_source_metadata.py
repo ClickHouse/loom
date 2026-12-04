@@ -150,15 +150,69 @@ async def test_partial_worker_marker_is_never_native(kind, mode):
     assert not mirror_synced(replace(source, access="mirrored"))
 
 
-async def test_owner_worker_history_reads_every_replicas_writes():
+async def test_worker_history_reads_every_replicas_writes():
     def worker_history(_sql, _params):
         # Every replica's writes count, as for deployment restore.
         return [{"present": 1}] if query_settings().get("select_sequential_consistency") else []
 
     ch = RecordingCH().on("SELECT 1 AS present", worker_history)
-    assert await sources.worker_history_exists(owner=("tenant", "reader"), ch=ch)
+    assert await sources.worker_history_exists(ch=ch)
     [query] = ch.calls
-    assert query.params == {"owner": ("tenant", "reader")}
+    assert query.params == {}
+
+
+def _sequential(rows):
+    def answer(_sql, _params):
+        # A row another replica wrote counts too.
+        return rows if query_settings().get("select_sequential_consistency") else []
+
+    return answer
+
+
+@pytest.mark.parametrize("before", [None, 300])
+async def test_owner_worker_rows_are_listed_erased_and_counted_in_every_namespace(before):
+    from server.erasure.store import census
+
+    owned = {"org": "tenant", "owner": "reader", "before": before}
+    ch = RecordingCH().on("SELECT DISTINCT namespace", _sequential([{"namespace": "docs"}]))
+    ch.on("SELECT count() AS n", _sequential([{"n": 2}]))
+    assert await sources.worker_owner_namespaces("tenant", "reader", before=before, ch=ch) == [
+        "docs"
+    ]
+    await sources.erase_worker_owner("tenant", "docs", "reader", before=before, ch=ch)
+    assert await census.worker_source_residue("tenant", "reader", before=before, ch=ch) == 2
+    listing, delete, residue = ch.calls
+    for statement in (listing, delete, residue):
+        assert "owner_subject = {owner:String}" in statement.sql
+        assert "(source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in (
+            statement.sql
+        )
+        assert "FINAL" not in statement.sql
+        assert ("toUnixTimestamp(created_at) < {before:Int64}" in statement.sql) == (
+            before is not None
+        )
+    assert delete.sql.startswith("DELETE FROM loom.knowledge_sources WHERE namespace")
+    assert delete.params == {**owned, "ns": "docs"}
+    assert residue.params == owned
+    assert "namespace" not in residue.sql
+
+
+async def test_owner_worker_namespaces_refuse_past_the_bound(monkeypatch):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_connected_registry_scan_limit", 1)
+    rows = [{"namespace": "a"}, {"namespace": "b"}]
+    ch = RecordingCH().on("SELECT DISTINCT namespace", _sequential(rows))
+    with pytest.raises(RuntimeError, match="worker_source_owner_bound"):
+        await sources.worker_owner_namespaces("tenant", "reader", before=None, ch=ch)
+
+
+async def test_an_unanswered_worker_census_refuses():
+    from server.erasure.store import census
+
+    ch = RecordingCH().on("SELECT count() AS n", [])
+    with pytest.raises(RuntimeError, match="worker_source_census_unavailable"):
+        await census.worker_source_residue("tenant", "reader", before=None, ch=ch)
 
 
 async def test_worker_owner_listing_is_bounded_and_refuses_past_the_bound(monkeypatch):

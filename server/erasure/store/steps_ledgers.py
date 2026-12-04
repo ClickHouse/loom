@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core import lease_writes, leases, rmt_carry
-from server.core.ch import sequential_reads
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -26,6 +26,7 @@ from server.erasure.store.predicates import (
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    RECEIPT_READER,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
@@ -217,6 +218,43 @@ async def delete_memory_exposures_by_user(
     return await delete_scoped(
         "loom.memory_exposures", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
+
+
+# Read receipts: which revision of which item a read's answer carried, and who read it.
+# A namespace's go with the namespace that holds the items; a user's are the reads the
+# user made. Both deletes are lightweight in every mode: a namespace's or a reader's rows
+# sit in every monthly part, so a mutation would rewrite the whole table.
+async def delete_read_receipts_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await delete_scoped(
+        "loom.read_receipts",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+        lightweight=True,
+    )
+
+
+async def delete_read_receipts_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The receipts of reads made under any of `spellings`, the user's id and its other
+    spellings."""
+    # The sort key does not order a reader's rows, so the step's count reads every receipt
+    # of the org: it takes the DDL class's deadline, as the delete after it does, where
+    # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
+    # scope sets nothing and the read deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            "loom.read_receipts",
+            org=org,
+            scope_where=RECEIPT_READER,
+            params={"spellings": list(spellings)},
+            ch=ch,
+            lightweight=True,
+        )
 
 
 # The usage ledger: counts by memory id and, on an agent's label, the run id and the

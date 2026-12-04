@@ -70,8 +70,8 @@ import {
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, ownIndexed, writeCache } from "../lib/repo-scope.mjs";
-import { blockPointers, setupNotice } from "../lib/agent-instructions.mjs";
+import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
+import { promptsGetPointers, setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
@@ -189,17 +189,20 @@ async function main() {
   // this session's own lookup found the checkout in an index, so the line
   // stays out where setup writes no block and where the session cannot tell:
   // memory mode and LOOM_CODE_MAP=false (no lookup), a checkout with no
-  // remote or in no index, a lookup the server did not answer. The block it
-  // is held to is the one for what this session's prompts get here: the
-  // pointers under `on`, and under `auto` where the index is the checkout's
-  // own repository's. Under `auto` the other text is current too: the file is
-  // shared by checkouts whose index differs.
+  // remote or in no index, a lookup the server did not answer. Where this
+  // session's prompts get the pointers (under `on`, and under `auto` where
+  // the index is the checkout's own repository's; under neither while the
+  // index is being built or after it stopped on an error) setup writes no
+  // block either: nothing is said of a file without one, and a block the file
+  // holds is named as one setup removes. Under `auto` a current block stays,
+  // unless it is alone in a CLAUDE.md beside an AGENTS.md with text of its
+  // own: the file is shared by checkouts whose index differs.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(gitToplevel(checkoutDir(payload)), {
           client,
-          pointers: blockPointers(promptPointersSetting(), codeIndex.own),
-          either: promptPointersSetting() === "auto",
+          pointers: promptsGetPointers(promptPointersSetting(), codeIndex.entry),
+          shared: promptPointersSetting() === "auto",
         })
       : "";
   process.stdout.write(
@@ -310,9 +313,9 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The primer's code block as {text, indexed, own, bound}: `indexed` is true
- *  when this hook's lookup found the checkout in an index, `own` when that
- *  index is the checkout's own repository's (`ownIndexed`), `bound` when the
+/** The primer's code block as {text, indexed, entry, bound}: `indexed` is true
+ *  when this hook's lookup found the checkout in an index, `entry` that
+ *  lookup's answer (what `promptsGetPointers` reads), `bound` when the
  *  MCP connection carries that repository (`project`: null unless
  *  `headerMay`). */
 async function buildCodeBlock(scope, token, cwd, endpoint, project) {
@@ -359,7 +362,7 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
   // An index that is not ready says so, also on a connection that carries it.
   const block = await indexedBlock(scope, token, { entry, status, remotes, bound, endpoint });
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  return { text, indexed: true, own: ownIndexed(entry), bound };
+  return { text, indexed: true, entry, bound };
 }
 
 /** The code block of a checkout the lookup found in an index. */

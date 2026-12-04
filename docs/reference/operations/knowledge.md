@@ -846,7 +846,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source because its counts are withheld, or without `delete_documents` for a namespace source. |
+| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source because its counts are withheld, without `delete_documents` for a namespace source, or for a worker source. |
 
 ## `knowledge.source.rotate`
 
@@ -914,6 +914,122 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
+
+## `knowledge.source.worker_approve`
+
+Set or revoke the collection's approval of one provisioned worker profile.
+
+`POST /v1/knowledge.source.worker_approve` · MCP `loom_knowledge_source_worker_approve` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the approval belongs to. |
+| `worker_id` | `UUID` | required | Worker of the profile, as the profile list names it. |
+| `profile_digest` | `str` | required | Digest of the profile. |
+| `modes` | `list[WorkerMode]` | required | Modes to approve; an empty list revokes the approval. |
+| `team_access` | `bool` | `False` | Approve team reads; needs at least one mode. |
+| `expected_generation` | `str` | required | The `approval_generation` last read; 0 creates the first approval. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'stale', 'unavailable']` | `ok` carries the new generation; `stale`: the approval changed since it was read, so read it again and retry; `denied`: the caller cannot make this change; `unavailable`: no source workers are provisioned. |
+| `approval_generation` | `str \| None` | The approval's new generation when `status` is `ok`. |
+
+## `knowledge.source.worker_enroll`
+
+Link the caller's own operator-provisioned worker account to an approved profile.
+
+`POST /v1/knowledge.source.worker_enroll` · MCP `loom_knowledge_source_worker_enroll` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection whose approval the account serves. |
+| `worker_id` | `UUID` | required | Worker of the approved profile, as the operator names it. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account, as the operator gave it. |
+| `connection_generation` | `str` | required | Exact decimal generation of that account, as the operator gave it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'timeout', 'unavailable']` | `ok`: the account is linked; `denied`: it cannot be linked here; `overloaded` (enrollment busy) and `timeout` may be retried; `unavailable`: this collection's profile cannot enroll accounts now. |
+| `connection_id` | `UUID \| None` | The linked account's opaque ID when `status` is `ok`. |
+| `connection_generation` | `str \| None` | Its exact decimal generation when `status` is `ok`. |
+
+## `knowledge.source.worker_preview`
+
+Preview a live worker source on the caller's linked account; nothing is written.
+
+`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
+| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. |
+| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
+| `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller. |
+| `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
+| `disclosure` | `str \| None` | What the mode reads and keeps. |
+| `selected` | `int \| None` | Resources the selection names. |
+| `fingerprint` | `str \| None` | What the registration will be; send it to register. |
+| `evidence` | `str \| None` | Opaque proof of the selection check; send it to register. |
+| `expires_at` | `int \| None` | Unix seconds when the evidence expires; register before. |
+
+## `knowledge.source.worker_profiles`
+
+List provisioned source worker profiles and their current collection approval.
+
+`POST /v1/knowledge.source.worker_profiles` · MCP `loom_knowledge_source_worker_profiles` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection whose approvals are read. |
+| `limit` | `int` | `20` | Profiles per page, 1 to 50; 20 by default. |
+| `after` | `WorkerProfileCursor \| None` | `None` | The previous page's `next_page`; omit for the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'unavailable']` | `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. |
+| `profiles` | `list[WorkerProfileChoice]` | Provisioned profiles and approvals of removed ones, by worker and digest. |
+| `next_page` | `WorkerProfileCursor \| None` | Cursor of the next page; none on the last. |
+
+## `knowledge.source.worker_register`
+
+Register the live worker source a preview showed, with its fingerprint and evidence.
+
+`POST /v1/knowledge.source.worker_register` · MCP `loom_knowledge_source_worker_register` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
+| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. |
+| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `fingerprint` | `str` | required | The preview's `fingerprint`. |
+| `evidence` | `str` | required | The preview's `evidence`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
+| `source_id` | `UUID \| None` | The new source's ID on `ok`. |
+| `name` | `str \| None` | The new source's name on `ok`. |
 
 ## `knowledge.synthesize`
 

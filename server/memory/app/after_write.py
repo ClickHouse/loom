@@ -8,8 +8,9 @@ nothing on the write's own path, so it runs after the response: each is a few
 more inserts, seconds of them when the service's inserts are slow.
 
 `schedule` runs such a coroutine as a task of the request (it keeps the
-request's context, so its statements carry the request's `log_comment`); the
-set holds the live tasks of the running loop, and `drain()` at shutdown lets
+request's context, so its statements carry the request's `log_comment`, unless
+it is `detached`: a task that outlives the request starts with an empty one);
+the set holds the live tasks of the running loop, and `drain()` at shutdown lets
 them land before the ClickHouse client goes away. A task scheduled with a
 `scope` (org, namespace) can be waited on by a read of that namespace in the
 same process (`settle`); the other processes see a graph projection in flight
@@ -19,6 +20,7 @@ through `server/memory/app/graph_write_marks.py`.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from collections.abc import Coroutine
 from typing import Any
@@ -32,11 +34,17 @@ _SCOPES: dict[asyncio.Task[Any], tuple[str, str]] = {}
 
 
 def schedule(
-    coro: Coroutine[Any, Any, Any], *, name: str, scope: tuple[str, str] | None = None
+    coro: Coroutine[Any, Any, Any],
+    *,
+    name: str,
+    scope: tuple[str, str] | None = None,
+    detached: bool = False,
 ) -> asyncio.Task[Any] | None:
     """Run `coro` after the response; None (and the coroutine awaited by
     nobody is closed) when no loop is running. `scope` is the (org, namespace)
-    the task writes, for `settle`."""
+    the task writes, for `settle`. `detached` runs it with an empty context: a
+    task that outlives its request and sends other requests' rows carries none
+    of the request's tag, deadline or identity."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -47,7 +55,8 @@ def schedule(
     for stale in [t for t in _TASKS if t.done() or t.get_loop() is not loop]:
         _TASKS.discard(stale)
         _SCOPES.pop(stale, None)
-    task = register_deferred_task(loop.create_task(coro, name=name))
+    context = contextvars.Context() if detached else None
+    task = register_deferred_task(loop.create_task(coro, name=name, context=context))
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     if scope is not None:

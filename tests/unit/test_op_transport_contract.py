@@ -69,6 +69,35 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
+    # A worker profile is named by its opaque id and digest; a generation is decimal text.
+    "knowledge.source.worker_approve": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "expected_generation": "0",
+    },
+    "knowledge.source.worker_enroll": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+        "connection_generation": "1",
+    },
+    # A worker source has a registry name and names its exact resources.
+    "knowledge.source.worker_preview": {
+        "name": "probe",
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+        "selection": [{"type": "resource", "id": "probe"}],
+    },
+    "knowledge.source.worker_register": {
+        "name": "probe",
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+        "selection": [{"type": "resource", "id": "probe"}],
+        "fingerprint": "a" * 64,
+        "evidence": "probe",
+    },
 }
 
 

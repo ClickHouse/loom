@@ -61,6 +61,21 @@ async def test_issue_binds_fresh_nonce_and_origin(conn: Mock) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_live_challenge_counts_only_for_the_account_itself(conn: Mock) -> None:
+    assert await enrollment.challenge_live(conn, _ACCOUNT)
+    conn.fetchval.assert_awaited_once_with(enrollment._LIVE_CHALLENGE, *_ACCOUNT_ARGS)
+    sql = enrollment._LIVE_CHALLENGE
+    # The whole account scope, not the connection ID alone that `_ISSUE` refuses on.
+    assert enrollment._ACCOUNT_SCOPE in sql
+    assert "NOT consumed" in sql and "expires_at > extract(epoch FROM statement_timestamp())" in sql
+    conn.fetchval.return_value = None
+    assert not await enrollment.challenge_live(conn, _ACCOUNT)
+    conn.is_in_transaction.return_value = False
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.challenge_live(conn, _ACCOUNT)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lifetime", [-1, 0, 121])
 async def test_issue_rejects_out_of_range_lifetime(conn: Mock, lifetime: int) -> None:
     challenge = replace(_CHALLENGE, expires_at=_ISSUED + lifetime)
