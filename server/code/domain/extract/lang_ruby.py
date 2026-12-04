@@ -629,9 +629,8 @@ def _noisy(name: str) -> bool:
 
 def reference_sites(pf: ParsedFile) -> list[Site]:
     """(line, name, kind) of every `heritage`, `new`, `call` and `bare` site, in source
-    order. A local variable names nothing. A method of the language or a framework
-    (`puts`, `save`) is a site only when called on `self` or nothing, and binds only to
-    its own file's."""
+    order. A local names nothing; a runtime method (`puts`, `save`) is a site only on
+    `self` or nothing."""
     if pf.tree is None:
         return []
     return _Sites(pf).run(pf.tree.root_node)

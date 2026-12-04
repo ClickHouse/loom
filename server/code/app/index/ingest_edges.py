@@ -941,11 +941,9 @@ async def _scope_dialects_for(
     ns: str,
     table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, str]:
-    """{module scope: dialect} for the defining files of every name the table holds MORE
-    than one definition of — the file-level `dialect` facet that `narrow_by_dialect`
-    reads, keyed by the scope each candidate is named in (a root Ruby file's is
-    `root.<name>`). One id → path read, then one facet read per path; a file whose tables
-    are all unambiguous pays nothing."""
+    """{candidate's scope: its file's `dialect` facet} for every name the table holds MORE
+    than one definition of, as `narrow_by_dialect` reads it. One id → path read, then one
+    facet read per path; a file whose tables are all unambiguous pays nothing."""
     ambiguous = [c for cands in table.values() if len(cands) > 1 for c in cands][:200]
     if not ambiguous:
         return {}
