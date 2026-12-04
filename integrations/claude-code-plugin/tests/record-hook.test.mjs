@@ -129,6 +129,10 @@ function env(box, url, extra = {}) {
   });
 }
 
+function codeMode(url) {
+  return { CLAUDE_PLUGIN_OPTION_SERVER_URL: `${url}/mcp?toolset=coding&schema_profile=plugin&mode=code` };
+}
+
 /** Environment in which a detached copy of the launcher ends before it runs
  *  anything, as one killed at its start: whatever was handed to it stays. */
 function dyingCopy(box) {
@@ -247,6 +251,26 @@ test("with no credential the launcher hands nothing off", async () => {
     const r = await runHook("PostToolUse", box, loom.url, { ...dyingCopy(box), LOOM_API_KEY: "" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     assert.deepEqual(fs.readdirSync(box.tmp), []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an invalid installed endpoint hands nothing off and leaves no file", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  try {
+    // An origin-only `server_url`, which is invalid.
+    const invalid = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_OPTION_SERVER_URL: loom.url };
+    for (const event of ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
+      // The user's default: no hook debug output.
+      const r = await runHook(event, box, loom.url, { ...invalid, LOOM_HOOK_DEBUG: "off" });
+      assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(handedOff(box), []);
+    assert.deepEqual(loom.ops, []);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -651,11 +675,7 @@ test("after a shell command one hook prints the file's memory and its test line,
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
     // Index only: the test line alone, and nothing asked of or sent to memory.
     const before = loom.ops.length;
-    const code = await runLauncher(
-      ["PostToolUse"],
-      env(box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" }),
-      read("code-mode"),
-    );
+    const code = await runLauncher(["PostToolUse"], env(box, loom.url, codeMode(loom.url)), read("code-mode"));
     assert.equal(code.stderr, "");
     assert.equal(context(code), tests);
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
@@ -671,7 +691,7 @@ test("after a shell command one hook prints the file's memory and its test line,
     const quietFrom = loom.ops.length;
     const codeReads = await runLauncher(
       ["PostToolUse"],
-      env(box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" }),
+      env(box, loom.url, codeMode(loom.url)),
       read("code-only-reads", "cat src/app.py"),
     );
     assert.deepEqual(codeReads, { code: 0, stdout: "", stderr: "" });
@@ -787,7 +807,7 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     // Index only: neither gate is memory's to run, so the stop passes and sends the usage counters alone.
     const before = loom.ops.length;
-    const code = await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    const code = await stop("code-mode", codeMode(loom.url));
     assert.deepEqual(code, { code: 0, stdout: "", stderr: "" });
     assert.ok(await until(() => loom.ops.slice(before).includes("cost.record_turns")), "the usage counters arrive");
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
@@ -821,7 +841,7 @@ test("a Stop the test gate holds, where the install asks for it, is held through
   try {
     // By default the stop is not the test gate's: in code mode the hook loads no
     // script and asks the server nothing about the change.
-    const off = { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "false", CLAUDE_PLUGIN_OPTION_MODE: "code" };
+    const off = { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "false", ...codeMode(loom.url) };
     assert.deepEqual(await stop("default", off), { code: 0, stdout: "", stderr: "" });
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     assert.ok(!loom.ops.includes("code.test_gate"), loom.ops.join(", "));
@@ -829,11 +849,11 @@ test("a Stop the test gate holds, where the install asks for it, is held through
     const alone = JSON.parse((await stop("alone", {}, path.join(root, "hooks", "loom-test-gate.mjs"))).stdout);
     assert.equal(alone.decision, "block");
     assert.match(alone.reason, /pytest tests\/test_app\.py/);
-    const code = await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    const code = await stop("code-mode", codeMode(loom.url));
     assert.equal(code.stderr, "");
     assert.deepEqual(JSON.parse(code.stdout), alone);
     // The change's one block is spent: the session's next stop passes.
-    assert.deepEqual(await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" }), {
+    assert.deepEqual(await stop("code-mode", codeMode(loom.url)), {
       code: 0,
       stdout: "",
       stderr: "",
@@ -868,7 +888,7 @@ test("before a compaction the hook returns with the working-memory note written,
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     // Index only: the event has nothing to record.
     const before = loom.ops.length;
-    const code = await runHook("PreCompact", box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    const code = await runHook("PreCompact", box, loom.url, codeMode(loom.url));
     assert.deepEqual(code, { code: 0, stdout: "", stderr: "" });
     assert.deepEqual(loom.ops.slice(before), []);
   } finally {
@@ -1174,8 +1194,8 @@ test("the code pointers' repository lookup and their answer share one bound", as
     runLauncher(
       ["UserPromptSubmit"],
       env(box, loom.url, {
+        ...codeMode(loom.url),
         ...POINTERS,
-        CLAUDE_PLUGIN_OPTION_MODE: "code",
         LOOM_PROMPT_PACK_TIMEOUT_MS: bound,
         LOOM_RUN_LEDGER: "off",
       }),
