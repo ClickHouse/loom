@@ -693,7 +693,6 @@ async def _rows_for(
     # of each slice's own top `lim` are the namespace's
     if ids:
         found = found + await query_all_sliced(ch, _LINKED_SQL, params | {"linked": ids}, "linked")
-    note_selected(namespace, found)
     unique = {
         (
             str(r["memory_id"]),
@@ -981,7 +980,6 @@ async def _read_own(
                 "links": held,
             }
         )
-    note_selected("", rows)  # each row carries its namespace
     return _supersede_order(sorted(rows, key=_order_key))
 
 
@@ -1083,6 +1081,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     if others is not None:
         note_budget_shape("own_namespaces")
         rows = rows + others[: max(int(input.top_k) - len(rows), 0)]
+    note_selected(input.namespace, rows)  # each row carries its namespace
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []

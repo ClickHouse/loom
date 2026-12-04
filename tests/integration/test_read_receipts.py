@@ -192,6 +192,54 @@ async def test_every_op_records_the_stored_hash_of_a_row(
     assert len({r["version"] for r in lookups}) == 1
 
 
+async def test_a_row_read_by_id_for_a_file_or_in_the_stack_is_recorded(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The reads that reach a row without a search (by its id, by a file it is about, as a
+    pinned row of the stack) name it in their answer without a revision: the receipt
+    holds the stored revision the read selected."""
+    from loom import Agent
+
+    ns, run = _ns("ops"), _run_id("ops")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        fact = await _read(
+            a, "memory.set", memory_key="backup_window", value=FIRST, files=["ops/backup.py"]
+        )
+        await a.memory.pin("pager", "the on-call pager follows rotation 7", "semantic")
+
+        by_id = await _read(a, "memory.get_by_id", run, memory_id=fact["memory_id"])
+        assert by_id["found"] is True
+
+        async def served(op: str, names: str, key: str, **body: Any) -> bool:
+            out = await _read(a, op, run, **body)
+            return any(row["memory_key"] == key for row in out[names])
+
+        async def pinned() -> bool:
+            return await served("memory.stack", "entries", "pager")
+
+        async def about_the_file() -> bool:
+            return await served("memory.for_file", "printed", "backup_window", path="ops/backup.py")
+
+        await eventually(pinned, description="the stack carries the pinned row")
+        await eventually(about_the_file, description="the file's block prints the row")
+
+    read = {
+        "memory.get_by_id": "backup_window",
+        "memory.for_file": "backup_window",
+        "memory.stack": "pager",
+    }
+
+    async def every_op() -> dict[str, dict[str, Any]]:
+        rows = _receipts(ch_client, ns, run_id=run)
+        newest = {r["operation"]: r for r in rows if r["item_key"] == read.get(r["operation"])}
+        return newest if set(newest) == set(read) else {}
+
+    receipts = await eventually(every_op, description="each read's receipt lands")
+    for op, key in read.items():
+        recorded = (receipts[op]["version"], receipts[op]["content_sha256"])
+        assert recorded == await _stored(ch_client, ns, key), op
+
+
 async def test_a_row_read_through_both_tables_records_its_stored_hash(
     control_plane_url: str, ch_client: Any
 ) -> None:

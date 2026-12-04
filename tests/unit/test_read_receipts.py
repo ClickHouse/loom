@@ -1241,6 +1241,55 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 0, SHA)]
 
 
+@pytest.mark.parametrize("section", ["_stack_pinned", "_stack_recent"])
+def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
+    written: list[list[dict[str, Any]]], section: str
+) -> None:
+    """A stack's entries carry no revision: the statement that selects a pinned or a
+    recalled row notes the revision it read."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+    from server.memory.app.served_reads import stack_keys
+
+    class _Selected:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [{"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}]
+
+    async def handler(input: MemoryStackInput) -> Any:
+        fill = stack._StackFill(budget=100)
+        await getattr(stack, section)(_Selected(), input, fill)
+        return SimpleNamespace(entries=fill.entries)
+
+    input = MemoryStackInput(org="o", namespace="n", agent="a")
+    _run(rr.records_receipts(rr.memory_rows(stack_keys))(handler), input)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, SHA)]
+
+
+def test_a_matched_procedure_records_the_stored_revision_of_its_body(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A match names its procedure by key: the read of the body it is built from notes
+    the revision."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app import procedure
+    from server.memory.app.served_reads import procedure_keys
+
+    async def bodies(identity: Any, keys: list[str], **_kw: Any) -> list[Any]:
+        return [_row(memory_key=key, value={"steps": ["a"]}, version=9) for key in keys]
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", bodies)
+
+    async def handler(input: ProcedureMatchInput) -> Any:
+        rows = await procedure._procedure_rows(input, {"n": ["procedure_p"]})
+        matches = [SimpleNamespace(namespace=ns, memory_key=key) for ns, key in rows]
+        return SimpleNamespace(matches=matches)
+
+    input = ProcedureMatchInput(org="o", namespace="n", agent="a", situation="s")
+    _run(rr.records_receipts(rr.memory_rows(procedure_keys))(handler), input)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "procedure_p", 9, SHA)]
+
+
 def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, ...]]]]:
     """Per receipted op: a real input, a real answer that carries memory `k` (and, where
     the op serves documents, a chunk of `doc://a`), the notes its read makes, and the

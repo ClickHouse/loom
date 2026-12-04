@@ -45,7 +45,7 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                            | the handler                                   |
 | `context.pack`                                      | the stored rows its text prints            | its searches, its pinned and recent row reads |
 | `memory.stack`                                      | its pinned, recent and procedure entries   | its row reads                                 |
-| `memory.for_file`                                   | the rows its block prints                  | its row read                                  |
+| `memory.for_file`                                   | the rows its block prints                  | the handler, over the rows its reads return   |
 | `procedure.match`                                   | the procedures matched                     | its row read                                  |
 | `knowledge.search`                                  | the chunks returned                        | where the search builds its hits              |
 | `knowledge.get`                                     | the document                               | the handler, for an ordinary document         |
@@ -480,7 +480,8 @@ flowchart LR
   two counts of this table cost about one to three core-minutes per billion receipts of
   the org; the delete waits up to `LOOM_ERASURE_MUTATION_WAIT_S`. When a user erasure
   fails with `BACKEND_TIMEOUT` at `read_receipts.delete` or at `verify.residue`, raise
-  that deadline (a restart) and resume the erasure
+  `LOOM_CH_TIMEOUT_DDL_S` (a restart; a deployment that set it to 0 sets a positive
+  value, since the counts otherwise stop at the 30 s read deadline) and resume the erasure
   ([abandoned sagas](../features/memory/retention-and-erasure.md#abandoned-sagas)).
 
 A receipt is written half a second after its answer at the earliest, and later when its
