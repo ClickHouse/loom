@@ -34,6 +34,12 @@ or credential syntax stops the worker; invalid proxy TLS files stop nginx.
 - `inputs.proxyTlsSecret`: a separate Secret with `server-chain.pem`,
   `server-key.pem` and `client-ca.pem`. Proxy only, read-only at
   `/etc/nginx/tls`.
+- `inputs.enrollmentKeySecret` (optional): `enrollment-key.pem`, the worker's
+  Ed25519 enrollment key. Worker only, read-only at
+  `/run/loom-source-worker/credentials/enrollment-key.pem` beside the Vault
+  token, mode `0440`, group `10001`. Set it together with `"enrollment": true`
+  in `config.json`; the worker refuses to start with enrollment on and no key.
+  It must not be the proxy TLS Secret.
 
 Use the [worker config and grant contract](../README.md). Set `transport:
 tls_proxy_unix` in the worker config. Mount the Vault CA bundle and set
@@ -127,9 +133,9 @@ Record the exact chart revision, tool versions, CNI, image digests and checks.
 
 - **Missing input object, missing key, bad token permissions or invalid proxy TLS.** No ready endpoints. No fallback listener or credentials.
 - **Runtime mounts.** Worker socket directory `10001:10001` mode `0700`, socket `0600`, Vault file mode `0440`; no token in proxy or Loom and no service-account token in either container.
-- **Approved caller, trusted client certificate and valid signed grant.** Bodyless HTTP/1.1 `POST /v1/live` and `POST /v1/check-access` work; only the live response has content. Responses carry `Cache-Control: no-store`.
+- **Approved caller, trusted client certificate and valid signed grant.** Bodyless HTTP/1.1 `POST /v1/live` and `POST /v1/check-access` work; only the live response has content. With `inputs.enrollmentKeySecret` and enrollment on, `POST /v1/enroll` with the body `{}` returns a statement. Responses carry `Cache-Control: no-store`.
 - **No or untrusted client certificate; wrong server name or CA; plaintext; forged or missing grant.** No protected result; no caller TLS bypass or plaintext route.
-- **Extra headers, nonempty body, transfer encoding or unlisted method/path.** Proxy forwards only the grant and fixed upstream Host; rejects disallowed requests without an upstream read.
+- **Extra headers, a read body, an enrollment body other than two bytes, transfer encoding or unlisted method/path.** Proxy forwards only the grant and fixed upstream Host, plus the enrollment body's type and length; rejects disallowed requests without an upstream read.
 - **Same labels in a different namespace, wrong caller labels, unapproved TCP destination/port, and unauthorized DNS.** Policy blocks them. The approved DNS, Vault and MCP destinations still work.
 - **Log, volume and restart inspection.** Synthetic body and token markers absent from proxy and worker logs, termination messages and proxy temp files. No stale socket route after worker restart; readiness and mTLS recover after restart and reviewed rotation.
 

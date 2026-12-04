@@ -117,11 +117,11 @@ class UnknownBranchError(LoomServerError):
 
 
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
-    the definition's text, or an erasure that landed while a `namespace.restore` ran. A
-    mismatch returns the live hash so the caller can retry without a separate read; for
-    `approved_sha256`, show the current text again and approve that, never resend the
-    returned hash unseen."""
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
+    landed while a `namespace.restore` ran, or a SCIM user delete held for source worker
+    history this build cannot erase. A mismatch returns the live hash so the caller can
+    retry without a separate read; for `approved_sha256`, show the current text again
+    and approve that, never resend the returned hash unseen."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -220,8 +220,8 @@ class WrongCellError(LoomServerError):
 
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
-    during the call (an update's or a rotate's probe, a sync request); act on the
-    current one."""
+    during the call (an update's or a rotate's probe, a sync request, a push
+    confirmation); act on the current one."""
 
     code = "SOURCE_REPLACED"
     status_code = 409
