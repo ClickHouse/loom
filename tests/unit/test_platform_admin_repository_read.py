@@ -1,4 +1,5 @@
-"""Platform authority reads registered repositories without widening other scopes."""
+"""Platform authority reads registered repositories and reaches every standard
+namespace of every org, without widening other scopes."""
 
 from dataclasses import replace
 from types import SimpleNamespace
@@ -9,13 +10,15 @@ import pytest
 from server.auth import authz
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
+from server.core import grant_cache
 from server.identity.app import namespace_classification as classification
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
 ORG = "example"
 NS = "code-private"
+STANDARD = "team"  # a namespace with no repository entry, classified standard
 
 
 @pytest.fixture
@@ -38,9 +41,20 @@ def repository(monkeypatch):
 
 
 def _admin(**fields):
+    # A dashboard session's claim names only the person's own namespaces.
     return principal(
         Role.PLATFORM_ADMIN, org=ORG, namespaces=("personal",), service_account=False, **fields
     )
+
+
+def _not_own(auth, authority, monkeypatch):
+    """`auth` holding platform_admin as a scoped, impersonated or delegated token."""
+    if authority == "scoped":
+        return replace(auth, ns_roles=(("personal", "viewer"),))
+    if authority == "impersonated":
+        return replace(auth, impersonated_by="sa:gateway")
+    monkeypatch.setattr(authz, "_check_creator", AsyncMock())
+    return replace(auth, creator="owner@example.com", parents=("parent-token",))
 
 
 @pytest.mark.parametrize("level", ["standard", "restricted"])
@@ -51,6 +65,53 @@ async def test_platform_admin_reads_repository_without_claim_or_grant(repository
     if cross_org:
         auth = replace(auth, org="other")
     await authz.check_authorized(auth, Role.VIEWER, ORG, NS)
+
+
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.WRITER, Role.ADMIN])
+@pytest.mark.parametrize("cross_org", [False, True])
+async def test_platform_admin_reaches_a_standard_namespace_without_claim_or_grant(
+    repository, role, cross_org
+):
+    auth = _admin()
+    if cross_org:
+        auth = replace(auth, org="other")
+    await authz.check_authorized(auth, role, ORG, STANDARD)
+
+
+@pytest.mark.parametrize("authority", ["scoped", "impersonated", "delegated"])
+async def test_platform_role_reaches_no_standard_namespace_through_token_authority(
+    repository, monkeypatch, authority
+):
+    # The acted-for subject is checked elsewhere; this refusal is the gate's own.
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(
+            _not_own(_admin(), authority, monkeypatch), Role.ADMIN, ORG, STANDARD
+        )
+
+
+@pytest.mark.parametrize("live", ["viewer", None])  # a viewer grant, a revoked one
+async def test_no_grant_caps_platform_authority_as_none_caps_a_wildcard(
+    repository, monkeypatch, live
+):
+    ranks = {STANDARD: grant_rank(live) if live else 0}
+    monkeypatch.setattr(
+        grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap(ranks))
+    )
+    member = replace(_admin(), namespaces=("personal", STANDARD))
+    await authz.check_authorized(member, Role.ADMIN, ORG, STANDARD)
+    # The same claim under a namespace admin's own role is capped at the grant.
+    with pytest.raises(PermissionError, match="no further than the grant"):
+        await authz.check_authorized(
+            replace(member, roles=(Role.ADMIN,)), Role.ADMIN, ORG, STANDARD
+        )
+
+
+async def test_an_ns_write_claim_still_bounds_platform_writes(repository):
+    auth = _admin(write_namespaces=("personal",))
+    await authz.check_authorized(auth, Role.VIEWER, ORG, STANDARD)
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(auth, Role.WRITER, ORG, STANDARD)
 
 
 @pytest.mark.parametrize("role", [Role.ADMIN, Role.ORG_ADMIN])
@@ -68,27 +129,22 @@ async def test_platform_role_does_not_escape_token_authority(
     repository, monkeypatch, level, authority
 ):
     repository[(ORG, NS)] = replace(repository[(ORG, NS)], classification=level)
-    auth = _admin()
-    if authority == "scoped":
-        auth = replace(auth, ns_roles=(("personal", "viewer"),))
-    elif authority == "impersonated":
-        auth = replace(auth, impersonated_by="sa:gateway")
-    else:
-        auth = replace(auth, creator="owner@example.com", parents=("parent-token",))
-        monkeypatch.setattr(authz, "_check_creator", AsyncMock())
     with pytest.raises(PermissionError):
-        await authz.check_authorized(auth, Role.VIEWER, ORG, NS)
+        await authz.check_authorized(
+            _not_own(_admin(), authority, monkeypatch), Role.VIEWER, ORG, NS
+        )
 
 
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.ADMIN])
 @pytest.mark.parametrize("namespace", ["memory-private", "tracker-private", "code-unknown"])
-async def test_platform_authority_does_not_widen_unregistered_namespaces(
-    repository, monkeypatch, namespace
+async def test_platform_authority_does_not_open_restricted_namespaces(
+    repository, monkeypatch, namespace, role
 ):
     monkeypatch.setattr(
         classification, "restricted_set", AsyncMock(return_value=frozenset({namespace}))
     )
     with pytest.raises(PermissionError):
-        await authz.check_authorized(_admin(), Role.VIEWER, ORG, namespace)
+        await authz.check_authorized(_admin(), role, ORG, namespace)
 
 
 @pytest.mark.parametrize("role", [Role.WRITER, Role.ADMIN])
@@ -105,7 +161,11 @@ async def test_registered_repository_does_not_need_a_code_prefix(repository):
     await authz.check_authorized(_admin(), Role.VIEWER, ORG, "repository-index")
 
 
-async def test_new_registry_entry_is_checked_on_each_read(repository):
+async def test_new_registry_entry_is_checked_on_each_read(repository, monkeypatch):
+    # Restricted, so only the entry admits: a standard name is one platform authority reaches.
+    monkeypatch.setattr(
+        classification, "restricted_set", AsyncMock(return_value=frozenset({"code-added"}))
+    )
     with pytest.raises(PermissionError):
         await authz.check_authorized(_admin(), Role.VIEWER, ORG, "code-added")
     repository[(ORG, "code-added")] = replace(repository[(ORG, NS)], namespace="code-added")
@@ -131,12 +191,15 @@ async def test_unavailable_classification_still_refuses_platform_admin(repositor
         await authz.check_authorized(_admin(), Role.VIEWER, ORG, NS)
 
 
-async def test_held_org_refusal_precedes_repository_authority(repository, monkeypatch):
+@pytest.mark.parametrize(("namespace", "role"), [(NS, Role.VIEWER), (STANDARD, Role.ADMIN)])
+async def test_held_org_refusal_precedes_platform_authority(
+    repository, monkeypatch, namespace, role
+):
     from server.auth import tenancy
 
     monkeypatch.setattr(tenancy, "ensure_held", AsyncMock(side_effect=PermissionError("not held")))
     with pytest.raises(PermissionError, match="not held"):
-        await authz.check_authorized(_admin(), Role.VIEWER, ORG, NS)
+        await authz.check_authorized(_admin(), role, ORG, namespace)
 
 
 async def test_invalid_principal_is_refused_before_repository_authority(repository):
@@ -209,23 +272,31 @@ async def test_admin_listing_returns_actual_heads_and_counts(
     assert status_read.await_count >= 1
 
 
-async def test_repository_authority_never_opens_mirrors(repository):
+@pytest.mark.parametrize("registered", [True, False])
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.ADMIN])
+async def test_platform_authority_never_opens_mirrors(repository, registered, role):
     mirror = "acl-0123456789abcdef01234567"
-    repository[(ORG, mirror)] = replace(repository[(ORG, NS)], namespace=mirror)
+    if registered:
+        repository[(ORG, mirror)] = replace(repository[(ORG, NS)], namespace=mirror)
     for auth in (_admin(), None):
         with pytest.raises(PermissionError):
-            await authz.check_authorized(auth, Role.VIEWER, ORG, mirror)
+            await authz.check_authorized(auth, role, ORG, mirror)
 
 
-async def test_collection_gate_precedes_repository_authority(repository, monkeypatch):
+@pytest.mark.parametrize("registered", [True, False])
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.ADMIN])
+async def test_collection_gate_precedes_platform_authority(
+    repository, monkeypatch, registered, role
+):
     from server.auth import sharing
 
     namespace = sharing.COLLECTION_PREFIX + "private"
-    repository[(ORG, namespace)] = replace(repository[(ORG, NS)], namespace=namespace)
+    if registered:
+        repository[(ORG, namespace)] = replace(repository[(ORG, NS)], namespace=namespace)
     denied = AsyncMock(side_effect=PermissionError("collection refused"))
     monkeypatch.setattr(sharing, "check", denied)
     with pytest.raises(PermissionError, match="collection refused"):
-        await authz.check_authorized(_admin(), Role.VIEWER, ORG, namespace)
+        await authz.check_authorized(_admin(), role, ORG, namespace)
     denied.assert_awaited_once()
 
 
@@ -344,7 +415,10 @@ async def test_self_service_registry_snapshot_decides_repository_authority(monke
     monkeypatch.setattr(repos, "_configured_from_env", lambda _config, _errors: [])
     for name in ("_registry_repos", "_registry_namespaces", "_page_namespaces", "_registry_loaded"):
         monkeypatch.setattr(repos, name, getattr(repos, name))
-    monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
+    # Restricted, so only the entry admits: a standard name is one platform authority reaches.
+    monkeypatch.setattr(
+        classification, "restricted_set", AsyncMock(return_value=frozenset({"page-index"}))
+    )
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
     entry = repo_config(
         org=ORG,
@@ -438,4 +512,14 @@ async def test_provisioning_precedes_repository_authority(
     refusal = BackendUnavailableError if unavailable else authz.ActedForRefused
     with pytest.raises(refusal):
         await authz.check_authorized(_admin(), Role.VIEWER, ORG, NS)
+    check.assert_awaited_once()
+
+
+async def test_provisioning_precedes_standard_namespace_reach(repository, monkeypatch):
+    from server.auth import scim
+
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(scim, "refuses_auth", check)
+    with pytest.raises(authz.ActedForRefused):
+        await authz.check_authorized(_admin(), Role.ADMIN, ORG, STANDARD)
     check.assert_awaited_once()

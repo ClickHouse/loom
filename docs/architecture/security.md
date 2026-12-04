@@ -180,7 +180,9 @@ grant row on the namespace, of any status, the claim is capped at that grant ins
 pending or rejected request caps it at no access, and a scoped token keeps its own role
 there capped at the live grant. A namespace the subject never held a grant on (a `loom
 mint-token` claim) keeps the claim; grant rows are never deleted, so a revocation is never
-forgotten.
+forgotten. A `*` claim names no namespace, so no grant caps it, and a platform
+administrator's own authority on a namespace that is not a repository is not capped
+either: neither comes from a grant.
 
 - The subject's rows, under every spelling the directory ties to it, are read in one
   statement per (org, subject) into a per-process cache (`server/core/grant_cache.py`) kept
@@ -280,14 +282,17 @@ authenticated call, from `gates.authorize` in both transports:
    exception below.
 4. An authenticated platform administrator using its own unscoped authority reads every
    configured or registered repository, including closed and restricted entries. Deployment
-   tenancy still applies. This authority does not admit writes or any other namespace kind.
+   tenancy still applies. This authority admits no repository write.
 5. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
    entry's `org_readable`) passes for any principal of that org.
 6. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
    only. Grants are not consulted for them, except viewer reads of a code namespace.
 7. A token acts in its own org only (or `*`, or as platform admin).
-8. A flat token's roles apply to every namespace its claims cover. Otherwise a live grant
-   in `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
+8. A flat token's roles apply to every namespace its claims cover. A platform
+   administrator's own unscoped authority (`authz.is_own_platform_admin`) covers every
+   namespace of every org that is not a repository, whatever its claims name, as a `*`
+   claim covers its own org's; an `ns_write` claim still bounds its writes. Otherwise a
+   live grant in `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
    creator's. A grant raises a flat token's role, never lowers it. A failed read of
    the grant map serves a cached entry younger than
@@ -297,6 +302,18 @@ authenticated call, from `gates.authorize` in both transports:
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate.
+
+**Why platform authority covers every standard namespace.** The role spans every org: the
+admin routes, the org-wide rollups (`context.reads_every_namespace`) and the collection
+gate (`sharing.check`) admit it whatever its claims name. A person's sign-in claim names
+only their own namespaces (`login._identity_from_rows`), and a bot's or a minted token's
+claim is `*`, which covers only the token's own org. A gate that read the role only
+through the claim would refuse the person the namespace ops the role stands for, and
+refuse every platform administrator another org's namespaces. Covering by authority gives
+the person, the bot and the minted token the same reach. Scoped, delegated and
+impersonated tokens keep their claims: their authority is what a principal handed on, not
+the principal's own. A restricted namespace (step 3), a repository's writes, a collection
+and a mirror or code store keep their own rules, which run before step 8 or exclude it.
 
 `code.repo.add` names no namespace, so no grant is read for it (a grant is per
 namespace, and step 8 has none to read) and the token's own role decides. It asks for
@@ -382,8 +399,9 @@ nothing without a repository entry.
 Repository indexes are deployment reference data, so platform administrators need a read
 authority independent of repository membership. Requiring a separate claim and direct
 grant for each repository would make this authority depend on token refreshes and grant
-provisioning. The exception is limited to viewer reads: writes, refreshes, registration,
-grant management and every non-repository namespace keep their existing checks. Collection
+provisioning. The exception is limited to viewer reads: writes, refreshes, registration
+and grant management keep the claim and grant checks, and a restricted namespace that is
+not a repository keeps the four checks above. Collection
 and mirror boundaries run before repository admission; a repository read does not expose
 its document mirrors or internal data.
 

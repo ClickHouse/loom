@@ -339,7 +339,12 @@ async def _check_authorized_claims(
 
     # A claim on a namespace where the subject holds a grant row is capped at
     # that grant, so a revoked or lowered grant ends every older token's claim.
-    cap = None if org is None or namespace is None else await claim_cap(auth, org, namespace)
+    # Platform authority comes from no grant, so none caps it, as none caps `*`.
+    cap = (
+        None
+        if org is None or namespace is None or _platform_covers(auth, org, namespace)
+        else await claim_cap(auth, org, namespace)
+    )
     capped = cap is not None
 
     # Scoped token (carries an `ns_roles` map): the per-namespace role is
@@ -359,11 +364,12 @@ async def _check_authorized_claims(
     # Reads check the readable set; writes (WRITER+) check the narrower
     # writable set, so a token can read an inherited parent namespace
     # without being able to write into it (absent a writer grant below).
+    # An `ns_write` claim still bounds platform authority's writes.
     is_write = required_role.value >= Role.WRITER.value
     if org is not None and namespace is not None:
         ns_covered_by_jwt = (
             auth.can_write(org, namespace) if is_write else auth.can_access(org, namespace)
-        )
+        ) or (_platform_covers(auth, org, namespace) and not (is_write and auth.write_namespaces))
         if cap is not None:
             live = rank_role(cap)
             ns_covered_by_jwt = ns_covered_by_jwt and live is not None and live >= required_role
@@ -629,6 +635,14 @@ def _platform_repository_read(
         and not is_reserved_name(namespace)
         and _code_namespace_read(required_role, org, namespace)
     )
+
+
+def _platform_covers(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
+    """Own platform authority covers a standard namespace of every org, as a `*`
+    claim covers its own org's. The gate asks after it has sent restricted
+    namespaces, collections and delegated tokens to their own checks; a
+    repository keeps the read-only authority of `_platform_repository_read`."""
+    return is_own_platform_admin(auth) and not _is_code_namespace(org, namespace)
 
 
 def _code_namespace_read(required_role: Role, org: str, namespace: str) -> bool:

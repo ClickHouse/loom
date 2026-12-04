@@ -139,7 +139,11 @@ For a person with no account:
   (`-2`, `-3`, then a random suffix).
 
 Platform admins are the verified emails listed in `LOOM_PLATFORM_ADMINS`.
-The provider can never grant admin.
+The provider can never grant admin. A platform admin's session reaches every
+namespace of every org that is not restricted and not a repository, with no
+grant there, though its token names only the person's own namespaces; a
+restricted namespace and a repository keep their own rules
+([namespace access](../guides/tokens-and-grants.md#namespace-access)).
 
 ## Bots and CI
 
@@ -370,7 +374,8 @@ trusts and grants for its tenants, holds the `platform_admin` role as a bot.
 **Platform admin spans every org**: a token holding it passes every admin route
 and acts in any org, so give it to as few identities as you can, and prefer a
 trust (no secret to leak) to a key. `--platform-admin` registers such a bot; it
-takes no `--namespace-role` (its tokens cover every namespace), no
+takes no `--namespace-role` (its tokens reach what a signed-in platform admin's
+reach), no
 `--agent-claim` (it is one identity, never an agent's), and only exact `--claim`
 values (a prefix would hand the role to every token it matches). Give it an
 audience of its own, so no token meant for another trust can meet it:
