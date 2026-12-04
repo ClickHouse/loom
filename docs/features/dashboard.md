@@ -122,9 +122,12 @@ repository's or collection's name points to Repositories or the Library instead.
 on a namespace you manage opens its members on the add field. The field takes a person's
 login handle, which their account menu shows under **Signed in as** and which may be an
 email, or a service account `sa:<name>`. A collection's **Share** also takes a group
-`group:<id>`, an agent `agent:<id>` or `everyone`. An email that is not a login handle reaches its owner only
-once they sign in with it through single sign-on, or an operator links it to their account.
-Until then the grant is kept as typed and reaches nobody. With sign-in on, **Settings** ›
+`group:<id>`, an agent `agent:<id>` or `everyone`. A login handle no account holds is refused.
+Any other email gets an [invitation](namespaces-and-sharing.md#membership-and-grants). The add
+shows its link to copy, and the server emails it when it sends mail. The members list it under
+**Open invitations**, with **Cancel**, until it is accepted. Whoever opens the link signed in
+accepts it on Namespaces in your org, which then switches to the namespace; a collection opens
+in the Library. With sign-in on, **Settings** ›
 **Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,
 agent or script.
 
