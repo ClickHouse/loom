@@ -63,9 +63,9 @@ knowledge_source_worker_enroll = Operation(
 # the preview is the registration's first half and spends the worker's checks, so the
 # caller who cannot register gets nothing from it. Not idempotent, so no answer is
 # cached: every call runs the proof again, and its evidence is only what it returns. A
-# call while another still checks answers `overloaded`. The flag also makes its 5xx
-# answers `retryable: false` and stops SDKs retrying it on their own, though it writes
-# nothing: a caller previews again when it chooses.
+# second proof on the same worker in this process answers `overloaded`. The flag also
+# makes its 5xx answers `retryable: false` and stops SDKs retrying it on their own,
+# though it writes nothing: a caller previews again when it chooses.
 knowledge_source_worker_preview = Operation(
     name="knowledge.source.worker_preview",
     input_model=WorkerPreviewInput,

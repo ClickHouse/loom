@@ -220,9 +220,9 @@ class WorkerPreviewOutput(BaseModel):
         description=(
             "`ok` carries the preview; `denied`: the caller cannot register it here or the"
             " account cannot read every resource; `name_taken`: a source holds the name;"
-            " `overloaded` (another selection check runs on the worker) and `timeout` may be"
-            " retried; `unavailable`: the deployment, approval, mode or team access cannot"
-            " serve it now."
+            " `overloaded` (another selection check on the worker runs in this process) and"
+            " `timeout` may be retried; `unavailable`: the deployment, approval, mode or team"
+            " access cannot serve it now."
         )
     )
     reader_policy: ReaderPolicy | None = Field(
