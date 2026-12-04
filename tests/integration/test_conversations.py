@@ -691,3 +691,103 @@ async def test_threads_offset_pages_neither_repeat_nor_drop_a_thread(agent) -> N
         seen.extend(t["thread_id"] for t in page["threads"])
 
     assert sorted(seen) == sorted(tids)
+
+
+@pytest.mark.asyncio
+async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_retention(
+    agent, control_plane_url: str, ch_client, mint_test_token
+) -> None:
+    """conversation.import stores historical ts + imported provenance, dedupes on replay,
+    and rejects turns older than namespace retention with no message or embedding row."""
+    from datetime import UTC, timedelta
+
+    ns_info = await agent.call("namespace.get", {})
+    await _admin_post(
+        mint_test_token,
+        agent,
+        control_plane_url,
+        "namespace.register",
+        {
+            "org": agent.org,
+            "namespace": agent.namespace,
+            "owner_email": ns_info["owner_email"],
+            "retention_days": 30,
+        },
+    )
+
+    tid = f"imp-{uuid.uuid4().hex[:8]}"
+    recent_ts = (datetime.now(UTC) - timedelta(days=5)).replace(microsecond=123000)
+    imported = await agent.call(
+        "conversation.import",
+        {
+            "thread_id": tid,
+            "msg_id": "imp-1",
+            "role": "user",
+            "content": "imported historical turn",
+            "ts": recent_ts.isoformat(),
+            "source_class": "imported",
+            "metadata": {"source_class": "observed"},
+        },
+        idempotency_key=uuid.uuid4().hex,
+    )
+    assert imported["stored"] is True
+    assert imported["reason"] == ""
+
+    thread = await agent.call("conversation.get", {"thread_id": tid, "include_messages": True})
+    assert len(thread["messages"]) == 1
+    msg = thread["messages"][0]
+    assert msg["msg_id"] == "imp-1"
+    assert msg["content"] == "imported historical turn"
+    assert msg["metadata"]["source_class"] == "imported"
+    got_ts = datetime.fromisoformat(msg["ts"].replace("Z", "+00:00"))
+    if got_ts.tzinfo is None:
+        got_ts = got_ts.replace(tzinfo=UTC)
+    assert got_ts == recent_ts
+
+    replayed = await agent.call(
+        "conversation.import",
+        {
+            "thread_id": tid,
+            "msg_id": "imp-1",
+            "role": "user",
+            "content": "imported historical turn",
+            "ts": recent_ts.isoformat(),
+            "source_class": "imported",
+            "metadata": {"source_class": "observed"},
+        },
+        idempotency_key=uuid.uuid4().hex,
+    )
+    assert replayed["stored"] is True
+    assert replayed["reason"] == "duplicate"
+
+    expired_ts = datetime.now(UTC) - timedelta(days=60)
+    expired = await agent.call(
+        "conversation.import",
+        {
+            "thread_id": tid,
+            "msg_id": "imp-expired",
+            "role": "user",
+            "content": "too old to keep",
+            "ts": expired_ts.isoformat(),
+            "source_class": "imported",
+        },
+        idempotency_key=uuid.uuid4().hex,
+    )
+    assert expired["stored"] is False
+    assert expired["reason"] == "deleted"
+
+    params = {"org": agent.org, "ns": agent.namespace, "tid": tid}
+    msg_rows = ch_client.query(
+        "SELECT msg_id FROM loom.conversations "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}",
+        parameters=params,
+    ).result_rows
+    assert [r[0] for r in msg_rows] == ["imp-1"]
+
+    emb_rows = ch_client.query(
+        "SELECT msg_id FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "AND msg_id = 'imp-expired'",
+        parameters=params,
+    ).result_rows
+    assert emb_rows == []

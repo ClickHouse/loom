@@ -63,6 +63,15 @@ class ConversationAppendInput(BaseModel):
     tokens: int = Field(default=0, ge=0)
 
 
+class ConversationImportInput(ConversationAppendInput):
+    """Historical turn import payload (keeps `conversation.append` wire-unchanged)."""
+
+    # Optional message timestamp (UTC); when omitted, the server stamps now.
+    ts: datetime | None = None
+    # Provenance class for imported turns (always "imported").
+    source_class: Literal["imported"] = "imported"
+
+
 class ConversationAppendOutput(BaseModel):
     # The message id: the one sent, or the content hash the server derived.
     msg_id: str

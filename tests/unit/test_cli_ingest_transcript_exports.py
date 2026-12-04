@@ -1,0 +1,785 @@
+"""Tests for Claude and ChatGPT `.zip` export support in `loom ingest-transcript`."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import urllib.request
+import zipfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.cli import shell
+from server.cli._transcript_exports import read_export_zip, redact_head, redact_secrets
+
+
+class _Resp:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self._raw = json.dumps(body).encode("utf-8")
+
+    def __enter__(self) -> _Resp:
+        return self
+
+    def __exit__(self, *a: Any) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._raw
+
+
+class _Server:
+    """Fake conversation.import endpoint with idempotency, capability, and recording switch."""
+
+    def __init__(
+        self,
+        *,
+        logging_on: bool = True,
+        advertise_import_op: bool = True,
+        has_import_op: bool = True,
+    ) -> None:
+        self.logging_on = logging_on
+        self.advertise_import_op = advertise_import_op
+        self.has_import_op = has_import_op
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.calls: list[dict[str, Any]] = []
+
+    def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
+        url = getattr(req, "full_url", "")
+        if url.endswith("/v1/ops.capabilities"):
+            ops = [{"name": "conversation.append", "request_fields": ["org", "namespace", "agent"]}]
+            if self.advertise_import_op:
+                ops.append(
+                    {"name": "conversation.import", "request_fields": ["ts", "source_class"]}
+                )
+            return _Resp({"ops": ops})
+        if url.endswith("/v1/conversation.import") and not self.has_import_op:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        body = json.loads(req.data)
+        self.calls.append(body)
+        if not self.logging_on:
+            return _Resp({"msg_id": body["msg_id"], "stored": False, "reason": "logging_disabled"})
+        key = (body["thread_id"], body["msg_id"])
+        if key in self.rows:
+            return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": "duplicate"})
+        self.rows[key] = body
+        return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": ""})
+
+
+def _args(src: Path, **kw: Any) -> argparse.Namespace:
+    base = {
+        "server_url": "http://x",
+        "token": "tok_test_1234567890",
+        "org": "o",
+        "namespace": "n",
+        "agent": "ingest-cli",
+        "thread_id": None,
+        "file": str(src),
+        "list": False,
+        "title": "",
+        "since": "",
+        "until": "",
+        "select": "",
+        "dry_run": False,
+    }
+    return argparse.Namespace(**{**base, **kw})
+
+
+def _make_zip(path: Path, payload: Any, member: str = "conversations.json") -> None:
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(member, json.dumps(payload))
+
+
+def _claude_export() -> list[dict[str, Any]]:
+    return [
+        {
+            "uuid": "claude-conv-1",
+            "name": "Auth design",
+            "created_at": "2025-02-10T10:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "c1-m1",
+                    "sender": "human",
+                    "text": "How should we sign JWTs?",
+                    "created_at": "2025-02-10T10:00:05Z",
+                },
+                {
+                    "uuid": "c1-m2",
+                    "sender": "assistant",
+                    "text": "",
+                    "content": [{"type": "text", "text": "Use EdDSA with short TTLs."}],
+                    "created_at": "2025-02-10T10:00:12Z",
+                },
+            ],
+        },
+        {
+            "uuid": "claude-conv-2",
+            "name": "Lunch ideas",
+            "created_at": "2025-01-05T12:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "c2-m1",
+                    "sender": "human",
+                    "text": "Tacos or ramen?",
+                    "created_at": "2025-01-05T12:00:01Z",
+                }
+            ],
+        },
+    ]
+
+
+def _chatgpt_export() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "gpt-conv-1",
+            "title": "ClickHouse TTL",
+            "create_time": 1739181600.0,  # 2025-02-10T10:00:00Z
+            "current_node": "n3",
+            "mapping": {
+                "root": {"id": "root", "parent": None, "children": ["n1"], "message": None},
+                "n1": {
+                    "id": "n1",
+                    "parent": "root",
+                    "children": ["n2", "n_abandoned"],
+                    "message": {
+                        "id": "g-m1",
+                        "author": {"role": "user"},
+                        "create_time": 1739181605.0,
+                        "content": {"content_type": "text", "parts": ["Explain MergeTree TTL."]},
+                    },
+                },
+                "n_abandoned": {
+                    "id": "n_abandoned",
+                    "parent": "n1",
+                    "children": [],
+                    "message": {
+                        "id": "g-old",
+                        "author": {"role": "assistant"},
+                        "create_time": 1739181606.0,
+                        "content": {"content_type": "text", "parts": ["Abandoned draft."]},
+                    },
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "children": ["n3"],
+                    "message": {
+                        "id": "g-hidden",
+                        "author": {"role": "assistant"},
+                        "create_time": 1739181608.0,
+                        "metadata": {"is_visually_hidden_from_conversation": True},
+                        "content": {"content_type": "text", "parts": ["Hidden internal."]},
+                    },
+                },
+                "n3": {
+                    "id": "n3",
+                    "parent": "n2",
+                    "children": [],
+                    "message": {
+                        "id": "g-m2",
+                        "author": {"role": "assistant"},
+                        "create_time": 1739181610.0,
+                        "content": {"content_type": "text", "parts": ["TTL expires old parts."]},
+                    },
+                },
+            },
+        }
+    ]
+
+
+def test_claude_list_filter_select_and_idempotent_reimport(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, _claude_export())
+    before_hash = hashlib.sha256(src.read_bytes()).hexdigest()
+
+    # --list writes nothing and prints title, date, message count
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+    assert shell._cmd_ingest_transcript(_args(src, list=True)) == 0
+    listed = capsys.readouterr().out
+    assert "Detected claude export: 2 conversation(s)" in listed
+    assert "2025-02-10" in listed and "2 msg(s)" in listed and "Auth design" in listed
+    assert "2025-01-05" in listed and "1 msg(s)" in listed and "Lunch ideas" in listed
+
+    # Import only the filtered/selected conversation
+    server = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert (
+        shell._cmd_ingest_transcript(_args(src, title="auth", since="2025-02-01", select="1")) == 0
+    )
+    out = capsys.readouterr().out
+    assert "ingested 2 turns across 1 claude conversation(s)" in out
+    assert set(server.rows) == {("claude-conv-1", "c1-m1"), ("claude-conv-1", "c1-m2")}
+    first_row = server.rows[("claude-conv-1", "c1-m1")]
+    assert first_row["source_class"] == "imported"
+    assert first_row["ts"] == "2025-02-10T10:00:05+00:00"
+    assert server.rows[("claude-conv-1", "c1-m2")]["content"] == "Use EdDSA with short TTLs."
+
+    # Re-importing adds nothing
+    assert shell._cmd_ingest_transcript(_args(src, title="auth", select="1")) == 0
+    re_out = capsys.readouterr().out
+    assert "ingested 0 turns" in re_out and "2 skipped" in re_out
+    assert len(server.rows) == 2
+    # Export archive is left unchanged
+    assert hashlib.sha256(src.read_bytes()).hexdigest() == before_hash
+
+
+def test_chatgpt_active_branch_and_dry_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "chatgpt_export.zip"
+    _make_zip(src, _chatgpt_export(), member="export/conversations.json")
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+    assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
+    dry_out = capsys.readouterr().out
+    assert "would ingest 2 turns across 1 chatgpt conversation(s)" in dry_out
+    assert "Explain MergeTree TTL." not in dry_out
+
+    server = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    assert set(server.rows) == {("gpt-conv-1", "g-m1"), ("gpt-conv-1", "g-m2")}
+    assert all(r["source_class"] == "imported" for r in server.rows.values())
+
+
+def test_client_side_redaction_matches_live_capture(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    token = "tok_live_secret_987654"
+    anthropic_dummy = "sk-ant-" + "api03-abcdefghijklmnopqrstuvwx"
+    secret_text = (
+        f"Here is {anthropic_dummy} and ghp_1234567890123456789012345 "
+        f'and api_key="mysecretvalue" and https://alice:hunter2@example.com/db '
+        f"and {token}"
+    )
+    redacted = redact_secrets(secret_text, token=token)
+    assert "sk-ant-" not in redacted
+    assert "ghp_" not in redacted
+    assert "mysecretvalue" not in redacted
+    assert "hunter2" not in redacted
+    assert token not in redacted
+    assert "https://[redacted]@example.com/db" in redacted
+    assert len(redact_head("a" * 9000, max_chars=8000)) == 8000
+
+    src = tmp_path / "secrets.zip"
+    payload = _claude_export()[:1]
+    payload[0]["chat_messages"][0]["text"] = secret_text
+    _make_zip(src, payload)
+    server = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, token=token, select="1")) == 0
+    sent = server.rows[("claude-conv-1", "c1-m1")]["content"]
+    assert "sk-ant-" not in sent and "hunter2" not in sent and token not in sent
+
+
+def test_recording_disabled_stops_without_storing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "claude.zip"
+    _make_zip(src, _claude_export())
+    server = _Server(logging_on=False)
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    assert len(server.rows) == 0
+    assert "recording is disabled" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_conversation_import_honors_ts_source_class_and_retention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.api.models_conversations import ConversationImportInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    written_rows: list[Any] = []
+
+    async def enabled(org: str, ns: str, **k: Any) -> bool:
+        return True
+
+    async def not_exists(*a: Any, **k: Any) -> bool:
+        return False
+
+    async def fake_append(msg: Any, **k: Any) -> None:
+        written_rows.append(msg)
+
+    async def fake_retention(org: str, ns: str) -> int:
+        return 30
+
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+
+    recent = datetime.now(UTC) - timedelta(days=5)
+    out_ok = await h.handle_conversation_import(
+        ConversationImportInput(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="claude-conv-1",
+            msg_id="m1",
+            role="system",
+            content="note",
+            ts=recent,
+            source_class="imported",
+            metadata={"source_class": "observed"},
+        )
+    )
+    assert out_ok.stored is True
+    assert out_ok.ts == recent.replace(tzinfo=None)
+    assert len(written_rows) == 1
+    assert written_rows[0].ts == recent.replace(tzinfo=None)
+    assert json.loads(written_rows[0].metadata)["source_class"] == "imported"
+
+    expired = datetime.now(UTC) - timedelta(days=60)
+    out_old = await h.handle_conversation_import(
+        ConversationImportInput(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="claude-conv-1",
+            msg_id="m2",
+            role="system",
+            content="old note",
+            ts=expired,
+            source_class="imported",
+        )
+    )
+    assert out_old.stored is False
+    assert out_old.reason == "deleted"
+    assert len(written_rows) == 1
+
+
+def test_noninteractive_import_requires_select_or_filter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "claude.zip"
+    _make_zip(src, _claude_export())
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+    assert shell._cmd_ingest_transcript(_args(src)) == 4
+    assert "require --select" in capsys.readouterr().err
+
+
+def test_redaction_uses_ascii_word_boundaries_and_unicode_whitespace() -> None:
+    cjk_prefixed = "密钥是ghp_1234567890123456789012345"
+    assert redact_secrets(cjk_prefixed) == "密钥是[redacted]"
+
+    nbsp_secrets = (
+        'api_key\u00a0=\u00a0"mysecretvalue" '
+        "Bearer\u00a0tok_bearer_123 "
+        "Authorization:\u00a0Basic\u00a0dXNlcjpwYXNz"
+    )
+    redacted = redact_secrets(nbsp_secrets)
+    assert "mysecretvalue" not in redacted
+    assert "tok_bearer_123" not in redacted
+    assert "dXNlcjpwYXNz" not in redacted
+
+    bom_secrets = (
+        'api_key\ufeff=\ufeff"bomsecretval" '
+        "Bearer\ufeffbom-secret-token "
+        "Authorization:\ufeffBasic\ufeffdXNlcjpib20="
+    )
+    bom_redacted = redact_secrets(bom_secrets)
+    assert "bomsecretval" not in bom_redacted
+    assert "bom-secret-token" not in bom_redacted
+    assert "dXNlcjpib20=" not in bom_redacted
+
+
+def test_missing_turn_timestamps_do_not_reorder_replies(tmp_path: Path) -> None:
+    from server.cli._transcript_exports import read_export_zip
+
+    export = _chatgpt_export()
+    # Remove create_time on the assistant reply (n3) while user (n1) has create_time > conv_ts.
+    export[0]["mapping"]["n3"]["message"]["create_time"] = None
+    src = tmp_path / "chatgpt_null_ts.zip"
+    _make_zip(src, export)
+
+    _, convs = read_export_zip(src)
+    t0, t1 = convs[0].turns
+    assert t0.msg_id == "g-m1" and t1.msg_id == "g-m2"
+    assert t0.ts is not None and t1.ts is not None
+    assert t1.ts > t0.ts
+
+
+def test_export_only_flags_rejected_for_non_zip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "chat.md"
+    src.write_text("# user\nhi\n")
+    assert shell._cmd_ingest_transcript(_args(src, list=True)) == 4
+    assert "require a .zip export" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_retention_lookup_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.identity.app import registration
+    from server.knowledge.api.models_conversations import ConversationImportInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    async def enabled(org: str, ns: str, **k: Any) -> bool:
+        return True
+
+    async def broken_retention(org: str, ns: str, **k: Any) -> int:
+        raise RuntimeError("ch unavailable")
+
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
+    monkeypatch.setattr(registration, "namespace_retention_days", broken_retention)
+
+    with pytest.raises(RuntimeError, match="ch unavailable"):
+        await h.handle_conversation_import(
+            ConversationImportInput(
+                org="dev",
+                namespace="x",
+                agent="ingest-cli",
+                thread_id="claude-conv-1",
+                msg_id="m3",
+                role="system",
+                content="note",
+                ts=datetime.now(UTC) - timedelta(days=5),
+                source_class="imported",
+            )
+        )
+
+
+def test_chatgpt_missing_current_node_picks_latest_single_branch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    export = _chatgpt_export()
+    del export[0]["current_node"]
+    src = tmp_path / "chatgpt_no_current.zip"
+    _make_zip(src, export)
+    server = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    assert set(server.rows) == {("gpt-conv-1", "g-m1"), ("gpt-conv-1", "g-m2")}
+
+
+@pytest.mark.asyncio
+async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.api.models_conversations import ConversationImportInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    written_rows: list[Any] = []
+
+    async def enabled(org: str, ns: str, **k: Any) -> bool:
+        return True
+
+    async def not_exists(*a: Any, **k: Any) -> bool:
+        return False
+
+    async def fake_append(msg: Any, **k: Any) -> None:
+        written_rows.append(msg)
+
+    async def fake_retention(org: str, ns: str) -> int:
+        return 30
+
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+
+    future = datetime.now(UTC) + timedelta(days=365)
+    out = await h.handle_conversation_import(
+        ConversationImportInput(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="t1",
+            msg_id="m_future",
+            role="system",
+            content="future",
+            ts=future,
+            source_class="imported",
+        )
+    )
+    assert out.stored is True
+    assert out.ts <= datetime.now(UTC).replace(tzinfo=None)
+    assert written_rows[0].ts == out.ts
+
+
+def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payload = _claude_export()[:1]
+    payload[0]["name"] = "Line one\n  2. 2025-01-01\r\t fake row\x1b[31mred"
+    src = tmp_path / "multiline_title.zip"
+    _make_zip(src, payload)
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+
+    assert shell._cmd_ingest_transcript(_args(src, list=True)) == 0
+    list_lines = capsys.readouterr().out.strip().splitlines()
+    assert len(list_lines) == 2
+    assert r"\n  2. 2025-01-01\r\t fake row\x1b[31mred" in list_lines[1]
+    assert "\x1b" not in list_lines[1]
+
+    assert shell._cmd_ingest_transcript(_args(src, select="1", dry_run=True)) == 0
+    dry_lines = capsys.readouterr().out.strip().splitlines()
+    assert len(dry_lines) == 2
+    assert r"\n  2. 2025-01-01\r\t fake row\x1b[31mred" in dry_lines[1]
+    assert "\x1b" not in dry_lines[1]
+
+
+def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: Path) -> None:
+    t0 = 1_739_200_000.000
+    t2 = 1_739_200_000.001
+    export = [
+        {
+            "id": "gpt-1ms-gap",
+            "title": "1ms gap",
+            "create_time": t0,
+            "current_node": "n3",
+            "mapping": {
+                "root": {"id": "root", "parent": None, "children": ["n1"], "message": None},
+                "n1": {
+                    "id": "n1",
+                    "parent": "root",
+                    "children": ["n2"],
+                    "message": {
+                        "id": "msg-z1",
+                        "author": {"role": "user"},
+                        "create_time": t0,
+                        "content": {"content_type": "text", "parts": ["First question"]},
+                    },
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "children": ["n3"],
+                    "message": {
+                        "id": "msg-z2",
+                        "author": {"role": "assistant"},
+                        "create_time": None,
+                        "content": {"content_type": "text", "parts": ["Reply without ts"]},
+                    },
+                },
+                "n3": {
+                    "id": "n3",
+                    "parent": "n2",
+                    "children": [],
+                    "message": {
+                        "id": "msg-a3",
+                        "author": {"role": "user"},
+                        "create_time": t2,
+                        "content": {"content_type": "text", "parts": ["Follow-up 1ms later"]},
+                    },
+                },
+            },
+        }
+    ]
+    src = tmp_path / "gpt_1ms_gap.zip"
+    _make_zip(src, export)
+    _, convs = read_export_zip(src)
+    turns = convs[0].turns
+    assert [t.msg_id for t in turns] == ["msg-z1", "msg-z2", "msg-a3"]
+    assert turns[0].ts is not None and turns[1].ts is not None and turns[2].ts is not None
+    assert turns[0].ts < turns[1].ts < turns[2].ts
+    ordered_like_ch = sorted(turns, key=lambda t: (t.ts, t.msg_id))
+    assert [t.msg_id for t in ordered_like_ch] == ["msg-z1", "msg-z2", "msg-a3"]
+
+
+def test_leading_none_ts_without_conv_ts_and_guardrails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    t_known = 1_739_200_000.000
+    export = [
+        {
+            "id": "gpt-no-conv-ts\x1b[31m",
+            "title": "No conv ts",
+            "create_time": None,
+            "mapping": {
+                "n1": {
+                    "id": "n1",
+                    "parent": None,
+                    "children": "bad-children-type",
+                    "message": {
+                        "id": "m1",
+                        "author": {"role": "user"},
+                        "create_time": None,
+                        "content": {"content_type": "text", "parts": ["Lead without ts"]},
+                    },
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "children": [],
+                    "message": {
+                        "id": "m2",
+                        "author": {"role": "assistant"},
+                        "create_time": t_known,
+                        "content": {"content_type": "text", "parts": ["Known ts reply"]},
+                    },
+                },
+            },
+        }
+    ]
+    src = tmp_path / "no_conv_ts.zip"
+    _make_zip(src, export)
+    _, convs = read_export_zip(src)
+    turns = convs[0].turns
+    assert turns[0].ts is not None and turns[1].ts is not None
+    assert turns[0].ts < turns[1].ts
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+    assert shell._cmd_ingest_transcript(_args(src, select="1", dry_run=True)) == 0
+    assert r"gpt-no-conv-ts\x1b[31m" in capsys.readouterr().out
+
+    multi_src = tmp_path / "claude_multi.zip"
+    _make_zip(multi_src, _claude_export())
+    assert shell._cmd_ingest_transcript(_args(multi_src, select="all", thread_id="one")) == 4
+    assert "--thread-id" in capsys.readouterr().err
+
+    bad_claude = tmp_path / "bad_claude.zip"
+    _make_zip(
+        bad_claude,
+        [
+            _claude_export()[0],
+            {
+                "uuid": "c_bad",
+                "name": "Bad",
+                "created_at": "2025-02-10T00:00:00Z",
+                "chat_messages": 123,
+            },
+        ],
+    )
+    _, bad_convs = read_export_zip(bad_claude)
+    assert len(bad_convs) == 1
+
+
+def test_normalize_timestamps_caps_at_now_without_tying(tmp_path: Path) -> None:
+    now_epoch = datetime.now(UTC).timestamp()
+    export = [
+        {
+            "id": "gpt-near-now",
+            "title": "Near now",
+            "create_time": now_epoch,
+            "current_node": "n3",
+            "mapping": {
+                "n1": {
+                    "id": "n1",
+                    "parent": None,
+                    "children": ["n2"],
+                    "message": {
+                        "id": "m-z1",
+                        "author": {"role": "user"},
+                        "create_time": now_epoch,
+                        "content": {"content_type": "text", "parts": ["Q1"]},
+                    },
+                },
+                "n2": {
+                    "id": "n2",
+                    "parent": "n1",
+                    "children": ["n3"],
+                    "message": {
+                        "id": "m-y2",
+                        "author": {"role": "assistant"},
+                        "create_time": None,
+                        "content": {"content_type": "text", "parts": ["A1"]},
+                    },
+                },
+                "n3": {
+                    "id": "n3",
+                    "parent": "n2",
+                    "children": [],
+                    "message": {
+                        "id": "m-a3",
+                        "author": {"role": "user"},
+                        "create_time": now_epoch,
+                        "content": {"content_type": "text", "parts": ["Q2"]},
+                    },
+                },
+            },
+        }
+    ]
+    src = tmp_path / "near_now.zip"
+    _make_zip(src, export)
+    _, convs = read_export_zip(src)
+    turns = convs[0].turns
+    ceiling = datetime.now(UTC)
+    assert all(t.ts is not None and t.ts <= ceiling for t in turns)
+    assert turns[0].ts < turns[1].ts < turns[2].ts  # type: ignore[operator]
+
+
+def test_old_server_without_conversation_import_refuses_before_writing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "claude.zip"
+    _make_zip(src, _claude_export())
+
+    old_server = _Server(advertise_import_op=False, has_import_op=False)
+    monkeypatch.setattr(urllib.request, "urlopen", old_server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 4
+    assert old_server.calls == []
+    assert old_server.rows == {}
+    assert "does not support conversation.import" in capsys.readouterr().err
+
+    # Rolling deployment: new replica answers ops.capabilities, old replica receives the POST.
+    rolling_old_replica = _Server(advertise_import_op=True, has_import_op=False)
+    monkeypatch.setattr(urllib.request, "urlopen", rolling_old_replica.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="1")) == 6
+    assert rolling_old_replica.calls == []
+    assert rolling_old_replica.rows == {}
+    assert "404" in capsys.readouterr().err
+
+
+def test_claude_prefers_content_blocks_over_placeholder_text(tmp_path: Path) -> None:
+    payload = [
+        {
+            "uuid": "claude-thinking",
+            "name": "Thinking block export",
+            "created_at": "2025-02-10T10:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "m1",
+                    "sender": "human",
+                    "text": "Why did it fail?",
+                    "created_at": "2025-02-10T10:00:01Z",
+                },
+                {
+                    "uuid": "m2",
+                    "sender": "assistant",
+                    "text": "This block is not supported on your current device yet.",
+                    "content": [
+                        {"type": "thinking", "thinking": "Internal reasoning"},
+                        {"type": "text", "text": "Because the token expired."},
+                    ],
+                    "created_at": "2025-02-10T10:00:02Z",
+                },
+            ],
+        }
+    ]
+    src = tmp_path / "claude_thinking.zip"
+    _make_zip(src, payload)
+    _, convs = read_export_zip(src)
+    assert [t.content for t in convs[0].turns] == [
+        "Why did it fail?",
+        "Because the token expired.",
+    ]
+
+
+def test_transcript_export_max_content_chars_setting_bounds_redact_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "transcript_export_max_content_chars", 42)
+    assert len(redact_head("x" * 100)) == 42
