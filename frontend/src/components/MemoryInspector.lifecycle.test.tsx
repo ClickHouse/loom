@@ -28,7 +28,12 @@ const LIVE: MemoryDetail = {
   user_id: "alice",
 };
 
-vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("./Toast", () => ({
+  toast: vi.fn(),
+  toastError: vi.fn(),
+  toastWithId: vi.fn(),
+  ToastViewport: () => null,
+}));
 vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true), ConfirmViewport: () => null }));
 
 vi.mock("../api", async (importOriginal) => {
@@ -79,7 +84,7 @@ vi.mock("../api/memoryLifecycle", () => ({
 import * as api from "../api";
 import * as lc from "../api/memoryLifecycle";
 import { confirmAction } from "./ConfirmDialog";
-import { toast, toastError } from "./Toast";
+import { toast, toastError, toastWithId } from "./Toast";
 
 const grant = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace: "team",
@@ -377,25 +382,35 @@ describe("MemoryInspector lifecycle actions", () => {
   });
 
   it("reads the memory again when a verify is refused because the content changed", async () => {
-    vi.mocked(api.verifyMemory).mockRejectedValueOnce(
-      new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } }),
-    );
+    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
+    vi.mocked(api.verifyMemory).mockRejectedValueOnce(refused);
     await open("writer", { ...LIVE, content_sha256: "abc" });
-    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, value: "oat milk, one sugar", content_sha256: "def" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, value: "oat milk, one sugar", content_sha256: "ghi" });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(
+      expect(toastWithId).toHaveBeenCalledWith(
         "This memory changed since it was opened. Check the current content, then try again.",
         "info",
+        refused,
       ),
     );
     expect(await screen.findByText("oat milk, one sugar")).toBeInTheDocument();
     expect(toastError).not.toHaveBeenCalled();
     // The next try attests the text now shown, never the hash the refusal returned unread.
+    vi.mocked(api.verifyMemory).mockResolvedValueOnce({
+      found: true,
+      changed: true,
+      verified_by: "human:o@example.com",
+      verified_at: "2026-09-18T10:00:00Z",
+      verification: "human",
+      content_sha256: "ghi",
+    });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
-      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", { revoke: false, ifMatchSha256: "def" }),
+      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", { revoke: false, ifMatchSha256: "ghi" }),
     );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:o@example.com", "ok"));
+    expect(toastError).not.toHaveBeenCalled();
     cleanup();
 
     const down = new ApiError({ status: 503, code: "ADMISSION_CONTENDED" });
@@ -403,6 +418,23 @@ describe("MemoryInspector lifecycle actions", () => {
     await open("writer", { ...LIVE, content_sha256: "abc" });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("Verify failed", down));
+  });
+
+  it("says a memory is gone when the verify finds no row", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValueOnce({
+      found: false,
+      changed: false,
+      verified_by: "",
+      verified_at: null,
+      verification: "none",
+      content_sha256: "",
+    });
+    await open("writer", { ...LIVE, content_sha256: "abc" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, found: false });
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("This memory is no longer live", "info"));
+    expect(await screen.findByText("Memory not found. It may have been deleted.")).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Verified as"), "ok");
   });
 
   it("says why a share was refused", async () => {
