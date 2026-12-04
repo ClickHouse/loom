@@ -316,19 +316,19 @@ and the retirement when the namespace goes: `code.repo.remove`, `namespace.delet
 `collection.delete` and the erasure step `knowledge_sources.retire`) is serialized by a
 lease, so a write's checks still hold when it writes; a probe runs outside it. A write
 that finds the lease held past a short wait answers `OVERLOADED` and can be retried; one
-whose lease store cannot answer is refused, never run unlocked. The one writer outside
-the lease is `loom secrets reseal`, which writes a row it read again at that row's
-version + 1, so any later write wins over it. Versions come from the ClickHouse servers'
-clocks, so writes stay ordered while those clocks differ by less than the time between
-them.
+whose lease store cannot answer is refused, never run unlocked. `loom secrets reseal`
+takes the lease too: it reads each row again under it, leaves one that was erased or
+rewritten since its scan, so it never brings back an erased row, and writes the rest
+at that row's version + 1.
 
 A removed source's row stays, inactive and with its credential cleared. With
 `delete_documents`, the row also carries the request for the sync worker, even when no
 document is counted yet (a sync turn running at that moment may still write one); the
 worker clears it once none is left. A worker source's owner, with the writer role, or
 the namespace's administrator removes it the same way; it keeps its stored
-registration, and `delete_documents` queues nothing, since no store holds a worker
-copy. Removing a repository (`code.repo.remove`) retires
+registration, and `delete_documents` queues nothing and counts no documents: this
+build writes no worker copy, and copies a later build wrote stay until that build's
+cleanup removes them. Removing a repository (`code.repo.remove`) retires
 the sources registered on its namespace the same way and names them in
 `sources_deactivated`; the purge of the repository's code index that follows deletes
 their sync state (it lives in `loom.code_index_state`) and the namespace's documents,

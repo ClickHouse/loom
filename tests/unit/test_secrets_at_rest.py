@@ -466,3 +466,69 @@ def test_assistant_reseal_statements_are_bounded_inside_the_retained_lease(monke
 
     asyncio.run(run())
     assert calls == [("assistant.service", 60, 120, client)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_reseal_leaves_a_source_erased_or_rewritten_since_its_scan(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from server.cli import secrets as cli
+    from server.knowledge.app import sources
+
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    stale = seal("knowledge_sources.secret", "source-credential")
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+
+    def row(name: str, version: int) -> dict:
+        return {
+            "org": "o",
+            "namespace": "docs",
+            "name": name,
+            "secret_enc": stale,
+            "version": version,
+        }
+
+    # Scanned at version 1; under the lease "erased" is gone and "rewritten" is newer.
+    current = {"kept": row("kept", 1), "rewritten": row("rewritten", 2)}
+    held: list[str] = []
+    inserted: list[dict] = []
+
+    class Ch:
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            if "loom.knowledge_sources" in sql and "secret_enc != ''" in sql:
+                return [row(name, 1) for name in ("erased", "kept", "rewritten")]
+            return []
+
+        async def query_one(self, sql: str, params: dict | None = None) -> dict | None:
+            if "loom.knowledge_sources" in sql:
+                assert held, "a source row was read again outside its lease"
+                assert params is not None
+                return current.get(params["name"])
+            return None
+
+        async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
+            assert held, "a source row was written outside its lease"
+            inserted.extend(rows)
+
+    @asynccontextmanager
+    async def lease(org: str, namespace: str, **_kw: object):
+        held.append(f"{org}/{namespace}")
+        try:
+            yield
+        finally:
+            held.pop()
+
+    monkeypatch.setattr(sources, "sources_lease", lease)
+    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
+    assert counts["loom.knowledge_sources.secret_enc"] == 1 and lost == {}
+    if dry_run:
+        assert inserted == []
+    else:
+        [written] = inserted
+        assert written["name"] == "kept" and written["version"] == 2
+        monkeypatch.setattr(settings, "jwt_secret_previous", "")
+        assert unseal("knowledge_sources.secret", written["secret_enc"]) == "source-credential"

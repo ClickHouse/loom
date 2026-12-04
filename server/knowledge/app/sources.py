@@ -1168,8 +1168,8 @@ async def handle_knowledge_source_remove(
         # request once none is left.
         pending_delete = input.delete_documents
         if worker:
-            # No store holds a worker copy, so nothing is queued, as namespace
-            # retirement queues nothing for one.
+            # This build writes no worker copy, and native retirement cannot find one
+            # a later build wrote, so nothing is queued, as for namespace retirement.
             pending_delete = False
         elif src.access == domain.MIRRORED_ACCESS:
             pending_delete = await _queue_retirement(src)

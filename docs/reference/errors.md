@@ -430,7 +430,7 @@ Raised in `server/knowledge/app/conversations.py`.
 
 #### `CONNECTION_UNAVAILABLE`
 
-Raised in `server/knowledge/app/connected_accounts.py`.
+Raised in `server/knowledge/app/connected_accounts.py`, `server/knowledge/app/connected_sources.py`.
 
 #### `CONSTRAINT_VIOLATION`
 

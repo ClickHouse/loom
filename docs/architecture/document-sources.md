@@ -51,8 +51,10 @@ for a worker source stay until a build with worker cleanup removes them.
 
 `knowledge.source.remove` removes a worker source as namespace retirement does: its
 owner, with the writer role, or the namespace's administrator writes it inactive, its
-credentials cleared, its stored registration kept and nothing queued, since no store
-holds a worker copy. `knowledge.source.check`, `update`, `rotate`, `sync_now`,
+credentials cleared, its stored registration kept and nothing queued, and answers
+`documents_pending` 0 even with `delete_documents`: this build writes no worker copy,
+and copies a later build wrote stay until that build's cleanup removes them.
+`knowledge.source.check`, `update`, `rotate`, `sync_now`,
 `push_configure`, `push_status` and `push_confirm` refuse a worker source with
 `SOURCE_WORKER_OWNED`, which does not clear on retry, and `add` refuses the name of a
 removed one the same way.

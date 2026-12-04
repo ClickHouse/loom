@@ -395,7 +395,7 @@ async def test_foreign_writer_is_refused_but_current_admin_can_run_local_control
     with (
         request_work.bind(bag),
         acting_as(_operator(Role.WRITER)),
-        pytest.raises(ValidationError, match="^the connected account is unavailable$"),
+        pytest.raises(ValidationError, match="^the source's owner account is unavailable$"),
     ):
         await _local_operation(operation)
     assert state.source_writes == state.state_writes == state.retirement_rows == []

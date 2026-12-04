@@ -205,8 +205,9 @@ def test_remove_of_a_worker_row_refuses_a_writer_who_is_not_its_owner(
     remove = sources.handle_knowledge_source_remove(
         KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=name, confirm=name)
     )
-    with pytest.raises(ValidationError, match="connected account is unavailable"):
+    with pytest.raises(ValidationError, match="the source's owner account is unavailable") as no:
         asyncio.run(remove)
+    assert no.value.to_detail()["code"] == "CONNECTION_UNAVAILABLE"
     assert fake.rows == before
 
 

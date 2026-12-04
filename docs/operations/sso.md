@@ -656,11 +656,13 @@ What Loom does with each request:
   and service accounts, then erases their connected accounts, their source worker
   accounts and the worker sources they registered, in every namespace. Every
   delete reads the owners of all worker sources in the deployment to find the
-  user's; past `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` such owners, or when
-  that read or the erasure outlasts `LOOM_KNOWLEDGE_CONNECTED_STOP_TIMEOUT_S`, a
-  delete answers 503, and a retry finishes it. The provider creating them again reactivates them,
-  answering after the same wait; a retry of that create waits out the rest,
-  then answers 409.
+  user's. When that read or the erasure outlasts
+  `LOOM_KNOWLEDGE_CONNECTED_STOP_TIMEOUT_S`, or a worker source written meanwhile
+  is left, the delete answers 503 and a retry finishes it. Past
+  `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` such owners it answers 503 on
+  every retry, until that limit is raised above their count. The provider
+  creating them again reactivates them, answering after the same wait; a retry
+  of that create waits out the rest, then answers 409.
 
 SCIM keeps its revocations apart from an operator's. Each subject a
 deactivation revokes gets a SCIM revocation of its own, beside the one
