@@ -693,12 +693,9 @@ describe("chat not set up", () => {
     expect(body).toHaveTextContent("Chat isn't set up");
     expect(body).toHaveTextContent("An operator configures the assistant provider and model for this deployment.");
     expect(body).not.toHaveTextContent("Models & keys");
-    await userEvent.setup().click(within(body).getByRole("button", { name: "How to configure the assistant" }));
-    await until(() => panel().hasAttribute("hidden"));
-    expect(useStore.getState().view).toBe("help");
-    expect(new URLSearchParams(location.search).get("page")).toBe("operations/assistant.md");
-    expect(location.hash).toBe("#configuration");
-    expect(inertOnPage()).toBeNull();
+    const link = within(body).getByRole("link", { name: "How to configure the assistant (opens in a new tab)" });
+    expect(link).toHaveAttribute("href", "https://loom.clickhouse.com/docs/operations/assistant#configuration");
+    expect(link).toHaveAttribute("target", "_blank");
   });
 });
 

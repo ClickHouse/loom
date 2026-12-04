@@ -71,6 +71,7 @@ BUILD_INPUTS = (
     "docs/components.ts",
     "docs/components/DocsBreadcrumb.astro",
     "docs/components/DocsFooter.astro",
+    "docs/components/DocsLandingSearch.astro",
     "docs/components/DocsLogo.astro",
     "docs/components/DocsOutline.astro",
     "docs/components/DocsPagination.astro",

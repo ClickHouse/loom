@@ -254,9 +254,9 @@ class GrantBusyError(LoomServerError):
 
 
 class OverloadedError(LoomServerError):
-    """503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared
-    memory, the document bucket's transfers or streams, an override's lock, a
-    namespace's document-source lease or definition-promotion claim, the blacklist's
+    """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
+    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared
+    memory, the document bucket's transfers or streams, an override's lock, the blacklist's
     regex matchers, or a conversation delete or compaction stayed contended. The pool:
     every pooled connection was busy past `ch_pool_wait_ms`; ClickHouse's memory: a
     statement found the server's or the ClickHouse user's memory, which every query
@@ -342,8 +342,9 @@ class BackendUnavailableError(LoomServerError):
     """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the
     router's directory failed, or the git mirror an `at_commit` read needs is not ready yet
     or git did not answer. The router's lookup and operator API send the code for their
-    directory. `retry_after_s` is the wait: 1 s, unless the router named one or the mirror
-    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way).
+    directory. `retry_after_s` is the wait: 1 s, unless the router named one, the mirror
+    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way),
+    or a credit retraction's mutation check asks for 5 s.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
