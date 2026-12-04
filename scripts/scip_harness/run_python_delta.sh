@@ -67,7 +67,7 @@ from server.settings import settings
 async def m():
     c = get_client(); await c.connect()
     from server.code.store.index import CodeRepo
-    from server.code.app.index.producer_inference import worker_owns
+    from server.code.app.index.producer_inference import dropped, worker_owns
     from server.code.domain.index.repos import configured_repos
     from server.code.app.index.repo_registry import read_registry_or_exit
     await read_registry_or_exit("run_python_delta")
@@ -83,6 +83,8 @@ async def m():
         owner = "worker"
     elif producer in ("go", "typescript"):
         owner = producer  # its in-process worker moves this checkout
+    elif cfg and "python" in dropped(cfg):
+        owner = "excluded"
     elif cfg and not producer and not await worker_owns(repo, cfg, "python"):
         owner = "none"  # the tree calls for no Python tier
     else:
@@ -100,6 +102,10 @@ PYEOF
   fi
   if [[ "$OWNER" == "none" ]]; then
     echo ">> $NS: the tree has no Python build file — no python tier"
+    exit 0
+  fi
+  if [[ "$OWNER" == "excluded" ]]; then
+    echo ">> $NS: scip_excluded_producers drops the python tier, skipping"
     exit 0
   fi
   if [[ "$OWNER" != "manual" ]]; then

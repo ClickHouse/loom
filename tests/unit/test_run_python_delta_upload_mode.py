@@ -148,6 +148,15 @@ def test_a_tree_without_a_python_build_file_gets_no_python_pass(repos) -> None:
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
 
 
+def test_a_python_tier_the_entry_excludes_gets_no_pass(repos) -> None:
+    out, calls = _run(
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="excluded"
+    )
+    assert "scip_excluded_producers drops the python tier" in out
+    assert calls == ""
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+
+
 def test_an_unseeded_git_head_indexes_nothing(repos) -> None:
     out, calls = _run(repos, wm="-", head="-", bare=str(repos["bare"]))
     assert "git_head not seeded" in out
@@ -193,7 +202,9 @@ def _ident_snippet() -> str:
         # a tier the tree calls for runs beside the named one, unless the entry drops it
         (["go.mod", "pyproject.toml"], "go", (), (), True, "worker"),
         (["go.mod", "pyproject.toml"], "go", (), ("python",), True, "go"),
-        (["go.mod", "pyproject.toml"], "", (), ("python",), True, "none"),
+        (["go.mod", "pyproject.toml"], "", (), ("python",), True, "excluded"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), True, "excluded"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), False, "excluded"),
     ],
 )
 def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
@@ -201,7 +212,8 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
 ) -> None:
     """The Python worker takes what it owns; a Go or TypeScript entry's worker moves its
     checkout; an entry naming no producer gets the manual pass only where its tree has a
-    Python build file (its Go and TypeScript tiers work in their own trees)."""
+    Python build file (its Go and TypeScript tiers work in their own trees), and no entry
+    gets it for a Python tier it excludes."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
