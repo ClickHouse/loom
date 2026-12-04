@@ -158,7 +158,13 @@ def encode_worker_source(
 ) -> KnowledgeSource:
     """Encode an authorized registration without an upstream credential or endpoint, as
     the raw history columns `decode_worker_source` reads back."""
-    if not org or not namespace or not owner or owner == "-" or not name or not source_id.int:
+    if not (
+        known_identity(org)
+        and known_identity(namespace)
+        and known_identity(owner)
+        and name
+        and known_uuid(source_id)
+    ):
         raise WorkerSourceRefused("worker source unavailable")
     try:
         items = _Items.validate_python(selection, strict=True)

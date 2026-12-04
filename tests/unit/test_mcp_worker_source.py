@@ -188,6 +188,9 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
         for fields in (
             {"owner": "-"},
             {"owner": ""},
+            {"owner": " alice"},
+            {"org": "-"},
+            {"namespace": ""},
             {"name": ""},
             {"source_id": UUID(int=0)},
             {"selection": selected * 2},

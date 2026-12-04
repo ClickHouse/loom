@@ -132,8 +132,8 @@ class _Flow:
         )
         return bytearray(json.dumps({"statement": statement}).encode())
 
-    async def link(self):
-        deadline = asyncio.get_running_loop().time() + 5
+    async def link(self, seconds: float = 5):
+        deadline = asyncio.get_running_loop().time() + seconds
         return await link_worker_account(
             self.authority, connection_id=UUID(int=4), generation=7, deadline=deadline
         )
@@ -176,3 +176,18 @@ async def test_a_conflicting_account_refuses_and_spends_nothing(monkeypatch) -> 
         await flow.link()
     assert len(flow.consumed) == 1
     assert flow.committed == ["issue"]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_never_answers_is_refused_at_the_deadline(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+
+    async def silent(worker_id: UUID, grant: str) -> bytearray:
+        await asyncio.Future[None]()
+        raise AssertionError("the deadline did not cancel the request")
+
+    flow.authority.route.channel.request_enrollment = silent
+    async with asyncio.timeout(5):  # bounds the test if the deadline were not enforced
+        with pytest.raises(EnrollmentRefused):
+            await flow.link(seconds=0.05)
+    assert len(flow.issued) == 1 and flow.consumed == []

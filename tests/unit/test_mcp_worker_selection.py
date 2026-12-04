@@ -1,6 +1,5 @@
 import asyncio
 import json
-import time
 import unittest
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -17,6 +16,7 @@ from server.knowledge.app.mcp_worker_selection import SelectionAuthority, verify
 from server.knowledge.domain import mcp_worker_setup as setup
 from server.knowledge.domain.mcp_identity import ResourceIdentity, selection_sha256
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
+from tests.unit.clock_fake import ManualClock, idle_time
 
 
 def _reserving(channel):
@@ -119,41 +119,6 @@ def test_the_largest_selection_is_proved_with_time_left_to_confirm() -> None:
     assert setup.MAX_SELECTION_GRANT_AGE_SECONDS - seconds - 2 == 56
 
 
-class _VirtualTimeLoop(asyncio.SelectorEventLoop):
-    """An event loop whose clock jumps to its next timer whenever nothing is ready, so a
-    fake worker's fixed check time costs no wall time and no scheduling jitter."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._virtual = 0.0
-
-    def time(self) -> float:
-        return self._virtual
-
-    def _run_once(self) -> None:
-        ready, scheduled = self._ready, self._scheduled  # type: ignore[attr-defined]
-        # The base loop drops cancelled timers only after this, so skip them here.
-        live = [handle.when() for handle in scheduled if not handle.cancelled()]
-        if not ready and live:
-            self._virtual = max(self._virtual, min(live))
-        super()._run_once()  # type: ignore[misc]
-
-
-def test_the_virtual_clock_skips_cancelled_timers() -> None:
-    # A cancelled timer before the next live one must not make the loop wait in real
-    # time for the gap between them.
-    async def wait() -> float:
-        loop = asyncio.get_running_loop()
-        loop.call_later(1, lambda: None).cancel()
-        await asyncio.sleep(30)
-        return loop.time()
-
-    started = time.monotonic()
-    with asyncio.Runner(loop_factory=_VirtualTimeLoop) as runner:
-        assert runner.run(wait()) == 30
-    assert time.monotonic() - started < 5
-
-
 def _prove(count: int, per_check: float, *, first: float | None = None) -> tuple[int, float]:
     """Prove `count` identities against a worker taking `per_check` virtual seconds per
     check (`first` for the first identity); return the identities checked and the
@@ -183,7 +148,9 @@ def _prove(count: int, per_check: float, *, first: float | None = None) -> tuple
 
     channel.check_access.side_effect = check
     items = tuple(ResourceIdentity(id=f"urn:d:{n}", type="resource") for n in range(count))
-    with asyncio.Runner(loop_factory=_VirtualTimeLoop) as runner:
+    # The loop runs on a manual clock: each wait jumps to the next timer, so a fixed check
+    # time costs no wall time and no scheduling jitter.
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock(t=1000.0)):
         elapsed = runner.run(prove())
     return len(checked), elapsed
 

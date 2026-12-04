@@ -89,9 +89,12 @@ class _Admin:
         self.replace_on = AsyncMock(return_value=self.saved)
         self.erasure = AsyncMock(return_value=True)
 
+        self.transactions = 0
+
         @asynccontextmanager
         async def transaction(key):
             assert key == _SCOPE
+            self.transactions += 1
             yield self.conn
 
         monkeypatch.setattr(approval, "current_auth", lambda: self.auth)
@@ -111,8 +114,8 @@ class _Admin:
         monkeypatch.setattr(approval.approvals, "scope_transaction", transaction)
         monkeypatch.setattr(approval.approvals, "replace_on", self.replace_on)
 
-    async def apply(self) -> WorkerApproval:
-        return await apply_worker_approval(_CHANGE, routes=_routes(), not_erasing=self.erasure)
+    async def apply(self, change: ApprovalChange = _CHANGE) -> WorkerApproval:
+        return await apply_worker_approval(change, routes=_routes(), not_erasing=self.erasure)
 
 
 @pytest.mark.asyncio
@@ -150,4 +153,32 @@ async def test_each_admin_refusal_writes_nothing(monkeypatch, refusal: str) -> N
     with pytest.raises(WorkerApprovalRefused):
         await admin.apply()
     admin.replace_on.assert_not_awaited()
+    admin.erasure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_collection_being_erased_takes_no_approval(monkeypatch) -> None:
+    admin = _Admin(monkeypatch)
+    admin.erasure.return_value = False
+    with pytest.raises(WorkerApprovalRefused):
+        await admin.apply()
+    admin.erasure.assert_awaited_once()
+    admin.replace_on.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_stale_generation_is_refused(monkeypatch) -> None:
+    admin = _Admin(monkeypatch)
+    admin.replace_on.return_value = None  # another admin changed the approval first
+    with pytest.raises(WorkerApprovalRefused):
+        await admin.apply()
+    admin.replace_on.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_unprovisioned_mode_never_takes_the_lock(monkeypatch) -> None:
+    admin = _Admin(monkeypatch)
+    with pytest.raises(WorkerApprovalRefused):
+        await admin.apply(replace(_CHANGE, modes=REFRESH))
+    assert admin.transactions == 0
     admin.erasure.assert_not_awaited()

@@ -68,9 +68,7 @@ async def link_worker_account(
     with private_work():
         try:
             async with asyncio.timeout_at(deadline):
-                return await _link(
-                    authority, connection_id=connection_id, generation=generation, deadline=deadline
-                )
+                return await _link(authority, connection_id=connection_id, generation=generation)
         except TimeoutError:
             raise EnrollmentRefused() from None
 
@@ -118,7 +116,7 @@ def _challenge(
 
 
 async def _link(
-    authority: EnrollmentAuthority, *, connection_id: UUID, generation: int, deadline: float
+    authority: EnrollmentAuthority, *, connection_id: UUID, generation: int
 ) -> CurrentConnection:
     route = authority.route
     challenge, wire = _challenge(authority, connection_id, generation)
@@ -149,5 +147,4 @@ async def _link(
         require_current=current,
         request_statement=route.channel.request_enrollment,
         consume=consume,
-        deadline=deadline,
     )

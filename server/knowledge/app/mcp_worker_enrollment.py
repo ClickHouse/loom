@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -164,23 +163,22 @@ async def enroll_worker_connection(
     require_current: Callable[[], Awaitable[bool]],
     request_statement: Callable[[UUID, str], Awaitable[bytearray]],
     consume: Callable[[CurrentConnection], Awaitable[None]],
-    deadline: float,
 ) -> CurrentConnection:
-    """Consume a verified challenge under durable approval and account locks. The route
-    that supplies `key` and `verifier` refuses them equal (`WorkerRoute`)."""
+    """Consume a verified challenge under durable approval and account locks. The caller
+    bounds the whole enrollment with its deadline; the route that supplies `key` and
+    `verifier` refuses them equal (`WorkerRoute`)."""
     with private_work():
         try:
-            async with asyncio.timeout_at(deadline):
-                if not await require_current():
-                    raise EnrollmentRefused()
-                grant = issue_enrollment_grant(challenge, issuer=issuer, key=key)
-                response = await request_statement(challenge.worker_id, grant)
-                # The channel bounds the response (`_MAX_ENROLLMENT_BODY`).
-                if not await require_current():
-                    raise EnrollmentRefused()
-                statement = _EnrollmentResponse.model_validate_json(response).statement
-                connection = verify_enrollment(challenge, statement, verifier=verifier)
-                await consume(connection)
-                return connection
-        except (ValidationError, WorkerReadRefused, TimeoutError):
+            if not await require_current():
+                raise EnrollmentRefused()
+            grant = issue_enrollment_grant(challenge, issuer=issuer, key=key)
+            response = await request_statement(challenge.worker_id, grant)
+            # The channel bounds the response (`_MAX_ENROLLMENT_BODY`).
+            if not await require_current():
+                raise EnrollmentRefused()
+            statement = _EnrollmentResponse.model_validate_json(response).statement
+            connection = verify_enrollment(challenge, statement, verifier=verifier)
+            await consume(connection)
+            return connection
+        except (ValidationError, WorkerReadRefused):
             raise EnrollmentRefused() from None

@@ -89,10 +89,11 @@ async def apply_worker_approval(
         # pooled connection, so they run once before it. The erasure fence, which the
         # lock does fence, runs on the transaction's own connection.
         subject = await _admin(auth, change.key)
+        # The routes file is in memory, so an unprovisioned change never takes the lock.
+        if not _can_approve(change, routes):
+            raise WorkerApprovalRefused()
         async with approvals.scope_transaction(change.key) as conn:
             if not await not_erasing(change.key.org, change.key.namespace, subject, conn):
-                raise WorkerApprovalRefused()
-            if not _can_approve(change, routes):
                 raise WorkerApprovalRefused()
             # The approving admin is the row's writer; the approval is the collection's.
             origin = WriteOrigin(

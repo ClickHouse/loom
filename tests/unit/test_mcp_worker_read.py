@@ -460,7 +460,6 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         held = [asyncio.create_task(stored()) for _ in range(2)]
         await self._until(arrived, paths, 2)
         try:
-            self.assertEqual(channel._busy["stored"], 2)
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await stored()
             # Proofs keep their own slots while stored checks are full.
@@ -473,19 +472,38 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             for task in held:
                 task.cancel()
             await asyncio.gather(*held, return_exceptions=True)
-        self.assertEqual(channel._busy, {"live": 0, "proof": 0, "stored": 0})
         # Two held stored checks and the proof's check reached the worker; the refused one
         # sent nothing.
         self.assertEqual(len(paths), 3)
+        # Cancelling freed every slot: a full share of each kind reaches the worker again.
+        async with channel.selection_proof() as check:
+            again = [asyncio.create_task(stored()) for _ in range(2)]
+            again.append(asyncio.create_task(check(self.scope, require_current=self._authorized)))
+            try:
+                await self._until(arrived, paths, 6)
+            finally:
+                for task in again:
+                    task.cancel()
+                await asyncio.gather(*again, return_exceptions=True)
 
     async def test_a_failed_check_frees_its_slot(self) -> None:
         for status, reason in ((503, "unavailable"), (403, "denied")):
             with self.subTest(reason=reason):
-                channel = self._channel(httpx.MockTransport(lambda r, s=status: httpx.Response(s)))
-                for _ in range(3):  # more than the share: each attempt frees its slot
+                sent: list[str] = []
+
+                def answer(
+                    request: httpx.Request, status: int = status, sent: list[str] = sent
+                ) -> httpx.Response:
+                    sent.append(request.url.path)
+                    return httpx.Response(status)
+
+                channel = self._channel(httpx.MockTransport(answer))
+                # More attempts than the share holds; each reaching the worker shows the one
+                # before freed its slot.
+                for _ in range(3):
                     with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
                         await channel.check_access(self.scope, require_current=self._authorized)
-                self.assertEqual(channel._busy["stored"], 0)
+                self.assertEqual(len(sent), 3)
 
     async def test_enrollment_refuses_past_its_share(self) -> None:
         transport, arrived, paths = self._blocking()
@@ -494,16 +512,16 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         def enroll():
             return channel.request_enrollment(self.scope.worker_id, "grant")
 
-        held = [asyncio.create_task(enroll()) for _ in range(2)]
-        try:
-            await self._until(arrived, paths, 2)
-            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
-                await enroll()
-        finally:
-            for task in held:
-                task.cancel()
-            await asyncio.gather(*held, return_exceptions=True)
-        self.assertEqual(channel._enrolling, 0)
+        for reached in (2, 4):  # the second pair reaches the worker once the first is cancelled
+            held = [asyncio.create_task(enroll()) for _ in range(2)]
+            try:
+                await self._until(arrived, paths, reached)
+                with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                    await enroll()
+            finally:
+                for task in held:
+                    task.cancel()
+                await asyncio.gather(*held, return_exceptions=True)
 
     async def test_one_proof_reservation_at_a_time_released_however_it_ends(self) -> None:
         channel = self._channel()
