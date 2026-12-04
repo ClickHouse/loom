@@ -303,9 +303,9 @@ async def _org_reads(
     """The org's request incidents, whether its counts were read, and its failing
     sources. No single org to read (an org-wide token that named none) is
     `not_permitted`, as is a token that may not read the whole org."""
-    reach: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
-    if reach != "read":
-        return [], reach, OpsIncidentSources(read=reach)
+    whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
+    if whole != "read":
+        return [], whole, OpsIncidentSources(read=whole)
     (calls, answered), sources = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), list[OpsIncident]()),
         _sources_read(org),

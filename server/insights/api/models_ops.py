@@ -170,8 +170,9 @@ class OpsIncidentsInput(BaseModel):
     It lists failing readiness checks, providers and workers, and the share of the org's
     calls that failed on the server; beside them, the org's document sources whose last
     sync failed. Only a caller that reads the org whole (an org admin over `*`, a platform
-    admin) reads the calls and the sources, and the sources leave out the collections it
-    holds no grant for; `requests` and `sources.read` say whether they were read.
+    admin) reads the calls and the sources, and for an org admin the sources leave out the
+    collections it holds no grant for; `requests` and `sources.read` say whether they were
+    read.
     Identity is optional: the org is the token's (role check only; no namespace is
     addressed)."""
 

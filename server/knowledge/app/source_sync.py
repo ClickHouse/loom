@@ -192,8 +192,8 @@ class SourceGone(Exception):
 
 
 class SourcesFailed(RuntimeError):
-    """A leg of the pass failed for most of what it handled (sources, or for the mining
-    documents tried) in most of the orgs it serves: its one failure note. A source's
+    """A leg of the pass failed for most of what it handled (sources, or, for the mining,
+    the documents tried) in most of the orgs it serves: its one failure note. A source's
     failure is in its sync state, and one org's failures are its own unless most orgs'
     fail; a retirement, which no tenant fails, serves only the orgs it retired for."""
 
