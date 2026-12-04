@@ -413,11 +413,49 @@ async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_ca
         assert out.commit_coverage is not None
         return out.commit_coverage.waiting_on
 
+    from server.code.app import ttl_cache
+
     assert await waiting_on() == ["Go"]
     tree.discard("go.mod")
+    ttl_cache.clear_all()  # the tree's memo lapses; the cached status does not
     assert await waiting_on() == []
     tree.add("go.mod")  # Go resumes from its watermark at A
+    ttl_cache.clear_all()
     assert await waiting_on() == ["Go"]
+
+
+@pytest.mark.asyncio
+async def test_a_poller_reads_the_tree_once_per_status_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit poll asks for the tree on every call; the status and the polls inside one
+    status TTL share one read of it."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    reads: list[str] = []
+
+    class CountedTree(_FakeRepo):
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            reads.append(ns)
+            return {"CMakeLists.txt"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", CountedTree)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    for _ in range(3):
+        await index_status.handle_code_index_status(CodeIndexStatusInput(commit="b" * 40))
+    assert reads == ["code-clickhouse"]
 
 
 @pytest.mark.asyncio

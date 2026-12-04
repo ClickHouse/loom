@@ -17,6 +17,7 @@ import pytest
 
 from server.code.api import models_coverage_watch as ops
 from server.code.app import coverage_watch as h
+from server.code.app import ttl_cache
 from server.code.app import watches as svc
 from server.code.app.index import commit_coverage as cc
 from server.code.domain.coverage_watch import CoverageWatch
@@ -245,6 +246,7 @@ async def test_a_tier_whose_last_build_file_went_holds_back_no_watch(
     assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
 
     fake.tree = {"CMakeLists.txt"}
+    ttl_cache.clear_all()  # the tree's memo lapses before the next pass
     got = await svc.notify_once()
     assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
     out = await h.handle_code_coverage_watch(_watch(b))

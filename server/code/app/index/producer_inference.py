@@ -22,12 +22,17 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from server.code.app.ttl_cache import TtlCache
 from server.observability import degradations
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.domain.index.repos import RepoConfig
 
 logger = logging.getLogger(__name__)
+
+# (org, namespace) -> `tree_producers`: a burst of status and coverage polls reads it once
+_trees: TtlCache[tuple[str, str], list[str]] = TtlCache(lambda: settings.code_status_ttl_s)
 
 MARKERS: dict[str, tuple[str, ...]] = {
     "go": ("go.mod",),
@@ -105,14 +110,20 @@ async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
 
 
 async def read_tree(repo: object, cfg: RepoConfig) -> list[str] | None:
-    """`tree_producers` of the entry; None when the read fails. A status or coverage answer
-    then waits on every tier the entry may run, so a failed read never makes a commit ready."""
+    """`tree_producers` of the entry, read at most once per status TTL (the workers read
+    their own); None when the read fails. A status or coverage answer then waits on every
+    tier the entry may run, so a failed read never makes a commit ready."""
+    key = (cfg.org, cfg.namespace)
+    if (tree := _trees.get(key)) is not None:
+        return tree
     try:
-        return await tree_producers(repo, cfg.org, cfg.namespace)
+        tree = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — a status or coverage answer must not fail on it
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("compiler inference unavailable for %s: %s", cfg.namespace, e)
         return None
+    _trees.put(key, tree)
+    return tree
 
 
 async def worker_owns(
