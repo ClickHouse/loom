@@ -791,8 +791,8 @@ def _add_mint_token_parser(sub: Any) -> None:
     p_mint = sub.add_parser(
         "mint-token", help="Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores)."
     )
-    p_mint.add_argument("--subject", required=True)
-    p_mint.add_argument("--org", required=True)
+    p_mint.add_argument("--subject", required=True, help="The token's subject (sub claim).")
+    p_mint.add_argument("--org", required=True, help="The org the token belongs to.")
     p_mint.add_argument(
         "--namespaces",
         nargs="+",
@@ -801,7 +801,11 @@ def _add_mint_token_parser(sub: Any) -> None:
         "for wildcard. Mutually exclusive with --namespace-role.",
     )
     p_mint.add_argument(
-        "--roles", nargs="+", default=["writer"], choices=["viewer", "writer", "admin"]
+        "--roles",
+        nargs="+",
+        default=["writer"],
+        choices=["viewer", "writer", "admin"],
+        help="Roles the token grants (default writer).",
     )
     p_mint.add_argument(
         "--platform-admin",

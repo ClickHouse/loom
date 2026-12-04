@@ -1,8 +1,9 @@
-"""The scope values of erasure requests as `loom.erasure_requests` holds them.
+"""The scope values of erasure requests as `loom.erasure_requests` holds them, and the
+placeholder a user erasure writes over what it scrubs.
 
-Pure and I/O-free: the erasure plane validates and runs its sagas by them, and the
-knowledge plane's move of originals to the bucket, its document restore and move, and a
-source's add read the ledger by them.
+Pure and I/O-free: the erasure plane validates and runs its sagas by them, and a plane
+that waits for an erasure's scope judges by `may_cover` whether an unfinished erasure may
+reach the namespace its work touches.
 """
 
 from __future__ import annotations
@@ -10,6 +11,11 @@ from __future__ import annotations
 import json
 
 from server.core.naming import is_reserved_name
+
+# What a user erasure writes in place of the identifiers it scrubs (a user id, a memory
+# key, a usage label's principal and run). A client may name a run so too; the run form
+# of `run.retract_credit` answers that run as not found.
+ERASED = "<erased>"
 
 
 def parse_namespace_list(scope_value: str) -> list[str]:

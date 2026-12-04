@@ -103,11 +103,14 @@ remote, and any host can rebuild the mirror from it.
   `git blame` runs, which makes a history read a network read and would reach the
   remote outside the repository-job sandbox.
 - **The gate.** Every history read goes through `mirrors.history_dir`, which returns
-  the mirror or why there is none. Until the mirror
-  is there the read answers `no_git_mirror: cloning <entry>` (or why it will not be
-  cloned here) instead of a git error, and starts the clone if none is running.
-  `LOOM_GIT_HISTORY=none` turns history off on a host: those reads answer
-  `no_git_history`.
+  the mirror of the namespace's own repository entry or why there is none. For a
+  namespace no entry indexes, `history_dir` answers
+  `no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
+  entry's (`LOOM_CODE_*`) included. The PR overlay checks the entry before that and
+  answers `overlay_note: no_repo_entry`. Until the mirror is there the read answers
+  `no_git_mirror: cloning <entry>` (or why it will not be cloned here) instead of a git
+  error, and starts the clone if none is running. `LOOM_GIT_HISTORY=none` turns history
+  off on a host: those reads answer `no_git_history`.
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and
@@ -355,12 +358,12 @@ applies it. Per touched file the apply upserts what the delta emits and tombston
 file's `scip` rows it no longer emits; a deleted file is tombstoned whole. Re-applying a
 delta gives the same live set.
 
-| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                     |
-| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references); a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. The converter still bounds the output to the TypeScript window. |
-| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. The converter still bounds the output to the TypeScript window. |
+| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -726,8 +729,9 @@ word for how sure it is:
   of them. Saturation spreads the units after the last pick.
 - **`pick_confidence`** in the reply is the model's word: `high` when it is confident
   its first pick is a definition the fix changes, `medium` when one of its picks
-  probably is, `low` when probably none is. A caller that sends the results on only
-  when the word is `high` sends fewer lists and fewer wrong ones. The word is of the
+  probably is, `low` when probably none is. The coding-agent plugins' prompt hook
+  sends the picks on `high` or `medium`, nothing on `low`, and a reply with no word as
+  any other answer. The word is of the
   ranking the pick handed on, its first pick first: a reply whose first result is
   another unit (a history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
   `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later
@@ -741,10 +745,17 @@ word for how sure it is:
   failed or its reply was not the object asked for, and that answer is not memoized. A
   reply whose word has no candidate to be about is such a reply: `high` when its first
   number is not on the list, `high` or `medium` when none of its numbers is.
+- **So does a call the inference gateway refuses for the caller**, or asks to wait
+  ([identity headers](llm-architecture.md#identity-headers)): the gateway refused the
+  pick's model and no other call of the search, so the reply carries
+  `retrieval_work.pick_failed` and is not memoized. A call held before it is sent fails
+  the search, as it fails the search's embedding: an org whose model calls are switched
+  off, a switch or an identity that cannot be read, a call that names no customer.
 - **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
-  two to three seconds on a provider's smallest model. Under `deadline_ms` it is skipped
-  when less than 2.5 seconds are left, the floor of the search's other model calls, and
-  cut at the deadline otherwise. A namespace over its LLM cost cap makes no pick call
+  two to three seconds on a provider's smallest model. Under `deadline_ms` the server
+  starts it only with 2.6 s of its deadline left, the 2.5 s floor of the search's other
+  model calls and 100 ms kept for the page, and cuts one still running 100 ms before
+  the deadline. A namespace over its LLM cost cap makes no pick call
   and gets the answer of `rerank: "none"`. A cursor whose stored ranking is gone is
   searched again, with a second pick call.
 

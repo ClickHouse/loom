@@ -37,6 +37,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from server.memory.domain import code_change
+from server.memory.domain.memory_kinds import served_by_its_head
+
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
 # context.pack threads its per-section budget down via max_block_tokens. The
 # value mirrors the read-side reference footprint we curate toward. It is a
@@ -302,6 +305,16 @@ def cap_chunk_share(
     return out, replace
 
 
+def keeps_served_place(hit: Any) -> bool:
+    """A row a step that reorders the served rows leaves where it is: computed evidence or
+    an observation, a governed definition, and a row `code_change.holds_place` names."""
+    return (
+        _source_of(hit) in _TIER0_SOURCES
+        or bool(getattr(hit, "governed", False))
+        or code_change.holds_place(hit)
+    )
+
+
 def session_of_hit(hit: Any) -> str:
     """The source session a hit came from: the row's
     `session_id` when the leg projected it (facts), else the
@@ -329,6 +342,7 @@ def assemble_context_block(
     per_session_cap: int = 0,
     summary_cap: int = 0,
     bound_component_lifts: bool = False,
+    summary_chars: int = 0,
 ) -> list[Any]:
     """Curate the pool into a GENTLE, relevance-ordered, token-budgeted block.
 
@@ -460,6 +474,11 @@ def assemble_context_block(
         if exact and exact in seen_exact:
             continue
 
+        # A summary served by its head (`summary_chars`, 0 = off) is judged and charged by
+        # what is served: a chunk that repeats only its unserved tail is not redundant. The
+        # exact collapse above reads the stored text, so two summaries with one head stay.
+        if summary_chars > 0 and served_by_its_head(h):
+            excerpt = excerpt[:summary_chars]
         tokset = _token_set(excerpt)
         sig = _signal_tokens(excerpt)
         unique_sig = sig - admitted_signals

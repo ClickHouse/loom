@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
+from server.memory.domain.cut_mark import cut_mark
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,10 @@ class EvidenceItem:
     # commit that holds that change, or `unknown` (` changed_in=…` on the line,
     # `session_change.changed_in`).
     changed_in: str = ""
+    # For a text that is the head of a longer record (a summary served short): the call
+    # that reads the whole record (the hit's `next`), which a mark at the line's end names.
+    # The citation alone does not name another user's row. "" for a whole text.
+    rest_call: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,8 @@ def _line(item: EvidenceItem) -> str:
     code += session_change.label(item.changed_in)
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
-    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}")
+    rest = cut_mark(item.rest_call) if item.rest_call else ""
+    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}{rest}")
 
 
 def _opening(states: list[str], changed: bool) -> list[str]:

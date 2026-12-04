@@ -29,7 +29,7 @@ flowchart LR
 
 | Leg           | What runs                                                                                                                                                                                                                                                                                                                            | Kept when                                                                                |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                                          | The hit clears the precision floor (below).                                              |
+| Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                              |
 | Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30).                     |
 | Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).          |
 | Conversations | `conversation.search` over every author.                                                                                                                                                                                                                                                                                             | Cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).                               |
@@ -97,13 +97,13 @@ block too. `explain=true` keeps everything.
 1. **Precision floor.** Memory hits below the floor are withheld; hits from another namespace need
    `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` (0.08) more. `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` below 0 (the default)
    derives the floor from the embedder's calibration; 0 turns it off.
-2. **Home fact first** (`explain=true` keeps everything). When the lead memory hit is a home-namespace fact, or a home
-   fact is within 0.03 similarity of the lead, that fact goes first. The response then drops foreign memory hits more
-   than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign knowledge hits and the
-   conversation section. At most one transcript chunk stays as evidence. The comparison uses similarity, not rank,
-   because rank includes recency and reinforcement boosts. A fact the search ranks down because its code changed
-   (moved, or left in place with nothing below it to pass) never leads, even from the top, where another home fact
-   within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
+2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
+   home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
+   drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
+   knowledge hits and the conversation section. At most one transcript chunk stays as evidence. The comparison uses
+   similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
+   its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
+   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -114,7 +114,12 @@ them. A decision from the scoped repository names its namespace beside its type,
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
 changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
-similar, and the hit's `code_changed_places` counts only the home rows.
+similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit served
+by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
+`[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
+is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
+not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, and a record have
+none and end with `[cut here]` alone.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
 that sends no session id).
@@ -156,13 +161,14 @@ conversation hit.`), then the sections with hits, then a clause for anything wit
 `search.query` (viewer, read-only, idempotent) is served at `POST /v1/search.query` and through the SDKs' generic
 call. It is the same search with the identity explicit:
 
-| Difference                    | MCP `loom_search`                                     | `search.query` over HTTP / SDK                                                                                                                        |
-| ----------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identity                      | `org` from the token; the server picks namespaces     | `org` and `namespace` required; `namespace` is never rewritten                                                                                        |
-| Scope                         | the fan-out above                                     | `namespace_scope` limits memory, knowledge, profile and conversations: `all_mine` adds readable memory-kind namespaces; `this` reads `namespace` only |
-| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                         |
-| Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                              |
-| Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                    |
+| Difference                    | MCP `loom_search`                                     | `search.query` over HTTP / SDK                                                                                                                                                                                            |
+| ----------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity                      | `org` from the token; the server picks namespaces     | `org` and `namespace` required; `namespace` is never rewritten                                                                                                                                                            |
+| Scope                         | the fan-out above                                     | `namespace_scope` limits memory, knowledge, profile and conversations: `all_mine` adds readable memory-kind namespaces; `this` reads `namespace` only                                                                     |
+| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                                                                                             |
+| Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                                                                                                  |
+| Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                                                                                        |
+| Kinds first                   | not in the tool's schema                              | `kinds_first` serves the first page's memory rows of the named kinds first, after the home fact that leads; the memory section's reader block reads it first, then rank order ([kinds](./memory/search-and-ask.md#kinds)) |
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -221,6 +227,11 @@ guide change.
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
   synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
+- Its memory search serves a `kind:summary` row by its head, the rest one `memory.get` away
+  ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it, and
+  the block charges and judges that summary by its head. Its line ends with
+  `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
+  key and agent, and its user and session where they are not `-`.
 - `tokens_estimate` and `fill_ratio` report budget pressure.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones

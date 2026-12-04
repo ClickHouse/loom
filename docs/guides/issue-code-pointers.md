@@ -39,11 +39,9 @@ The pipeline's token needs the `viewer` role on the code namespace
 
 ## Build the block
 
-Loom 1.3.0 does not include these SDK methods or the `loom pointers` command.
-To run the examples from a source checkout, build the
-[Python SDK](../reference/python-sdk.md#install) for Python and
-`python -m loom pointers`, or the
-[TypeScript SDK](../reference/typescript-sdk.md#install) for TypeScript.
+These SDK methods and the `loom pointers` command need Loom 1.4.1 or later: install the
+[Python SDK](../reference/python-sdk.md#install) (`python -m loom pointers`) or the
+[TypeScript SDK](../reference/typescript-sdk.md#install).
 
 In Python:
 
@@ -164,7 +162,10 @@ lists the answer's places to edit:
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
   its first line and its length.
-- Entries keep the index's order, and a span is listed once.
+- The highest-ranked place in the file of the answer's first result is listed first,
+  also when that result is no place itself or is sent as a definition ranked below
+  another file's. The other entries keep the index's order, as all do when that file has
+  no place. A span is listed once.
 - Paths are relative to the repository root, after the checkout prefix when one is
   given, and the lines are those of the indexed commit.
 
@@ -204,15 +205,21 @@ What the plugins do and the SDKs do not:
   defined?", "Who calls `X`?" and "What would changing `X` affect?" get the definition,
   its callers or its impact from a plugin. The SDK method returns an empty string for
   them: call `code.symbol`, `code.callers` or `code.impact`.
+- **Ask for the pick.** For a prompt that reads as a bug report a plugin's search
+  asks for the listwise pick and sends the answer by the model's word
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The SDK method never asks for it.
 - **The install's options.** The test line under the pointers reads the checkout, and
-  the pick (`prompt_pack_pick`) and `LOOM_PROMPT_PACK_MIN_CONF` change the gate. The SDK
-  method has the default gate and no test line.
+  `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and
+  no test line.
 - **Replace their own Loom token by its text.** An SDK keeps no readable copy of its
   key. A Loom token is a signed token, which the shapes above replace.
 - **Cut inside a character.** A plugin cuts at 2,000 UTF-16 code units even inside a
   character outside the Basic Multilingual Plane. The SDKs stop one character earlier.
-- **Wait 2.5 seconds at most.** The SDK call follows the Agent's timeout and retry
-  policy.
+- **Bound the wait at 2.5 seconds, 6 for a bug report it searches for.** A plugin's repository lookup
+  that is not cached can end up to 1.5 s past either bound
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The SDK call follows the Agent's timeout and retry policy.
 
 ## With a coding-agent plugin installed
 
@@ -342,9 +349,11 @@ call. The same request without `llm_legs` or `rerank` reaches the model there, a
 `server_defaults` it makes the three generation calls.
 
 The coding-agent plugins' prompt hook sends the same two fields with its search, so a
-prompt it searches starts no text-generation call either. The one exception is its
-[pick option](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report),
-which is off by default and asks for `rerank: "builtin:pick"`.
+prompt it searches starts no text-generation call either. The one exception is
+[the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report):
+for a prompt that reads as a bug report the hook asks for `rerank: "builtin:pick"`,
+which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL` and none
+elsewhere.
 
 ## What it costs
 

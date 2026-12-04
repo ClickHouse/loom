@@ -104,6 +104,20 @@ PYEOF
   fi
 fi
 
+# indexed_no_file <run> <status>: whether run <run> is confirmed empty, as
+# scip-typescript 0.4.0 reports a process whose projects matched no input file:
+# exit 1, no output, that report on stdout and nothing on stderr. A process that
+# throws while indexing prints the same report, then its stack on stderr. A
+# project whose tsconfig fails to load (an unknown option, an unresolvable
+# extends) prints its diagnostics on stdout before the same report, so stdout
+# must hold nothing else: that project has files the index would lose.
+indexed_no_file() {
+  local part="$WORK/index.part.$1"
+  [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] \
+    && grep -q '^[[:space:]]*error: no files got indexed\.' "$part.log" \
+    && ! grep -qvE '^[[:space:]]*(error: no files got indexed\..*)?$' "$part.log"
+}
+
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
 # files are restored on exit.
@@ -119,7 +133,7 @@ paths_rewrite() {
 # Everything it writes into the tree (the tsconfig paths, a named project's
 # tsconfig.scip.json and package.json stub) is undone on exit.
 index_workspace() {
-  local targets=() configs=() proj
+  local targets=() configs=() proj tracked
   for proj in "${PROJECTS[@]}"; do
     proj=${proj%/}
     # An umbrella reference may name a tsconfig file (e.g. tsconfig.build.json).
@@ -132,6 +146,15 @@ index_workspace() {
       echo ">> project $proj is not in the tree — skipped" >&2
       continue
     }
+    # A directory with no file tracked here or in a submodule has nothing the commit
+    # holds to index; untracked files, such as a stub a killed pass left behind, can
+    # keep it on disk.
+    # The assignment stops the pass under set -e when git cannot read the checkout.
+    tracked=$(git ls-files --recurse-submodules -- "$proj")
+    if [[ -z "$tracked" ]]; then
+      echo ">> project $proj has no tracked file — skipped" >&2
+      continue
+    fi
     if [[ -f "$proj/tsconfig.json" ]]; then
       targets+=("$proj")
       configs+=("$proj/tsconfig.json")
@@ -161,11 +184,6 @@ JSONEOF
   fi
   local ws=()
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
-  # One indexer process per member: scip-typescript walks every target in a
-  # single process and shares its source-file cache across them, so passing
-  # the whole umbrella as arguments keeps the same heap growth the root
-  # pass already hits. Isolated runs drop that cache between members.
-  local parts=() target part i=0
   if [[ ${#targets[@]} -eq 0 ]]; then
     # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
     # is indexed by invoking scip-typescript on the checkout with only the
@@ -180,24 +198,54 @@ JSONEOF
     fi
     return
   fi
-  for target in "${targets[@]}"; do
-    part="$WORK/index.part.$i.scip"
-    NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-      "$SCIP_TYPESCRIPT" index "${ws[@]}" "$target" --output "$part" >&2
-    parts+=("$part")
-    i=$((i + 1))
-  done
-  # Always merge so a single member that followed project references
-  # also drops documents it does not own.
-  local merge_args=() t
-  for t in "${targets[@]}"; do
-    merge_args+=(--project "$t")
-  done
+  # One indexer process per project: scip-typescript shares its source-file
+  # cache across every target of a process, so one process over the umbrella
+  # keeps the heap growth of the root pass. It also indexes each referenced
+  # project inside the process of every member that reaches it; the plan runs
+  # each project of the closures once instead, a project with references
+  # through a generated config without them, and gives the merge each run once
+  # per member whose process would have indexed it, in that order. A project
+  # whose documents the merge would drop for every such member does not run.
+  local plan kind run own arg runs=() owns=() parts=() merge_args=() known_args=() t rc
   for t in "${ALL_PROJECTS[@]}"; do
-    merge_args+=(--known-project "$t")
+    known_args+=(--known-project "$t")
   done
+  plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" -- "${targets[@]}")
+  while IFS=$'\t' read -r kind run arg own; do
+    case "$kind" in
+      config) on_exit "rm -f $(printf %q "$run")" ;;
+      index)
+        runs[run]=$arg
+        owns[run]=$own
+        ;;
+      merge)
+        merge_args+=(--project "$arg")
+        parts+=("$WORK/index.part.$run.scip")
+        ;;
+    esac
+  done <<<"$plan"
+  for run in "${!runs[@]}"; do
+    rc=0
+    NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" \
+      >"$WORK/index.part.$run.log" 2>"$WORK/index.part.$run.err" || rc=$?
+    cat "$WORK/index.part.$run.log" "$WORK/index.part.$run.err" >&2
+    # A referenced project that matches no file was harmless inside a member's
+    # process; alone it is an empty part, which the merge reads as empty. Any
+    # other failure, a killed process included, fails the pass with its status.
+    if [[ $rc -ne 0 ]]; then
+      if [[ "${owns[run]}" == 0 ]] && indexed_no_file "$run" "$rc"; then
+        echo ">> ${runs[run]} indexed no file — read as empty" >&2
+      else
+        echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
+        exit "$rc"
+      fi
+    fi
+  done
+  # Always merge so a member's run that followed project references also
+  # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
-    "${merge_args[@]}" "${parts[@]}"
+    "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
 cd "$CHECKOUT"

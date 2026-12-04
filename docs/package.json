@@ -2,15 +2,16 @@
   "name": "clickhouse-loom-docs",
   "private": true,
   "engines": {
-    "node": ">=22.19"
+    "node": ">=22.23.4"
   },
   "scripts": {
     "dev": "npm run prepare-content && blume dev",
+    "test": "node --test scripts/*.test.mjs theme.test.mjs",
     "prepare-content": "node scripts/sync-playground-engine.mjs --check && node scripts/prepare-content.mjs && node scripts/prepare-click-ui.mjs",
-    "build": "npm run prepare-content && blume build && node scripts/mount-site-pages.mjs",
+    "build": "npm test && npm run prepare-content && blume build && node scripts/mount-site-pages.mjs",
     "preview": "blume preview",
     "check": "blume check",
-    "validate": "npm run prepare-content && blume validate --strict"
+    "validate": "npm test && npm run prepare-content && blume validate --strict"
   },
   "dependencies": {
     "@astrojs/react": "7.1.9",

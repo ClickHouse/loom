@@ -185,6 +185,13 @@ _WORKERS: tuple[_Worker, ...] = (
         "recalibration_interval_seconds",
     ),
     _Worker(
+        "code_calibration",
+        "server.code.workers.calibration",
+        "code_calibration_enabled",
+        "code_calibration_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
         "erasure_recovery",
         "server.erasure.workers.recovery",
         "erasure_recovery_enabled",

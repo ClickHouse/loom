@@ -1049,7 +1049,7 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
             """,
         ],
         """
-        SELECT domain, successful_requests, active_installations, active_accounts
+        SELECT domain, successful_requests, active_installations, active_accounts, length(installations) AS details
         FROM loom_product_analytics.public_adoption_domain_accounts
         WHERE range_days = 30 ORDER BY domain
         """,
@@ -1060,24 +1060,28 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
             "successful_requests": 394,
             "active_installations": 5,
             "active_accounts": None,
+            "details": 0,
         },
         {
             "domain": "company.example",
             "successful_requests": 100,
             "active_installations": 1,
             "active_accounts": 3,
+            "details": 1,
         },
         {
             "domain": "gmail.com",
             "successful_requests": 36,
             "active_installations": 1,
             "active_accounts": None,
+            "details": 1,
         },
         {
             "domain": "hotmail.com",
             "successful_requests": 12,
             "active_installations": 1,
             "active_accounts": None,
+            "details": 1,
         },
     ]
 
@@ -1088,6 +1092,7 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
     # The warehouse view uses the fixture clock, while the snapshot TTL uses real UTC.
     today = datetime.now(UTC).date()
     yesterday = today - timedelta(days=1)
+    earlier = yesterday - timedelta(days=1)
     clock = f"toDateTime('{today} 01:30:00', 'UTC')"
     warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
     [report] = run(
@@ -1112,10 +1117,10 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
                  3, '1.2.0', 'oss', '26.1.1', 'oss', '16.8', 4, 4, 4, true, NULL, [('capped.example', 1, 4)], [], NULL),
                 ('stale', '{yesterday} 12:00:00', '{today} 00:00:00', '{yesterday}',
                  3, '1.2.0', '', '26.1.0', '', '', 1, 1, 1, true, NULL, [('stale.example', 1, 1)], [], NULL),
-                ('v2-only', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
-                 2, '1.2.0', '', '26.1.0', '', '', 6, 6, NULL, true, NULL, [('live.example', 1, 6)], [], NULL),
-                ('v2-only', '{yesterday - timedelta(days=1)} 12:00:00', '{yesterday} 00:00:00',
-                 '{yesterday - timedelta(days=1)}', 3, '1.2.0', '', '26.1.0', '', '', 0, 0, 0, true, 0, [], [], 4)
+                ('v2-only', '{earlier} 00:00:00', '{earlier} 12:00:00', '{earlier}',
+                 2, '1.1.0', 'cloud', '25.12.0', 'oss', '16.8', 6, 6, NULL, true, NULL, [('live.example', 1, 6)], [], NULL),
+                ('v2-only', '{earlier - timedelta(days=1)} 12:00:00', '{earlier} 00:00:00',
+                 '{earlier - timedelta(days=1)}', 3, '1.2.0', '', '26.1.0', '', '', 0, 0, 0, true, 0, [], [], 4)
             """,
             f"""
             INSERT INTO loom_product_analytics.adoption_domain_snapshots
@@ -1168,8 +1173,7 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
         (row["range_days"], row["domain"]): row
         for row in map(json.loads, report["domain_accounts"])
     }
-    # measured's signed-up users (9) plus v2-only's (4): its newest report is a half day
-    # without them, so its earlier complete day stands.
+    # The two installations contribute their own latest versions and signed-up user counts.
     for range_days, count in [(30, 13), (90, 13), (365, 13)]:
         assert accounts[range_days, "live.example"] == {
             "range_days": range_days,
@@ -1179,11 +1183,31 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
             "active_accounts": count,
             "account_reporting_installations": 2,
             "loom_version": "1.2.0",
-            "clickhouse_versions": [["", "26.1.0"], ["oss", "26.1.0"]],
-            "postgres_versions": [["cloud", "17.5"]],
+            "clickhouse_versions": [["cloud", "25.12.0"], ["oss", "26.1.0"]],
+            "postgres_versions": [["cloud", "17.5"], ["oss", "16.8"]],
             "day": yesterday.isoformat(),
-            "first_seen": yesterday.isoformat(),
+            "first_seen": earlier.isoformat(),
             "last_seen": yesterday.isoformat(),
+            "installations": [
+                {
+                    "successful_requests": 23,
+                    "active_accounts": 9,
+                    "loom_version": "1.2.0",
+                    "clickhouse": ["oss", "26.1.0"],
+                    "postgres": ["cloud", "17.5"],
+                    "first_seen": yesterday.isoformat(),
+                    "last_seen": yesterday.isoformat(),
+                },
+                {
+                    "successful_requests": 6,
+                    "active_accounts": 4,
+                    "loom_version": "1.1.0",
+                    "clickhouse": ["cloud", "25.12.0"],
+                    "postgres": ["oss", "16.8"],
+                    "first_seen": earlier.isoformat(),
+                    "last_seen": earlier.isoformat(),
+                },
+            ],
         }
     # Without signed-up users, capped and stale count the contact addresses they report.
     capped = accounts[30, "capped.example"]
@@ -1204,6 +1228,7 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
     assert shared["loom_version"] == "1.3.0"
     assert shared["clickhouse_versions"] == [["", "26.1.0"], ["cloud", "26.1.1"]]
     assert shared["postgres_versions"] == [["", "16.8"], ["oss", "18.1"]]
+    assert [row["active_accounts"] for row in shared["installations"]] == [None, None]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
