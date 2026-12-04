@@ -1,0 +1,386 @@
+"""run.reliance: what a run was served, at which revisions, and what its client
+reported relying on.
+
+One pure function derives an item's state from the run's read receipts (the record)
+and the run row's `memories_used` (the report). The handler reads both under the
+addressed `(org, namespace)` and prints versions, never a content hash or a reader.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from server.memory.domain.read_receipts import DOCUMENT, MEMORY
+from server.tasks.api.models_run import RunRelianceInput, RunRelianceOutput
+from server.tasks.domain.reliance import (
+    Reported,
+    Revision,
+    Served,
+    reliance,
+    revisions_of,
+)
+from server.tasks.store import runs as runs_store
+from tests.unit.test_run_ledger import T0, _FakeCH, _run_row
+
+ROOT = Path(__file__).resolve().parents[2]
+
+V1 = 1_780_000_000_000_000_001
+V2 = 1_780_000_000_000_000_002
+V3 = 1_780_000_000_000_000_003
+H1 = "a" * 64
+H2 = "b" * 64
+T1 = T0 + timedelta(seconds=30)
+
+
+def _served(key: str, seen: list[tuple[str, int]], kind: str = MEMORY, at: datetime = T0) -> Served:
+    return Served(kind, key, seen, at)
+
+
+# ------------------------------------------------------------------ the function
+
+
+def test_each_state_follows_the_record_and_the_report() -> None:
+    served = [
+        _served("served-only", [(H1, V1)]),
+        _served("by-version", [(H1, V1)]),
+        _served("by-hash", [(H2, V2)]),
+        _served("other-revision", [(H1, V1)]),
+        _served("docs://guide", [("", 3)], kind=DOCUMENT, at=T1),
+    ]
+    reported = [
+        Reported("by-version", version=V1),
+        Reported("by-hash", sha256=H2),
+        Reported("other-revision", version=V3, sha256=H2),
+        Reported("no-record", version=V1, sha256=H1),
+    ]
+
+    out = {(i.kind, i.key): i for i in reliance(served, reported)}
+
+    # A run that retrieves an item and does not report it.
+    assert out[(MEMORY, "served-only")].state == "returned"
+    assert out[(MEMORY, "served-only")].revisions == (Revision(H1, (V1,)),)
+    # A report whose version or hash is in the run's record.
+    assert out[(MEMORY, "by-version")].state == "reported_and_served"
+    assert out[(MEMORY, "by-hash")].state == "reported_and_served"
+    # A report of a revision the record does not hold keeps the revisions served.
+    assert out[(MEMORY, "other-revision")].state == "reported"
+    assert out[(MEMORY, "other-revision")].revisions == (Revision(H1, (V1,)),)
+    # A report with no record: no revision, never the item's latest, and no time.
+    missing = out[(MEMORY, "no-record")]
+    assert missing.state == "not_recorded"
+    assert missing.revisions == () and missing.last_served is None
+    # A document is recorded by its revision number.
+    doc = out[(DOCUMENT, "docs://guide")]
+    assert doc.state == "returned" and doc.last_served == T1
+    assert doc.revisions == (Revision("", (3,)),)
+    assert len(out) == 6
+
+
+def test_a_key_only_report_of_a_served_item_reads_reported_beside_its_revisions() -> None:
+    [item] = reliance([_served("k", [(H1, V1), (H2, V2)], at=T1)], [Reported("k")])
+
+    assert item.state == "reported"
+    assert item.revisions == (Revision(H2, (V2,)), Revision(H1, (V1,)))
+    assert item.last_served == T1
+
+
+def test_a_zero_version_or_an_empty_hash_never_matches_a_report() -> None:
+    # The record holds the item with no revision; the report names none either.
+    [unrevised] = reliance([_served("k", [("", 0)])], [Reported("k", version=0, sha256="")])
+    assert unrevised.state == "reported"
+    # A hash recorded with no version is not matched by a zero version.
+    [hashed] = reliance([_served("k", [(H1, 0)])], [Reported("k", version=0)])
+    assert hashed.state == "reported"
+    # A version recorded with no hash is not matched by an empty hash.
+    [versioned] = reliance([_served("k", [("", V1)])], [Reported("k", sha256="")])
+    assert versioned.state == "reported"
+
+
+def test_versions_under_one_hash_are_one_revision() -> None:
+    # One content read as the row, as its search document and by hash alone.
+    assert revisions_of([(H1, V2), (H1, V1), (H1, 0), (H1, V2)]) == (Revision(H1, (V1, V2)),)
+
+
+def test_a_hashless_receipt_joins_the_revision_that_lists_its_version() -> None:
+    # A leg that reads no hash held the stored row another read hashed.
+    assert revisions_of([(H1, V1), ("", V1)]) == (Revision(H1, (V1,)),)
+    # A version no hashed revision lists is a revision of its own, highest version first.
+    assert revisions_of([(H1, V1), ("", V2)]) == (Revision("", (V2,)), Revision(H1, (V1,)))
+
+
+def test_a_hash_with_no_version_is_a_revision_with_no_versions() -> None:
+    # Two contents served by hash alone are two revisions, listed after a versioned one.
+    assert revisions_of([(H2, 0), (H1, 0), ("", V1)]) == (
+        Revision("", (V1,)),
+        Revision(H1, ()),
+        Revision(H2, ()),
+    )
+
+
+def test_a_served_item_with_no_version_or_hash_lists_no_revision_and_keeps_its_time() -> None:
+    assert revisions_of([("", 0)]) == ()
+    [item] = reliance([_served("k", [("", 0)], at=T1)], [])
+    assert item.state == "returned" and item.revisions == () and item.last_served == T1
+
+
+def test_every_reported_key_is_an_item_and_reported_items_lead() -> None:
+    served = [_served("s1", [(H1, V1)]), _served("r2", [(H1, V1)]), _served("s2", [(H1, V1)])]
+    reported = [Reported("r1"), Reported("r2"), Reported("r1", version=V1)]
+
+    out = reliance(served, reported)
+
+    # One item per reported key in the order reported, then the rest in the order given.
+    assert [(i.key, i.state) for i in out] == [
+        ("r1", "not_recorded"),
+        ("r2", "reported"),
+        ("s1", "returned"),
+        ("s2", "returned"),
+    ]
+
+
+def test_a_report_matches_a_memory_item_only() -> None:
+    out = reliance([_served("docs://guide", [("", 3)], kind=DOCUMENT)], [Reported("docs://guide")])
+
+    assert [(i.kind, i.key, i.state) for i in out] == [
+        (MEMORY, "docs://guide", "not_recorded"),
+        (DOCUMENT, "docs://guide", "returned"),
+    ]
+
+
+# ------------------------------------------------------- the handler and the read
+
+
+@pytest.fixture
+def env():
+    from server.tasks.app import run as h
+
+    fake = _FakeCH()
+    with patch.object(h, "get_client", return_value=fake):
+        yield fake, h
+
+
+def _receipts(key: str, seen: list[tuple[str, int]], kind: str = MEMORY, at: datetime = T0) -> dict:
+    return {"kind": kind, "item_key": key, "last_served": at, "seen": seen}
+
+
+def _reliance(
+    h: Any, run_id: str = "r1", org: str = "o", namespace: str = "n"
+) -> RunRelianceOutput:
+    return asyncio.run(
+        h.handle_run_reliance(RunRelianceInput(org=org, namespace=namespace, run_id=run_id))
+    )
+
+
+@pytest.mark.parametrize("run_id", ["zz", "-"])
+def test_an_unknown_run_reads_no_receipt(env, run_id: str) -> None:
+    fake, h = env
+
+    out = _reliance(h, run_id)
+
+    assert out.found is False and out.items == [] and out.truncated is False
+    assert [kind for kind, _, _ in fake.calls] == ["one"]
+
+
+def test_the_receipt_read_binds_the_addressed_org_and_namespace_and_the_run_rows_id(env) -> None:
+    fake, h = env
+    fake.one.append(_run_row(org="o", namespace="n", run_id="r1", memories_used=["k1", "k2"]))
+
+    out = _reliance(h, "r1", org="o", namespace="n")
+
+    assert out.found is True and [i.state for i in out.items] == ["not_recorded", "not_recorded"]
+    (_, run_sql, run_params), (kind, sql, params) = fake.calls
+    assert "FROM loom.agent_runs FINAL" in run_sql
+    assert run_params == {"org": "o", "ns": "n", "rid": "r1"}
+    assert kind == "all" and "FROM loom.read_receipts" in sql and "FINAL" not in sql
+    assert "org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}" in sql
+    assert params == {
+        "org": "o",
+        "ns": "n",
+        "rid": "r1",
+        "reported": ["k1", "k2"],
+        "memory": MEMORY,
+        "pairs": runs_store.RECEIPT_PAIRS + 1,
+        "lim": runs_store.DERIVED_LIMIT + 1,
+    }
+
+
+def test_the_statement_selects_no_reader_column_and_the_answer_has_no_hash_or_reader_field(
+    env,
+) -> None:
+    fake, h = env
+    fake.one.append(_run_row(memories_used=["k1"]))
+    fake.all.append([_receipts("k1", [(H1, V1)]), _receipts("k2", [(H2, 0)])])
+
+    out = _reliance(h)
+
+    sql = fake.calls[-1][1]
+    for column in ("actor", "token_id", "agent", "user_id", "session_id", "request_id"):
+        assert column not in sql, column
+    assert "operation" not in sql
+    text = out.model_dump_json()
+    assert H1 not in text and H2 not in text
+    readers = {"actor", "token_id", "agent", "user_id", "session_id", "request_id", "operation"}
+    hashes = {"sha256", "content_sha256", "hash"}
+    for model in (RunRelianceOutput, *_nested_models(RunRelianceOutput)):
+        assert not (set(model.model_fields) & (readers | hashes)), model.__name__
+    # The hash still tells two contents apart: each is one revision.
+    assert [len(i.revisions) for i in out.items] == [1, 1]
+    assert out.items[1].revisions[0].versions == []
+
+
+def _nested_models(model: Any) -> list[Any]:
+    from pydantic import BaseModel
+
+    found: list[Any] = []
+    for info in model.model_fields.values():
+        for arg in getattr(info.annotation, "__args__", ()):
+            if isinstance(arg, type) and issubclass(arg, BaseModel):
+                found += [arg, *_nested_models(arg)]
+    return found
+
+
+def test_a_cut_answer_says_so_and_keeps_every_reported_item(env) -> None:
+    fake, h = env
+    # The statement orders a reported item first and asks for one row more than it keeps.
+    rows = [_receipts("reported", [(H1, V1)])] + [
+        _receipts(f"k{i:03d}", [(H1, V1)]) for i in range(runs_store.DERIVED_LIMIT)
+    ]
+    fake.one.append(_run_row(memories_used=["reported", "unrecorded"]))
+    fake.all.append(rows)
+
+    out = _reliance(h)
+
+    assert out.truncated is True
+    assert [(i.key, i.state) for i in out.items[:2]] == [
+        ("reported", "reported"),
+        ("unrecorded", "not_recorded"),
+    ]
+    recorded = [i for i in out.items if i.state != "not_recorded"]
+    assert len(recorded) == runs_store.DERIVED_LIMIT
+    assert rows[-1]["item_key"] not in {i.key for i in out.items}
+
+
+def test_a_cut_answer_keeps_the_first_pairs_of_an_item(env) -> None:
+    fake, h = env
+    # Highest version first, as the statement sorts them; one pair more than is kept.
+    pairs = [("", V1 + n) for n in range(runs_store.RECEIPT_PAIRS, -1, -1)]
+    fake.one.append(_run_row())
+    fake.all.append([_receipts("k", pairs), _receipts("other", [(H1, V1)])])
+
+    out = _reliance(h)
+
+    assert out.truncated is True
+    listed = [int(r.versions[0]) for r in out.items[0].revisions]
+    assert listed == [V1 + n for n in range(runs_store.RECEIPT_PAIRS, 0, -1)]
+
+
+def test_an_answer_within_both_caps_is_not_cut(env) -> None:
+    fake, h = env
+    pairs = [("", V1 + n) for n in range(runs_store.RECEIPT_PAIRS)]
+    fake.one.append(_run_row())
+    fake.all.append([_receipts(f"k{i:03d}", pairs) for i in range(runs_store.DERIVED_LIMIT)])
+
+    out = _reliance(h)
+
+    assert out.truncated is False and len(out.items) == runs_store.DERIVED_LIMIT
+
+
+def test_versions_are_decimal_strings(env) -> None:
+    fake, h = env
+    fake.one.append(_run_row())
+    fake.all.append(
+        [
+            _receipts("k", [(H1, V2), (H1, V1)], at=datetime(2026, 9, 11, 12, 0, 5)),
+            _receipts("docs://guide", [("", 3)], kind=DOCUMENT),
+        ]
+    )
+
+    out = _reliance(h)
+
+    memory, document = out.items
+    # A memory version is above 2^53: a JSON number would lose its last digits.
+    assert V1 > 2**53
+    assert memory.revisions[0].versions == [str(V1), str(V2)]
+    assert memory.last_served_at == "2026-09-11T12:00:05.000Z"
+    assert (document.kind, document.key) == (DOCUMENT, "docs://guide")
+    assert document.revisions[0].versions == ["3"]
+
+
+def test_a_failed_receipt_read_fails_the_op(env) -> None:
+    fake, h = env
+    fake.one.append(_run_row(memories_used=["k1"]))
+
+    async def failing(sql, params=None):
+        raise RuntimeError("read deadline")
+
+    fake.query_all = failing
+
+    # No partial answer: a failed read never prints a report as having no record.
+    with pytest.raises(RuntimeError, match="read deadline"):
+        _reliance(h)
+
+
+def test_a_run_closed_again_with_no_report_lists_no_reported_item(env) -> None:
+    fake, h = env
+    # The run's last close named no memory, so the row holds no report.
+    fake.one.append(_run_row(status="completed", memories_used=[]))
+    fake.all.append([_receipts("k1", [(H1, V1)])])
+
+    out = _reliance(h)
+
+    assert [(i.key, i.state) for i in out.items] == [("k1", "returned")]
+    assert fake.calls[-1][2]["reported"] == []
+
+
+# ------------------------------------------------------------------ the contract
+
+_STATES = ("returned", "reported", "reported_and_served", "not_recorded")
+_DOMAIN = "server/tasks/domain/reliance.py"
+
+
+def test_only_the_domain_module_spells_a_state() -> None:
+    """Every surface takes a state from the function: no other module of the server or
+    of the Python SDK's run client compares against one or builds one."""
+    from typing import get_args
+
+    from server.tasks.domain.reliance import RelianceState
+
+    assert get_args(RelianceState) == _STATES
+    # The two names no other code has a reason to write as a whole string.
+    marks = {"reported_and_served", "not_recorded"}
+    spelled: set[str] = set()
+    for path in [*sorted((ROOT / "server").rglob("*.py")), ROOT / "sdk/python/loom/run.py"]:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and node.value in marks:
+                spelled.add(path.relative_to(ROOT).as_posix())
+    assert spelled == {_DOMAIN}
+
+
+def test_the_op_is_viewer_read_only_experimental_and_unlisted() -> None:
+    from server.identity.domain.read_scope import NARROW_SAFE_OPS, SCOPED_OPS
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.operations.toolsets import _MCP_HIDDEN_OPS, listed_under_all
+
+    op = OPERATIONS_BY_NAME["run.reliance"]
+    assert op.required_role == Role.VIEWER and op.read_only and op.idempotent and not op.audit
+    assert op.maturity == "experimental"
+    # Callable by name through `loom_op`, in no listing.
+    assert not listed_under_all(op) and op.name not in _MCP_HIDDEN_OPS
+    # A run's receipts name rows other users wrote: a narrowed token is refused.
+    assert op.name not in SCOPED_OPS and op.name not in NARROW_SAFE_OPS
+
+
+def test_the_reference_row_of_items_names_each_state() -> None:
+    page = (ROOT / "docs/reference/operations/run.md").read_text(encoding="utf-8")
+    section = page.split("## `run.reliance`", 1)[1].split("\n## ", 1)[0]
+    [row] = [ln for ln in section.splitlines() if ln.startswith("| `items` |")]
+    for state in _STATES:
+        assert f"`{state}`" in row, state

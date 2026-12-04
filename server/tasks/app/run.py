@@ -1,5 +1,5 @@
-"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.list`,
-`run.grade`, `run.retract_credit`).
+"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.reliance`,
+`run.list`, `run.grade`, `run.retract_credit`).
 
 One row per agent execution in `loom.agent_runs` (ReplacingMergeTree on
 org/namespace/run_id). begin inserts it active; complete re-inserts the same
@@ -51,11 +51,16 @@ from server.tasks.api.models_run import (
     RunGradeProposal,
     RunListInput,
     RunListOutput,
+    RunRelianceInput,
+    RunRelianceItem,
+    RunRelianceOutput,
+    RunRelianceRevision,
     RunRetractCreditInput,
     RunRetractCreditOutput,
     RunRow,
 )
 from server.tasks.domain.budgets import budgets_exceeded
+from server.tasks.domain.reliance import Reported, reliance
 from server.tasks.domain.session_runs import is_session_run_id
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
@@ -1173,6 +1178,38 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
 def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
     """When the run was open, on the server's clock: from its start to its close, or to now."""
     return row["started_at"], row.get("completed_at") or _now()
+
+
+async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
+    """What the run was served under its own id in the namespace, beside what its last
+    `run.complete` kept as relied on. A failed receipt read fails the op: a partial answer
+    would print a report as having no record."""
+    ch = get_client()
+    existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
+    if existing is None:
+        return RunRelianceOutput(found=False)
+    reported = [str(k) for k in (existing.get("memories_used") or [])]
+    # Refused to narrowed tokens, as run.get: a run's receipts name rows other users wrote.
+    served, truncated = await runs_store.receipted_items(
+        ch, input.org, input.namespace, str(existing["run_id"]), reported
+    )
+    return RunRelianceOutput(
+        found=True,
+        items=[
+            RunRelianceItem(
+                kind=item.kind,
+                key=item.key,
+                state=item.state,
+                revisions=[
+                    RunRelianceRevision(versions=[str(v) for v in revision.versions])
+                    for revision in item.revisions
+                ],
+                last_served_at=_iso(item.last_served),
+            )
+            for item in reliance(served, [Reported(key) for key in reported])
+        ],
+        truncated=truncated,
+    )
 
 
 async def handle_run_list(input: RunListInput) -> RunListOutput:

@@ -237,8 +237,10 @@ month.
 
 ## Reading the table
 
-No op serves this table; it is read with SQL. Bound every statement by time: an item
-that is read often has many rows, and a run's rows sit in every namespace it read.
+`run.reliance` serves one run's items in one namespace
+([the op that reads a run](#the-op-that-reads-a-run)); every other question is answered
+with SQL. Bound every statement by time: an item that is read often has many rows, and a
+run's rows sit in every namespace it read.
 
 Which revision of an item a run saw:
 
@@ -307,6 +309,40 @@ ORDER BY first_read
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
+
+### The op that reads a run
+
+`run.reliance` reads the receipts of one run in the namespace its caller names, after
+the run's row in `loom.agent_runs`: a namespace that holds no run with the id answers
+`found: false` and reads no receipt. [What a run read](../features/runs.md#what-a-run-read)
+gives the answer's states and limits.
+
+- **One row an item.** The statement groups by `kind` and `item_key` and collects the
+  item's distinct `(content_sha256, version)` pairs, so its bound counts items and never
+  cuts inside one. The revisions are then grouped as the rule above says: on the hash
+  where there is one, on the version where there is none.
+- **The reported keys sort first**, then the items served most recently. A report holds
+  at most 500 keys and the answer 500 recorded items, so a cut answer still holds every
+  reported item's receipts: a report reads as not recorded only when the run has no
+  receipt of the item.
+- **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
+  version. An aggregate that stops at the first pairs it meets can keep a different set
+  from one run of the statement to the next, and can drop the newest revision.
+- **No time bound**, although a statement written by hand should carry one. A run's
+  labels can be older than its row: a header names any id, and `run.begin` can take that
+  id later. A lower bound from the run's start would answer "not recorded" for a record
+  that exists, and an upper bound at its close would drop the reads a resumed session
+  labels after the close. The read takes the `(org, namespace)` prefix of the key and
+  then tests the bloom filter on every granule of the namespace, so its cost grows with
+  the receipts the namespace keeps, not with the deployment's.
+- **No hash in the answer.** A receipt written before a row was redacted or labelled
+  high-sensitivity keeps that read's hash for the receipt's lifetime, and the hash of a
+  short secret names it as well as the value does. The op groups and matches on the hash
+  and answers a revision by its versions; a revision the record holds by hash alone is
+  answered with no version.
+- **No reader in the answer.** The statement selects no reader column.
+- **A failed read fails the op.** A partial list would print "not recorded" for a
+  receipt that was not read.
 
 ## Cost
 
@@ -480,6 +516,8 @@ Without the setting, ClickHouse refuses to truncate a table above its
 - `server/memory/domain/read_receipts.py` (`Item`, `Noted`, `revision_of`, `receipts`)
 - `server/memory/store/read_receipts.py`
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
+- `server/tasks/store/runs.py` (`receipted_items`, the statement `run.reliance` runs)
+- `server/tasks/domain/reliance.py` (`revisions_of`, `reliance`: the states)
 
 ## Related
 

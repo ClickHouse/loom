@@ -247,6 +247,7 @@ _CORE = {
     "conversation.threads",
     "run.get",
     "run.list",
+    "run.reliance",
     "working_memory.get",
     "working_memory.render",
     "learnings.list",
@@ -305,6 +306,8 @@ class _Seed:
         # Canaries in the conversation, run, working-memory and policy planes.
         self.thread_id = ""
         self.run_id = ""
+        # The memory the canary run read: its key holds a nonce.
+        self.read_key = ""
         self.policy_id = ""
         # A session brief canary.
         self.brief_key = ""
@@ -737,6 +740,20 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200, r.text
     s.run_id = str(r.json().get("run_id") or "")
+    # One read under the run, left open, so run.reliance lists an item that holds a nonce.
+    n_read = _canary()
+    s.nonces.append(n_read)
+    s.read_key = f"canary_read_{n_read}"
+    body = {"org": org, "namespace": s.ns_a, "agent": "a", "memory_key": s.read_key}
+    r = _post(control_plane_url, tok_a, "memory.set", {**body, "value": "read by the canary run"})
+    assert r.status_code == 200, r.text
+    r = httpx.post(
+        f"{control_plane_url}/v1/memory.get",
+        json=body,
+        headers={"Authorization": f"Bearer {tok_a}", "X-Loom-Run-Id": s.run_id},
+        timeout=30.0,
+    )
+    assert r.status_code == 200 and r.json().get("found") is True, r.text
     n_wm = _canary()
     s.nonces.append(n_wm)
     r = _post(
@@ -1468,6 +1485,16 @@ def test_positive_control_tenant_a_reads_its_canaries_in_the_tenant_text_planes(
     assert r.status_code == 200 and r.json().get("found") is True and seed.leaked(r.text), r.text[
         :300
     ]
+    # A receipt is written after its answer: the run's list holds the key once it lands.
+    reliance = {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id}
+    wait_until(
+        lambda: (
+            seed.read_key
+            in _post(control_plane_url, tokens["a_writer"], "run.reliance", reliance).text
+        ),
+        max_wait=15,
+        description="the canary run's read is listed",
+    )
     r = _post(
         control_plane_url,
         tokens["a_writer"],

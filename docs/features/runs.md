@@ -30,7 +30,9 @@ Which revision of a memory row or document a read of the run carried is kept apa
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
 changes. Not every read writes a receipt
 ([what gets none](../architecture/read-receipts.md#what-gets-none)): a missing one means
-"not recorded", not "not served". No op serves the table; it is read with SQL
+"not recorded", not "not served". `run.reliance` lists a run's receipts beside what its
+client reported ([what a run read](#what-a-run-read)); any other question of the table
+is answered with SQL
 ([reading the table](../architecture/read-receipts.md#reading-the-table)).
 
 ## Budgets
@@ -111,6 +113,92 @@ A procedure key named in `memories_used` also gets a row in the procedure ledger
 empty, `ok` from the outcome); an agent that calls `procedure.record_run` itself should
 leave that key out of `memories_used` so the run is not counted twice. See
 [procedures and learnings](memory/procedures-and-learnings.md).
+
+## What a run read
+
+`run.reliance` lists the items one run read, the revisions it was served, and what its
+client reported relying on. The answer joins two sources and keeps them apart:
+
+- An item is **served** when an answer of Loom carried it. The run's
+  [read receipts](../architecture/read-receipts.md) are the record of that.
+- The **report** is `memories_used`: the client's own statement, as the run's last
+  `run.complete` kept it. A close keeps a key only when it names a live memory of the
+  run's namespace. A key of another namespace, a key with no live row and a passage id
+  are in no report. A later `run.complete` that names no memory, or a `run.begin` sent
+  again, leaves the run with no report.
+
+Each item has one state, true as of the read:
+
+| State                 | The dashboard's label                      | Shows                                                                                                                      | Does not show                                                                                                                              |
+| --------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `returned`            | Recalled                                   | Loom served the item under the run.                                                                                        | That the agent read or used it.                                                                                                            |
+| `reported`            | Reported as relied on                      | The client named the item, and the record holds it at the revisions listed.                                                | Which of those revisions the agent relied on.                                                                                              |
+| `reported_and_served` | Recalled, and reported as relied on        | The report names a revision the record holds. `memories_used` names keys and no revision, so no report reaches this state. | That the item changed the agent's answer.                                                                                                  |
+| `not_recorded`        | Reported as relied on, recall not recorded | The client named the item, and the run has no record of it.                                                                | That the item was not served. It is never a mismatch: [what is not listed](#what-is-not-listed) gives the reasons a record can be missing. |
+
+An item's `revisions` are what the record holds, highest version first, and each one's
+`versions` are the stored versions under which the run was served one content. For a
+memory they are the `version` of `memory.history`, as decimal text, and the dashboard
+shows the time that version was written. For a document they are its revision number. A
+`not_recorded` item has no revision: the answer never fills in the item's latest.
+
+`run.get` answers a different question from other sources: its `recalled` and
+`recalled_keys` come from the search trace log and the keys a client sent at the close,
+this list from the receipts, so the two can differ.
+
+The answer holds at most 500 recorded items and the 32 highest recorded versions of
+each. Past either bound `truncated` is true; every reported item is kept, then the items
+served most recently.
+
+```bash
+loom call run.reliance run_id=<id> --namespace <namespace>
+```
+
+```python
+answer = await agent.run.reliance(run_id)
+for item in answer["items"]:
+    print(item["state"], item["kind"], item["key"])
+```
+
+### What is listed
+
+A read is listed when its receipt names the run. Which reads carry the run depends on the
+caller:
+
+| Caller                           | Its reads are listed when                                                                                                                                                                                                                                                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any HTTP client                  | The request's body names the run (`run_id`), or the request carries the `X-Loom-Run-Id` header. On a recall read a body `run_id` also filters to the run's own rows, so label such a read with the header.                                                                                                                       |
+| The Python SDK                   | The read is made in a run scope, which sends the header on `memory.search`, `memory.search_trace`, `memory.ask` and `memory.list`, and on no document read.                                                                                                                                                                      |
+| The Rust SDK                     | The client is bound to a run: it sends the header on every call.                                                                                                                                                                                                                                                                 |
+| The TypeScript, Go and Ruby SDKs | The call's input names the run. These SDKs send no run header.                                                                                                                                                                                                                                                                   |
+| An MCP session                   | The read is one the session's run labels ([reading the table](../architecture/read-receipts.md#reading-the-table) names them). No answer gives an agent the id of its session's run, so over MCP an agent calls `run.reliance` through `loom_op` for a run id it holds: one it opened with `run.begin`, or one a person gave it. |
+
+A document read with the header:
+
+```bash
+curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LOOM_API_KEY" \
+  -H 'Content-Type: application/json' -H 'X-Loom-Run-Id: <id>' \
+  -d '{"org":"acme","namespace":"support","query":"refund policy for annual plans"}'
+```
+
+### What is not listed
+
+- **A read that wrote no receipt**: a request that runs a mirror leg and the other cases
+  of [what gets none](../architecture/read-receipts.md#what-gets-none).
+- **An item of another namespace.** A receipt is filed under the namespace that holds
+  the item, and a report keeps only keys of the run's namespace.
+- **A read older than the receipts' lifetime**
+  ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
+- **Which passage of a document was served.** A document is listed once, with its
+  revisions.
+- **Who read.** A run id on a read is client input: any caller that can read the
+  namespace can label a read with a run's id, so the list can hold another caller's
+  reads of the namespace's items, and it never names a reader.
+- **The agent's own reads over MCP, for a run a plugin's hook opens.** The hook's run
+  lists the items of the context packs the hooks requested. The reads the agent makes
+  over MCP are filed under the session's run, a second row of the Runs list, which the
+  list shows with "Show runs with no memory activity" while that run saved and reported
+  nothing.
 
 ## Taking back a run's credit
 
@@ -312,14 +400,15 @@ so no run dated before the erasure comes back.
 
 ## Operations
 
-| Operation            | Role   | Does                                                                                                                                                                                                                                                                               |
-| -------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`          | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
-| `run.complete`       | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                   |
-| `run.get`            | viewer | One run with its live derivations.                                                                                                                                                                                                                                                 |
-| `run.list`           | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                   |
-| `run.grade`          | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                            |
-| `run.retract_credit` | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                         |
+| Operation                                                    | Role   | Does                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run.begin`                                                  | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
+| `run.complete`                                               | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                   |
+| `run.get`                                                    | viewer | One run with its live derivations.                                                                                                                                                                                                                                                 |
+| `run.list`                                                   | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                   |
+| [`run.reliance`](../reference/operations/run.md#runreliance) | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item ([what a run read](#what-a-run-read)).                                                                                                                                 |
+| `run.grade`                                                  | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                            |
+| `run.retract_credit`                                         | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                         |
 
 `run.list` pages with `order_by` (start time, duration or memories relied on, each
 ascending or descending; `started_desc`, newest first, by default) and `offset` (at most
