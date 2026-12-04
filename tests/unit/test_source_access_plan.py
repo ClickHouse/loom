@@ -14,6 +14,8 @@ from server.core import request_work
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.serving import Serving
+from server.knowledge.domain.source_bindings import WORKER_HISTORY
+from server.knowledge.store.source_access import active_sources
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -83,6 +85,41 @@ def world(monkeypatch):
 
 def candidate(**changes):
     return {"namespace": MIRROR, "source_uri": URI, "doc_version": 10, "revision": 0, **changes}
+
+
+def _registry(marked: dict[str, bool]) -> AsyncMock:
+    """A registry whose one shared source carries a worker marker once `marked["now"]`."""
+
+    async def answer(statement, *, params):
+        assert params == {"org": "acme", "names": ["docs"]}
+        if marked["now"] and f"NOT {WORKER_HISTORY}" in statement:
+            return []
+        return [
+            {"namespace": "docs", "name": "source", "credential_mode": "shared", "source_id": SID}
+        ]
+
+    ch = AsyncMock()
+    ch.query_all.side_effect = answer
+    return ch
+
+
+async def test_a_source_marked_before_discovery_is_never_admitted(world, monkeypatch):
+    ch = _registry({"now": True})
+    monkeypatch.setattr(app.store, "active_sources", lambda org, ns: active_sources(org, ns, ch=ch))
+    plan = await app.prepare("acme", ["docs"])
+    assert await plan.check([candidate()], chunks=True) == []
+    assert not plan.marked
+
+
+async def test_a_source_marked_after_discovery_is_refused_at_the_next_check(world, monkeypatch):
+    marked = {"now": False}
+    ch = _registry(marked)
+    monkeypatch.setattr(app.store, "active_sources", lambda org, ns: active_sources(org, ns, ch=ch))
+    plan = await app.prepare("acme", ["docs"])
+    assert len(await plan.check([candidate()], chunks=True)) == 1
+    marked["now"] = True
+    assert await plan.check([candidate()], chunks=True) == []
+    assert plan.marked
 
 
 async def test_owner_resolution_is_shared_within_one_batch_and_fresh_in_the_next(world):

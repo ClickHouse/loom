@@ -19,7 +19,11 @@ from server.knowledge.app.mcp_worker_authority import (
 )
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, WorkerReadRefused
 from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION, ReaderConnection
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    WorkerSourceHistory,
+)
 
 
 class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
@@ -54,8 +58,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             credential_mode="worker",
             owner_subject="alice",
             connection_id=str(alice.connection_id),
-            config={WORKER_REGISTRATION: json.dumps(self.config)},
-            items=[{"id": self.request.resource_id, "type": "resource"}],
+            worker_history=self._history(self.config),
         )
         self.approval: int | None = 3
         self.approval_reads = []
@@ -67,6 +70,12 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             bob.connection_generation,
             4,
         )
+
+    def _history(self, config: dict) -> WorkerSourceHistory:
+        """The raw columns a worker-aware build stores for this registration."""
+        raw = json.dumps({WORKER_REGISTRATION: json.dumps(config)})
+        items = json.dumps([{"id": self.request.resource_id, "type": "resource"}])
+        return WorkerSourceHistory("", "mcp", raw, items, "")
 
     async def _standing(self, request: RequestedResource) -> ReaderStanding | None:
         return self.standing
@@ -127,7 +136,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         for mode, interval in (("snapshot", None), ("selected_refresh", 3600)):
             with self.subTest(mode=mode):
                 config = {**self.config, "mode": mode, "interval_seconds": interval}
-                self.row = replace(self.row, config={WORKER_REGISTRATION: json.dumps(config)})
+                self.row = replace(self.row, worker_history=self._history(config))
                 self.connection_reads.clear()
                 self.approval_reads.clear()
                 with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
@@ -192,10 +201,8 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         authority = self._authority()
         prior = await authority.resolve()
         assert self.row is not None
-        self.row = replace(
-            self.row,
-            config={WORKER_REGISTRATION: json.dumps({**self.config, "selection_generation": 3})},
-        )
+        config = {**self.config, "selection_generation": 3}
+        self.row = replace(self.row, worker_history=self._history(config))
         self.assertNotEqual(await authority.resolve(), prior)
 
     async def test_reenrolling_the_same_connection_changes_inflight_authority(self) -> None:

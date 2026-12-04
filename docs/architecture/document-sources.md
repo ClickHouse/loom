@@ -40,7 +40,22 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took.
+took. A worker source registration goes inactive with its config and items unchanged,
+its credentials cleared, as are a crawl row's selected addresses, approval and
+registrant, and no queued cleanup. Native mirror retirement finds a source's copies by
+the sync worker's actor and the source's `source-id` tag, which a worker's copies need
+not carry, so it cannot find them. A namespace erasure still purges every mirror the
+namespace has had, worker copies included; after `namespace.delete`, `collection.delete`
+or `code.repo.remove`, which retire sources without erasing, copies a later build wrote
+for a worker source stay until a build with worker cleanup removes them.
+
+`knowledge.source.check`, `remove`, `update`, `rotate`, `sync_now`, `push_configure`,
+`push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
+which does not clear on retry, and `add` refuses the name of a removed one the same way.
+`knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp`
+whichever marker it carries, and withhold its `owner_subject`, `created_by`,
+`items`, `config`, `sync` and documents, with `owned_by_caller` false even for its
+owner.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
@@ -1250,10 +1265,12 @@ ClickHouse-only deployment, stop every serving process, restore its configured s
 then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The script
 accepts only the configured deployment and preserves its authority and cell checks;
 it does not attach cleanup to the generic loader's arbitrary database or scratch target.
-Recent worker activity refuses cleanup. Local completion precedes bounded best-effort
-provider revocation outside leases, and revocation failure cannot restore credentials.
-Complete the separate mirror-content restore cleanup before serving; account cleanup
-alone does not prove every mirror document, chunk, head and original was erased.
+Recent background-worker activity refuses cleanup, and so does any source row carrying a
+source-worker marker, since this build cannot account for worker history. Local
+completion precedes bounded best-effort provider revocation outside leases, and
+revocation failure cannot restore credentials. Complete the separate mirror-content
+restore cleanup before serving; account cleanup alone does not prove every mirror
+document, chunk, head and original was erased.
 
 A source N-1 can operate on (`shared`, `access: namespace`, with items today's config
 can express) keeps today's columns as they are: `kind`, its credential in
@@ -1326,6 +1343,20 @@ statements and census keys against these, and its tests pin each one:
   mean an end-user principal and never guesses a sign-in subject from an id or email.
   Source retirement remains queued until the existing mirror retirement worker finishes;
   account cleanup alone does not certify that every source copy or crawl entry is erased.
+  Native account cleanup and its census match native connected rows only, never a row
+  carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
+  `worker`): such a row belongs to a worker connection, not to the native account. This
+  build cannot erase a worker row. Owner erasure, which SCIM user deletion runs, still
+  stops and revokes every account it covers, then holds back erasure for an owner with
+  worker rows in any namespace of any org it covers: an owner it names, one whose native
+  account it found, or one a verified alias ties to it in that owner's org, including an
+  owner with no native account. It refuses with `PRECONDITION_FAILED` after the
+  revocations, as deployment restore refuses worker history; an account the revocation
+  cutoff leaves untouched is not erased and does not refuse. SCIM deletion still revokes
+  the user's service accounts when it refuses. This build creates no worker rows and only
+  writes existing ones inactive; the build that creates them adds their account cleanup,
+  and clears a worker row's credentials whenever it writes the row inactive, since
+  namespace retirement rewrites active rows only.
 - A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
   authenticate as a mirrored reader. The copies only they presented drop out of the
   union, so the next complete turn writes an empty permission list for them and they stop
