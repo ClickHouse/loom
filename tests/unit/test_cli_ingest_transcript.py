@@ -446,7 +446,7 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
                 "timestamp": "2026-11-03T10:00:00Z",
                 "message": {
                     "role": "user",
-                    "content": "use ghp_12345678901234567890123456 and Bearer supersecret",
+                    "content": "use éghp_12345678901234567890123456é and éBearer supersecret",
                 },
             }
         ],

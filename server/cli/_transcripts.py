@@ -15,20 +15,23 @@ _PRIVATE_KEY_RE = re.compile(
 _TOKEN_SHAPES_RE = re.compile(
     r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}"
     r"|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}"
-    r"|glpat-[\w-]{20,})\b"
+    r"|glpat-[\w-]{20,})\b",
+    re.ASCII,
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
     r"""|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)""",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
-_JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}")
-_BEARER_RE = re.compile(r"\b(Bearer)\s+[^\s\"'\\]+", re.IGNORECASE)
+_JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}", re.ASCII)
+_BEARER_RE = re.compile(r"\b(Bearer)\s+[^\s\"'\\]+", re.IGNORECASE | re.ASCII)
 _BASIC_AUTH_RE = re.compile(
-    r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+", re.IGNORECASE
+    r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+",
+    re.IGNORECASE | re.ASCII,
 )
 _URL_CREDENTIALS_RE = re.compile(
-    r"\b([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.IGNORECASE
+    r"\b([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@",
+    re.IGNORECASE | re.ASCII,
 )
 
 
