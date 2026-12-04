@@ -258,8 +258,8 @@ def test_loom_search_keeps_governed_hits_first_through_its_floors() -> None:
     lead = {"memory_key": "a", "similarity": 0.9, "namespace": "n", "source": "fact"}
     weak = {"memory_key": "b", "similarity": 0.05, "namespace": "n", "source": "fact"}
     payload = {"memory": {"results": [lead, governed, weak]}, "knowledge": {"results": []}}
-    out = answer_first(payload, "n")
-    assert [h["memory_key"] for h in out["memory"]["results"]] == ["definition/x", "a"]
+    answer_first(payload, "n")
+    assert [h["memory_key"] for h in payload["memory"]["results"]] == ["definition/x", "a"]
 
 
 def test_governed_hits_count_within_the_tracker_verdicts_memory_cap() -> None:
@@ -584,7 +584,8 @@ def test_loom_search_and_ask_keep_a_computed_row_above_governed_hits() -> None:
     count = {"memory_key": "derived_aggregate", "source": "computed", "similarity": 0.95}
     governed = {"memory_key": "definition/arr", "governed": True, "similarity": 0.0}
     fact = {"memory_key": "a", "similarity": 0.9, "namespace": "n", "source": "fact"}
-    out = answer_first({"memory": {"results": [count, governed, fact]}}, "n")
+    out: dict[str, Any] = {"memory": {"results": [count, governed, fact]}}
+    answer_first(out, "n")
     assert [h["memory_key"] for h in out["memory"]["results"]] == [
         "derived_aggregate",
         "definition/arr",

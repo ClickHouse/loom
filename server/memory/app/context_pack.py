@@ -61,6 +61,7 @@ from server.memory.domain.context_layout import (
     served_item_counts,
     served_rows,
 )
+from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
 from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -795,6 +796,7 @@ async def _pack_memories(st: _PackState) -> None:
         auto_touch=False,
         quality_filter=True,  # facts, not junk
         bodies="full",  # the pack budgets tokens itself, not the excerpt tier
+        short_summaries=True,  # a summary's head, so it leaves the budget to the rest
         recipe=(
             "quality"
             if input.mode == "debug"
@@ -866,6 +868,7 @@ async def _pack_memories(st: _PackState) -> None:
                     code_written=str(getattr(h, "created_at", "") or ""),
                     use_guidance=getattr(h, "use_guidance", None),
                     changed_in=session_change.changed_in(tags_of[id(h)]),
+                    rest_call=rest_call(h),
                 )
             )
         packed = pack_evidence(

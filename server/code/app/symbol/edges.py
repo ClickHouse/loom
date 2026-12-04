@@ -232,4 +232,4 @@ async def _pr_overlay(repo: CodeRepo, org: str, ns: str, pr_number: int) -> Any:
         return await po.overlay_for_namespace(repo, org, ns, pr_number)
     except Exception as e:  # noqa: BLE001 — the overlay is additive; the index answers
         logger.warning("code overlay for PR %s failed: %s", pr_number, e)
-        return po.PrOverlay(pr_number=int(pr_number), reason="error")
+        return po.PrOverlay(pr_number=int(pr_number), reason=po.LOAD_FAILED)

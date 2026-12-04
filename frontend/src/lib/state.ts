@@ -23,7 +23,6 @@ export type View =
   | "sessions"
   | "runs"
   | "graph"
-  | "help"
   | "browse"
   | "code"
   | "tasks"
@@ -48,7 +47,6 @@ export const ALL_VIEWS: View[] = [
   "sessions",
   "runs",
   "graph",
-  "help",
   "browse",
   "code",
   "tasks",
@@ -92,7 +90,6 @@ export function viewHref(v: View): string {
 }
 
 export const DEFAULT_SETTINGS_TAB = "tokens";
-export const HELP_HOME_PAGE = "index.md";
 
 /** Query-string keys a view owns. Graph links a walk with `?seed=`, the
  *  Repositories view a repo with `?repo=`; nobody else reads either, so a
@@ -115,9 +112,6 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Library also carries the place it shows (`?collection=`, or `?place=all`).
   knowledge: ["doc", "collection", "place"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
-  // The Help view's page of the docs (`?page=features/knowledge.md`); its section is the
-  // URL's anchor.
-  help: ["page"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -205,7 +199,6 @@ export function navigationHref(v: View, query?: Record<string, string>, namespac
     }
   }
   if (v === "setup" && kept.get("tab") === DEFAULT_SETTINGS_TAB) kept.delete("tab");
-  if (v === "help" && kept.get("page") === HELP_HOME_PAGE) kept.delete("page");
   const qs = withNamespace(kept, namespace);
   return qs ? `${want}?${qs}` : want;
 }
@@ -455,8 +448,6 @@ export interface AppState {
   searchByTag: (tag: string) => void;
   setMemoryTagFilter: (tag: string | null) => void;
   openDocument: (sourceUri: string) => void;
-  /** Open a page of Loom's docs on the Help view, at a section's anchor when given. */
-  openDocsPage: (page: string, anchor?: string) => void;
   clearPendingDoc: () => void;
   /** The Library shows a place other than the header's namespace (a collection, or one it
    *  is confirming), or shows nothing of a namespace that holds no documents: the header's
@@ -631,17 +622,6 @@ export const useStore = create<AppState>((set, get) => ({
     set({ pendingDocSourceUri: sourceUri });
   },
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),
-  openDocsPage: (page, anchor = "") => {
-    const before = window.location.pathname + window.location.search;
-    get().navigate("help", { query: { page } });
-    // The section rides the URL's anchor, which the Help view scrolls to once it has read
-    // the page; navSeq moves on either way, so the view reads the address again. A move to
-    // another section of the same page gets its own entry, so Back returns to the first.
-    const here = window.location.pathname + window.location.search;
-    const hash = anchor ? `#${anchor}` : "";
-    if (here === before && hash !== window.location.hash) history.pushState(history.state, "", here + hash);
-    else history.replaceState(history.state, "", here + hash);
-  },
   openConversationThread: (threadId, namespace) => {
     get().navigate("sessions", { query: { thread: threadId }, namespace });
     set({ pendingConversationThread: { threadId, namespace } });

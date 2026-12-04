@@ -41,7 +41,11 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
+from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import code_change
+from server.memory.domain.context_block import keeps_served_place
+from server.memory.domain.cut_mark import marked
+from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -114,7 +118,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     await _fill_hit_tags(hits, input)
     governed = [h for h in hits if h.governed]
     unit_counts = await _expand_unit_bodies(governed, input)
-    _apply_bodies(governed, input)
+    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did.
+    # A fact or anchor row parked without its tags (by the previous build) cannot be told
+    # from a decision or a constraint, so only `none` reaches it.
+    _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)
     apply_explain_default(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
     out = MemorySearchOutput(
@@ -139,6 +146,18 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         score_explanation=verdict.score_explanation,
     )
     return out
+
+
+def _shaped_on_a_page(hit: _MemorySearchHit, input: MemorySearchInput) -> bool:
+    """Whether a parked page applies `bodies` to `hit`: every row under `none`; else a
+    governed definition, a row parked with its tags, and a row from a table no leg reads
+    tags from (a chunk, a digest, a record)."""
+    return (
+        input.bodies == "none"
+        or hit.governed
+        or hit._row_tags is not None
+        or not tagged_row_hit(hit)
+    )
 
 
 class _PageVerdict(NamedTuple):
@@ -303,6 +322,19 @@ def move_stale(hits: list[Any], input: Any) -> list[Any]:
     return out
 
 
+def _kinds_first(
+    hits: list[_MemorySearchHit], input: Any, work: dict[str, Any]
+) -> list[_MemorySearchHit]:
+    """`hits` with the rows of the request's `kinds_first` ahead of the others. Last of
+    the steps that order rows: the window, the floors, the verdict and the stale-code move
+    all read rank order. `work["kinds_first_served"]` counts the rows of those kinds."""
+    tags = kind_tags(getattr(input, "kinds_first", None) or ())
+    if not tags:
+        return hits
+    work["kinds_first_served"] = sum(of_kind(h, tags) for h in hits)
+    return serve_kinds_first(hits, tags, keeps_served_place)
+
+
 async def _select_served_hits(
     ctx: SearchContext, final_hits: list[_MemorySearchHit]
 ) -> tuple[list[_MemorySearchHit], bool]:
@@ -316,13 +348,18 @@ async def _select_served_hits(
     # After the verdict, which read relevance, and the tiers and body floor, which cut
     # rows: a memory whose code changed is served lower, never left out. A pass another
     # search merges leaves the move, marks and all, to that search, whatever it reads the
-    # query as. A date order is the answer and stays as it is, its marks spent so no
-    # merge moves its rows (rows merged in from another search are its own to move).
+    # query as. Under chronological intent the search does not move a row whose code
+    # changed: it spends the mark, so no merge moves it either (rows merged in from another
+    # search are its own to move).
     if not getattr(input, "_merged_into_parent", False):
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)
         else:
             final_hits = move_stale(final_hits, input)
+        # last: a row whose place either branch settled keeps it (`holds_place`)
+        ctx.reader_order = list(final_hits)
+        final_hits = _kinds_first(final_hits, input, ctx.actual_work)
+
     guided_hits = await attach_search_guidance(input, final_hits, replay=input.as_of is not None)
     return guided_hits, len(guided_hits) < len(final_hits)
 
@@ -344,7 +381,8 @@ async def _shape_final_hits(
     if _source_bodies != (0, 0):
         ctx.actual_work["source_bodies"] = _source_bodies[0]
         ctx.actual_work["source_bodies_over_budget"] = _source_bodies[1]
-    _apply_bodies(final_hits, input)
+    if summaries_short := _apply_bodies(final_hits, input):
+        actual_work["summaries_short"] = summaries_short
     _clock.mark("bodies")
     # A hit that still says "yesterday" beside its resolved event date is re-resolved by every
     # reader; state the date once, in the text, at read time. Applies to the excerpt every
@@ -442,9 +480,18 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
     )
     if getattr(input, "render", "") == "reader":
-        from server.memory.app.ask.reader_render import reader_instructions, render_reader_block
+        from server.memory.app.ask.reader_render import (
+            READER_EXCERPT_CHARS,
+            reader_instructions,
+            render_reader_block,
+        )
 
-        _output.reader_block = render_reader_block(final_hits, input.query)
+        # in memory.ask's order, not `kinds_first`'s; a row served short ends with the call
+        # that reads the rest
+        rows = ctx.reader_order or final_hits
+        _output.reader_block = render_reader_block(
+            [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query
+        )
         _output.reader_instructions = reader_instructions()
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output

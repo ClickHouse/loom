@@ -6,16 +6,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.domain.memory_kinds import served_by_its_head
+from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.sensitivity import reads_high
 
 log = logging.getLogger(__package__)
@@ -211,13 +214,13 @@ async def _fill_hit_tags(
     *,
     work: dict[str, int] | None = None,
 ) -> int:
-    """Under `include_tags`, every served hit carries `tags`.
-    Fact hits from the dense leg already have them (the leg selects `e.tags`);
-    the hits another leg produced (lexical, key-match, anchor) are point-read
-    here in one statement over the served keys only, and chunk / digest /
-    derived hits read as []. Off (the default) this touches nothing, so a
-    client that never asked sees its payload unchanged. Fail-open: a failed
-    read leaves [] on the gaps rather than failing the search; `work["tags_unread"]`
+    """Under `include_tags`, every served hit carries `tags`. Every leg that serves a fact
+    or anchor row (dense, lexical, key-match, anchor, digest descent, tiers) selects the
+    row's tags and stamps them on the hit (`_row_tags`). A fact hit without them, a row on
+    a page parked without its tags, is point-read here in one statement over the served
+    keys only, and chunk / digest / derived hits read as []. Off (the default) this
+    touches nothing, so a client that never asked sees its payload unchanged. Fail-open:
+    a failed read leaves [] on the gaps rather than failing the search; `work["tags_unread"]`
     counts the fact hits whose tags were not read (a failed read, or a key it missed);
     a parked page, which reports no work, passes no `work`."""
     if not bool(getattr(input, "include_tags", False)) or not hits:
@@ -267,18 +270,70 @@ async def _fill_hit_tags(
     return filled
 
 
+def _get_call(h: Any, input: Any) -> str:
+    """The `memory.get` call that reads `h`'s row, or "" for a row no call reads. A shared
+    row's copy is in loom.shared, which no client read reaches by key; it carries no tags,
+    so only `bodies` "unit" or "source" serves one short. A record is a row of
+    loom.memory_records, keyed by its parent fact or `record:<schema>:<id>`. memory.get
+    reads loom.memory, so of either key it reads another row or none. Such a row ends with
+    the mark alone (`cut_mark.cut_mark`). memory.get reads the addressed namespace as the
+    caller's agent, user '-' and session '-' unless the call names others, and its first
+    read is of that identity (`handlers._point_lookup`); its fallback reads the newest row
+    of the key, which one key's other writers and sessions can hold. So the call names the
+    row's namespace, its agent, and its user and session where they are not '-'. The namespace
+    is named even when it is the addressed one: the client that follows the call (an MCP
+    tool, a hook) fills a missing one with its own default, which need not be the
+    namespace the search addressed. Every MCP toolset lists `agent`, `user_id` and
+    `session_id` on `loom_memory_get` (`mcp_tools._with_identity`), so a model can pass
+    what the call names."""
+    if is_shared_row(h) or getattr(h, "source", "") == "record":
+        return ""
+    who = getattr(h, "_row_identity", None)
+    fields = [("memory_key", str(h.memory_key))]
+    if ns := str(getattr(h, "namespace", "") or getattr(input, "namespace", "") or ""):
+        fields.insert(0, ("namespace", ns))
+    if who is not None:
+        agent, user_id, session_id = (str(v) for v in who)
+        fields.append(("agent", agent))
+        fields += [
+            (n, v) for n, v in (("user_id", user_id), ("session_id", session_id)) if v != SENTINEL
+        ]
+    args = (f"{name}={_call_value(value)}" for name, value in fields)
+    return f"memory.get({', '.join(args)})"
+
+
+# What the text around a call would rewrite in its values: `escape_data` turns `<` and `>`
+# into entities, and `one_item` breaks a line at U+0085, U+2028 and U+2029, which JSON
+# leaves raw (it escapes every other break `str.splitlines` splits at).
+_CALL_REWRITTEN = re.compile("[<>\u0085\u2028\u2029]")
+
+
+def _call_value(value: str) -> str:
+    """`value` as a call names it: a JSON string, so a quote or a backslash stays in it,
+    with `_CALL_REWRITTEN` written as `\\uXXXX`, which decodes to the same value. The
+    plugins' per-prompt recall writes a call's values the same way (`prompt-recall.mjs`)."""
+    text = json.dumps(value, ensure_ascii=False)
+    return _CALL_REWRITTEN.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
+
+
 async def _expand_unit_bodies(
     hits: list[Any], input: Any, prefer_entities: list[str] | None = None
 ) -> tuple[int, int, int]:
-    """bodies="unit": replace each hit's clip with
-    the STORED VALUE, in rank order, until `body_budget_tokens` (len/4) is
-    spent; hits past the budget keep the clip, get body_truncated=True and a
-    `next` = the memory.get call that fetches the rest. Only rows of
-    loom.memory qualify (a chunk / summary / code hit keeps its excerpt).
+    """bodies="unit", and "source" before its passages: replace each hit's clip with
+    the STORED VALUE, in the order the hits are served (`kinds_first` included), until
+    `body_budget_tokens` (len/4) is spent; hits past the budget keep the clip, get
+    body_truncated=True and a `next` naming the memory.get that reads that row
+    (`_get_call`; none for a shared row or a record). Only rows of loom.memory qualify (a
+    chunk / summary / code hit keeps its excerpt).
     One bulk read per distinct (namespace, identity). Fail-open: a read error
-    leaves every hit as it was. Returns (bodies_returned, bodies_elided,
-    tokens_returned)."""
-    if (getattr(input, "bodies", "full") or "full") not in ("unit", "source") or not hits:
+    leaves every hit as it was. A pass merged into its parent (the iterative retry) reads
+    none: the parent reads every row it serves, and spends its budget on them in its own
+    order. Returns (bodies_returned, bodies_elided, tokens_returned)."""
+    if (
+        (getattr(input, "bodies", "full") or "full") not in ("unit", "source")
+        or not hits
+        or getattr(input, "_merged_into_parent", False)
+    ):
         return (0, 0, 0)
     from server.core.hashing import served_content_sha256
     from server.memory.store import Identity, get_many_by_keys
@@ -374,37 +429,28 @@ async def _expand_unit_bodies(
             # The row was not readable under any session we could name: say so. A clip that
             # claims to be the whole body is an invisible failure; body_truncated + next make it
             # visible and give the caller the one call that fetches it.
-            try:
-                if len(str(getattr(h, "content_excerpt", "") or "")) >= 1200:
-                    h.body_truncated = True
-                    h.next = f'memory.get(memory_key="{h.memory_key}")'
-                    elided += 1
-            except Exception:  # noqa: BLE001
-                pass
+            if len(str(getattr(h, "content_excerpt", "") or "")) >= 1200:
+                h.body_truncated = True
+                h.next = _get_call(h, input)
+                elided += 1
             continue
         v = body_row.value
         text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
         cost = max(1, len(text) // 4)
         if spent + cost <= budget:
-            try:
-                if getattr(h, "use_guidance", None) is not None and (
-                    body_row.version != h._guidance_head_version
-                    or served_content_sha256(v) != h._guidance_content_sha256
-                ):
-                    h.use_guidance = None
-                h.content_excerpt = text
-                h.body_truncated = False
-            except Exception:  # noqa: BLE001
-                continue
+            if getattr(h, "use_guidance", None) is not None and (
+                body_row.version != h._guidance_head_version
+                or served_content_sha256(v) != h._guidance_content_sha256
+            ):
+                h.use_guidance = None
+            h.content_excerpt = text
+            h.body_truncated = False
             spent += cost
             returned += 1
             tokens += cost
         else:
-            try:
-                h.body_truncated = True
-                h.next = f'memory.get(memory_key="{h.memory_key}")'
-            except Exception:  # noqa: BLE001
-                continue
+            h.body_truncated = True
+            h.next = _get_call(h, input)
             elided += 1
     return (returned, elided, tokens)
 
@@ -415,12 +461,17 @@ async def _expand_source_bodies(
     """bodies="source": a fact hit that links to a source
     evidence row is served that passage — the trace, the transcript turn, the
     tool output the fact was extracted from — instead of the fact. One passage
-    per evidence id (the first hit by rank that links to it; later hits keep
-    their fact text), spent against `body_budget_tokens` (len/4) in rank
-    order, cited entities' hits first as `_expand_unit_bodies` does. The
-    evidence read carries the request's run. Fail-open.
+    per evidence id (the first hit served that links to it; later hits keep
+    their fact text), spent against `body_budget_tokens` (len/4) in the order
+    served, cited entities' hits first as `_expand_unit_bodies` does. The
+    evidence read carries the request's run. Fail-open. A pass merged into its parent
+    reads none, as `_expand_unit_bodies`.
     Returns (passages_served, hits_linked_but_over_budget)."""
-    if (getattr(input, "bodies", "full") or "full") != "source" or not hits:
+    if (
+        (getattr(input, "bodies", "full") or "full") != "source"
+        or not hits
+        or getattr(input, "_merged_into_parent", False)
+    ):
         return (0, 0)
     fact_hits = [
         h
@@ -545,45 +596,55 @@ async def _expand_source_bodies(
         if spent + cost > budget:
             n_over += 1
             continue
-        try:
-            h.content_excerpt = text
-            h.body_truncated = False
-            h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
-            if getattr(h, "use_guidance", None) is not None:
-                h.use_guidance = None
-        except Exception:  # noqa: BLE001
-            continue
+        h.content_excerpt = text
+        # served its passage: the `next` the unit step left names nothing to read
+        h.body_truncated, h.next = False, ""
+        h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
+        if getattr(h, "use_guidance", None) is not None:
+            h.use_guidance = None
         served.add(eid)
         spent += cost
         n_served += 1
     return (n_served, n_over)
 
 
-def _apply_bodies(hits: list[Any], input: Any) -> None:
+def _apply_bodies(hits: list[Any], input: Any) -> int:
     """Apply the request's `bodies` mode in place. "full" is a no-op. "excerpt" clips each
     body to LOOM_MEMORY_SEARCH_EXCERPT_CHARS; a decision or a constraint keeps its stored
     excerpt, because it is read in full, never by its first sentence. "none" blanks
-    every body. Keys, types and scores are untouched, so a caller can still cite and
-    memory.get what it needs. The wire tier of the per-hit explanation is decided here
-    too — both are "what a hit carries", on the main and the read-your-writes path alike."""
+    every body. Under `short_summaries`, a row tagged `kind:summary` is clipped the same
+    way under "full" too, marked `body_truncated` with the memory.get that reads its row in
+    `next` (`_get_call`): a summary is read by its head. Keys, types and scores are
+    untouched, so a caller can still cite and memory.get what it needs. The wire tier of
+    the per-hit explanation is decided here too — both are "what a hit carries", on the
+    main and the read-your-writes path alike. Returns how many summaries were served
+    short."""
     apply_explain_default(hits, input)
     bodies = getattr(input, "bodies", "full") or "full"
-    if bodies in ("full", "unit", "source") or not hits:
-        return
+    short = bool(getattr(input, "short_summaries", False))
+    if bodies in ("unit", "source") or (bodies == "full" and not short) or not hits:
+        return 0
     from server.settings import settings as _s
 
     limit = int(_s.memory_search_excerpt_chars)
+    shortened = 0
     for h in hits:
         body = getattr(h, "content_excerpt", "") or ""
         tags = getattr(h, "_row_tags", None) or ()
+        summary = short and served_by_its_head(h)
         if bodies == "none":
             new = ""
         elif is_whole_row(str(getattr(h, "memory_type", "") or ""), tags):
             new = body
-        else:
+        elif bodies == "excerpt" or summary:
             new = body if len(body) <= limit else body[: limit - 1] + "…"
+        else:
+            new = body
         if new != body:
-            try:
-                h.content_excerpt = new
-            except Exception:  # noqa: BLE001
-                pass
+            h.content_excerpt = new
+            if summary and new:
+                h.body_truncated = True
+                h.next = _get_call(h, input)
+        # a summary the iterative retry's pass clipped is served short here too
+        shortened += bool(summary and getattr(h, "body_truncated", False))
+    return shortened
