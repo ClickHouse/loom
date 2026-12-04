@@ -37,6 +37,28 @@ def test_head_reads_are_sequential_and_writes_synchronous() -> None:
     assert ch.insert_settings == [{"async_insert": 0, "wait_for_async_insert": 1}]
 
 
+def test_the_queue_reads_every_acknowledged_change() -> None:
+    """A replica behind a take or a resolve would list the old state, or leave out a report
+    another replica acknowledged."""
+    ch = _CH()
+    asyncio.run(
+        reports_store.list_reports(
+            "o",
+            "ns",
+            states=["taken"],
+            kinds=[],
+            target_kind="",
+            target_key="",
+            assignee="",
+            reporter="",
+            limit=50,
+            ch=ch,
+        )
+    )
+    [sql] = ch.sql
+    assert sql.endswith("SETTINGS select_sequential_consistency = 1")
+
+
 def test_the_copies_at_an_address_are_read_from_every_acknowledged_live_report() -> None:
     """The address filter keeps only these copies: a replica that missed a report would
     drop it from a page the list query on another replica finds it for."""

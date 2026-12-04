@@ -105,9 +105,10 @@ async def list_reports(
     copies: list[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's reports, newest change first. An empty filter matches every
-    report; `reporter` and `assignee` compare exactly. With `copies`, a document report
-    is listed only when its copy is one of them, before the limit."""
+    """The namespace's reports, newest change first, read with sequential consistency so
+    a page shows every acknowledged change. An empty filter matches every report;
+    `reporter` and `assignee` compare exactly. With `copies`, a document report is listed
+    only when its copy is one of them, before the limit."""
     where = ["org = {org:String}", "namespace = {ns:String}", "NOT deleted"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     if states:
@@ -133,7 +134,7 @@ async def list_reports(
         params["copies"] = copies
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
-        " ORDER BY updated_at DESC, report_id LIMIT {limit:UInt32}",
+        " ORDER BY updated_at DESC, report_id LIMIT {limit:UInt32}" + _SEQUENTIAL,
         params=params,
     )
     return [dict(r) for r in rows]

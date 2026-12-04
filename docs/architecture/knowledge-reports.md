@@ -161,8 +161,8 @@ when a maintainer holds it, else to `open`.
 of the whole row, read with `FINAL` (`server/knowledge/store/reports.py`). Each change is
 a read, then a write, under the report's claim (`leases.holding`), so two writers never
 both build on the same version; the second is told to retry (503). Each version is
-inserted synchronously and read with `select_sequential_consistency`, so the next read on
-any replica sees it.
+inserted synchronously and every read, the queue included, uses
+`select_sequential_consistency`, so the next read on any replica sees it.
 
 Every version carries the `actor` and `source_class` of the write that made it, stamped by
 the server from the token (`writer_actor`, `source_class_for(default="asserted")`), never
