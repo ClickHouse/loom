@@ -340,9 +340,10 @@ async def _check_authorized_claims(
     # A claim on a namespace where the subject holds a grant row is capped at
     # that grant, so a revoked or lowered grant ends every older token's claim.
     # Platform authority comes from no grant, so none caps it, as none caps `*`.
+    platform = await _platform_covers(auth, required_role, org, namespace)
     cap = (
         None
-        if org is None or namespace is None or _platform_covers(auth, org, namespace)
+        if org is None or namespace is None or platform
         else await claim_cap(auth, org, namespace)
     )
     capped = cap is not None
@@ -364,12 +365,12 @@ async def _check_authorized_claims(
     # Reads check the readable set; writes (WRITER+) check the narrower
     # writable set, so a token can read an inherited parent namespace
     # without being able to write into it (absent a writer grant below).
-    # An `ns_write` claim still bounds platform authority's writes.
-    is_write = required_role.value >= Role.WRITER.value
     if org is not None and namespace is not None:
-        ns_covered_by_jwt = (
-            auth.can_write(org, namespace) if is_write else auth.can_access(org, namespace)
-        ) or (_platform_covers(auth, org, namespace) and not (is_write and auth.write_namespaces))
+        ns_covered_by_jwt = platform or (
+            auth.can_write(org, namespace)
+            if required_role.value >= Role.WRITER.value
+            else auth.can_access(org, namespace)
+        )
         if cap is not None:
             live = rank_role(cap)
             ns_covered_by_jwt = ns_covered_by_jwt and live is not None and live >= required_role
@@ -637,12 +638,24 @@ def _platform_repository_read(
     )
 
 
-def _platform_covers(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
-    """Own platform authority covers a standard namespace of every org, as a `*`
-    claim covers its own org's. The gate asks after it has sent restricted
-    namespaces, collections and delegated tokens to their own checks; a
-    repository keeps the read-only authority of `_platform_repository_read`."""
-    return is_own_platform_admin(auth) and not _is_code_namespace(org, namespace)
+async def _platform_covers(
+    auth: AuthorizationClaims, required_role: Role, org: str | None, namespace: str | None
+) -> bool:
+    """Whether own platform authority covers (org, namespace), as a `*` claim covers its
+    own org's: any namespace of any org but a repository, which keeps the read-only
+    authority of `_platform_repository_read`. An `ns_write` claim still bounds a write.
+    The gate asks after it has sent mirrors and code stores, collections, delegated
+    tokens and restricted namespaces to their own checks. Kinds that cannot be read
+    cover nothing: the claim and grant checks decide, and a refusal is unverified."""
+    if org is None or namespace is None or not is_own_platform_admin(auth):
+        return False
+    if required_role.value >= Role.WRITER.value and auth.write_namespaces:
+        return False
+    try:
+        return not await directory().is_repository(org, namespace)
+    except ClassificationUnavailable:
+        note_unreadable()
+        return False
 
 
 def _code_namespace_read(required_role: Role, org: str, namespace: str) -> bool:

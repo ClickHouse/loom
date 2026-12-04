@@ -290,8 +290,12 @@ authenticated call, from `gates.authorize` in both transports:
 7. A token acts in its own org only (or `*`, or as platform admin).
 8. A flat token's roles apply to every namespace its claims cover. A platform
    administrator's own unscoped authority (`authz.is_own_platform_admin`) covers every
-   namespace of every org that is not a repository, whatever its claims name, as a `*`
-   claim covers its own org's; an `ns_write` claim still bounds its writes. Otherwise a
+   namespace of every org that reaches this step but a repository, whatever its claims
+   name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its writes.
+   A repository is a configured or registry entry, or a directory row of kind `code`
+   (`NamespaceDirectory.is_repository`), so one this process's registry snapshot has not
+   read yet is still one. The kinds are cached per org for 30 s, as the classifications
+   are, and kinds that cannot be read cover nothing. Otherwise a
    live grant in `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
    creator's. A grant raises a flat token's role, never lowers it. A failed read of
@@ -303,17 +307,19 @@ authenticated call, from `gates.authorize` in both transports:
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate.
 
-**Why platform authority covers every standard namespace.** The role spans every org: the
+**Why platform authority covers every namespace but a repository.** The role spans every org: the
 admin routes, the org-wide rollups (`context.reads_every_namespace`) and the collection
 gate (`sharing.check`) admit it whatever its claims name. A person's sign-in claim names
 only their own namespaces (`login._identity_from_rows`), and a bot's or a minted token's
 claim is `*`, which covers only the token's own org. A gate that read the role only
 through the claim would refuse the person the namespace ops the role stands for, and
 refuse every platform administrator another org's namespaces. Covering by authority gives
-the person, the bot and the minted token the same reach. Scoped, delegated and
-impersonated tokens keep their claims: their authority is what a principal handed on, not
-the principal's own. A restricted namespace (step 3), a repository's writes, a collection
-and a mirror or code store keep their own rules, which run before step 8 or exclude it.
+the person, the bot and the minted token the same platform reach; a `*` claim still adds
+what it covers as a claim, its own org's repositories at the token's role. At this gate,
+scoped, delegated and impersonated tokens keep their claims: their authority is what a
+principal handed on, not the principal's own. A restricted namespace (step 3), a
+repository's writes, a collection and a mirror or code store keep their own rules, which
+run before step 8 or exclude it.
 
 `code.repo.add` names no namespace, so no grant is read for it (a grant is per
 namespace, and step 8 has none to read) and the token's own role decides. It asks for
@@ -393,8 +399,9 @@ that `NamespaceDirectory.code_entry` recognizes in the current configuration or 
 snapshot. This includes restricted, approval and closed repositories across the orgs the
 deployment holds. `authz.is_own_platform_admin` excludes scoped tokens, delegated tokens
 and impersonated subjects, even when their flat roles contain `platform_admin`. Namespace
-`admin` and `org_admin` confer no such authority. A name beginning with `code-` confers
-nothing without a repository entry.
+`admin` and `org_admin` confer no such authority. A name beginning with `code-` is no
+repository without a repository entry or a directory row of kind `code`: it is an ordinary
+namespace ([the gate](#the-gate), step 8).
 
 Repository indexes are deployment reference data, so platform administrators need a read
 authority independent of repository membership. Requiring a separate claim and direct

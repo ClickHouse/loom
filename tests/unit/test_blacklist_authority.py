@@ -406,6 +406,11 @@ def test_a_platform_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
     repo: _Repo, monkeypatch
 ) -> None:
     """Platform authority reaches every standard namespace, whatever the claim names."""
+
+    async def _no_kinds(org: str, *, fail_closed: bool = False) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr("server.identity.app.namespace_kinds.kind_map", _no_kinds)
     repo.rows["pb"] = _row("pb", "namespace", namespace="ns-b")
     swept = _record_sweeps(monkeypatch)
     set_current_auth(_auth("PLATFORM_ADMIN", namespaces=("ns-a",)))

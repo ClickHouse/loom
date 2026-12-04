@@ -11,14 +11,16 @@ from server.auth import authz
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
 from server.core import grant_cache
+from server.core.errors import BackendUnavailableError
 from server.identity.app import namespace_classification as classification
+from server.identity.app import namespace_kinds
 from server.operations.base import Role, grant_rank
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
 ORG = "example"
 NS = "code-private"
-STANDARD = "team"  # a namespace with no repository entry, classified standard
+STANDARD = "team"  # a namespace with no repository entry or `code` kind row, not restricted
 
 
 @pytest.fixture
@@ -37,6 +39,7 @@ def repository(monkeypatch):
     monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
     monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
+    monkeypatch.setattr(namespace_kinds, "kind_map", AsyncMock(return_value={}))
     return entries
 
 
@@ -105,6 +108,36 @@ async def test_no_grant_caps_platform_authority_as_none_caps_a_wildcard(
         await authz.check_authorized(
             replace(member, roles=(Role.ADMIN,)), Role.ADMIN, ORG, STANDARD
         )
+
+
+async def test_a_scoped_platform_token_stays_capped_at_its_grant(repository, monkeypatch):
+    monkeypatch.setattr(
+        grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap({STANDARD: 0}))
+    )
+    scoped = replace(_admin(), namespaces=(STANDARD,), ns_roles=((STANDARD, "admin"),))
+    with pytest.raises(PermissionError, match="no further than the grant"):
+        await authz.check_authorized(scoped, Role.VIEWER, ORG, STANDARD)
+
+
+@pytest.mark.parametrize("role", [Role.WRITER, Role.ADMIN])
+async def test_platform_authority_writes_no_repository_the_snapshot_does_not_hold(
+    repository, monkeypatch, role
+):
+    # A self-service repository another replica added, or one this process has not read
+    # yet: its directory row says `code` though the registry snapshot lacks it.
+    monkeypatch.setattr(namespace_kinds, "kind_map", AsyncMock(return_value={"code-new": "code"}))
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(_admin(), role, ORG, "code-new")
+
+
+async def test_unreadable_kinds_cover_nothing_and_the_refusal_is_unverified(
+    repository, monkeypatch
+):
+    down = AsyncMock(side_effect=BackendUnavailableError("namespace kinds could not be read"))
+    monkeypatch.setattr(namespace_kinds, "kind_map", down)
+    with pytest.raises(PermissionError) as refused:
+        await authz.check_authorized(_admin(), Role.ADMIN, ORG, STANDARD)
+    assert getattr(refused.value, "unverified", False)
 
 
 async def test_an_ns_write_claim_still_bounds_platform_writes(repository):

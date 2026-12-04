@@ -139,7 +139,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
             raise ClassificationUnavailable("down")
         return WORLD.restricted
 
-    async def _kinds(org: str) -> dict[str, str]:
+    async def _kinds(org: str, *, fail_closed: bool = False) -> dict[str, str]:
         return dict(WORLD.kinds)
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
