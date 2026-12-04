@@ -27,8 +27,7 @@ from server.operations.base import MCP_HIDDEN
 
 
 SEARCH_TOP_K_MAX = 500  # not a setting: the wire bound of memory.search's top_k
-# not a setting: the wire bound of `body_budget_tokens` (memory.search, memory.ask)
-MAX_BODY_BUDGET_TOKENS = 32000
+SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the wire bound of body_budget_tokens
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
@@ -337,7 +336,7 @@ class MemorySearchInput(BaseModel):
     # cites three earlier steps needs three whole traces plus the base; a
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
-    body_budget_tokens: int = Field(default=4000, ge=200, le=MAX_BODY_BUDGET_TOKENS)
+    body_budget_tokens: int = Field(default=4000, ge=200, le=SEARCH_BODY_BUDGET_MAX)
     # True serves a `kind:summary` row by its first 200 characters
     # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the
     # memory.get that reads that row; a decision or constraint stays whole. Default false.
@@ -761,8 +760,7 @@ class MemorySearchOutput(BaseModel):
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.
     reader_instructions: str = ""
-    # bodies="unit" accounting: whole values served / served short, and the
-    # estimated tokens those bodies added (len/4).
+    # Whole values served under bodies="unit".
     bodies_returned: int = 0
     # Hits the body read marked body_truncated: past `body_budget_tokens`, or with no
     # body read (a shared copy that reads as high included) and a clip as long as the

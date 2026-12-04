@@ -224,11 +224,11 @@ async def test_a_shared_row_over_the_budget_keeps_its_clip_and_names_a_larger_bu
 async def test_a_shared_row_over_the_largest_budget_names_no_call(monkeypatch):
     # No allowed body_budget_tokens holds a 32,500-token value, so a larger budget reads
     # none: not a copy, and not a governed definition, which carries its value whole.
-    from server.memory.api.models_search import MAX_BODY_BUDGET_TOKENS
+    from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.store import shared as shared_repo
 
-    big = "s" * (MAX_BODY_BUDGET_TOKENS * 4 + 2000)
+    big = "s" * (SEARCH_BODY_BUDGET_MAX * 4 + 2000)
 
     async def fake_shared_values(org, namespace, keys):
         return {k: json.dumps(big) for k in keys}
@@ -237,7 +237,7 @@ async def test_a_shared_row_over_the_largest_budget_names_no_call(monkeypatch):
     copy, governed = _hit("runbook", session_id="-"), _hit("term", session_id="-", excerpt=big)
     copy._row_identity = governed._row_identity = ("_shared", "-", "-")
     governed.governed = True
-    budget = _input(body_budget_tokens=MAX_BODY_BUDGET_TOKENS)
+    budget = _input(body_budget_tokens=SEARCH_BODY_BUDGET_MAX)
     counts = await _expand_unit_bodies([copy, governed], budget)
     assert (copy.content_excerpt, copy.body_truncated, copy.next) == (CLIP, True, "")
     assert (governed.content_excerpt, governed.body_truncated, governed.next) == (
@@ -371,14 +371,14 @@ def _shared_hits(*keys: str) -> list[_MemorySearchHit]:
 async def test_a_copy_is_scanned_only_where_a_fill_places_it_and_a_high_one_takes_its_room(
     monkeypatch,
 ):
-    from server.memory.api.models_search import MAX_BODY_BUDGET_TOKENS
+    from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
     from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 
     secret = json.dumps({"notes": "x" * 40_000, "password": "hunter2xyz"})  # 10,009 tokens
     scanned = _scanned_copies(
         monkeypatch,
         {
-            "huge": json.dumps("h" * (MAX_BODY_BUDGET_TOKENS * 4 + 4000)),
+            "huge": json.dumps("h" * (SEARCH_BODY_BUDGET_MAX * 4 + 4000)),
             "secret": secret,
             "clean": json.dumps("c" * 40_000),
             "late": json.dumps("l" * 60_000),

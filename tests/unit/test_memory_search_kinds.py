@@ -906,10 +906,12 @@ def _shared_copies(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setattr(shared_repo, "shared_values", shared_values)
 
 
-def test_a_shared_row_is_served_its_copy_in_loom_shared(search_state, monkeypatch):
+@pytest.mark.parametrize("mode", ["unit", "source"])
+def test_a_shared_row_is_served_its_copy_in_loom_shared(search_state, monkeypatch, mode: str):
     """A shared row's copy is in loom.shared, and a read of its key in loom.memory answers
     with another row (here one whose value fits the body budget): the row is served its
-    copy."""
+    copy. `source` runs the same step first, so a row with no linked passage served (none
+    here) keeps its copy there too."""
     import server.memory.store as repo
 
     async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
@@ -923,7 +925,7 @@ def test_a_shared_row_is_served_its_copy_in_loom_shared(search_state, monkeypatc
     clip = build_excerpt(json.dumps(copy), memory_key="release/checklist")  # as promote clips
     shared = replace(_svc("release/checklist", 0.60, text=clip), identity=(SHARED_AGENT, "-", "-"))
     search_state.hits_by_ns["ns"] = [shared]
-    out = _search(top_k=1, bodies="unit", render="reader")
+    out = _search(top_k=1, bodies=mode, render="reader")
     (row,) = (r.model_dump() for r in out.results)
     assert row["content_excerpt"] == copy
     assert row["body_truncated"] is False and row["next"] == ""

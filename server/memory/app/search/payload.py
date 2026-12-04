@@ -12,7 +12,7 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
-from server.memory.api.models_search import MAX_BODY_BUDGET_TOKENS
+from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
@@ -481,7 +481,7 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
     """Serve each body `_fills` places at `budget`, and mark each row it cuts and each row
     no read returned whose clip is as long as the write-time clip. A row cut here names
     the memory.get that reads it, and a shared row cut here names `LARGER_BUDGET_NEXT` when
-    the same fill at `MAX_BODY_BUDGET_TOKENS` serves it whole: places it, and its copy does
+    the same fill at `SEARCH_BODY_BUDGET_MAX` serves it whole: places it, and its copy does
     not read as high. Its `next` is "" otherwise, and on an input marked `_no_larger_budget`
     (search.query, which takes no budget), where no copy is scanned for it. Returns
     (returned, elided, tokens)."""
@@ -518,7 +518,7 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
         # A shared row cut here is named a larger budget only when the same spend at the
         # largest budget serves it whole, and never for a caller that takes no budget.
         no_budget = getattr(input, "_no_larger_budget", False)
-        reach = set() if no_budget else _fills(bodied, MAX_BODY_BUDGET_TOKENS)
+        reach = set() if no_budget else _fills(bodied, SEARCH_BODY_BUDGET_MAX)
         for h, text in pending:
             whole = id(h) in reach and not await _copy_reads_high(h, text)
             h.next = LARGER_BUDGET_NEXT if whole else ""
