@@ -675,8 +675,6 @@ async def _exchange_at_idp(
     refuses raises _StartAgain and counts against `address`; a fault on its
     side (its outage, a rejected client secret) answers 502 and counts not.
     Its keys away once the code is spent raise _Spent: a reload cannot finish."""
-    import jwt
-
     from server.auth import oidc
 
     try:
@@ -1530,11 +1528,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
-    in_admin_group = False
+    id_token = ""
     if settings.oauth_login_provider == "oidc":
-        refreshed = await _ask_identity_provider(grant, refresh_token)
-        grant["upstream_refresh"] = refreshed.refresh_token
-        in_admin_group = await _still_in_admin_group(grant, refreshed.id_token)
+        grant["upstream_refresh"], id_token = await _ask_identity_provider(grant, refresh_token)
     elif grant["upstream_refresh"]:
         # Signed in through SSO, now off: nothing vouches for the user any more.
         raise _invalid_grant("single sign-on is off here; sign in again")
@@ -1545,7 +1541,8 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if roles is None:
         await end_session(grant, "account no longer active")
         raise _invalid_grant()
-    if in_admin_group:  # asked only of a platform admin's session: it never promotes
+    # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
+    if roles != ["platform_admin"] and await _still_in_admin_group(grant, id_token):
         roles = ["platform_admin"]
     return await issue_tokens(
         {**grant, "roles": roles},

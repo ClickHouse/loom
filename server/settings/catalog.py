@@ -153,8 +153,8 @@ class AuthSettings(BaseModel):
     # Comma-separated login handles and emails promoted to platform_admin
     # (org-wide visibility). A handle matches a password account's subject; an
     # email matches only an IdP-verified (OIDC) email, never the unverified
-    # self-signup address. Empty names nobody here; `oidc_platform_admin_group` is the other
-    # way to the role.
+    # self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers
+    # the role.
     platform_admins: str = ""
 
     @property

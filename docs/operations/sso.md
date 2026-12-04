@@ -46,7 +46,8 @@ a platform-admin group is set.
 ### Scopes and claims
 
 Loom asks for `openid email profile`, plus `offline_access` when the
-provider's discovery document lists it (Okta's does). It needs:
+provider's discovery document lists it (Okta's does), and `groups` when it
+lists that and a [platform-admin group](#platform-admins) is set. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
   verified email is refused.
@@ -917,6 +918,13 @@ one you revoked shows up once that one is revoked. Stop when it lists only
 tokens made from subjects you minted. While the previous build still serves, a
 token it lists, revokes or reuses the name of records no lineage.
 
+The previous build confers no role from `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. A
+sign-in it starts does not ask for `groups`, so an Okta org authorization
+server sends no groups claim and the person signs in as a member, and a
+refresh it serves demotes a group-conferred platform admin, who stays a
+member until they sign in again. Set the group once every replica runs this
+build.
+
 A browser sign-in whose steps land on both builds (a code exchanged, an
 identity provider's callback) fails and is started again. The SDK and `loom
 login` ride it out: this build marks its token and device sign-in answers with
@@ -958,7 +966,13 @@ The same settings work with any OIDC provider that serves discovery at
 
 - **Microsoft Entra ID:** `LOOM_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0`.
   Its ID tokens often carry no `email_verified`, and Loom refuses those.
-  Use a provider configuration that asserts it.
+  Use a provider configuration that asserts it. Its `groups` claim lists
+  group object IDs, so set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's
+  object ID, and emit only the groups assigned to the application: a member
+  of more than 200 groups gets no `groups` claim.
 - **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues
-  no refresh token to Loom, so sessions last an hour.
-- **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`.
+  no refresh token to Loom, so sessions last an hour. Its ID tokens carry no
+  `groups` claim, so no group confers `platform_admin`.
+- **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. Its group
+  membership mapper sends full paths by default (`/loom-platform-admin`):
+  turn **Full group path** off, or set the group to its path.

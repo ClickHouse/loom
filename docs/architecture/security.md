@@ -310,8 +310,8 @@ namespace, and step 8 has none to read) and the token's own role decides. It ask
 that clones, stores and embeds a repository and can run its build code. A sign-in
 (password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
 `writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS` or a member of
-`LOOM_OIDC_PLATFORM_ADMIN_GROUP`, so any member adds
-a repository. A token whose own role is `viewer` does not, and neither does a token
+`LOOM_OIDC_PLATFORM_ADMIN_GROUP`, so any signed-in member adds a repository. A token
+whose own role is `viewer` does not, and neither does a token
 scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
 `code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
 its namespace. The server cannot tell a coding agent that runs on a member's token from

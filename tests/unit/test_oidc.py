@@ -736,6 +736,7 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
     )
 
 
+@pytest.mark.parametrize("kind", ["dashboard", "mcp"])
 @pytest.mark.parametrize(
     ("groups", "carried", "want"),
     [
@@ -747,14 +748,14 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
     ],
 )
 async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
-    monkeypatch, groups: Any, carried: bool, want: list[str]
+    monkeypatch, groups: Any, carried: bool, want: list[str], kind: str
 ) -> None:
     from unittest.mock import AsyncMock
 
     from fastapi import Response
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
-    pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
+    pending = {"kind": kind, "nonce": "n", "code_verifier": "v", "state": "s"}
     if carried:
         pending["platform_admin_group"] = True  # type: ignore[assignment]
     signed_in: dict[str, Any] = {}
@@ -772,6 +773,9 @@ async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
         signed_in["roles"] = identity[3]
         return Response(status_code=302)
 
+    async def connect(_p: Any, identity: login.Identity, *_a: Any, **_k: Any) -> Response:
+        return await dashboard(identity)  # the identity the consent page stores for the code
+
     class _Req:
         client = None
         query_params = {"code": "c", "state": "s"}
@@ -782,6 +786,7 @@ async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
     monkeypatch.setattr(oidc, "verify_id_token", claims)
     monkeypatch.setattr(oauth, "_account_for", account)
     monkeypatch.setattr(oauth, "_dashboard_signed_in", dashboard)
+    monkeypatch.setattr(oauth, "_connect_consent", connect)
     monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
     monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
     assert (await oauth.oidc_callback(_Req())).status_code == 302  # type: ignore[arg-type]
