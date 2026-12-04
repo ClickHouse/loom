@@ -842,7 +842,8 @@ in.
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. The search reads the request as one line, cut at 2,000
+  value instead. An answer the pick model worded `high` or `medium`
+  (**The listwise pick**, below) is not held to the label. The search reads the request as one line, cut at 2,000
   characters. A request that holds three or more Markdown heading lines (`#`
   to `######`, then text) outside fenced blocks is a filled-in form, and the
   search reads it without those lines and without the `_No response_` lines
@@ -931,8 +932,9 @@ in.
   answer that holds only other places is sent.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
-  confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
-  them there too. The pointers are candidates: the text never tells the
+  confidence 0.5 and sends no pointers but those of an answer the pick worded
+  `high` or `medium`; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
+  them there for every answer. The pointers are candidates: the text never tells the
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms; for a bug report
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`, **The listwise pick** below): when the
@@ -964,13 +966,19 @@ in.
   model (`LOOM_CODE_SEARCH_PICK_MODEL`) one call of it reads the request
   against one line for each of the first 100 ranked units and puts the
   definitions it would change first, with one word for how sure it is
-  (`pick_confidence`). The hook reads that word, under the conditions above.
+  (`pick_confidence`). The hook reads that word.
   `high` (the first pick is a definition the fix changes) or `medium` (one of
   the picks probably is): at most 3 of those pointers are sent, and none
   when the first is no place to edit. `medium` does not say that much of its
-  first pick; both words are held to the one rule by choice. `low`
+  first pick; both words are held to the one rule by choice. Such an answer
+  is sent at any `retrieval_risk`: the risk bands the scores of the search,
+  which ran before any model read the candidates, and the pick model read
+  them against the request, so its word is the later reading. An answer that
+  abstains is not sent, and with `LOOM_PROMPT_PACK_MIN_CONF` set that
+  confidence is a floor under a picked answer as under any other. `low`
   (probably none is): none is sent, the ranking the pick replaced included.
-  No word: the answer is sent as any other request's. A server with no pick
+  No word, which is any other value of the field: the answer is sent as any
+  other request's, where the index labels it low-risk. A server with no pick
   model says none and answers with its ranking in the search's own time; so
   does one whose call failed, one whose inference gateway refused the call
   for the caller, and one that skipped the call or cut it at the request's
@@ -997,9 +1005,10 @@ in.
   failed or the server's inference gateway refused it, the server skipped
   it or cut it at the request's deadline, or the server sends none.
   The server makes the call for a `high` reply at a medium or high
-  `retrieval_risk` too, as it makes the pick: a reply the gate above drops
-  for that risk (with no `LOOM_PROMPT_PACK_MIN_CONF` set) has waited for
-  both calls and prints nothing. A reply that abstains gets no call, and
+  `retrieval_risk` too, as it makes the pick, and the hook prints the
+  sentence under that reply's pointers. With `LOOM_PROMPT_PACK_MIN_CONF`
+  set, a reply under that confidence has waited for both calls and prints
+  nothing. A reply that abstains gets no call, and
   the hook prints nothing for it under either gate.
   When the call runs the prompt waits for it too, the time of one more
   model call that reads at most 6,000 characters of the request and 9,000

@@ -394,11 +394,18 @@ export const pickDeadline = (left) =>
  *  among the first three for about two prompts in three. A search with no
  *  semantic leg (no embedding model, a failed leg) reads medium. The model
  *  re-reads the pointers on every later request, so a medium or high risk
- *  sends none. */
-export function accept(res, minConfidence = null) {
+ *  sends none.
+ *
+ *  A `picked` answer (the pick model said `high` or `medium` of it) is not
+ *  held to the label. The label bands the scores of the search, which ran
+ *  before any model read the candidates; the pick model read them against
+ *  the prompt, so its word is the later reading and the one that has seen
+ *  more. An abstention and a `minConfidence` the caller names hold for a
+ *  picked answer as for any other. */
+export function accept(res, minConfidence = null, picked = false) {
   if (!res || res.abstain) return false;
   if (!Array.isArray(res.results) || !res.results.length) return false;
-  if (minConfidence === null) return res.retrieval_risk === "low";
+  if (minConfidence === null) return picked || res.retrieval_risk === "low";
   return Number(res.retrieval_confidence || 0) >= minConfidence;
 }
 
@@ -707,9 +714,10 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * The pick model's word (`pick_confidence`) says how the answer is read.
  * `high` (it is confident of its first pick) or `medium` (one of its picks
  * probably is the place): the model chose the results, and at most `PICK_CAP`
- * are sent under the picked rules of `places`. `low` (probably none of its
- * picks is the place): none is sent. No word: the answer as served, under
- * the plain rules. That is an answer no pick was asked for, a deployment
+ * are sent under the picked rules of `places`, whatever the index's risk
+ * label says (`accept`). `low` (probably none of its picks is the place):
+ * none is sent. No word, which is any other value: the answer as served,
+ * under the plain rules. That is an answer no pick was asked for, a deployment
  * with no pick model, a call the server skipped, cut at the request's
  * deadline or lost, a call its inference gateway refused for the caller, and
  * a page whose first unit is not the pick's first (the server clears the word
@@ -728,7 +736,9 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const picked = word === "high" || word === "medium";
   const cap = picked ? Math.min(topK, PICK_CAP) : topK;
   const pointers =
-    accept(res, minConfidence) && word !== "low" ? places(res, { query: body.query, text: prompt, cap, picked }) : [];
+    accept(res, minConfidence, picked) && word !== "low"
+      ? places(res, { query: body.query, text: prompt, cap, picked })
+      : [];
   const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
   const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
