@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("tree_sitter_ruby")
 
 from server.code.app.index.ingest_chunks import _chunks_for
-from server.code.app.index.ingest_edges import _lane_site_edges
+from server.code.app.index.ingest_edges import _lane_site_edges, _py_island_edges
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_resolve import _resolve_lane_includes
 from server.code.domain.extract.lane_units import bind_sites, span_chunks
@@ -752,6 +752,26 @@ def test_the_ingest_resolves_includes_cuts_chunks_and_binds_edges_for_a_ruby_fil
     ]
     # a bare word binds only inside its file, so the index is not asked for it
     assert "find_by_sql" in repo.asked and not {"connection", "owner"} & set(repo.asked)
+
+
+def test_the_sql_of_a_root_file_is_scoped_like_its_methods() -> None:
+    src = b"""class Setup
+  def run
+    connection.execute("CREATE TABLE entries (id Int64)")
+    connection.execute("INSERT INTO entries SELECT 1")
+  end
+end
+"""
+    pf, err = parse_for_ingest("setup.rb", src)
+    assert err == "" and pf is not None
+    assert {s.qualified_name.split("::")[0] for s in pf.symbols} == {"root.setup"}
+    assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
+    # the edge stage names each statement as the parse did
+    edges = asyncio.run(_py_island_edges(_Repo(set(), {}), "o", "n", pf))
+    assert [(e.edge_kind, e.to_qualified_name) for e in edges] == [
+        ("writes", "root.setup::entries")
+    ]
+    assert {e.from_symbol_id for e in edges} <= {s.id for s in pf.symbols}
 
 
 @pytest.mark.parametrize(

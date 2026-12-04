@@ -704,6 +704,7 @@ RUBY_ISLANDS = IslandGrammar(
     concat_node="binary",
     assign_nodes=(("assignment", "left", "right"),),
     aug_assign_node=("operator_assignment", "left", "operator", "right"),
+    scope=ruby_scope,
 )
 
 

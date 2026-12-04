@@ -976,10 +976,11 @@ async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -
     names |= col.names
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
     gated = gate_name_table(table, SQL_LANG)
-    edges = sql_edges(pf.path, module_scope(pf.path), statements, pf.symbols, gated, rw_kinds=True)
+    mod = module_scope(pf.path)
+    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
     if ju.dbt:
         edges.extend(jinja_edges(pf.path, ju, gated, rw_kinds=True))
-    edges.extend(col.edges(pf, statements, gated))
+    edges.extend(col.edges(pf, mod, statements, gated))
     return edges
 
 
@@ -1007,8 +1008,9 @@ class _ColumnAsk:
         hyps = column_hypotheses(statements, known)
         return cls(known, hyps, hyps | column_names(statements, known))
 
-    def edges(self, pf: ParsedFile, statements: list[Any], gated: dict[str, Any]) -> list[Any]:
-        from server.code.domain.extract.lang_python import module_scope
+    def edges(
+        self, pf: ParsedFile, mod: str, statements: list[Any], gated: dict[str, Any]
+    ) -> list[Any]:
         from server.code.domain.extract.lang_sql_columns import (
             column_edges,
             known_from_name_table,
@@ -1020,7 +1022,7 @@ class _ColumnAsk:
         known = merge_known(self.known, known_from_name_table(gated, self.hypotheses))
         return column_edges(
             pf.path,
-            module_scope(pf.path),
+            mod,
             statements,
             known,
             pf.symbols,
@@ -1036,15 +1038,17 @@ async def _py_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_sql_objects import reference_names, sql_edges
 
-    statements = (
-        py_sql_units(pf).statements if pf.lang == "python" else _code_sql_units(pf).statements
-    )
+    if pf.lang == "python":
+        statements, mod = py_sql_units(pf).statements, module_scope(pf.path)
+    else:
+        units = _code_sql_units(pf)
+        statements, mod = units.statements, units.scope  # the scope the parse named them by
     if not statements:
         return []
     col = _ColumnAsk.for_statements(statements)
     names = reference_names(statements) | col.names
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
     gated = gate_name_table(table, SQL_LANG)
-    edges = sql_edges(pf.path, module_scope(pf.path), statements, pf.symbols, gated, rw_kinds=True)
-    edges.extend(col.edges(pf, statements, gated))
+    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
+    edges.extend(col.edges(pf, mod, statements, gated))
     return edges

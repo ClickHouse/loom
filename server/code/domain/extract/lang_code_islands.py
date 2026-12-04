@@ -75,10 +75,14 @@ class IslandGrammar:
     # argument starts the chain
     chain_methods: frozenset[str] = frozenset()
     chain_seed_node: str = ""
+    # the scope a file's statements are qualified by: the language's, so they class as its
+    # definitions do
+    scope: Callable[[str], str] = module_scope
 
 
 @dataclass
 class CodeSqlUnits:
+    scope: str = ""  # the statements' and objects' scope, which the edge stage names them by
     islands: list[Island] = field(default_factory=list)
     statements: list[Statement] = field(default_factory=list)
     symbols: list[Symbol] = field(default_factory=list)
@@ -482,12 +486,12 @@ def code_sql_units(pf: ParsedFile, g: IslandGrammar, file_default: str = "") -> 
     """Statements, symbols (statement records, created objects, columns when column
     lineage is on) and facets for the SQL a file runs."""
     islands = settle_dialects(find_code_islands(pf, g), file_default)
-    units = CodeSqlUnits(islands=islands)
+    mod = g.scope(pf.path)
+    units = CodeSqlUnits(scope=mod, islands=islands)
     if not islands:
         return units
     pairs = island_statements(islands)
     statements = [st for st, _ in pairs]
-    mod = module_scope(pf.path)
     units.statements = statements
     symbols = [statement_symbol(pf.path, mod, st) for st in statements]
     symbols.extend(object_symbols(pf.path, mod, statements))

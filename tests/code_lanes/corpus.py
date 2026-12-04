@@ -587,17 +587,19 @@ def _summarize() -> dict[str, Any]:
             es = [*es, *sql_edges(rel, module_scope(rel), statements, pf.symbols, gated)]
             if ju.dbt:
                 es.extend(jinja_edges(rel, ju, gated))
-            es.extend(_column_edges(rel, statements, pf, gated))
+            es.extend(_column_edges(rel, module_scope(rel), statements, pf, gated))
         if pf.lang in ("python", "go", "java", "ruby"):
             # The islands' table edges bind through the
             # SQL gate, as `ingest._py_island_edges` gates them — a Go caller
             # may reach a table, a Go call site may not
-            statements = (
-                py_sql_units(pf).statements if pf.lang == "python" else _code_units(pf).statements
-            )
+            if pf.lang == "python":
+                statements, mod = py_sql_units(pf).statements, module_scope(rel)
+            else:
+                units = _code_units(pf)
+                statements, mod = units.statements, units.scope
             sql_gated = gate_name_table(name_table, SQL_LANG)
-            es = [*es, *sql_edges(rel, module_scope(rel), statements, pf.symbols, sql_gated)]
-            es.extend(_column_edges(rel, statements, pf, sql_gated))
+            es = [*es, *sql_edges(rel, mod, statements, pf.symbols, sql_gated)]
+            es.extend(_column_edges(rel, mod, statements, pf, sql_gated))
         if pf.lang in ts_langs or pf.lang in (
             "rust",
             "proto",
@@ -691,10 +693,11 @@ def _code_units(pf: Any) -> Any:
     return java_sql_units(pf)
 
 
-def _column_edges(rel: str, statements: list[Any], pf: Any, gated: dict[str, Any]) -> list[Any]:
+def _column_edges(
+    rel: str, mod: str, statements: list[Any], pf: Any, gated: dict[str, Any]
+) -> list[Any]:
     """The column edges as `ingest._ColumnAsk` derives them: the file's own
     columns plus the corpus-confirmed hypotheses, then statement → column."""
-    from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_sql_columns import (
         column_edges,
         column_hypotheses,
@@ -706,7 +709,7 @@ def _column_edges(rel: str, statements: list[Any], pf: Any, gated: dict[str, Any
     known = file_columns(statements)
     hyps = column_hypotheses(statements, known)
     known = merge_known(known, known_from_name_table(gated, hyps))
-    return column_edges(rel, module_scope(rel), statements, known, pf.symbols, gated)
+    return column_edges(rel, mod, statements, known, pf.symbols, gated)
 
 
 def main(argv: list[str] | None = None) -> int:
