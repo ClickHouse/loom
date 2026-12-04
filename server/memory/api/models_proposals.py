@@ -26,8 +26,8 @@ class MemoryProposalsInput(BaseModel):
     prefix: str = Field(default="", max_length=256)
     # Only proposals carrying any of these tags; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=20)
-    # Only pending proposals under these keys; empty lists every proposal. `limit` still
-    # applies and `total` counts the matching rows before it.
+    # Only pending proposals under these keys, cut by `limit` like any listing; empty lists
+    # every proposal.
     memory_keys: list[Annotated[str, Field(min_length=1)]] = Field(
         default_factory=list, max_length=500
     )
