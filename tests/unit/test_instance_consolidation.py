@@ -614,13 +614,12 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
-    from server.memory.app import conflicts
+    from server.memory.app import blacklist_guard, conflicts
 
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
         for agent, k in (("a", "k1"), ("b", "k1"), ("a", "k2")):
-            head = {"agent": agent, "user_id": "-", "session_id": "-", "memory_key": k}
-            sink.write({"org": "acme", "namespace": "n", "memory_id": f"src-{k}", **head})
+            sink.write(_head("n", k, agent=agent))
     w.finish({"source": {"deployment_id": SOURCE}})
     written: list[str] = []
     counted: list[str] = []
@@ -628,20 +627,26 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     async def held_keys(ch: Any, org: str, ns: str) -> set[tuple[str, str, str, str]]:
         return {("a", "-", "-", "k1")}
 
-    async def write(run: Any, d: Any, rows: list[dict[str, Any]]) -> None:
-        written.extend(r["memory_key"] for r in rows)
+    async def write(run: Any, d: Any, rows: list[Any]) -> None:
+        written.extend(r.memory_key for r in rows)
 
     async def newest_wins(*_: Any, **__: Any) -> str:
         return "newest_wins"
 
+    async def nothing(**_: Any) -> None:
+        return None
+
     monkeypatch.setattr(imp, "_held_keys", held_keys)
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", newest_wins)
+    monkeypatch.setattr(blacklist_guard, "find_match", nothing)
     run: Any = SimpleNamespace(
         bundle=Bundle.open(tmp_path / "b"),
         ch=None,
         held={},
         reach={},
+        refusals={},
+        now=datetime(2026, 2, 1),
         by_source={("acme", "n"): NsDecision("acme", "n", "acme", "n", "create")},
         user_id=lambda o, u: u,
         count=lambda d, what, n=1: counted.append(what),
@@ -711,33 +716,44 @@ def _head(namespace: str, key: str, **row: Any) -> dict[str, Any]:
     }
 
 
-async def test_under_newest_wins_a_merge_holds_a_key_a_same_key_write_reaches(
+async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under newest_wins a same-key write retires the same user's rows in any agent and
-    session, and a write with no user anyone's: a merge counts those keys as held, the
-    ones it writes too. Under another policy only the exact key is held."""
+    """A row the merge does not carry claims no key, so a live row of its key lands. Of rows
+    that would retire each other the newest lands: one key under one agent, user and
+    session, across two merged namespaces too, and under newest_wins the same user's key in
+    any agent and session, and a row with no user with any of its key. Under newest_wins a
+    key the target holds that far is held."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
-    from server.memory.app import conflicts
+    from server.memory.app import blacklist_guard, conflicts
 
     heads = [
-        ("b", "alice", "s2", "k1"),  # alice holds k1 in another agent and session
-        ("a", "bob", "s1", "k1"),  # bob holds none
-        ("a", "-", "-", "k1"),  # alice's row has the key
-        ("a", "carol", "s1", "k3"),
-        ("b", "-", "-", "k3"),  # carol's row, written just before, has it
-        ("a", "carol", "s2", "k3"),
+        ("n", "b", "alice", "s2", "k1", None, "active"),  # alice holds k1 on the target
+        ("n", "a", "bob", "s1", "k1", "2024", "active"),
+        ("n", "a", "-", "-", "k1", None, "active"),  # alice's target row has the key
+        ("n", "a", "carol", "s1", "k3", "2024", "active"),
+        ("n", "b", "-", "-", "k3", "2023", "active"),  # older than carol's
+        ("n", "a", "carol", "s2", "k3", "2025", "active"),  # later in the bundle, and newer
+        ("n", "a", "dave", "s1", "k4", "2026", "superseded"),  # not carried
+        ("n", "a", "dave", "s2", "k4", "2024", "active"),
+        ("m", "a", "bob", "s1", "k1", "2025", "active"),  # the second namespace's is newer
     ]
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
-        for agent, user, session, key in heads:
-            head = {"agent": agent, "user_id": user, "session_id": session, "memory_key": key}
-            sink.write({"org": "acme", "namespace": "n", **head})
+        for i, (ns, agent, user, session, key, year, status) in enumerate(heads):
+            identity = {"agent": agent, "user_id": user, "session_id": session}
+            at = f"{year}-01-01T00:00:00" if year else None
+            sink.write(
+                _head(
+                    ns, key, memory_id=str(uuid.UUID(int=i)), valid_at=at, status=status, **identity
+                )
+            )
     w.finish({"source": {"deployment_id": SOURCE}})
     policy = ""
-    written: list[tuple[str, str, str, str]] = []
+    written: list[int] = []
+    counted: dict[tuple[str, str], int] = {}
 
     async def held_keys(ch: Any, org: str, ns: str) -> set[tuple[str, str, str, str]]:
         return {("a", "alice", "s1", "k1")}
@@ -745,28 +761,49 @@ async def test_under_newest_wins_a_merge_holds_a_key_a_same_key_write_reaches(
     async def current(*_: Any, **__: Any) -> str:
         return policy
 
-    async def write(run: Any, d: Any, rows: list[dict[str, Any]]) -> None:
-        written.extend((r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows)
+    async def write(run: Any, d: Any, rows: list[Any]) -> None:
+        written.extend(uuid.UUID(r.memory_id).int for r in rows)
+
+    async def nothing(**_: Any) -> None:
+        return None
+
+    def count(d: Any, what: str, n: int = 1) -> None:
+        counted[(d.source, what)] = counted.get((d.source, what), 0) + n
 
     monkeypatch.setattr(imp, "_held_keys", held_keys)
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", current)
-    for policy, expected in (
-        ("newest_wins", [heads[1], heads[3]]),
-        ("auto_reinforce", heads),
+    monkeypatch.setattr(blacklist_guard, "find_match", nothing)
+    for policy, expected, counts in (
+        (
+            "newest_wins",
+            [5, 7, 8],
+            {"memories_the_target_holds": 2, "memories_not_live": 1, "memories_superseded": 3},
+        ),
+        (
+            "auto_reinforce",
+            [0, 2, 3, 4, 5, 7, 8],
+            {"memories_not_live": 1, "memories_superseded": 1},
+        ),
     ):
         written.clear()
+        counted.clear()
         run: Any = SimpleNamespace(
             bundle=Bundle.open(tmp_path / "b"),
             ch=None,
             held={},
             reach={},
-            by_source={("acme", "n"): NsDecision("acme", "n", "acme", "team", "merge")},
+            refusals={},
+            now=datetime(2026, 2, 1),
+            by_source={
+                ("acme", ns): NsDecision("acme", ns, "acme", "team", "merge") for ns in "nm"
+            },
             user_id=lambda o, u: u,
-            count=lambda *_: None,
+            count=count,
         )
         await imp._memories(run)
         assert written == expected, policy
+        assert counted == {("n", what): n for what, n in counts.items()}, policy
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -820,6 +857,8 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> 
         sink.write(_head("notes", "late", valid_at=late))
         sink.write(_head("notes", "fine"))
         sink.write(_head("team", "odd", valid_at=late))
+        # memory.bulk_set measures json.dumps of the value, which escapes the é
+        sink.write(_head("team", "long", value='"héllo"', char_limit=7))
         sink.write(_head("team", "gone", valid_at=late, status="tombstoned"))  # left out
         sink.write(_head("team", "theirs", valid_at=late, user_id="alice"))  # a dropped user
         sink.write(_head("old", "skipped", valid_at=late))
@@ -840,4 +879,5 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> 
     assert [x.split(":")[0] for x in p.problems] == [
         "acme/notes memory 'late'",
         "acme/team memory 'odd'",
+        "acme/team memory 'long'",
     ], p.problems

@@ -60,9 +60,11 @@ search once the embedding worker's next full pass embeds them
    ```
 
    Each problem says what settles it. Where a map entry does, the run prints the entries
-   as YAML to copy into the map. The dry run builds every memory the run would write, so
-   one the target cannot store (a date past 2106, text the Postgres memory authority
-   refuses) is named here, not part way through the run.
+   as YAML to copy into the map. The dry run builds every memory the bundle brings into a
+   namespace it lands, as the run would write it, so one the target cannot store (a date
+   past 2106, text the Postgres memory authority refuses, a value past its `char_limit`)
+   is named here, not part way through the run; it may name one the run would then leave
+   out, such as a key the target holds.
 
 5. Apply the plan it printed. `--expect-plan` refuses to apply a plan that changed since
    the dry run, because the target or the map changed:
@@ -106,19 +108,25 @@ subjects: # "<org>/<subject>": rule
   oldest first, and none reinforcing a row. It only adds: a key the target namespace
   holds or has held under the same agent, user and session is left as the target has it.
   Under the `newest_wins` policy, where a same-key write retires the older rows in other
-  sessions too, a key is also left alone where the same user holds it in any agent or
-  session, or, for a row with no user, where anyone holds it. Admission may still mark a target row a merged one
-  contradicts as conflicted, and, with the conflict resolver on, retire one it judges the
-  merged row updates. The source's refusals that reach the source namespace refuse the
-  rows it brings, and none is stored on the target's namespace. It writes live facts
-  only: a row in another state, or past its expiry, is left out, and pins and locks are
-  not carried. A merged row's `created_at` is the import's; its validity, expiry,
-  sensitivity and evidence are the source's. A document whose `source_uri` the target
-  namespace holds or has held is left as it is. Of two namespaces merged into one, the
-  first in the bundle brings an address or key both hold. Admission may decline a memory
-  (a pinned peer, or a restatement it folds into a row): the receipt counts it as
-  `memories_not_admitted`. Per-type settings, policies and the guide land with a created
-  namespace only.
+  sessions too, a key is also left alone where the target holds or has held it for the
+  same user in any agent or session, or, for a row with no user, for anyone. Of the rows
+  the bundle brings that would retire each other (one key under one agent, user and
+  session, across two merged namespaces too, and under `newest_wins` as far as a
+  same-key write reaches), the newest by `valid_at`, then `created_at`, lands, and the
+  receipt counts the others as `memories_superseded`. Admission may still mark a target
+  row a merged one contradicts as conflicted, and retire one: under `newest_wins`, a row
+  that states the same attribute of the same subject with another value, unless the
+  merged row is the older statement by `valid_at`, and, with the conflict resolver on,
+  one it judges the merged row updates. The source's refusals that reach the source
+  namespace refuse the rows it brings, and none is stored on the target's namespace. It
+  writes live facts only: a row in another state, or past its expiry, is left out, and
+  pins and locks are not carried. A merged row's `created_at` is the import's; its
+  validity, expiry, sensitivity and evidence are the source's. A document whose
+  `source_uri` the target namespace holds or has held is left as it is, and of two
+  namespaces merged into one, the first in the bundle brings an address both hold.
+  Admission may decline a memory (a pinned peer, or a restatement it folds into a row):
+  the receipt counts it as `memories_not_admitted`. Per-type settings, policies and the
+  guide land with a created namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names

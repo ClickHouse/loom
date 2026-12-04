@@ -225,6 +225,22 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         sensitivity="low",
     )
     src.set("notes", KEYS[0], "the notes' own deploy rule")  # a key the target's team holds
+    # One key in two sessions, values far apart so the source's admission marks neither,
+    # and a key the target's team holds in another session.
+    for key, session, at, value in (
+        ("employer", "s1", "2024-01-01T00:00:00Z", "Acme Corporation employs the team lead"),
+        ("employer", "s2", "2025-01-01T00:00:00Z", "the deploy window opens at nine"),
+        ("city", "s2", "2025-01-01T00:00:00Z", "the office moved to Rome"),
+    ):
+        src.op(
+            "memory.set",
+            namespace="notes",
+            agent="a",
+            session_id=session,
+            memory_key=key,
+            value=value,
+            valid_at=at,
+        )
     src.set("notes", "token", TOKEN)  # written before the source refused it
     for pattern in TOKENS:
         src.op(
@@ -279,12 +295,25 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     await _seed_source(ch, src)
     # The target's alice and team are someone else's, and its bob holds a grant.
     await _account(ch, dst_org, "alice", "alice@dst.test")
-    dst.op("namespace.register", namespace="team", owner_email="alice")
+    dst.op(
+        "namespace.register",
+        namespace="team",
+        owner_email="alice",
+        default_conflict_policy="newest_wins",
+    )
     dst.op("grants.create", namespace="team", subject="bob", role="viewer")
     # frank's self-signup email holds writer there, which admits no one as frank.
     await _account(ch, dst_org, "frank", "frank@src.test")
     dst.op("grants.create", namespace="team", subject="frank@src.test", role="writer")
     dst.set("team", KEYS[0], "the target's own rule")
+    dst.op(
+        "memory.set",
+        namespace="team",
+        agent="a",
+        session_id="s1",
+        memory_key="city",
+        value="the office is in Paris",
+    )
     # On its team erin asked to join, which grants nothing, and a revocation spelled
     # otherwise is dave's.
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -359,6 +388,22 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert dst.get("team", KEYS[0])["value"] == "the target's own rule"
     assert not dst.get("team", KEYS[1])["found"]
     assert not dst.get("team", "token")["found"]  # the source's refusal, applied in process
+
+    # Under the target's newest_wins a write of a key reaches its other sessions: of the
+    # source's two only the newer lands, and the target's own row of a key it holds stays
+    # live. Read from the table: memory.get falls back to the key's row in any session.
+    rows = await ch.query_all(
+        "SELECT memory_key, session_id, status, value FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = 'team' AND tombstoned_at IS NULL "
+        "AND memory_key IN ('employer', 'city')" + SEQ,
+        params={"org": dst_org},
+    )
+    assert {
+        (r["memory_key"], r["session_id"], r["status"], json.loads(r["value"])) for r in rows
+    } == {
+        ("employer", "s2", "active", "the deploy window opens at nine"),
+        ("city", "s1", "active", "the office is in Paris"),
+    }
 
     doc = dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")
     assert (doc["found"], doc["content"], doc["title"]) == (

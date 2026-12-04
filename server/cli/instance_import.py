@@ -24,6 +24,7 @@ import base64
 import json
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -255,11 +256,11 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     # The apply stops at a row the target refuses, at every run: named here instead.
     run = _Run(ch, bundle, p, targets)
     for m in bundle.records("memories"):
-        into = todo.get((m["org"], m["namespace"]))
-        if into is None or run.user_id(into.source_org, str(m.get("user_id") or "-")) is None:
+        if (into := todo.get((m["org"], m["namespace"]))) is None:
             continue
         try:
-            _built(into, m)
+            if (row := _row(run, into, m)) is not None:
+                _built(into, row)
         except (ModelError, ValidationError) as e:
             err = e.errors()[0] if isinstance(e, ModelError) else None
             why = f"{'.'.join(map(str, err['loc']))}: {err['msg']}" if err else str(e)
@@ -280,20 +281,23 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 )
 
 
-def _built(d: NsDecision, m: Mapping[str, Any]) -> None:
-    """Build source head `m` as the apply writes it into `d`'s namespace, raising where the
+def _built(d: NsDecision, row: Any) -> None:
+    """Build source row `row` as the apply writes it into `d`'s namespace, raising where the
     target refuses it."""
-    from server.identity.api.models import _SnapshotMemoryRow
+    from server.core.errors import ValidationError
     from server.memory.api.models_bulk import _BulkSetEntry
     from server.memory.app import snapshot_rows as snap
 
-    row = _SnapshotMemoryRow.model_validate(
-        {k: v for k, v in m.items() if k not in ("org", "namespace")}
-    )
     if d.action == "merge":
         if (entry := _bulk_entry(row)) is None:
             return  # left out
         _BulkSetEntry.model_validate(entry)
+        # As memory.bulk_set measures it, which refuses the whole call.
+        if (
+            entry["char_limit"] is not None
+            and len(json.dumps(entry["value"])) > entry["char_limit"]
+        ):
+            raise ValidationError(f"its value is longer than its char_limit {entry['char_limit']}")
     # Checked as a restore row: the columns a merge writes are among its columns.
     snap.checked_rows(
         snap.restore_rows(
@@ -701,65 +705,122 @@ async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[
 
 
 async def _memories(run: _Run) -> None:
-    """Each source head whose key the target namespace never held: a resumed run writes
-    nothing back over what someone wrote there since, nor a merge over the target's own.
-    Under `newest_wins` a same-key write retires older rows past its own agent and session,
-    so a merged key also counts as held where it would retire one: the same user's in any
-    agent and session, and, for a row with no user, anyone's."""
-    from server.memory.app.conflicts import namespace_conflict_policy
-
-    batch: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for m in run.bundle.records("memories"):
-        d = run.by_source.get((m["org"], m["namespace"]))
-        if d is None:
+    """Each source head the run keeps (`_kept`). A created namespace takes them as a
+    restore does: of two heads of one key, the first lands. A merged one writes, of the
+    rows that would retire each other, the newest by `valid_at`, then `created_at`, then
+    the first in the bundle, and counts the others as `memories_superseded`. The rows of
+    one key under one agent, user and session retire each other; under `newest_wins`,
+    where a same-key write reaches past its own agent and session, so do one user's rows
+    of a key, and a row with no user and any row of its key."""
+    batch: dict[tuple[str, str], list[Any]] = {}
+    newest: dict[tuple[Any, ...], tuple[tuple[datetime, int], tuple[str, str, str]]] = {}
+    named: dict[tuple[Any, ...], tuple[datetime, int]] = {}  # newest_wins: a key's newest named
+    kept: dict[tuple[str, str], int] = {}  # merged rows kept, per source namespace
+    for i, m in enumerate(run.bundle.records("memories")):
+        if (got := await _kept(run, m)) is None:
             continue
-        user = run.user_id(d.source_org, str(m.get("user_id") or "-"))
-        if user is None:
-            run.count(d, "memories_of_dropped_users")
+        d, row = got
+        k, t = (d.source_org, d.source), (d.target_org, d.target)
+        if d.action == "create":
+            run.held[t].add(key_in_namespace(m))
+            await _batched(run, batch, d, row)
             continue
-        m["user_id"] = user
-        t, key = (d.target_org, d.target), str(m["memory_key"])
-        if t not in run.held:  # once per target namespace: each write adds its key below
-            run.held[t] = await _held_keys(run.ch, *t)
-            if await namespace_conflict_policy(*t, ch=run.ch) == "newest_wins":
-                run.reach[t] = {r for _, u, _, k in run.held[t] for r in ((u, k), (None, k))}
-        reach = run.reach.get(t)
-        writer = None if is_anonymous_user(user) else user
-        if key_in_namespace(m) in run.held[t] or (
-            d.action == "merge" and reach is not None and (writer, key) in reach
-        ):
-            run.count(d, "memories_the_target_holds")
-            continue
-        run.held[t].add(key_in_namespace(m))
-        if reach is not None:
-            reach.update(((user, key), (None, key)))
-        k = (d.source_org, d.source)
-        rows = batch.setdefault(k, [])
-        rows.append(m)
-        if len(rows) >= _BATCH:
-            await _write_memories(run, d, rows)
-            rows.clear()
+        kept[k] = kept.get(k, 0) + 1
+        rank = (to_naive_utc(row.valid_at or row.created_at) or run.now, -i)
+        group: tuple[Any, ...] = (t, key_in_namespace(m))
+        if t in run.reach:
+            user = None if is_anonymous_user(row.user_id) else row.user_id
+            group = (t, user, row.memory_key)
+            if user is not None:
+                named[(t, row.memory_key)] = max(rank, named.get((t, row.memory_key), rank))
+        if group not in newest or rank > newest[group][0]:
+            newest[group] = (rank, (*k, str(m["memory_id"])))
+    winners = set()
+    for group, (rank, ref) in newest.items():
+        if len(group) == 3:  # newest_wins: a row with no user and a named one reach each other
+            t, user, key = group
+            anon = newest.get((t, None, key))
+            rival = named.get((t, key)) if user is None else anon[0] if anon else None
+            if rival is not None and rival > rank:
+                continue
+        winners.add(ref)
+    won = Counter(ref[:2] for ref in winners)
+    for k, n in kept.items():
+        if n > won[k]:
+            run.count(run.by_source[k], "memories_superseded", n - won[k])
+    if winners:  # a second read: the rows a merge writes are known once all are read
+        for m in run.bundle.records("memories"):
+            if (m["org"], m["namespace"], str(m["memory_id"])) in winners:
+                d = run.by_source[(m["org"], m["namespace"])]
+                await _batched(run, batch, d, _row(run, d, m))
     for k, rows in batch.items():
         if rows:
             await _write_memories(run, run.by_source[k], rows)
 
 
-async def _write_memories(run: _Run, d: NsDecision, raw: list[dict[str, Any]]) -> None:
+def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
+    """Source head `m` under its target user, parsed; None when the plan dropped its user."""
     from server.identity.api.models import _SnapshotMemoryRow
+
+    user = run.user_id(d.source_org, str(m.get("user_id") or "-"))
+    if user is None:
+        return None
+    m["user_id"] = user
+    return _SnapshotMemoryRow.model_validate(
+        {k: v for k, v in m.items() if k not in ("org", "namespace")}
+    )
+
+
+async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
+    """The landing and row of source head `m`; None, counted, when the run leaves it out:
+    a dropped user's, one a merge does not carry (`_bulk_entry`), one whose key the target
+    namespace holds or has held, one a refusal refuses. So a resumed run writes nothing
+    back over what someone wrote there since, nor a merge over the target's own: under
+    `newest_wins` a merged key counts as held as far as a same-key write reaches, for the
+    same user in any agent and session, and, for a row with no user, for anyone."""
     from server.memory.app import blacklist_guard
+    from server.memory.app.conflicts import namespace_conflict_policy
+
+    if (d := run.by_source.get((m["org"], m["namespace"]))) is None:
+        return None
+    if (row := _row(run, d, m)) is None:
+        run.count(d, "memories_of_dropped_users")
+        return None
+    if d.action == "merge" and _bulk_entry(row) is None:
+        run.count(d, "memories_not_live")
+        return None
+    t = (d.target_org, d.target)
+    if t not in run.held:  # once per target namespace
+        run.held[t] = await _held_keys(run.ch, *t)
+        if await namespace_conflict_policy(*t, ch=run.ch) == "newest_wins":
+            run.reach[t] = {r for _, u, _, k in run.held[t] for r in ((u, k), (None, k))}
+    writer = None if is_anonymous_user(row.user_id) else row.user_id
+    if key_in_namespace(m) in run.held[t] or (
+        d.action == "merge" and (writer, row.memory_key) in run.reach.get(t, ())
+    ):
+        run.count(d, "memories_the_target_holds")
+        return None
+    if await blacklist_guard.find_match(
+        org=d.target_org, namespace=d.target, value=row.value
+    ) or blacklist_guard.match_value(run.refusals.get((d.source_org, d.source), []), row.value):
+        run.count(d, "memories_refused")
+        return None
+    return d, row
+
+
+async def _batched(
+    run: _Run, batch: dict[tuple[str, str], list[Any]], d: NsDecision, row: Any
+) -> None:
+    rows = batch.setdefault((d.source_org, d.source), [])
+    rows.append(row)
+    if len(rows) >= _BATCH:
+        await _write_memories(run, d, rows)
+        rows.clear()
+
+
+async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
     from server.memory.app import snapshot_rows as snap
 
-    kept = []
-    for m in raw:
-        row = _SnapshotMemoryRow.model_validate(
-            {k: v for k, v in m.items() if k not in ("org", "namespace")}
-        )
-        if await blacklist_guard.find_match(
-            org=d.target_org, namespace=d.target, value=row.value
-        ) or blacklist_guard.match_value(run.refusals.get((d.source_org, d.source), []), row.value):
-            run.count(d, "memories_refused")
-        else:
-            kept.append(row)
     with _for(d):
         if d.action == "merge":
             await _merge_memories(run, d, kept)
