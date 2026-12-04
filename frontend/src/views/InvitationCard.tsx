@@ -7,6 +7,7 @@ import { toast } from "../components/Toast";
 import { INVITE_LINK, type InviteLink, takeInviteLink } from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
+import { isCollectionName } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
@@ -42,6 +43,7 @@ export function InvitationCard() {
   const [refused, setRefused] = useState(false);
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
+  const navigate = useStore((s) => s.navigate);
   if (!link) return null;
 
   const close = () => {
@@ -56,7 +58,9 @@ export function InvitationCard() {
       close();
       toast(`You're a ${out.role} on ${out.namespace}`, "ok");
       invalidateShared("mine:");
-      if (identity && identity.org === link.org) {
+      // A collection opens in the Library; a namespace becomes the one in use.
+      if (isCollectionName(out.namespace)) navigate("knowledge", { query: { collection: out.namespace } });
+      else if (identity && identity.org === link.org) {
         setIdentity({ ...identity, namespace: out.namespace });
         setSavedNamespace(out.namespace);
       }

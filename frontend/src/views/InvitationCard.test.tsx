@@ -57,6 +57,19 @@ describe("InvitationCard", () => {
     expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
   });
 
+  it("opens an accepted collection in the Library, keeping the namespace in use", async () => {
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "col-runbooks", role: "viewer" });
+    const real = useStore.getState().navigate;
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(navigate).toHaveBeenCalledWith("knowledge", { query: { collection: "col-runbooks" } });
+    expect(useStore.getState().identity?.namespace).toBe("home");
+    useStore.setState({ navigate: real });
+  });
+
   it("says why a spent link is refused and offers only Close", async () => {
     vi.mocked(acceptInvite).mockRejectedValue(
       new ApiError({
