@@ -19,6 +19,9 @@ from server.knowledge.app.mcp_worker_enrollment import (
 from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 
 log = logging.getLogger(__name__)
+# A best-effort cleanup past the caller's deadline; an unspent challenge still expires
+# on its own within 30 seconds.
+_SPEND_SECONDS = 1.0  # not a setting: bounds a cleanup, not a tunable wait
 
 if TYPE_CHECKING:
     from asyncpg import Connection
@@ -124,25 +127,28 @@ async def _link(
     route = authority.route
     challenge, wire = _challenge(authority, connection_id, generation)
     account = challenge.account
-    async with enrollment.owner_transaction(account) as conn:
-        if not await authority.is_current(conn) or not await enrollment.issue_challenge(
-            conn, challenge, authority.origin
-        ):
-            raise EnrollmentRefused()
 
     async def current() -> bool:
         return await authority.is_current(None)
 
     async def consume(proposed: CurrentConnection) -> None:
         # `verify_enrollment` matched the statement to `wire`. A refusal raises inside the
-        # transaction, so it rolls back and never spends the challenge.
+        # transaction, so it rolls back; `_link` then spends the challenge in its own.
         async with enrollment.owner_transaction(account) as conn:
             if not await authority.is_current(conn) or not await enrollment.consume_challenge(
                 conn, challenge, resource_space=proposed.resource_space
             ):
                 raise EnrollmentRefused()
 
+    # From before the issue: a cancellation at its commit can still leave the challenge
+    # committed. A spend matches only this link's own nonce, so a refused issue, which
+    # inserted nothing, spends nothing.
     try:
+        async with enrollment.owner_transaction(account) as conn:
+            if not await authority.is_current(conn) or not await enrollment.issue_challenge(
+                conn, challenge, authority.origin
+            ):
+                raise EnrollmentRefused()
         return await enroll_worker_connection(
             wire,
             issuer=route.issuer,
@@ -153,15 +159,17 @@ async def _link(
             consume=consume,
         )
     except BaseException:
-        # A refusal, timeout or cancellation left the issued challenge live, which would
-        # refuse the owner's retry until it expired.
+        # A refusal, timeout or cancellation can leave the issued challenge live, which
+        # would refuse the owner's retry until it expired.
         await _spend(challenge)
         raise
 
 
 async def _spend(challenge: enrollment.Challenge) -> None:
     try:
-        async with enrollment.owner_transaction(challenge.account) as conn:
-            await enrollment.spend_challenge(conn, challenge)
+        # Bounded: it runs after the link's own deadline may have passed.
+        async with asyncio.timeout(_SPEND_SECONDS):
+            async with enrollment.owner_transaction(challenge.account) as conn:
+                await enrollment.spend_challenge(conn, challenge)
     except Exception as e:  # noqa: BLE001 — a failed spend must not replace the refusal
         log.warning("source worker enrollment challenge not spent: %s", type(e).__name__)

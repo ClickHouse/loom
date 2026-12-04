@@ -10,6 +10,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from server.knowledge.app import mcp_worker_enrollment_flow as flow_module
 from server.knowledge.app.mcp_worker_enrollment import EnrollmentRefused
 from server.knowledge.app.mcp_worker_enrollment_flow import (
     EnrollmentAuthority,
@@ -69,6 +70,9 @@ class _Flow:
         self.live: set[UUID] = set()
         self.spent: list[UUID] = []
         self.spend_fails = False
+        self.spend_hangs = False
+        # The issue's commit lands, then the caller is cancelled before it returns.
+        self.cancel_at_issue_commit = False
         # The approval generation each authority check reads, the last one repeating.
         self.generations = list(generations)
         route = EnrollmentRoute(
@@ -96,6 +100,8 @@ class _Flow:
             yield conn
             # Reached only when the block raised nothing.
             for write, nonce in conn.writes:
+                if write == "spend" and nonce not in self.live:
+                    continue  # like `_SPEND`, a nonce never issued or already spent matches nothing
                 self.committed.append(write)
                 if write == "issue":
                     self.live.add(nonce)
@@ -103,6 +109,8 @@ class _Flow:
                     self.live.discard(nonce)
                 if write == "spend":
                     self.spent.append(nonce)
+            if self.cancel_at_issue_commit and ("issue", self.issued[-1].nonce) in conn.writes:
+                raise asyncio.CancelledError()
 
         async def issue(conn, challenge, origin):
             if self.live:
@@ -119,6 +127,8 @@ class _Flow:
         async def spend(conn, challenge):
             if self.spend_fails:
                 raise RuntimeError("synthetic spend failure")
+            if self.spend_hangs:
+                await asyncio.Future[None]()
             conn.writes.append(("spend", challenge.nonce))
             return True
 
@@ -215,6 +225,9 @@ async def test_a_worker_that_never_answers_is_refused_at_the_deadline(monkeypatc
             await flow.link(seconds=0.05)
     assert len(flow.issued) == 1 and flow.consumed == []
     assert flow.spent == [flow.issued[0].nonce]
+    flow.authority.route.channel.request_enrollment = flow._worker
+    await flow.link()  # the spent challenge no longer refuses an immediate retry
+    assert len(flow.issued) == 2 and flow.committed[-1] == "consume"
 
 
 @pytest.mark.asyncio
@@ -242,3 +255,54 @@ async def test_a_failed_spend_keeps_the_original_refusal(monkeypatch) -> None:
     with pytest.raises(EnrollmentRefused):
         await flow.link()
     assert flow.spent == [] and flow.live == {flow.issued[0].nonce}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_link_spends_its_challenge_and_stays_cancelled(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+    asked = asyncio.Event()
+
+    async def waiting(worker_id: UUID, grant: str) -> bytearray:
+        asked.set()
+        await asyncio.Future[None]()
+        raise AssertionError("the cancellation did not reach the request")
+
+    flow.authority.route.channel.request_enrollment = waiting
+    task = asyncio.create_task(flow.link())
+    async with asyncio.timeout(5):
+        await asked.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert flow.spent == [flow.issued[0].nonce] and not flow.live
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_at_the_issue_commit_still_spends(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+    flow.cancel_at_issue_commit = True
+    with pytest.raises(asyncio.CancelledError):
+        await flow.link()
+    assert flow.committed == ["issue", "spend"] and not flow.live
+
+
+@pytest.mark.asyncio
+async def test_a_refused_issue_spends_no_other_links_challenge(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+    other = UUID(int=99)
+    flow.live.add(other)  # another link's live challenge on this connection
+    with pytest.raises(EnrollmentRefused):
+        await flow.link()
+    assert flow.issued == [] and flow.live == {other} and flow.spent == []
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_spend_is_bounded_and_keeps_the_refusal(monkeypatch) -> None:
+    monkeypatch.setattr(flow_module, "_SPEND_SECONDS", 0.05)
+    flow = _Flow(monkeypatch)
+    flow.statement_generation = 8
+    flow.spend_hangs = True
+    async with asyncio.timeout(5):  # bounds the test if the spend were not bounded
+        with pytest.raises(EnrollmentRefused):
+            await flow.link()
+    assert flow.spent == []
