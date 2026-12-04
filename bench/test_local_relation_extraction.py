@@ -1,0 +1,396 @@
+"""Corpus, scoring and reply parsing of bench/local_relation_extraction.py (no model)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+import types
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import local_relation_extraction as lre
+
+E = lre.Entity
+
+
+def _note(text: str, entities: list[lre.Entity], relations: list[lre.Relation]) -> lre.Note:
+    return lre.Note("n", "plain", text, tuple(entities), tuple(relations))
+
+
+TEXT = "checkout-api depends on ledger-db."
+API, DB = E(0, 12, "service"), E(24, 33, "datastore")
+GOLD = _note(TEXT, [API, DB], [lre.Relation(API, "depends_on", DB)])
+
+
+def test_the_committed_fixture_is_what_the_templates_generate() -> None:
+    generated = [lre.note_to_json(n) for n in lre.generate()]
+    committed = [json.loads(line) for line in lre.FIXTURE.read_text().splitlines()]
+    assert committed == generated
+
+
+def test_every_label_is_a_span_of_its_note_and_fits_the_declared_types() -> None:
+    notes = lre.load_notes(lre.FIXTURE)
+    assert {n.category for n in notes} == set(lre.CATEGORIES)
+    assert len({n.text for n in notes}) == len(notes)
+    for raw, note in zip(lre.FIXTURE.read_text().splitlines(), notes, strict=True):
+        for entity in json.loads(raw)["entities"]:
+            assert note.text[entity["start"] : entity["end"]] == entity["text"]
+            assert entity["type"] in lre.ENTITY_TYPES
+        assert all(lre.signature_allows(r) for r in note.relations)
+        if note.category == "undeclared":
+            assert not note.relations
+
+
+def test_a_word_that_names_no_entity_fits_its_sentence() -> None:
+    fits = {"is deployed to ": lre._DEPLOY_TARGETS, "is written in ": lre._LANGUAGES}
+    notes = lre.generate()
+    for phrase, pool in fits.items():
+        found = [n.text for n in notes if phrase in n.text]
+        assert found, f"no note says {phrase!r}"
+        for text in found:
+            assert text.split(phrase)[1].rstrip(".") in pool, text
+
+
+def test_exact_candidates_need_no_correction() -> None:
+    c = lre.score_note(GOLD, lre.Extraction(list(GOLD.entities), list(GOLD.relations)))
+    assert (c.entity_tp, c.relation_tp, c.corrections) == (2, 1, 0)
+    assert lre.summarize(c)["span_accuracy"] == 1.0
+
+
+def test_a_reversed_relation_is_one_wrong_direction_and_one_correction() -> None:
+    reversed_ = lre.Relation(E(0, 12, "datastore"), "depends_on", E(24, 33, "service"))
+    wrong_types = lre.score_note(GOLD, lre.Extraction([], [reversed_]))
+    assert wrong_types.wrong_direction == 0, "endpoint types differ: not the labeled relation"
+
+    two_services = _note(
+        "cart-service depends on rate-limiter.",
+        [E(0, 12, "service"), E(24, 36, "service")],
+        [lre.Relation(E(0, 12, "service"), "depends_on", E(24, 36, "service"))],
+    )
+    flipped = lre.Relation(E(24, 36, "service"), "depends_on", E(0, 12, "service"))
+    c = lre.score_note(two_services, lre.Extraction(list(two_services.entities), [flipped]))
+    assert (c.relation_fp, c.relation_fn, c.wrong_direction, c.corrections) == (1, 1, 1, 1)
+
+
+def test_a_wrong_boundary_costs_span_accuracy_not_the_relation() -> None:
+    short = E(0, 8, "service")
+    got = lre.Extraction([short, DB], [lre.Relation(short, "depends_on", DB)])
+    c = lre.score_note(GOLD, got)
+    assert (c.entity_tp, c.entity_fp, c.entity_fn) == (1, 1, 1)
+    assert (c.span_exact, c.span_overlap, c.relation_tp, c.corrections) == (1, 2, 1, 1)
+
+
+def test_a_skipped_note_scores_as_no_candidates_and_lowers_coverage() -> None:
+    c = lre.score_note(GOLD, None)
+    assert (c.answered, c.entity_fn, c.relation_fn, c.corrections) == (0, 2, 1, 3)
+    assert lre.summarize(c)["coverage"] == 0.0
+
+
+def test_the_rules_arm_drops_a_negated_dependency() -> None:
+    arm = lre.RulesArm()
+    assert arm.extract("Checkout-api no longer depends on ledger-db.").relations == []
+    kept = arm.extract("The payments team owns checkout-api.").relations
+    assert [(r.head.type, r.type, r.tail.type) for r in kept] == [("service", "owned_by", "team")]
+
+
+def test_a_chat_reply_becomes_spans_and_drops_what_the_note_does_not_hold() -> None:
+    reply = (
+        'Here you go: {"entities": [{"text": "Checkout-API", "type": "service"},'
+        ' {"text": "ledger-db", "type": "datastore"}, {"text": "billing", "type": "service"},'
+        ' {"text": "ledger-db", "type": "region"}],'
+        ' "relations": [{"head": "checkout-api", "type": "depends_on", "tail": "ledger-db"},'
+        ' {"head": "ledger-db", "type": "depends_on", "tail": "checkout-api"},'
+        ' {"head": "checkout-api", "type": "deployed_to", "tail": "ledger-db"}]}'
+    )
+    got = lre.parse_chat_reply(TEXT, reply)
+    assert got.entities == [API, DB]
+    assert got.relations == [lre.Relation(API, "depends_on", DB)]
+
+
+def test_a_span_model_answer_becomes_spans_and_drops_untyped_or_undeclared_relations() -> None:
+    def span(start: int, end: int) -> dict[str, object]:
+        return {"text": TEXT[start:end], "start": start, "end": end}
+
+    found = {
+        "entities": {
+            "service": [span(0, 12)],
+            "datastore": [span(24, 33)],
+            "region": [span(0, 12)],
+        },
+        "relation_extraction": {
+            "depends_on: a service depends on another service or datastore": [
+                {"head": span(0, 12), "tail": span(24, 33)},
+                {"head": span(0, 12), "tail": span(13, 23)},
+            ],
+            "depends_on": [],
+            "owned_by": [{"head": span(24, 33), "tail": span(0, 12)}],
+            "deployed_to": [{"head": span(0, 12), "tail": span(24, 33)}],
+        },
+    }
+    got = lre.parse_span_output(TEXT, found)
+    assert got.entities == [API, DB]
+    assert got.relations == [lre.Relation(API, "depends_on", DB)]
+
+
+def test_an_arm_whose_model_cannot_be_loaded_is_reported_unavailable() -> None:
+    args = argparse.Namespace(
+        chat_base_url="http://127.0.0.1:9", chat_model="", chat_timeout_s=1, chat_token_env=""
+    )
+    result = lre.run_arm("chat", [GOLD], args)
+    assert result == {
+        "arm": "chat",
+        "available": False,
+        "reason": "no --chat-model",
+        "coverage": 0.0,
+    }
+    assert "unavailable: no --chat-model" in lre.render_report([result])
+
+
+def test_every_negation_in_the_fixture_labels_the_relation_it_denies() -> None:
+    notes = lre.load_notes(lre.FIXTURE)
+    denying = [n for n in notes if n.denied]
+    assert {n.negation for n in denying} == set(lre.NEGATION_FORMS)
+    assert all(n.negation for n in notes if n.category == "negated")
+    for note in denying:
+        assert note.negation in note.text or note.negation == "owned by X, not Y"
+        for rel in note.denied:
+            assert {rel.head, rel.tail} <= set(note.entities) and lre.signature_allows(rel)
+        assert not set(note.denied) & set(note.relations)
+
+
+class _DenyingArm:
+    """States every labeled and every denied relation, as a model that ignores negation would,
+    plus one relation that is wrong but not denied."""
+
+    in_process = True
+    version = "test"
+
+    def __init__(self, notes: list[lre.Note]) -> None:
+        self._by_text = {n.text: n for n in notes}
+
+    def load(self) -> None:
+        pass
+
+    def extract(self, text: str) -> lre.Extraction:
+        note = self._by_text[text]
+        head = note.entities[0]
+        unrelated = lre.Relation(head, "depends_on", lre.Entity(head.start, head.end, "datastore"))
+        return lre.Extraction(list(note.entities), [*note.relations, *note.denied, unrelated])
+
+
+def test_only_denied_relations_count_as_wrong_edges_by_wording(monkeypatch) -> None:
+    one_per_form = {n.negation: n for n in lre.generate() if n.denied}
+    notes = [*one_per_form.values(), GOLD]
+    monkeypatch.setattr(lre, "build_arm", lambda name, notes, args: _DenyingArm(notes))
+    result = lre.run_arm("spans", notes, argparse.Namespace())
+    assert result["denied_relations_extracted"] == dict.fromkeys(lre.NEGATION_FORMS, 1)
+    report = lre.render_report([result])
+    assert "Denied relations extracted (wrong graph edges), by wording:" in report
+    assert "| spans | " + " | ".join(["1"] * len(lre.NEGATION_FORMS)) + " |" in report
+
+
+def test_a_denied_relation_counts_whatever_type_its_endpoints_are_given() -> None:
+    note = next(n for n in lre.generate() if n.denied)
+    denied = note.denied[0]
+    retyped = lre.Relation(
+        denied.head, denied.type, lre.Entity(denied.tail.start, denied.tail.end, "other")
+    )
+    assert lre.denied_extracted(note, lre.Extraction([], [retyped])) == 1
+    flipped = lre.Relation(denied.tail, denied.type, denied.head)
+    assert lre.denied_extracted(note, lre.Extraction([], [flipped])) == 0
+
+
+def test_a_chat_reply_that_opens_with_an_empty_object_is_read_from_the_answer_after_it() -> None:
+    reply = '{}\n{"entities": [{"text": "checkout-api", "type": "service"}], "relations": []}'
+    assert lre.parse_chat_reply(TEXT, reply).entities == [API]
+
+
+def test_a_short_name_listed_first_leaves_the_longer_name_its_span() -> None:
+    text = "cart depends on cart-service."
+    reply = json.dumps(
+        {
+            "entities": [
+                {"text": "cart", "type": "service"},
+                {"text": "cart-service", "type": "service"},
+            ]
+        }
+    )
+    assert lre.parse_chat_reply(text, reply).entities == [E(0, 4, "service"), E(16, 28, "service")]
+
+
+def test_a_brace_in_the_prose_around_a_chat_answer_does_not_skip_the_note() -> None:
+    answer = '{"entities": [{"text": "checkout-api", "type": "service"}]}'
+    assert lre.parse_chat_reply(TEXT, "Types: {service}. " + answer).entities == [API]
+
+
+def _fact(subject: str, relation: str, obj: str) -> dict[str, object]:
+    return {"subject": subject, "relation": relation, "object": obj}
+
+
+OWNED = _note(
+    "The payments team owns cart-service, which depends on ledger-db.",
+    [E(4, 17, "team"), E(23, 35, "service"), E(54, 63, "datastore")],
+    [],
+)
+TEAM, CART, LEDGER = OWNED.entities
+
+
+def test_a_loom_triple_becomes_a_declared_relation_between_the_stated_entities() -> None:
+    got = lre.parse_loom_facts(
+        OWNED.text,
+        OWNED.entities,
+        [
+            _fact("payments team", "own", "cart_service"),
+            _fact("cart-service", "depend_on", "ledger_db"),
+        ],
+    )
+    assert got.relations == [
+        lre.Relation(CART, "owned_by", TEAM),
+        lre.Relation(CART, "depends_on", LEDGER),
+    ]
+    assert got.entities == [TEAM, CART, LEDGER]
+    backs = lre.parse_loom_facts(
+        OWNED.text, OWNED.entities, [_fact("ledger-db", "back", "cart-service")]
+    )
+    assert backs.relations == [lre.Relation(CART, "depends_on", LEDGER)]
+    spaced = lre.parse_loom_facts(
+        OWNED.text, OWNED.entities, [_fact("cart service", "depend_on", "ledger db")]
+    )
+    assert spaced.relations == [lre.Relation(CART, "depends_on", LEDGER)]
+    text = "cart_service depends on ledger_db."
+    cart, ledger = E(0, 12, "service"), E(24, 33, "datastore")
+    for subject, obj in (("cart-service", "ledger db"), ("cart service", "ledger-db")):
+        got = lre.parse_loom_facts(text, [cart, ledger], [_fact(subject, "depend_on", obj)])
+        assert got.relations == [lre.Relation(cart, "depends_on", ledger)]
+
+
+def test_a_loom_triple_of_another_relation_or_naming_no_stated_entity_is_dropped() -> None:
+    got = lre.parse_loom_facts(
+        OWNED.text,
+        OWNED.entities,
+        [
+            _fact("cart-service", "deploy_to", "ledger-db"),
+            _fact("billing", "own_by", "payments team"),
+        ],
+    )
+    assert got == lre.Extraction([], [])
+
+
+def test_a_stored_name_takes_the_span_and_type_of_the_stated_entity_it_names() -> None:
+    text = "Audit-postgres is owned by the risk team."
+    stated = [E(0, 14, "service"), E(31, 40, "team")]
+    got = lre.parse_loom_facts(text, stated, [_fact("audit-postgre", "own_by", "risk team")])
+    assert got.relations == [lre.Relation(*stated[:1], "owned_by", stated[1])]
+
+
+def test_a_declared_triple_the_parse_rejects_is_counted_and_read_reversed() -> None:
+    owned = _note(OWNED.text, list(OWNED.entities), [lre.Relation(CART, "owned_by", TEAM)])
+    rows = [
+        _fact("payments team", "own_by", "cart-service"),
+        _fact("cart-service", "depend_on", "ledger-db"),
+        _fact("cart-service", "deploy_to", "ledger-db"),
+    ]
+    assert lre.rejected_rows(owned, owned.entities, rows) == {
+        "declared": 2,
+        "rejected": 1,
+        "reversed": 1,
+    }
+
+
+def test_stated_relations_are_written_as_the_note_words_them() -> None:
+    rel = lre.Relation(CART, "owned_by", TEAM)
+    assert lre.stated_facts(OWNED.text, [rel]) == [["cart-service", "owned_by", "payments team"]]
+
+
+def test_a_stored_name_is_read_as_the_stated_entity_it_spells_whose_type_fits_the_relation() -> (
+    None
+):
+    text = "The billing team owns billing."
+    team, billing = E(4, 16, "team"), E(22, 29, "service")
+    stated = [team, E(4, 11, "service"), E(22, 29, "datastore"), billing]
+    got = lre.parse_loom_facts(text, stated, [_fact("billing", "own_by", "billing team")])
+    assert got.relations == [lre.Relation(E(22, 29, "datastore"), "owned_by", team)]
+
+
+def test_a_relation_read_back_between_the_same_names_is_not_lost() -> None:
+    text = "The atlas team owns atlas."
+    team = E(4, 14, "team")
+    written = lre.Relation(E(4, 9, "service"), "owned_by", team)
+    back = lre.Relation(E(20, 25, "datastore"), "owned_by", team)
+    assert lre.lost_in_graph(text, [written], [back]) == []
+    assert lre.lost_in_graph(text, [written], []) == [written]
+
+
+def test_each_step_of_a_source_s_life_passes_only_when_the_graph_holds_what_it_states() -> None:
+    owned, depends = lre.Relation(CART, "owned_by", TEAM), lre.Relation(CART, "depends_on", LEDGER)
+    both = [
+        _fact("payments team", "own", "cart-service"),
+        _fact("cart-service", "depend_on", "ledger-db"),
+    ]
+    reads = {
+        "set": (both, ["ledger-db", "payments team"]),
+        "revise_at_once": (both, ["ledger-db", "payments team"]),
+        "revise": (both[1:], ["ledger-db"]),
+        "delete": (both[1:], ["ledger-db"]),
+        "erase": ([], []),
+    }
+    verdict = lre.judge_retire(OWNED.text, [owned, depends], [owned], reads)
+    assert verdict == {
+        "set": True,
+        "revise_at_once": False,
+        "revise": True,
+        "revise_walk": True,
+        "delete": False,
+        "erase": True,
+    }
+    reads["revise"] = (both[1:], ["ledger-db", "payments team"])
+    assert not lre.judge_retire(OWNED.text, [owned, depends], [owned], reads)["revise_walk"]
+
+
+def test_the_chat_arm_sends_a_credential_only_when_one_is_named_for_its_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[str | None] = []
+
+    def model_server(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    monkeypatch.setenv("OPENAI_API_KEY", "provider-key")
+    monkeypatch.setenv("CHAT_TOKEN", "endpoint-key")
+    for token_env, header in (("", None), ("CHAT_TOKEN", "Bearer endpoint-key")):
+        arm = lre.ChatArm("http://model.test/v1", "m", 5, token_env)
+        arm._client = httpx.Client(transport=httpx.MockTransport(model_server))
+        arm.load()  # the warm-up request
+        arm.extract(TEXT)
+        assert sent == [header, header]
+        sent.clear()
+
+
+def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() -> None:
+    graph: dict[str, list[dict[str, object]]] = {}
+
+    def server(op: str, body: dict[str, object]) -> dict[str, object]:
+        rows = graph.setdefault(str(body["namespace"]), [])
+        if op == "facts.list":
+            return {"rows": list(rows)}
+        rows.append(_fact("cart-service", "depend_on", "ledger-db"))
+        return {"llm_provider": "fake", "llm_model": "fake"}
+
+    depends = lre.Relation(CART, "depends_on", LEDGER)
+    spans = types.SimpleNamespace(
+        extract=lambda text: lre.Extraction(list(OWNED.entities), [depends])
+    )
+    arms = [
+        lre.LoomExtractArm([OWNED], "http://loom.test", "run"),
+        lre.LoomStatedArm([OWNED], "http://loom.test", "run", spans),
+    ]
+    for arm in arms:
+        arm._post = server
+        assert arm.extract(OWNED.text).relations == [depends]
+    assert sorted(graph) == ["run-loom-extract-n", "run-loom-stated-n"]
+    assert [len(rows) for rows in graph.values()] == [1, 1]
