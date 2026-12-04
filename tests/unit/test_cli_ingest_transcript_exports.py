@@ -773,3 +773,12 @@ def test_claude_prefers_content_blocks_over_placeholder_text(tmp_path: Path) -> 
         "Why did it fail?",
         "Because the token expired.",
     ]
+
+
+def test_transcript_export_max_content_chars_setting_bounds_redact_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "transcript_export_max_content_chars", 42)
+    assert len(redact_head("x" * 100)) == 42
