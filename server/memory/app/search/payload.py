@@ -272,12 +272,10 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s row, or "" for a row no call reads. A shared
-    row's copy is in loom.shared, which no client read reaches by key; it carries no tags,
-    so only `bodies` "unit" or "source" serves one short. A record is a row of
-    loom.memory_records, keyed by its parent fact or `record:<schema>:<id>`. memory.get
-    reads loom.memory, so of either key it reads another row or none. Such a row ends with
-    the mark alone (`cut_mark.cut_mark`). memory.get reads the addressed namespace as the
+    """The `memory.get` call that reads `h`'s row, or "" for a row no call reads: a shared
+    row, whose copy is in loom.shared, which no client read reaches by key, and a record, a
+    row of loom.memory_records keyed by its parent fact or `record:<schema>:<id>`, of which
+    memory.get reads another row or none. memory.get reads the addressed namespace as the
     caller's agent, user '-' and session '-' unless the call names others, and its first
     read is of that identity (`handlers._point_lookup`); its fallback reads the newest row
     of the key, which one key's other writers and sessions can hold. So the call names the
@@ -391,7 +389,8 @@ async def _expand_unit_bodies(
 
     async def _read_copies(ns: str, keys: set[str]) -> dict[str, str]:
         try:
-            return await shared_repo.shared_values(input.org, ns, sorted(keys))
+            got = await shared_repo.shared_values(input.org, ns, sorted(keys))
+            return {key: _value_text(json.loads(value)) for key, value in got.items()}
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
             log.debug("unit bodies shared read failed for %s: %s", ns, e)
             return {}
@@ -417,11 +416,7 @@ async def _expand_unit_bodies(
         if getattr(h, "governed", None):
             return str(h.content_excerpt)
         if is_shared_row(h):
-            raw = copies.get((_ns(h), str(h.memory_key)))
-            try:
-                return None if raw is None else _value_text(json.loads(raw))
-            except ValueError:
-                return None
+            return copies.get((_ns(h), str(h.memory_key)))
         row = stored.get((*_writer(h), str(h.memory_key)))
         return None if row is None else _value_text(row.value)
 

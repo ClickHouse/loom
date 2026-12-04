@@ -315,7 +315,9 @@ class MemorySearchInput(BaseModel):
     #   "none"    — keys, types and scores only.
     #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
-    #               carry `next` (a memory.get call) with body_truncated=true.
+    #               carry `next` (a memory.get call, or for a shared row this
+    #               search with a larger budget) with body_truncated=true. A
+    #               record keeps the text the records leg renders.
     #               For a consumer that must reuse an exact earlier value
     #               (a derivation, a config block, a decision with its
     #               constants): the write-time clip is 1,200 chars, enough to
