@@ -38,6 +38,7 @@ from server.memory.api.models_search import (
 from server.memory.app.get_output import duplicate_of_shown, row_output
 from server.memory.app.provenance import writer_actor
 from server.memory.app.served_superseded import ServedFlags, shown_successors
+from server.memory.app.write import served_sha256
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
@@ -851,7 +852,7 @@ async def handle_memory_bulk_get(
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
             r,
-            sha=_trust.row_content_sha256(r),
+            sha=served_sha256(r),
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),

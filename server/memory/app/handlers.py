@@ -48,7 +48,7 @@ from server.memory.api.models_crud import (
 from server.memory.app import webhooks
 from server.memory.app.get_output import duplicate_of_shown, row_output
 from server.memory.app.provenance import writer_actor
-from server.memory.app.write import handle_memory_set
+from server.memory.app.write import handle_memory_set, served_sha256
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
@@ -494,9 +494,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
         )
 
-    # content_sha256 isn't stored on loom.memory; compute from canonical
-    # JSON so the wire shape matches the SDK precondition.
-    sha = served_content_sha256(row.value)
+    sha = served_sha256(row)
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
     if input.include_recall_breakdown:
@@ -1527,7 +1525,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
     # A caller that only names the row (the dashboard's conflict peer) never reads a
     # high value, so nothing sensitive was read and nothing is audited.
     omit_value = high and input.omit_high_value
-    sha = served_content_sha256(row.value)
+    sha = served_sha256(row)
     if high and not omit_value:
         # Key-only read of a 'high' row: audited. Never raises.
         from server.observability import audit as _audit
@@ -1570,6 +1568,8 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         verified_at=getattr(row, "verified_at", None),
         # From the stored hash, also when the answer omits it.
         verification=_trust.verification_state(
-            getattr(row, "verified_by", ""), getattr(row, "verified_sha256", ""), sha
+            getattr(row, "verified_by", ""),
+            getattr(row, "verified_sha256", ""),
+            _trust.row_content_sha256(row),
         ),
     )

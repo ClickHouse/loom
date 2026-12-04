@@ -81,6 +81,35 @@ def _proposal_row(key: str, status: str, conflict_with: list[str] | None = None)
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_token", [False, True])
+async def test_proposal_approval_accepts_the_read_token_and_attests_full_value(
+    repo, full_token: bool
+) -> None:
+    import json
+
+    value = {"keep": 1, "clear": None, "nested": {}}
+    row = _proposal_row("p1", "proposed").model_copy(
+        update={
+            "value": value,
+            "value_json": '{"keep":1}',
+            "content_sha256": sha256_value(value),
+        }
+    )
+    repo["rows"]["p1"] = row
+    token = sha256_value(value if full_token else {"keep": 1})
+    ch = _CH()
+    results = await p.decide(
+        "o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": token}, ch=ch
+    )
+    assert results[0].decided
+    written = ch.inserts[0][0]
+    assert json.loads(written["value"]) == value
+    assert written["verified_sha256"] == sha256_value(value)
+    changed = row.model_copy(update={"value": {**value, "keep": 2}, "value_json": '{"keep":2}'})
+    assert p._approval_refusal(changed, "accept", {"t"}, token)
+
+
 class _CH:
     async def query_all(self, *args, **kwargs):
         return []

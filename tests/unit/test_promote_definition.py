@@ -138,6 +138,22 @@ def _input(**over: Any) -> MemoryPromoteInput:
     return MemoryPromoteInput(**{**base, **over})
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_token", [False, True])
+async def test_definition_approval_accepts_the_read_token_and_keeps_full_value(
+    store: dict[str, Any], full_token: bool
+) -> None:
+    value = {**VALUE, "clear": None, "nested": {}}
+    store["row"] = _row(value=value, value_json=json.dumps(VALUE))
+    token = served_content_sha256(value if full_token else VALUE)
+    await promote.handle_memory_promote(_input(approved_sha256=token))
+    assert json.loads(store["written"][0]["value"]) == value
+    projected = {**VALUE, "body": "Changed."}
+    changed = _row(value={**value, "body": "Changed."}, value_json=json.dumps(projected))
+    with pytest.raises(PreconditionFailedError):
+        await promote._approved_definition_names(changed, KEY, token)
+
+
 async def _refusal(store: dict[str, Any], **over: Any) -> str:
     """The code of the refusal the promotion answers, which writes nothing."""
     with pytest.raises((HTTPException, LoomServerError)) as e:

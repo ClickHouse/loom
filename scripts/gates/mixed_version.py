@@ -367,6 +367,8 @@ class Scenario:
         self.all_ready()
         ids = self.memories_read_across()
         self.absence_precondition_across()
+        self.content_precondition_across()
+        self.definition_read_token()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -453,6 +455,102 @@ class Scenario:
             self.check(
                 self.get(label, body["memory_key"]).get("value") == {"revised": True},
                 f"{label} reads the other build's hash-conditional revision",
+            )
+
+    def content_precondition_across(self) -> None:
+        value = {"keep": 1, "clear": None, "nested": {}}
+        for reader, writer in (("N", "N-1"), ("N-1", "N")):
+            for read_op in ("memory.get", "memory.get_by_id"):
+                for write_op in ("memory.set", "memory.update", "memory.update_by_id"):
+                    key = f"content-precondition/{reader}/{read_op}/{write_op}"
+                    body = {
+                        **self.ident,
+                        "memory_key": key,
+                        "memory_type": "episodic",
+                        "value": value,
+                        "clear_expiry": True,
+                    }
+                    mid = self.call("N", "memory.set", body)["memory_id"]
+                    read_body = (
+                        {"org": self.org, "memory_id": mid}
+                        if read_op.endswith("by_id")
+                        else {**self.ident, "memory_key": key}
+                    )
+                    got = self.call(reader, read_op, read_body)
+                    self.check(
+                        self.get("N", key).get("value") == value,
+                        f"N preserves the full value before {reader} -> {writer} {write_op}",
+                    )
+                    revised = {**value, "keep": 2}
+                    write_body = (
+                        {"org": self.org, "memory_id": mid, "value": revised}
+                        if write_op.endswith("by_id")
+                        else {**self.ident, "memory_key": key, "value": revised}
+                    )
+                    if write_op == "memory.set":
+                        write_body.update(memory_type="episodic", clear_expiry=True)
+                    write_body["if_match_sha256"] = got["content_sha256"]
+                    srv = self.builds[writer]
+                    reply = httpx.post(
+                        f"{srv.url}/v1/{write_op}",
+                        json=write_body,
+                        headers={"Authorization": f"Bearer {self.token}"},
+                        timeout=60,
+                    )
+                    label = f"{reader} {read_op} -> {writer} {write_op}"
+                    self.check(reply.status_code == 200, f"{label} accepts the unchanged row")
+                    if reply.status_code != 200:
+                        continue
+                    self.check(
+                        self.get("N", key).get("value") == revised, f"{label} writes full JSON"
+                    )
+                    stale = httpx.post(
+                        f"{srv.url}/v1/{write_op}",
+                        json=write_body,
+                        headers={"Authorization": f"Bearer {self.token}"},
+                        timeout=60,
+                    )
+                    self.check(stale.status_code == 409, f"{label} refuses the stale token")
+
+    def definition_read_token(self) -> None:
+        for reader in ("N", "N-1"):
+            key = f"definition/rollout/{reader}"
+            value = {
+                "term": f"rollout-{reader}",
+                "body": "A rollout.",
+                "aliases": None,
+                "nested": {},
+            }
+            body = {
+                **self.ident,
+                "agent": "-",
+                "memory_key": key,
+                "memory_type": "definition",
+                "value": value,
+                "clear_expiry": True,
+            }
+            self.call("N", "memory.set", body)
+            got = self.call(reader, "memory.get", {**self.ident, "agent": "-", "memory_key": key})
+            self.call(
+                "N",
+                "memory.promote",
+                {
+                    **self.ident,
+                    "agent": "-",
+                    "memory_key": key,
+                    "approved_sha256": got["content_sha256"],
+                },
+            )
+            copied = sql(
+                self.ch_port,
+                "SELECT value FROM loom.shared FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND memory_key = {key:String} "
+                "LIMIT 1 FORMAT TabSeparatedRaw",
+                {"org": self.org, "ns": self.ident["namespace"], "key": key},
+            )
+            self.check(
+                json.loads(copied) == value, f"N promotes full JSON with {reader}'s read token"
             )
 
     def analysis_across(self) -> None:

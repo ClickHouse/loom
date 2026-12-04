@@ -82,8 +82,14 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    retention. A retention window that would move a `read_only` row's expiry is refused
    (423, `refused_action` `expire`), as in `memory.bulk_set`.
 6. **Proposals and preconditions.** `proposed=true` may not overwrite an established
-   fact (`_refuse_proposal_over_fact`). `if_match_sha256` must match the live hash (409
-   `PRECONDITION_FAILED`). `if_match_sha256='absent'` instead requires no unexpired
+   fact (`_refuse_proposal_over_fact`). `if_match_sha256` must match the live value's
+   canonical hash or the read's precondition token (409 `PRECONDITION_FAILED`).
+   `memory.get`, `memory.get_by_id` and `memory.bulk_get` return the full stored value,
+   but their `content_sha256` token hashes the native JSON projection when populated,
+   else the stored text. The projection can omit null and empty-object members, so
+   its token cannot detect changes limited to those members. Stored content hashes,
+   attestation checks and write responses cover the full value.
+   `if_match_sha256='absent'` instead requires no unexpired
    row at the exact identity and key; a concrete agent is required. It uses the strong
    head already checked by the guards under the key's write lock. An expired physical
    row stays attached to the write, so its locks and pin still hold and Postgres

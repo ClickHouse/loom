@@ -3,12 +3,11 @@
 - `sha256_value`: the hash of a Python value.
 - `sha256_value_json`: the hash of an already-serialized JSON string.
 - `StringRuns`: `sha256_value` of runs of one list of strings, for the refusal check.
-- `served_content_sha256`: the hash memory.get serves for a decoded value, which every
-  read, write precondition and citation compares.
+- `served_content_sha256`: the canonical hash of a decoded value.
 
-They agree byte-for-byte: `if_match_sha256` and `content_sha256` are compared on the
-wire, and the canonical form (`sort_keys=True`, compact separators) lives here so no
-caller can drift.
+The canonical form (`sort_keys=True`, compact separators) lives here so no caller
+can drift. A memory read's precondition token hashes its native JSON projection so
+rolling builds agree; stored content and attestation hashes cover the full value.
 
 The text forms those hashes and comparisons read live here too: `canonical_document_text`
 for documents and chunks, and `query_text` and `valid_unicode` for a query, which the
@@ -69,17 +68,16 @@ def sha256_value_json(value_json: str) -> str:
 
 
 def served_content_sha256(value: Any) -> str:
-    """The content hash memory.get serves for a decoded value: '' for none."""
+    """The canonical content hash for a decoded value: '' for none."""
     return "" if value is None else sha256_value_json(json.dumps(value, default=str))
 
 
 def served_row_value(row: Mapping[str, Any]) -> Any:
-    """The full persisted JSON value, never a display excerpt or stored hash."""
+    """The native JSON projection when populated, else the stored text."""
     encoded = row.get("value_json") or "{}"
     if isinstance(encoded, dict):
         encoded = json.dumps(encoded)
-    # Matches the authoritative SERVED_VALUE projection: the native JSON column holds
-    # objects, while strings and other scalar values live in the text column.
+    # Native JSON holds objects; strings and other scalar values live in text.
     raw = str(encoded) if len(str(encoded)) > 2 else row.get("value")
     if not raw:
         return None

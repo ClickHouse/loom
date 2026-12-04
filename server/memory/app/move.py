@@ -80,8 +80,8 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
             duplicate_of=str(source.duplicate_of or ""),
         )
     if input.if_match_sha256:
-        current = served_content_sha256(source.value)
-        if current != input.if_match_sha256:
+        current = write_mod.served_sha256(source)
+        if input.if_match_sha256 not in (current, served_content_sha256(source.value)):
             raise _refuse(
                 409,
                 "PRECONDITION_FAILED",

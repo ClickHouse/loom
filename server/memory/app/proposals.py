@@ -265,6 +265,7 @@ async def decide(
 
 def _approval_refusal(row: Any, decision: Decision, reviewers: set[str], approved: str) -> str:
     from server.core.hashing import sha256_value
+    from server.memory.app.write import served_sha256
     from server.memory.domain.trust import is_valid_actor, subject_of
 
     if decision != "accept":
@@ -272,7 +273,7 @@ def _approval_refusal(row: Any, decision: Decision, reviewers: set[str], approve
     proposer = str(row.actor or "")
     if not is_valid_actor(proposer) or subject_of(proposer).casefold() in reviewers:
         return "an independent reviewer is required"
-    if row.value_truncated or approved != sha256_value(row.value):
+    if row.value_truncated or approved not in (served_sha256(row), sha256_value(row.value)):
         return "proposal content must match approved_sha256"
     return ""
 
