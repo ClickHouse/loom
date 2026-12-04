@@ -334,6 +334,45 @@ async def test_a_tier_whose_last_build_file_went_holds_back_no_commit(
 
 
 @pytest.mark.asyncio
+async def test_a_tree_the_status_cannot_read_keeps_every_tier_the_entry_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the tree the status cannot tell that Go stopped, so the commit waits on it
+    rather than answering ready early."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    a, b = "a" * 40, "b" * 40
+
+    class TreeUnread(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return {
+                "git_head": {"value": b},
+                "scip_commit": {"value": b},
+                "scip_commit_go": {"value": a},
+            }
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            raise RuntimeError("manifest read timed out")
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", TreeUnread)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
+
+    assert out.compiler_candidates == []
+    assert [t.producer for t in out.compiler_tiers] == ["clang", "go"]
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+
+
+@pytest.mark.asyncio
 async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_cached_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
