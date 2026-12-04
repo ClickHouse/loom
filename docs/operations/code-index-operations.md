@@ -489,7 +489,8 @@ primary tier and its checkout, and `scip_extra_producers` adds a tier the tree h
 build file for, such as TypeScript with no root `package.json`. Where a build file is
 incidental, such as a C++ repository whose `pyproject.toml` only serves its test
 tooling, list that tier in `scip_excluded_producers`. A tier the entry names runs even
-when it is also excluded.
+when it is also excluded. An entry added through `code.repo.add` takes `scip_producer`
+only, so it runs every tier its tree has a build file for.
 
 `code.index_status` lists the tiers the tree calls for as `compiler_candidates` and
 names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
@@ -498,11 +499,15 @@ exclude it) or `scip_excluded_producers` (the tier does not run). A tier that st
 running, because the entry excludes it or the tree loses its last build file for it,
 keeps its watermark. `compiler_tiers` shows no card for it, and neither
 `commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
-Python tier only when the entry runs it. When a tree gains a build file, the tier starts on the next pass with no watermark and indexes its modules
-in full, as a first run does. That costs build time and memory, about 4 GB for each Go
-module job (`LOOM_CODE_SCIP_GO_JOBS`). Each tier works in its own tree: the named
-producer (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
-`<scip_checkout_dir>.<producer>`.
+Python tier only when the entry runs it.
+
+When a tree gains a build file, the tier starts on the next pass. A tier that never ran
+indexes its modules in full, as a first run does. That costs build time and memory,
+about 4 GB for each Go module job (`LOOM_CODE_SCIP_GO_JOBS`). A tier that ran before
+resumes from its old watermark, or indexes in full when that commit has left the
+history, and a commit waits on it until it catches up. Each tier works in its own tree:
+the named producer (C/C++ when the entry names none) in `scip_checkout_dir`, every other
+one in `<scip_checkout_dir>.<producer>`.
 
 All the workers are enabled by default, and the Docker image carries every indexer:
 scip-python, scip-typescript, scip-go, and for C/C++ clang 21, lld, CMake, ninja and
