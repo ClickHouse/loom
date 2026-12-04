@@ -22,6 +22,8 @@ from server.cli._client import (
 from server.cli._paths import write_private
 from server.cli._transcripts import (
     discover_sessions,
+    filter_by_retention,
+    find_project_sessions,
     format_bytes,
     parse_jsonl_session,
     redact_secrets,
@@ -154,6 +156,146 @@ def _http_error_line(e: urllib.error.HTTPError) -> str:
     return error_line(e.code, str(e.reason), raw)
 
 
+def _post_json_op(
+    base: str, op_name: str, body: dict[str, Any], headers: dict[str, str]
+) -> dict[str, Any] | None:
+    """Best-effort POST to a Loom JSON operation; returns decoded dict or None."""
+    import json as _json
+    import urllib.request
+
+    data = _json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(f"{base}/v1/{op_name}", data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            parsed = _json.loads(resp.read().decode("utf-8") or "{}")
+            return parsed if isinstance(parsed, dict) else {}
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def _fetch_namespace_policy(
+    base: str, org: str, namespace: str, headers: dict[str, str]
+) -> tuple[bool, int] | None:
+    """Return (recording_enabled, retention_days) from namespace.get, or None on failure."""
+    info = _post_json_op(base, "namespace.get", {"org": org, "namespace": namespace}, headers)
+    if info is None:
+        return None
+    recording = info.get("conversation_logging_enabled")
+    if recording is None:
+        recording = info.get("record_conversations")
+    if recording is None:
+        recording = info.get("logging_enabled", False)
+    retention = info.get("retention_conversations_days") or info.get("retention_days") or 0
+    try:
+        retention_days = max(0, int(retention))
+    except (TypeError, ValueError):
+        retention_days = 0
+    return bool(recording), retention_days
+
+
+def _cmd_ingest_project_sessions(
+    args: argparse.Namespace,
+    *,
+    post_turns: Any,
+) -> int:
+    """Batch-import discovered sessions for ``--project`` with redaction and retention."""
+    sessions = find_project_sessions(list(args.project))
+    if not sessions:
+        print(f"ERROR: no Claude Code or Codex sessions matched {args.project}", file=sys.stderr)
+        return 3
+
+    newest = int(getattr(args, "newest", 0) or 0)
+    if newest > 0:
+        sessions = sessions[:newest]
+
+    if args.dry_run:
+        retention_days = int(getattr(args, "retention_days", 0) or 0)
+        sessions, skipped_old = filter_by_retention(sessions, retention_days)
+        total_turns = sum(len(s.turns) for s in sessions)
+        print(
+            f"would import {len(sessions)} session(s) ({total_turns} turns, "
+            f"{skipped_old} past retention) into {args.namespace}"
+        )
+        for s in sessions:
+            size = format_bytes(s.size_bytes)
+            print(f"  [{s.source}] {s.session_id} ({len(s.turns)} turns, {size})")
+        return 0
+
+    token, source = resolve_token(args.token)
+    if refused_for_agent(source):
+        return 2
+    if not token:
+        print(
+            "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
+            "Mint one with `loom mint-token --subject you@x --org default "
+            "--namespaces my-ns --roles writer`.",
+            file=sys.stderr,
+        )
+        return 2
+
+    base = args.server_url.rstrip("/")
+    namespace = args.namespace
+    org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+
+    policy = _fetch_namespace_policy(base, org, namespace, headers)
+    if policy is None:
+        print(
+            f"ERROR: could not verify recording/retention policy for namespace {namespace}; "
+            "aborting import",
+            file=sys.stderr,
+        )
+        return 1
+    recording_on, ns_retention = policy
+    if not recording_on:
+        print(f"recording is disabled for namespace {namespace}; skipping import")
+        return 0
+
+    retention_days = int(getattr(args, "retention_days", 0) or 0) or ns_retention
+    kept, skipped_old = filter_by_retention(sessions, retention_days)
+
+    print(f"importing {len(kept)} session(s) into {namespace} ({skipped_old} past retention)")
+    if not kept:
+        return 0
+
+    total_written = 0
+    stored_sessions = 0
+    for sess in kept:
+        redacted_turns = [
+            {
+                "role": t.role,
+                "content": redact_secrets(t.content, token),
+                "timestamp": t.timestamp,
+            }
+            for t in sess.turns
+        ]
+        redacted_turns = [t for t in redacted_turns if t["content"].strip()]
+        if not redacted_turns:
+            continue
+        written, rc = post_turns(
+            base=base,
+            headers=headers,
+            org=org,
+            namespace=namespace,
+            agent=args.agent,
+            thread_id=sess.session_id,
+            turns=redacted_turns,
+            extra_metadata={
+                "source_class": "imported",
+                "source": sess.source,
+                "project": sess.project,
+            },
+        )
+        if rc != 0:
+            return rc
+        if written > 0:
+            stored_sessions += 1
+        total_written += written
+
+    print(f"✓ imported {stored_sessions} session(s) ({total_written} new turns) into {namespace}")
+    return 0
+
+
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Read a chat history file, POST each turn to conversation.append.
 
@@ -167,6 +309,71 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     import re
     import time
     import urllib.request
+
+    def _post_turns(
+        *,
+        base: str,
+        headers: dict[str, str],
+        org: str,
+        namespace: str,
+        agent: str,
+        thread_id: str,
+        turns: list[dict[str, Any]],
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> tuple[int, int]:
+        msg_ids = _turn_msg_ids(turns)
+        written = 0
+        for i, turn in enumerate(turns):
+            body: dict[str, Any] = {
+                "org": org,
+                "namespace": namespace,
+                "agent": agent,
+                "thread_id": thread_id,
+                "msg_id": msg_ids[i],
+                "role": turn["role"],
+                "content": turn["content"],
+            }
+            meta = dict(extra_metadata or {})
+            if turn.get("timestamp"):
+                meta["session_ts"] = turn["timestamp"]
+            if meta:
+                body["metadata"] = meta
+
+            data = _json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base}/v1/conversation.append",
+                data=data,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    raw_resp = resp.read().decode("utf-8") or "{}"
+                    try:
+                        ack = _json.loads(raw_resp)
+                    except ValueError:
+                        ack = {}
+                    if isinstance(ack, dict) and (
+                        ack.get("stored") is False or ack.get("reason") == "duplicate"
+                    ):
+                        continue
+            except urllib.error.HTTPError as e:
+                print(f"ERROR: turn {i} failed: {_http_error_line(e)}", file=sys.stderr)
+                return written, 6
+            except urllib.error.URLError as e:
+                print(f"ERROR: turn {i} network error: {e}", file=sys.stderr)
+                return written, 7
+            except OSError as e:
+                print(
+                    f"ERROR: turn {i}: no answer from {base} ({type(e).__name__}: {e}); "
+                    f"{written} turn(s) were written before it",
+                    file=sys.stderr,
+                )
+                return written, 1
+            written += 1
+            if i % 30 == 29:
+                time.sleep(0.5)
+        return written, 0
 
     if getattr(args, "discover", False):
         summaries = discover_sessions()
@@ -186,23 +393,28 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
             )
         return 0
 
-    token, source = resolve_token(args.token)
-    if refused_for_agent(source):
-        return 2
-    if not token:
-        print(
-            "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
-            "Mint one with `loom mint-token --subject you@x --org default "
-            "--namespaces my-ns --roles writer`.",
-            file=sys.stderr,
-        )
-        return 2
+    if not getattr(args, "dry_run", False):
+        token, source = resolve_token(args.token)
+        if refused_for_agent(source):
+            return 2
+        if not token:
+            print(
+                "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
+                "Mint one with `loom mint-token --subject you@x --org default "
+                "--namespaces my-ns --roles writer`.",
+                file=sys.stderr,
+            )
+            return 2
+    else:
+        token = ""
 
     if not getattr(args, "namespace", None):
         print("ERROR: --namespace is required unless --discover is set", file=sys.stderr)
         return 2
+    if getattr(args, "project", None):
+        return _cmd_ingest_project_sessions(args, post_turns=_post_turns)
     if not getattr(args, "file", None):
-        print("ERROR: --file is required unless --discover is set", file=sys.stderr)
+        print("ERROR: --file or --project is required unless --discover is set", file=sys.stderr)
         return 2
 
     src = Path(args.file).expanduser().resolve()
@@ -274,7 +486,6 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         return 5
 
     thread_id = args.thread_id or _default_thread_id(src)
-    msg_ids = _turn_msg_ids(turns)
 
     if args.dry_run:
         # Counts and sizes only: the transcript text stays out of the terminal
@@ -292,46 +503,21 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {token}",
     }
-    # No conversation.create — append works against an unknown thread_id;
-    # the thread row is implicit. One append per turn, fail-fast.
-    written = 0
-    for i, turn in enumerate(turns):
-        body = {
-            "org": org,
-            "namespace": namespace,
-            "agent": args.agent,
-            "thread_id": thread_id,
-            "msg_id": msg_ids[i],
-            "role": turn["role"],
-            "content": turn["content"],
-        }
-        data = _json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base}/v1/conversation.append",
-            data=data,
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                resp.read()
-        except urllib.error.HTTPError as e:
-            print(f"ERROR: turn {i} failed: {_http_error_line(e)}", file=sys.stderr)
-            return 6
-        except urllib.error.URLError as e:
-            print(f"ERROR: turn {i} network error: {e}", file=sys.stderr)
-            return 7
-        except OSError as e:  # a read timeout or a dropped connection after connect
-            print(
-                f"ERROR: turn {i}: no answer from {base} ({type(e).__name__}: {e}); "
-                f"{written} turn(s) were written before it",
-                file=sys.stderr,
-            )
-            return 1
-        written += 1
-        # Pace to avoid hammering CH's async-insert queue on large transcripts.
-        if i % 30 == 29:
-            time.sleep(0.5)
+    if suffix == ".jsonl":
+        turns = [{**t, "content": redact_secrets(t["content"], token)} for t in turns]
+        turns = [t for t in turns if t["content"].strip()]
+    written, rc = _post_turns(
+        base=base,
+        headers=headers,
+        org=org,
+        namespace=namespace,
+        agent=args.agent,
+        thread_id=thread_id,
+        turns=turns,
+        extra_metadata={"source_class": "imported"} if suffix == ".jsonl" else None,
+    )
+    if rc != 0:
+        return rc
 
     print(f"✓ ingested {written} turns into thread {thread_id} on {namespace}")
     return 0
@@ -490,6 +676,24 @@ def _add_shell_client_parsers(sub: Any) -> None:
         "--discover",
         action="store_true",
         help="List local Claude Code and Codex sessions by project without writing anything.",
+    )
+    p_ingest.add_argument(
+        "--project",
+        action="append",
+        default=[],
+        help="Project name or path from --discover to batch-import (repeatable).",
+    )
+    p_ingest.add_argument(
+        "--newest",
+        type=int,
+        default=0,
+        help="Import at most the N newest sessions per run (0 = all).",
+    )
+    p_ingest.add_argument(
+        "--retention-days",
+        type=int,
+        default=0,
+        help="Skip sessions older than N days (0 = use namespace setting or no limit).",
     )
     p_ingest.add_argument(
         "--dry-run",

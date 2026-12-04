@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -389,3 +390,81 @@ def format_bytes(num_bytes: int) -> str:
     if num_bytes < 1024 * 1024:
         return f"{num_bytes / 1024:.1f} KiB"
     return f"{num_bytes / (1024 * 1024):.1f} MiB"
+
+
+def _session_sort_key(sess: SessionInfo) -> tuple[str, float]:
+    if sess.last_ts:
+        return (sess.last_ts, 0.0)
+    try:
+        return ("", sess.path.stat().st_mtime)
+    except OSError:
+        return ("", 0.0)
+
+
+def find_project_sessions(
+    project_filters: list[str],
+    *,
+    claude_dir: Path | None = None,
+    codex_dir: Path | None = None,
+) -> list[SessionInfo]:
+    """Return sessions matching any project name or path, newest first."""
+    c_dir = claude_dir if claude_dir is not None else Path.home() / ".claude" / "projects"
+    x_dir = codex_dir if codex_dir is not None else Path.home() / ".codex" / "sessions"
+    wanted = {p.strip() for p in project_filters if p.strip()}
+    if not wanted:
+        return []
+
+    matches: list[SessionInfo] = []
+    candidates: list[tuple[Path, Any]] = []
+    if c_dir.is_dir():
+        candidates.extend((p, parse_claude_jsonl) for p in sorted(c_dir.glob("*/*.jsonl")))
+    if x_dir.is_dir():
+        candidates.extend((p, parse_codex_jsonl) for p in sorted(x_dir.rglob("*.jsonl")))
+
+    for path, parser in candidates:
+        try:
+            sess = parser(path)
+        except OSError:
+            continue
+        if sess is None:
+            continue
+        if sess.project in wanted or Path(sess.project).name in wanted:
+            matches.append(sess)
+
+    matches.sort(key=_session_sort_key, reverse=True)
+    return matches
+
+
+def _parse_ts(raw: str, fallback_path: Path) -> datetime:
+    if raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    try:
+        return datetime.fromtimestamp(fallback_path.stat().st_mtime, tz=UTC)
+    except OSError:
+        return datetime.now(UTC)
+
+
+def filter_by_retention(
+    sessions: list[SessionInfo],
+    retention_days: int,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[SessionInfo], int]:
+    """Drop sessions whose last timestamp is older than ``retention_days``."""
+    if retention_days <= 0:
+        return list(sessions), 0
+    ref = now or datetime.now(UTC)
+    cutoff = ref - timedelta(days=retention_days)
+    kept: list[SessionInfo] = []
+    skipped = 0
+    for sess in sessions:
+        ts = _parse_ts(sess.last_ts or sess.first_ts, sess.path)
+        if ts < cutoff:
+            skipped += 1
+        else:
+            kept.append(sess)
+    return kept, skipped
