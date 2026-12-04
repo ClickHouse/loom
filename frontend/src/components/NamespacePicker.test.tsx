@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
@@ -91,5 +91,21 @@ describe("NamespacePicker withdraw failure", () => {
     await withdraw();
     await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^pending writer$/ })).toBeNull());
+  });
+
+  it("keeps the withdraw's read over the panel's first read that fails after it", async () => {
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(listMine)
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      )
+      .mockResolvedValueOnce([]);
+    vi.mocked(cancelNamespaceRequest).mockResolvedValueOnce({} as never);
+    await withdraw();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^pending writer$/ })).toBeNull());
+    await act(async () => fail(new Error("down")));
+    expect(screen.queryByRole("button", { name: /^pending writer$/ })).toBeNull();
   });
 });

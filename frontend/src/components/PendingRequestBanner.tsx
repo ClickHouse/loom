@@ -1,20 +1,14 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import type { MyNamespaceEntry } from "../api";
+import { optionalLazy } from "../lib/optionalLazy";
 import { sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
-/** The notice's lazy module, best-effort: no notice when its chunk cannot load, or when the
- *  stale-chunk reload (lib/staleChunk.ts) takes the failure and the import resolves to
- *  nothing. */
-export function loadNotice(load: () => Promise<typeof import("./PendingRequestNotice") | undefined>) {
-  return load().then(
-    (m) => ({ default: m?.PendingRequestNotice ?? (() => null) }),
-    () => ({ default: () => null }),
-  );
-}
-
 // The notice's code loads only once the namespace in use has a request waiting.
-const PendingRequestNotice = lazy(() => loadNotice(() => import("./PendingRequestNotice")));
+const PendingRequestNotice = optionalLazy(
+  () => import("./PendingRequestNotice"),
+  (m) => m.PendingRequestNotice,
+);
 
 /** A notice when the caller's request to join, or for an upgrade on, the namespace in use
  *  waits for an admin. */

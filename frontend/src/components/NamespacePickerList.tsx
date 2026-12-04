@@ -126,21 +126,34 @@ export function NamespacePickerList({
   // The option that holds the list's one tab stop (the last one focused).
   const [active, setActive] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // The panel's list_mine reads, numbered as they start: an answer older than the one drawn
+  // is dropped, so a slow first read cannot undo a withdraw's newer one.
+  const reads = useRef({ started: 0, drawn: 0 });
+  const answer = (n: number, draw: () => void) => {
+    if (n < reads.current.drawn) return;
+    reads.current.drawn = n;
+    draw();
+  };
 
   // Read on each open, again when identity.org changes (rare, but happens when a
   // multi-tenant user switches orgs upstream). The shared read: the header, the banner and
   // the search palette ask the same question on the same page.
   useEffect(() => {
     if (!identity) return;
+    const n = ++reads.current.started;
     sharedMine(identity.org)
-      .then((r) => {
-        setRows(r);
-        setUnread(false);
-      })
-      .catch(() => {
-        setRows([]);
-        setUnread(true);
-      });
+      .then((r) =>
+        answer(n, () => {
+          setRows(r);
+          setUnread(false);
+        }),
+      )
+      .catch(() =>
+        answer(n, () => {
+          setRows([]);
+          setUnread(true);
+        }),
+      );
   }, [identity?.org]);
 
   const current = identity?.namespace || "—";
@@ -307,12 +320,16 @@ export function NamespacePickerList({
       await cancelNamespaceRequest(identity.org, ns);
       toast(`Withdrew ${role} request`, "ok");
       invalidateShared("mine:");
-      // A read that lands ends a failed one's fallback to the stored rows.
+      // A read that lands ends a failed one's fallback to the stored rows; one that fails
+      // leaves the list as it is.
+      const n = ++reads.current.started;
       listMine(identity.org)
-        .then((r) => {
-          setRows(r);
-          setUnread(false);
-        })
+        .then((r) =>
+          answer(n, () => {
+            setRows(r);
+            setUnread(false);
+          }),
+        )
         .catch(() => undefined);
     } catch (err) {
       toastError("Cancel failed", err);

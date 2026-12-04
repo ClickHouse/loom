@@ -5,7 +5,7 @@ import { cancelNamespaceRequest, listMine, type MyNamespaceEntry } from "../api"
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { confirmAction } from "./ConfirmDialog";
-import { loadNotice, PendingRequestBanner } from "./PendingRequestBanner";
+import { PendingRequestBanner } from "./PendingRequestBanner";
 
 // The banner reads list_mine at boot, through the shared read; the notice's code loads only
 // for a request that waits.
@@ -77,18 +77,6 @@ describe("PendingRequestBanner", () => {
     const { container } = render(<PendingRequestBanner />);
     await settle();
     expect(listMine).toHaveBeenCalledWith("dev");
-    expect(container).toBeEmptyDOMElement();
-  });
-});
-
-describe("loadNotice", () => {
-  // A render error would unmount the whole tree, the page beside the notice with it.
-  it.each([
-    ["the stale-chunk reload resolves the import to nothing", () => Promise.resolve(undefined)],
-    ["the chunk cannot load", () => Promise.reject(new Error("chunk"))],
-  ])("renders nothing when %s", async (_, load) => {
-    const { default: Notice } = await loadNotice(load);
-    const { container } = render(<Notice org="dev" entry={pending} onWithdrawn={() => {}} />);
     expect(container).toBeEmptyDOMElement();
   });
 });
