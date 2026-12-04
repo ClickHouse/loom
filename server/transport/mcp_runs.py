@@ -39,7 +39,9 @@ _RUN_SCOPED_PREFIXES = ("working_memory.",)
 _RUN_SCOPED_OPS = frozenset({"conversation.update"})
 # Reads the session run labels although their input carries no `run_id`: every op of
 # that kind that writes a read receipt. A receipt is filed under the label of its request
-# and cannot take one later, so one written without it joins no run.
+# and cannot take one later, so one written without it joins no run. `knowledge.search`
+# is listed for that rule alone: only the assistant toolset serves it over MCP, and an
+# assistant call is filed under its answer.
 _LABELLED_READS = frozenset(
     {
         "search.query",
@@ -154,14 +156,28 @@ def current(run_id: str) -> SessionRun | None:
     return _RUNS.get(run_id)
 
 
-def session_label(session_id: str | None, defaults: dict[str, str] | None, subject: str) -> str:
-    """The id the session's reads are labelled with, for a call that takes no run itself
-    (`run.begin` records it on the run it opens). It begins no run. '' with no session or
-    no default org."""
-    org = str((defaults or {}).get("org") or "")
-    if not session_id or org in ("", "-"):
+def session_label(
+    session_id: str | None,
+    defaults: dict[str, str] | None,
+    subject: str,
+    *,
+    now: float | None = None,
+) -> str:
+    """The id of the session's run, which its reads are labelled with, without beginning
+    the run. '' when the session has none: with no session id, with no default org,
+    namespace or agent, or while a failed first begin waits out CHECK_INTERVAL_S.
+    `run.begin` records it on the run it opens, so a session without a run records none."""
+    if not session_id or not defaults:
         return ""
-    return session_run_id(org, subject, session_id)
+    org, namespace, agent = (str(defaults.get(k) or "") for k in ("org", "namespace", "agent"))
+    if any(v in ("", "-") for v in (org, namespace, agent)):
+        return ""
+    run_id = session_run_id(org, subject, session_id)
+    now = time.monotonic() if now is None else now
+    failed_at = _BEGIN_FAILED_AT.get(run_id)
+    if run_id not in _RUNS and failed_at is not None and now - failed_at < CHECK_INTERVAL_S:
+        return ""
+    return run_id
 
 
 def run_id_for(
@@ -172,19 +188,10 @@ def run_id_for(
     now: float | None = None,
 ) -> str | None:
     """The run id `ensure` answers with for this call, without beginning the run:
-    None with no session or caller identity, or while a failed begin waits out
-    CHECK_INTERVAL_S."""
-    if not session_id or not defaults or caller is None:
+    None with no caller identity, or when the session has no run (`session_label`)."""
+    if caller is None:
         return None
-    org, namespace, agent = (str(defaults.get(k) or "") for k in ("org", "namespace", "agent"))
-    if any(v in ("", "-") for v in (org, namespace, agent)):
-        return None
-    run_id = session_run_id(org, caller.subject, session_id)
-    now = time.monotonic() if now is None else now
-    failed_at = _BEGIN_FAILED_AT.get(run_id)
-    if run_id not in _RUNS and failed_at is not None and now - failed_at < CHECK_INTERVAL_S:
-        return None
-    return run_id
+    return session_label(session_id, defaults, caller.subject, now=now) or None
 
 
 async def ensure(

@@ -122,56 +122,41 @@ def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
     assert code and not any(mcp_runs.takes_run(o) for o in code)
 
 
-def _writes_receipts(handler: Any) -> bool:
-    """Whether `records_receipts` wraps the handler, under any wrapper applied over it."""
-    from server.memory.app import read_receipts
-
-    while handler is not None:
-        code = getattr(handler, "__code__", None)
-        if code is not None and (code.co_filename, code.co_name) == (
-            read_receipts.__file__,
-            "handle",
-        ):
-            return True
-        handler = getattr(handler, "__wrapped__", None)
-    return False
-
-
-def test_receipted_reads_without_a_run_id_field_take_the_session_run() -> None:
-    """A receipt is filed under the label of its request and cannot take one later, so
-    every op that writes one takes the session run: through its `run_id` field, or by
-    name when its input has none. It is labelled, never stamped."""
-    ops = OPERATIONS_BY_NAME
-    receipted = {name for name, op in ops.items() if _writes_receipts(op.handler)}
-    by_name = {
-        "knowledge.search",
-        "knowledge.get",
-        "memory.get_by_id",
-        "procedure.match",
-        "memory.for_file",
-        "search.query",
-    }
-    assert by_name | {"memory.get", "memory.search", "memory.ask", "context.pack"} <= receipted
-    for name in receipted:
-        assert mcp_runs.takes_run(ops[name]), name
-        assert not mcp_runs.stamps_run(ops[name]), name
-    without_field = {n for n in receipted if "run_id" not in ops[n].input_model.model_fields}
-    assert without_field == by_name <= mcp_runs._LABELLED_READS
-    # A name in the list has no `run_id` to stamp: a write there would be refused for
-    # the argument the transport added.
-    for name in mcp_runs._LABELLED_READS:
-        assert ops[name].read_only and "run_id" not in ops[name].input_model.model_fields, name
-
-
-def test_the_label_is_the_id_the_sessions_run_has_and_needs_a_session_and_an_org() -> None:
+def test_the_label_is_the_id_of_the_sessions_run_and_empty_where_it_has_none() -> None:
+    """One derivation: a call is labelled, and `run.begin` records a label, under the
+    conditions the session has a run under."""
     assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject) == rid("s")
     assert mcp_runs.session_label("s", DEFAULTS, "sa:t") == session_run_id(
         "clickhouse", "sa:t", "s"
     )
-    assert mcp_runs.session_label("", DEFAULTS, CALLER.subject) == ""
-    assert mcp_runs.session_label(None, DEFAULTS, CALLER.subject) == ""
-    assert mcp_runs.session_label("s", None, CALLER.subject) == ""
-    assert mcp_runs.session_label("s", {**DEFAULTS, "org": "-"}, CALLER.subject) == ""
+    without = [
+        ("", DEFAULTS),
+        (None, DEFAULTS),
+        ("s", None),
+        ("s", {**DEFAULTS, "org": "-"}),
+        ("s", {**DEFAULTS, "namespace": ""}),
+        ("s", {"org": "clickhouse", "agent": "cursor"}),
+        ("s", {**DEFAULTS, "agent": "-"}),
+    ]
+    for session_id, defaults in without:
+        assert mcp_runs.session_label(session_id, defaults, CALLER.subject) == ""
+        assert mcp_runs.run_id_for(session_id, defaults, CALLER) is None
+    assert mcp_runs.run_id_for("s", DEFAULTS, CALLER) == rid("s")
+    assert mcp_runs.run_id_for("s", DEFAULTS, None) is None
+
+
+def test_a_session_whose_first_begin_failed_has_no_label_until_it_is_tried_again(
+    ledger: _Ledger,
+) -> None:
+    async def _run() -> None:
+        ledger.fail_begin = True
+        await mcp_runs.ensure("s", DEFAULTS, CALLER, now=10.0)
+        await mcp_runs.drain_ledger_writes()
+        assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject, now=20.0) == ""
+        again = 10.0 + mcp_runs.CHECK_INTERVAL_S
+        assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject, now=again) == rid("s")
+
+    asyncio.run(_run())
 
 
 def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledger) -> None:
@@ -180,7 +165,7 @@ def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledge
     labelled read of the session is filed under."""
     from server.transport import mcp_call
 
-    begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.search"]
+    begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.get"]
 
     async def _run() -> None:
         caller, stamped = mcp_call._stamp_session_run(begin, {"goal": "g"}, DEFAULTS, "s")
@@ -190,13 +175,37 @@ def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledge
         assert run_context.current_session_run() == rid("s")
         assert run_context.current_ledger_run() == "" and ledger.begins == []
 
-        arguments = {"query": "q"}
+        arguments = {"source_uri": "doc://runbooks/backup"}
         caller, stamped = mcp_call._stamp_session_run(read, arguments, DEFAULTS, "s")
         await mcp_call._bind_session_run(read, DEFAULTS, "s", caller)
         await mcp_runs.drain_ledger_writes()
         assert not stamped and "run_id" not in arguments
         assert run_context.current_ledger_run() == run_context.current_session_run() == rid("s")
         assert [b.run_id for b in ledger.begins] == [rid("s")]
+
+    asyncio.run(_run())
+
+
+def test_a_run_begin_from_a_token_with_no_default_namespace_carries_no_label(
+    ledger: _Ledger,
+) -> None:
+    """Such a session has no run, so its reads are filed under none: a `run.begin`
+    there must not record an id that no receipt carries."""
+    from server.transport import mcp_call
+
+    begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.get"]
+    defaults = {"org": "clickhouse", "namespace": "", "agent": "cursor"}
+
+    async def _run() -> None:
+        arguments = {"source_uri": "doc://runbooks/backup"}
+        caller, _ = mcp_call._stamp_session_run(read, arguments, defaults, "s")
+        await mcp_call._bind_session_run(read, defaults, "s", caller)
+        await mcp_runs.drain_ledger_writes()
+        assert run_context.current_ledger_run() == "" and ledger.begins == []
+
+        caller, _ = mcp_call._stamp_session_run(begin, {"goal": "g"}, defaults, "s")
+        await mcp_call._bind_session_run(begin, defaults, "s", caller)
+        assert run_context.current_session_run() == ""
 
     asyncio.run(_run())
 
@@ -229,11 +238,17 @@ def test_an_assistant_call_carries_no_session_label() -> None:
 def test_each_call_of_a_batch_starts_with_no_session_label() -> None:
     """A batch runs its entries in one task: an entry that is refused before it is
     admitted must not carry the label the entry before it bound."""
+    import contextvars
+
     from server.transport._common import begin_call
 
-    run_context.set_session_run(rid("s"))
-    begin_call()
-    assert run_context.current_session_run() == ""
+    def _second_entry() -> str:
+        run_context.set_session_run(rid("s"))
+        begin_call()
+        return run_context.current_session_run()
+
+    # In a copy: `begin_call` binds request state the next test must not inherit.
+    assert contextvars.copy_context().run(_second_entry) == ""
 
 
 # ---- ensure: one run per session, begun once ----

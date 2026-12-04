@@ -227,11 +227,19 @@ calls it does not reach). A receipt, the op ledger row and the exposure row of o
 request therefore name one run. A read's `run_id` also filters the rows it reads, so a
 read that filters on another run's rows is filed under that run.
 
-A run opened over MCP with `run.begin` has an id of its own that no read carries, so its
-row names the session's run in `metadata.session_run` (`_begin_metadata` in
-`server/tasks/app/run.py`), and its reads are the session's receipts made while it was
-open. The label is set when the request runs: a receipt filed without it joins no run
-later.
+A run opened over MCP with `run.begin` has an id of its own. A read of the session is
+filed under that id only when it names it in `run_id`; every other read of the session
+is filed under the session's run. The run's row therefore names the session's run in
+`metadata.session_run` (`_begin_metadata` in `server/tasks/app/run.py`), and the run's
+reads are the receipts under either id made while it was open. The label is set when the
+request runs: a receipt filed without it joins no run later.
+
+`metadata.session_run` is read by its form, `mcp-` and 40 hexadecimal digits
+(`session_run_of` in `server/tasks/domain/run_metadata.py`). The form is not proof that
+this server wrote the value: a build that does not reserve the key stores what a client
+sends there, lets `run.complete` overwrite it, and drops the server's value on a begin
+sent again. The value chooses which receipts a run is read by, never whose: an op that
+serves a run's receipts by it scopes them to what its caller may read itself.
 
 A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
 the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
@@ -297,12 +305,14 @@ GROUP BY namespace, kind, item_key, content_sha256,
 ORDER BY first_read
 ```
 
-What a run opened over MCP read: its session's receipts from its start to its close.
-`ts` is a whole second, so the window starts at the second the run opened in.
+What a run opened over MCP read: the receipts under its own id and under its session's
+run, from its start to its close. `ts` is a whole second, so the window starts at the
+second the run opened in.
 
 ```sql
 WITH run AS (
-    SELECT JSONExtractString(metadata, 'session_run') AS session_run,
+    SELECT extract(JSONExtractString(metadata, 'session_run'),
+                   '^mcp-[0-9a-f]{40}$') AS session_run,
            toStartOfSecond(started_at) AS opened,
            ifNull(completed_at, now64(3)) AS closed
     FROM loom.agent_runs FINAL
@@ -311,15 +321,22 @@ WITH run AS (
 SELECT namespace, kind, item_key, content_sha256,
        arraySort(groupUniqArray(version)) AS versions, min(ts) AS first_read
 FROM loom.read_receipts
-WHERE org = {org:String} AND run_id = (SELECT session_run FROM run)
+WHERE org = {org:String}
+  AND run_id IN ({run:String}, (SELECT session_run FROM run))
   AND ts >= (SELECT opened FROM run) AND ts <= (SELECT closed FROM run)
 GROUP BY namespace, kind, item_key, content_sha256,
          if(content_sha256 = '', version, 0)
 ORDER BY first_read
 ```
 
-The statement returns nothing for a run whose row names no `session_run`. A run opened
-over HTTP has its reads under its own id.
+`extract` applies the form rule, so a row that holds another value under `session_run`
+adds nothing. For a run whose row names no session run, the statement returns the reads
+filed under the run's own id: those that named it in `run_id` and, over HTTP, those sent
+with it in `X-Loom-Run-Id`.
+
+One case has no statement. A run opened over HTTP whose agent reads over MCP (a hook
+calls `run.begin`, the model calls the MCP tools) has those reads under the session's
+run, and its row names no session run, so nothing ties them to the run.
 
 - **Count revisions, not rows.** `request_id` is the caller's when the caller sends one,
   so it is not unique, and a request sent again writes its rows again. One content can
@@ -329,15 +346,19 @@ over HTTP has its reads under its own id.
 - **Never ask for `run_id = '-'` alone.** It is every read made outside a run. A
   statement that filters on a run prunes by month and org and then tests the bloom
   filter on what is left.
-- **Over MCP, every receipted read of a session has the session's run.** The session's
-  run labels an op whose input has a `run_id` field and, by name, each receipted op
-  whose input has none: `search.query`, `knowledge.search`, `knowledge.get`,
+- **Over MCP, a receipted read has the session's run unless it names one.** The
+  session's run labels an op whose input has a `run_id` field and, by name, each
+  receipted op whose input has none: `search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file` and `procedure.match` (`_LABELLED_READS` in
-  `server/transport/mcp_runs.py`). The op ledger row of each such call carries the same
-  run. Two kinds of call are filed otherwise: a call of the assistant toolset, under the
-  answer it serves, and a call that sends no `Mcp-Session-Id`, under `-`. A run opened
-  with `run.begin` is read through the session's run its row names, as the statement
-  above does.
+  `server/transport/mcp_runs.py`, which also lists `knowledge.search`, an op only the
+  assistant toolset serves). The op ledger row of each such call carries the same run.
+  Three kinds of call are filed otherwise: a read that names a `run_id`, under that run;
+  a call of the assistant toolset, under the answer it serves; and a call in a session
+  that has no run, under `-`. A session has no run when its calls send no
+  `Mcp-Session-Id`, when its token has no default namespace, and for a minute after the
+  first attempt to begin its run failed (`session_label`). A `run.begin` in such a
+  session records no `session_run`. A run opened with `run.begin` is read through its
+  own id and the session's run its row names, as the statement above does.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.

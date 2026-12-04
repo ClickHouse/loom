@@ -22,7 +22,6 @@ from server.core.naming import SENTINEL, named, names_session
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
-from server.tasks.domain.run_metadata import checked_case_id
 from server.tasks.domain.states import RunStatus
 
 
@@ -58,10 +57,9 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run: `role`, when set, is added to it, and
-    # `case_id` names the repeatable case this run is an attempt at (a string of 1 to
-    # 128 characters, refused otherwise). `session_run` is the server's (the MCP session
-    # run the run's reads are labelled with); one sent is dropped.
+    # Free-form key/values stored on the run; `role`, when set, is added to it.
+    # `session_run` is the server's (the MCP session run the run's reads are labelled
+    # with); one sent is dropped.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Model spend in USD the run may reach; needs a session_id (0 = none, kept on a
     # re-sent begin of the same run_id). Rounded to 6 places, so the smallest
@@ -78,8 +76,6 @@ class RunBeginInput(BaseModel):
         if v > 0 and rounded == 0:
             raise ValueError("budget_usd is kept to 6 places; the smallest is 0.000001")
         return rounded
-
-    _case_id_is_a_short_string = field_validator("metadata")(checked_case_id)
 
     @model_validator(mode="after")
     def _cost_budget_has_a_session(self) -> RunBeginInput:
@@ -185,9 +181,8 @@ class RunCompleteInput(BaseModel):
     weight: int = Field(default=1, ge=1, le=100)
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
-    # Key/values merged into the run's stored metadata; keys given here win, and a
-    # `case_id` is checked as on `run.begin`. `session_run` is the server's; one sent is
-    # dropped.
+    # Key/values merged into the run's stored metadata; keys given here win.
+    # `session_run` is the server's; one sent is dropped.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -199,8 +194,6 @@ class RunCompleteInput(BaseModel):
     # verified, promoted, locked, episodic and reflection rows are retained
     # whatever the mode. Never a tombstone.
     retain: Literal["", "keep", "demote", "expire"] = ""
-
-    _case_id_is_a_short_string = field_validator("metadata")(checked_case_id)
 
 
 class RunCompleteOutput(BaseModel):

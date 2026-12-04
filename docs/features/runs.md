@@ -33,16 +33,21 @@ changes. Not every read writes a receipt
 ([what gets none](../architecture/read-receipts.md#what-gets-none)): a missing one means
 "not recorded", not "not served". No op serves the table; it is read with SQL
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). The reads of
-a run opened over MCP are there under its session's run ([MCP sessions](#mcp-sessions)).
+a run opened over MCP are there under its own id and under its session's run
+([MCP sessions](#mcp-sessions)).
 
-`metadata` is free-form but for two keys:
+`metadata` holds the client's key/values beside keys the server writes. One key has a
+fixed meaning and is the server's alone: `session_run`, the id of the MCP session's run,
+recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client sends
+is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
+does not prove that the server wrote it: a build that does not reserve the key stores a
+client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
+The server also writes `role` (from `run.begin`) and `recalled_keys` (from
+`run.complete`), and on a session's own run `implicit`, `transport`, `subject` and
+`closed_by`, so a client's value under one of those names can be replaced.
 
-| Key           | Set by                                       | Meaning                                                                                                                                      |
-| ------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session_run` | the server, on a `run.begin` over MCP        | The id of the MCP session's run, which the session's reads are labelled with ([MCP sessions](#mcp-sessions)). One a client sends is dropped. |
-| `case_id`     | the client, on `run.begin` or `run.complete` | The repeatable case this run is an attempt at, which runs of one case share. A string of 1 to 128 characters; any other value is refused.    |
-
-Metadata over 8,000 characters is replaced by a marker that keeps these two keys.
+Metadata over 8,000 characters is replaced by a marker (`_truncated`, `_bytes`) that
+keeps `session_run`, `implicit` and `subject`.
 
 ## Budgets
 
@@ -297,13 +302,20 @@ and a read is labelled with it: its receipts, its request ledger row and its
 exposure row are filed under it.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
-agent passes on its writes. Reads take no `run_id` to label them, so they stay
-under the session's run, and the row of the run that was opened names that run in
-`metadata.session_run`. What such a run read is therefore what its session read
-while it was open
+agent passes on its writes. A `run_id` on a read filters to the run's own rows,
+so the session's reads name none and stay under the session's run, and the row
+of the run that was opened names that run in `metadata.session_run`. What such a
+run read is therefore the receipts under its own id and under its session's run
+made while it was open
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). A
 `run.begin` sent again with the same `run_id` keeps the session it was first
 opened in, unless it is sent from another MCP session.
+
+Two runs record no `session_run`. One is opened in a session that has no run:
+its token has no default namespace, or the first attempt to begin the session's
+run failed within the last minute. The other is opened over HTTP while its
+agent reads over MCP (a hook calls `run.begin`, the model calls the MCP tools):
+those reads are under the session's run, and nothing ties them to the run.
 
 The sweep closes an active run with
 `environment='mcp'` and `metadata.implicit` true whose id is `mcp-` plus 40 hex
@@ -426,7 +438,6 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 
 - `memories_used` and `recalled_keys` take at most 500 keys each; `goal` at most 2,000
   characters.
-- `metadata.case_id` takes 1 to 128 characters.
 - A key in `memories_used` that does not resolve to a live row earns nothing;
   `used_applied` in the response counts the ones that did.
 - `run.complete` is not idempotent. A retried completion double-counts usage events;

@@ -164,7 +164,7 @@ def test_begin_with_an_existing_run_id_keeps_the_original_start(env) -> None:
     assert fake.inserted[0][1][0]["started_at"] == T0  # preserved, not now()
 
 
-# ---- run row keys: the session's run and the case id ----
+# ---- the run row key the server writes: the session's run ----
 
 SESSION_RUN = "mcp-" + "5e" * 20
 OTHER_SESSION_RUN = "mcp-" + "0f" * 20
@@ -230,21 +230,6 @@ def test_a_client_in_an_mcp_session_gets_the_sessions_run_not_the_one_it_sent(
     assert _stored_metadata(fake) == {"session_run": SESSION_RUN}
 
 
-def test_the_session_run_never_names_itself(env, mcp_session) -> None:
-    """The session's own run is begun under the id its reads carry."""
-    fake, _, h = env
-    begin = RunBeginInput(
-        org="o",
-        namespace="n",
-        agent="claude",
-        goal="mcp session (claude)",
-        run_id=SESSION_RUN,
-        metadata={"implicit": True},
-    )
-    asyncio.run(h.begin_session_run(begin, started_at=T0))
-    assert _stored_metadata(fake) == {"implicit": True}
-
-
 def test_a_resent_begin_keeps_the_session_run(env) -> None:
     """A begin re-sent outside the session (a retry over HTTP) replaces the client's
     metadata and keeps the session run the row names."""
@@ -270,57 +255,18 @@ def test_a_resent_begin_keeps_no_session_run_of_another_form(env) -> None:
     assert _stored_metadata(fake) == {}
 
 
-def test_truncated_metadata_keeps_session_run_and_case_id(env) -> None:
+def test_truncated_metadata_keeps_the_session_run(env) -> None:
     """Metadata past the limit is replaced by a marker. The keys the server reads from
-    the row survive it; a value under them that the server would not read does not."""
+    the row survive it; a `session_run` the server would not read does not."""
     _, _, h = env
-    read_back = {
-        "implicit": True,
-        "subject": "sa:t",
-        "session_run": SESSION_RUN,
-        "case_id": "checkout/refund-annual",
-    }
+    read_back = {"implicit": True, "subject": "sa:t", "session_run": SESSION_RUN}
     cut = json.loads(h._metadata_json({**read_back, "notes": "x" * h._METADATA_LIMIT}))
     assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
     assert cut == read_back
 
-    unread = {"session_run": "r-of-another-run", "case_id": "c" * 129}
+    unread = {"session_run": "r-of-another-run"}
     cut = json.loads(h._metadata_json({**unread, "notes": "x" * h._METADATA_LIMIT}))
     assert set(cut) == {"_truncated", "_bytes"}
-
-
-def test_a_case_id_is_stored_from_the_begin_and_from_the_close(env) -> None:
-    fake, _, h = env
-    _begin(h, metadata={"case_id": "checkout/refund-annual"})
-    assert _stored_metadata(fake) == {"case_id": "checkout/refund-annual"}
-
-    fake.one.append(_run_row(metadata=json.dumps({"pr": 7})))
-    asyncio.run(
-        h.handle_run_complete(
-            RunCompleteInput(
-                org="o",
-                namespace="n",
-                run_id="r1",
-                status="completed",
-                metadata={"case_id": "c" * 128},
-            )
-        )
-    )
-    assert _stored_metadata(fake) == {"pr": 7, "case_id": "c" * 128}
-
-
-@pytest.mark.parametrize("bad", ["", "c" * 129, 7, None, ["a"], {"id": "a"}])
-def test_a_case_id_that_is_not_a_short_string_is_refused(bad: Any) -> None:
-    """A run with no readable case is left out of a comparison by case, so the caller
-    learns at the write. The read applies the same rule to a row written without it."""
-    from server.tasks.domain.run_metadata import case_id_of
-
-    metadata = {"case_id": bad}
-    with pytest.raises(ValidationError, match="metadata.case_id"):
-        RunBeginInput(org="o", namespace="n", agent="a", goal="g", metadata=metadata)
-    with pytest.raises(ValidationError, match="metadata.case_id"):
-        RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed", metadata=metadata)
-    assert case_id_of(metadata) == ""
 
 
 def test_complete_unknown_run_is_not_found(env) -> None:

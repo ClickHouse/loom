@@ -15,15 +15,19 @@ Those need a server that enforces auth (the isolation step of CI) and skip other
 
 A read whose input has no `run_id` is filed under the session's run like any other
 read, and a run opened in the session with `run.begin` records that run, so the
-session's reads made while it was open join it. These two run with auth on or off.
+session's reads made while it was open join it and those made before or after do not.
+These two run with auth on or off.
 
 All skip without LOOM_BASE_URL (tests/integration/conftest.py).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -35,6 +39,10 @@ from tests.integration._resources import unique_org
 USER, APP_SESSION = "user-s", "app-session-1"
 FACT = "the nightly backup of the orders cluster runs at 02:00 UTC"
 KEY, URI, PATH = "backup_window", "doc://runbooks/backup", "src/backup.py"
+NOTE = "backup_window_checked"
+# A receipt's `ts` is a whole second: a read this far from a run's start or close is
+# in another second than it.
+PAST_THE_SECOND = 1.1
 
 
 def _subject() -> str:
@@ -338,20 +346,33 @@ async def test_reads_with_no_run_id_field_are_filed_under_the_sessions_run(
     assert begun == [(label, "mcp", session)]
 
 
+def _statement_for_a_run_opened_over_mcp() -> str:
+    """The statement docs/architecture/read-receipts.md prints for a run opened over MCP,
+    so the one a reader copies is the one this file runs."""
+    page = Path(__file__).resolve().parents[2] / "docs/architecture/read-receipts.md"
+    after = page.read_text().split("What a run opened over MCP read:", 1)[1]
+    return re.findall(r"```sql\n(.*?)```", after, re.S)[0]
+
+
 @pytest.mark.asyncio
-async def test_a_run_opened_over_mcp_records_the_run_its_sessions_reads_carry(
+async def test_a_run_opened_over_mcp_is_read_by_the_receipts_made_while_it_was_open(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    """`run.begin` answers an id of its own, which no read of the session carries. Its
-    row names the session's run, so the receipts the session wrote while the run was
-    open join it; a `session_run` the client sends is dropped."""
+    """`run.begin` answers an id of its own. A read of the session that names no run is
+    filed under the session's run, which the run's row records (a `session_run` the
+    client sends is dropped); a read that names the run is filed under its id. The
+    page's statement returns both, and neither the session's read before the run opened
+    nor its read after the run closed."""
     from server.tasks.domain.session_runs import session_run_id
 
     org, ns, session, subject = unique_org("mcp-begin"), "ns", uuid.uuid4().hex, _subject()
     token = _mint(org, ns, subject)
     label, forged = session_run_id(org, subject, session), "mcp-" + "0" * 40
+
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         memory_id = await _stored_fact(c, token, org, ns)
+        await _op(c, token, session, "knowledge.get", namespace=ns, source_uri=URI)
+        await asyncio.sleep(PAST_THE_SECOND)
         begun = await _op(
             c,
             token,
@@ -359,10 +380,28 @@ async def test_a_run_opened_over_mcp_records_the_run_its_sessions_reads_carry(
             "run.begin",
             namespace=ns,
             goal="say when the backup runs",
-            metadata={"session_run": forged, "case_id": "backup-window"},
+            metadata={"session_run": forged},
         )
         run_id = begun["run_id"]
+
+        async def named_read() -> bool:
+            note = await _op(
+                c, token, session, "memory.get", namespace=ns, memory_key=NOTE, run_id=run_id
+            )
+            return bool(note["found"])
+
         await _op(c, token, session, "memory.get_by_id", memory_id=memory_id)
+        await _op(
+            c,
+            token,
+            session,
+            "memory.set",
+            namespace=ns,
+            memory_key=NOTE,
+            value=FACT,
+            run_id=run_id,
+        )
+        await eventually(named_read, description="the run's own row reads back")
         await _op(
             c,
             token,
@@ -374,6 +413,8 @@ async def test_a_run_opened_over_mcp_records_the_run_its_sessions_reads_carry(
             memories_used=[KEY],
             metadata={"session_run": forged},
         )
+        await asyncio.sleep(PAST_THE_SECOND)
+        await _op(c, token, session, "knowledge.get", namespace=ns, source_uri=URI)
     assert run_id not in (label, forged)
 
     ((status, used, metadata),) = ch_client.query(
@@ -382,29 +423,25 @@ async def test_a_run_opened_over_mcp_records_the_run_its_sessions_reads_carry(
         parameters={"org": org, "ns": ns, "run": run_id},
     ).result_rows
     assert (status, used) == ("completed", [KEY])
-    assert json.loads(metadata) == {"session_run": label, "case_id": "backup-window"}
+    assert json.loads(metadata) == {"session_run": label}
 
-    # The window docs/architecture/read-receipts.md reads a run opened over MCP by, with
-    # each receipt's op and run in place of its revision.
-    async def read_while_open() -> list[tuple[Any, ...]]:
-        return list(
-            ch_client.query(
-                "WITH run AS ("
-                "    SELECT JSONExtractString(metadata, 'session_run') AS session_run,"
-                "           toStartOfSecond(started_at) AS opened,"
-                "           ifNull(completed_at, now64(3)) AS closed"
-                "    FROM loom.agent_runs FINAL"
-                "    WHERE org = {org:String} AND namespace = {namespace:String}"
-                "      AND run_id = {run:String}"
-                ") "
-                "SELECT operation, kind, item_key, run_id FROM loom.read_receipts"
-                " WHERE org = {org:String} AND namespace = {namespace:String}"
-                "   AND run_id = (SELECT session_run FROM run)"
-                "   AND ts >= (SELECT opened FROM run) AND ts <= (SELECT closed FROM run)",
-                parameters={"org": org, "namespace": ns, "run": run_id},
-            ).result_rows
-        )
+    # Every receipt of the session first, so the statement is not run before the reads
+    # it must leave out are stored.
+    async def receipts() -> list[tuple[Any, ...]]:
+        rows = ch_client.query(
+            "SELECT kind, item_key, run_id FROM loom.read_receipts"
+            " WHERE org = {org:String} AND session_id = {session:String} ORDER BY ts",
+            parameters={"org": org, "session": session},
+        ).result_rows
+        named = [row for row in rows if row[2] == run_id]
+        return list(rows) if named and len(rows) == 3 + len(named) else []
 
-    # No receipt carries the run's own id, and the reads made before it opened stay out.
-    read = await eventually(read_while_open, description="the read's receipt lands")
-    assert read == [("memory.get_by_id", "memory", KEY, label)]
+    stored = await eventually(receipts, description="the session's receipts land")
+    assert (stored[0], stored[-1]) == (("document", URI, label), ("document", URI, label))
+    assert set(stored[1:-1]) == {("memory", KEY, label), ("memory", NOTE, run_id)}
+
+    read = ch_client.query(
+        _statement_for_a_run_opened_over_mcp(),
+        parameters={"org": org, "namespace": ns, "run": run_id},
+    ).result_rows
+    assert sorted(row[:3] for row in read) == [(ns, "memory", KEY), (ns, "memory", NOTE)]

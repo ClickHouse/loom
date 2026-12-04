@@ -57,7 +57,7 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.domain.budgets import budgets_exceeded
-from server.tasks.domain.run_metadata import CASE_ID, SESSION_RUN, case_id_of, session_run_of
+from server.tasks.domain.run_metadata import SESSION_RUN, session_run_of
 from server.tasks.domain.session_runs import is_session_run_id
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
@@ -104,26 +104,24 @@ def _metadata_json(meta: dict[str, Any]) -> str:
 
 def _read_back(meta: dict[str, Any]) -> dict[str, Any]:
     """The keys a cut metadata keeps, because the server reads them from the row: the
-    session run's own (`implicit`, `subject`), the session run a run's reads are
-    labelled with, and the run's case."""
+    session run's own (`implicit`, `subject`) and the session run a run's reads are
+    labelled with."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
-    if case_id := case_id_of(meta):
-        kept[CASE_ID] = case_id
     return kept
 
 
-def _begin_metadata(input: RunBeginInput, run_id: str, prior: RunLedgerRow) -> dict[str, Any]:
+def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
     """The metadata a begin stores: the client's, with its role, and the session run.
     Only the server writes `session_run`, so one the client sent is dropped: it is the
     run of the MCP session the call came in, else the one the run's row already names
-    (a begin re-sent outside the session keeps it). A run never names itself."""
+    (a begin re-sent outside the session keeps it)."""
     metadata = {k: v for k, v in input.metadata.items() if k != SESSION_RUN}
     if input.role.strip():
         metadata["role"] = input.role.strip().lower()
     session_run = current_session_run() or session_run_of(_parse_metadata(prior.get("metadata")))
-    if session_run and session_run != run_id:
+    if session_run:
         metadata[SESSION_RUN] = session_run
     return metadata
 
@@ -482,7 +480,7 @@ async def _open_run(
         "memories_written": [],
         # A re-sent begin keeps a grade the run already has.
         **_grade_columns(existing),
-        "metadata": _metadata_json(_begin_metadata(input, run_id, prior)),
+        "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
         "budget_seconds": budget_seconds,
     }

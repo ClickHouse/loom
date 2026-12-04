@@ -64,8 +64,8 @@ def ledger_run_for(explicit: object) -> str:
 
 
 def current_session_run() -> str:
-    """The id the calling MCP session's reads are labelled with ('' over HTTP, and for a
-    call with no session)."""
+    """The id the calling MCP session's reads are labelled with ('' over HTTP, and in a
+    session that has no run)."""
     return session_run_var.get()
 
 

@@ -1371,12 +1371,14 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     """Over MCP the session's run is bound for an op whose input has `run_id`, and by
     name for a receipted op whose input has none. A receipt is filed under the label of
     its request and cannot take one later, so no receipted op is left without it: the
-    design page names the ops labelled by name."""
+    design page names the ops labelled by name. A receipted op is labelled, never
+    stamped: a `run_id` the transport added would narrow the read to that run's rows."""
     from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport.mcp_runs import _LABELLED_READS, takes_run
+    from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
     ops = OPERATIONS_BY_NAME
     assert {name for name in RECEIPTED if not takes_run(ops[name])} == set()
+    assert {name for name in RECEIPTED if stamps_run(ops[name])} == set()
     without_field = {n for n in RECEIPTED if "run_id" not in ops[n].input_model.model_fields}
     assert (
         without_field
@@ -1390,6 +1392,9 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "procedure.match",
         }
     )
+    # An op labelled by name has no `run_id` for the transport to add, so it is a read:
+    # a write would be refused for an argument its input does not declare.
+    assert {name for name in _LABELLED_READS if not ops[name].read_only} == set()
 
 
 @pytest.mark.parametrize("name", sorted(RECEIPTED))
