@@ -34,6 +34,8 @@ from server.identity.app import namespace_classification
 from server.memory.app import code_link_reads, code_renames, code_unlinked
 from server.operations.base import Role
 from server.settings import settings
+from server.tracker.domain import namespaces as tracker_namespaces
+from server.transport import namespace_resolve
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
@@ -399,6 +401,40 @@ async def test_the_rename_plan_derives_the_configured_entries_once_for_its_memor
     is asked for the trunk its tag names."""
     await _planned(monkeypatch)
     assert derivations == [2], f"one plan derived the operator's entries {derivations[0]} times"
+
+
+def _suggestable(monkeypatch: pytest.MonkeyPatch, *named: str) -> list[str]:
+    """The namespaces a refusal may name to a person of org `o` whose token names
+    `named`; no tracker namespace is configured."""
+    monkeypatch.setattr(tracker_namespaces, "configured_namespaces", lambda: {})
+    caller = principal(Role.VIEWER, org="o", namespaces=named, subject=ME, service_account=False)
+    return namespace_resolve.suggestable("o", caller.can_access)
+
+
+async def test_a_refusal_names_a_restricted_namespace_only_to_a_token_that_names_it(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Restricted by its configuration (`code-safe`, `code-vault`) or by its directory
+    row (`code-gears`); another org's entry is never named."""
+    await namespace_classification.restricted_set("o")
+    namespace_classification.note_restricted("o", "code-gears")
+    standard = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2", "code-gears-25-8"]
+    assert _suggestable(monkeypatch, "personal") == [*standard, "code-widgets-25-3"]
+    assert _suggestable(monkeypatch, "personal", "code-gears", "code-safe") == [
+        *standard,
+        "code-gears",
+        "code-safe",
+        "code-widgets-25-3",
+    ]
+
+
+async def test_the_namespaces_a_refusal_may_name_derive_the_configured_entries_once(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each entry of the org that its configuration does not restrict is asked whether
+    its directory row does."""
+    _suggestable(monkeypatch, "personal")
+    assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
 
 
 def _namespaces(org: str = "o") -> list[str]:
