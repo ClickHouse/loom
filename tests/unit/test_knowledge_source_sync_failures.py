@@ -427,6 +427,36 @@ def test_one_orgs_failing_documents_are_not_the_others_failure(
     assert ctx.failures == []
 
 
+def test_a_model_outage_on_one_document_of_each_org_is_the_workers_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every org mines one changed document and each fails: three tries in the pass, most
+    of every org's failing, is an outage however few each org tried."""
+    from server.memory.app import decision_extract
+    from server.memory.app.decision_extract import ExtractReport
+
+    world.sources = [
+        _source("a"),
+        dataclasses.replace(_source("b"), org="o2"),
+        dataclasses.replace(_source("c"), org="o3"),
+    ]
+    _turns(monkeypatch, set())
+
+    async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
+        return [{"source_uri": f"https://docs.example.com/{tag}/0", "source_revision": "r1"}]
+
+    async def down(org: str, ns: str, uri: str, **kw: Any) -> ExtractReport:
+        return ExtractReport(uri, False, error="model down")
+
+    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
+    monkeypatch.setattr(decision_extract, "extract_document", down)
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert result.failed == 3
+    assert ctx.failures == _noted("mining", "not_run", "3 of 3")
+
+
 def test_the_only_document_mined_in_a_pass_failing_is_not_the_workers_failure(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

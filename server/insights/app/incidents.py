@@ -44,7 +44,6 @@ from server.settings import settings
 MAX_INCIDENTS = 20
 # not a setting: the bound the output model documents
 MAX_SOURCE_SAMPLE = 5
-_UNREAD_SOURCES = OpsIncidentSources(read="unread")
 # A failure streak whose last pass is older is no current incident (the worker stopped,
 # or runs less often than this).
 # not a setting: what "current" means for a worker, documented with the op
@@ -245,7 +244,7 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentS
 
 def _sources_unread(kind: str) -> OpsIncidentSources:
     degradations.partial("ops.incidents", "sources_unread", kind)
-    return OpsIncidentSources(read="unread")
+    return OpsIncidentSources()
 
 
 async def _sources_read(org: str) -> OpsIncidentSources:
@@ -268,7 +267,7 @@ async def _sources_read(org: str) -> OpsIncidentSources:
         return _sources_unread("CollectionsUnread")
     reach = ",".join(params.get("col_readable", ["*"]))
     sources, _ = await _cached(
-        "sources", f"{org}\n{reach}", lambda: _sources(org, scope, params), _UNREAD_SOURCES
+        "sources", f"{org}\n{reach}", lambda: _sources(org, scope, params), OpsIncidentSources()
     )
     return sources
 

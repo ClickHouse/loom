@@ -197,8 +197,7 @@ class SourcesFailed(RuntimeError):
     in its sync state, never the worker's."""
 
 
-# An org's mining counts as failing from two documents tried: one tells nothing of the
-# model.
+# A pass's mining is judged from two documents tried: one tells nothing of the model.
 _LEAST_TRIES = 2
 
 
@@ -211,41 +210,26 @@ class SourceTally:
     ran: Counter[str] = field(default_factory=Counter)
     failed: Counter[str] = field(default_factory=Counter)
     kinds: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
-    # Orgs with a source that failed whole: they count however few units they have.
-    whole: set[str] = field(default_factory=set)
 
     def add(
-        self,
-        src: KnowledgeSource,
-        failure: str = "",
-        *,
-        ran: int = 1,
-        failed: int | None = None,
-        whole: bool = False,
+        self, src: KnowledgeSource, kind: str = "", *, ran: int = 1, failed: int | None = None
     ) -> None:
-        """Count `ran` units of a source the leg handled and, when `failure` names the
-        kind of a failure, `failed` of them failing (all of them when not given). The
-        kind is an exception's class, a turn's status or `SYNC_FAILED` for a mirrored
-        source, never its text; `whole` when the source failed whole (its mining's read,
-        write or raise), not unit by unit."""
+        """Count `ran` units of a source the leg handled and, when `kind` names the kind
+        of a failure, `failed` of them failing (all of them when not given). The kind is
+        an exception's class, a turn's status or `SYNC_FAILED` for a mirrored source,
+        never its text."""
         self.ran[src.org] += ran
-        if whole:
-            self.whole.add(src.org)
-        if failure:
+        if kind:
             self.failed[src.org] += ran if failed is None else failed
-            self.kinds[src.org][failure] += 1
+            self.kinds[src.org][kind] += 1
 
     def note(self, leg: str, orgs: set[str], *, unit: str = "sources", least: int = 1) -> None:
-        """One failure for the pass, under the leg's name, when most of the orgs it
-        serves (`orgs`, with those the leg ran for) had most of their units in the leg
-        fail, from at least `least` units or a source that failed whole."""
+        """One failure for the pass, under the leg's name, when the leg handled at least
+        `least` units and most of the orgs it serves (`orgs`, with those the leg ran for)
+        had most of their units fail."""
         serving = orgs | set(self.ran)
-        failing = [
-            o
-            for o, n in self.ran.items()
-            if (n >= least or o in self.whole) and self.failed[o] * 2 > n
-        ]
-        if len(failing) * 2 > len(serving):
+        failing = [o for o, n in self.ran.items() if self.failed[o] * 2 > n]
+        if sum(self.ran.values()) >= least and len(failing) * 2 > len(serving):
             # The kind most common in the orgs that failed, not in those that did not.
             kind = sum((self.kinds[o] for o in failing), Counter[str]()).most_common(1)[0][0]
             msg = f"failed for most {unit} in {len(failing)} of {len(serving)} orgs"
@@ -1724,7 +1708,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
             except Exception as e:  # noqa: BLE001 — one source's failed read must not stop the others
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
-                result.mining.add(src, type(e).__name__, whole=True)
+                result.mining.add(src, type(e).__name__)
                 continue
             todo = _unmined(docs, detail)
             # A source with nothing to mine and no stale count to clear needs no write.
@@ -1757,7 +1741,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
                 result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
                 result.failed += 1
                 log.warning("knowledge_source_sync: recording %s failed: %s", _cursor_of(src), e)
-                result.mining.add(src, type(e).__name__, whole=True)
+                result.mining.add(src, type(e).__name__)
             continue
         stop = await _extract_source(src, docs, run, result)
 
@@ -1852,7 +1836,7 @@ async def _extract_source(
         raised = type(e).__name__
     # The documents it tried, and those that failed; a raise fails the source's whole try.
     if raised:
-        result.mining.add(src, raised, ran=max(mined.tries, 1), whole=True)
+        result.mining.add(src, raised, ran=max(mined.tries, 1))
     elif mined.tries:
         result.mining.add(src, mined.error, ran=mined.tries, failed=mined.failures)
     result.extracted += mined.extracted
