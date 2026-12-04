@@ -686,16 +686,18 @@ reads `SourcesFailed`, with the error `sync: failed for most sources in 3 of 4 o
 (most often failed)`, which names the leg. The orgs the pass serves are those with a
 source it syncs and those the leg ran for (such as an org whose removed source it
 retires), and an org the leg had nothing to do for, or that the pass bound left for the
-next pass, has not failed. Most orgs failing is an outage of what every source relies
-on, such as the store, a source's provider or the model, or a deployment where one org
-holds every source the pass syncs. Otherwise one org's failing sources, however many of
-the deployment's sources are its own, make neither the worker nor `ops.incidents`
-degraded for the other orgs. A source another copy holds counts neither way, and a
-refused credential (`credential_invalid`) of a namespace's source never counts: it is
-its org's to rotate, however many orgs hold one. So a refusal every org's credentials
-share is not counted either, such as a provider refusing every token exchange of a host
-whose clock is off, or stored credentials that no longer open after the server's secret
-changed without its previous one; each org's failing sources show it.
+next pass, has not failed. Most orgs failing is an outage of what most orgs' sources
+rely on, such as the store, a provider most of them use or the model, or a deployment
+where one org holds every source the pass syncs. An outage of a provider fewer than half
+the orgs use is therefore not counted; each of those orgs' failing sources shows it.
+Otherwise one org's failing sources, however many of the deployment's sources are its
+own, make neither the worker nor `ops.incidents` degraded for the other orgs. A source
+another copy holds counts neither way, and a refused credential (`credential_invalid`)
+of a namespace's source never counts: it is its org's to rotate, however many orgs hold
+one. So a refusal every org's credentials share is not counted either, such as a
+provider refusing every token exchange of a host whose clock is off, or stored
+credentials that no longer open after the server's secret changed without its previous
+one; each org's failing sources show it.
 
 The mining leg counts the documents the pass tried instead of sources: an org has failed
 when most of the documents tried for it failed, and a source whose documents could not

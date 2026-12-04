@@ -265,7 +265,8 @@ async def _sources_read(org: str) -> OpsIncidentSources:
         return _sources_unread(error_kind(e))
     if fail_closed.unreadable():
         return _sources_unread("CollectionsUnread")
-    reach = ",".join(params.get("col_readable", ["*"]))
+    # The readable collections the statement runs with; no clause reads every one.
+    reach = ",".join(params["col_readable"]) if scope else "*"
     sources, _ = await _cached(
         "sources", f"{org}\n{reach}", lambda: _sources(org, scope, params), OpsIncidentSources()
     )

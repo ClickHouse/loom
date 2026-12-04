@@ -195,10 +195,10 @@ row, like any worker. A pass that runs fails when it fails outright (its source 
 registry unread, or past its deadline), or when one of its legs (the sync turns, the
 mining, the retirement of removed sources) failed for most of the sources, or of the
 documents mined, of most orgs with a source it syncs or that the leg ran for: an outage
-of what every source relies on, such as the store, a source's provider or the model, or
-a deployment where one org holds every source the pass syncs. A refused credential never
-counts toward it, and neither does a pass that runs a mirrored source's turn, which
-leaves the streak as it was (see
+of what most orgs' sources rely on, such as the store, a provider most of them use or
+the model, or a deployment where one org holds every source the pass syncs. A refused
+credential never counts toward it, and neither does a pass that runs a mirrored source's
+turn, which leaves the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).
 
 ### Smoke test
