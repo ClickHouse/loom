@@ -1,5 +1,6 @@
 /** The re-read after a member change keeps the list on screen, marked busy, instead of
  *  swapping it for a loader; the first read shows the labelled loader. */
+import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "../test/rtl";
 import { MembersDialog } from "./MembersDialog";
@@ -8,7 +9,7 @@ import * as api from "../api";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, listGrants: vi.fn(), approveGrant: vi.fn(async () => ({})) };
+  return { ...actual, listGrants: vi.fn(), approveGrant: vi.fn(async () => ({})), createGrant: vi.fn() };
 });
 
 const PENDING = {
@@ -76,5 +77,55 @@ describe("MembersDialog times", () => {
     const asked = screen.getByText(/^requested/);
     expect(asked.querySelector("time")).toHaveAttribute("dateTime", "2025-03-05T09:00:00.000Z");
     expect(asked.querySelector("time")).not.toHaveAttribute("tabindex");
+  });
+});
+
+// Opened on the add field, an empty list does not point at the Add button it hides.
+describe("MembersDialog opened on the add field", () => {
+  it("says there are no members, without naming the hidden Add button", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" startAdding />);
+    expect(await screen.findByText(/^No members yet\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /member to add/ })).toHaveFocus();
+  });
+
+  it("describes the field by a refused add's error, then the help", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    vi.mocked(api.createGrant).mockRejectedValueOnce(new Error("That subject is not allowed here"));
+    render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" startAdding />);
+    const field = await screen.findByRole("textbox", { name: /member to add/ });
+    fireEvent.change(field, { target: { value: "pat" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() =>
+      expect(field).toHaveAccessibleDescription(/^That subject is not allowed here.*A login handle is the name/),
+    );
+  });
+
+  it("opens on the add field again when a caller keeps it mounted", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    function Host() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Reopen
+          </button>
+          <MembersDialog open={open} onOpenChange={setOpen} org="clickhouse" namespace="team" startAdding />
+        </>
+      );
+    }
+    render(<Host />);
+    await screen.findByRole("textbox", { name: /member to add/ });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(await screen.findByRole("textbox", { name: /member to add/ })).toBeInTheDocument();
+  });
+
+  it("names the Add button when it opens on the list", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [] } as never);
+    render(<MembersDialog open onOpenChange={() => {}} org="clickhouse" namespace="team" />);
+    expect(await screen.findByText(/^No members yet\. Click .+ below to invite the first one\.$/)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
   });
 });

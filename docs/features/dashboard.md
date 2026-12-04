@@ -118,7 +118,15 @@ site describes the latest `main`, which can be ahead of the running release.
 
 On Namespaces in your org, a search for the exact name of a namespace the list does not
 show offers **Request access**, which is how a private namespace is asked for by name; a
-repository's or collection's name points to Repositories or the Library instead.
+repository's or collection's name points to Repositories or the Library instead. **Invite**
+on a namespace you manage opens its members on the add field. The field takes a person's
+login handle, which their account menu shows under **Signed in as** and which may be an
+email, or a service account `sa:<name>`. A collection's **Share** also takes a group
+`group:<id>`, an agent `agent:<id>` or `everyone`. An email that is not a login handle reaches its owner only
+once they sign in with it through single sign-on, or an operator links it to their account.
+Until then the grant is kept as typed and reaches nobody. With sign-in on, **Settings** ›
+**Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,
+agent or script.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
@@ -435,8 +443,10 @@ shows the same namespace.
   targets: it is known by its reserved `col-` name, and the picker's footer links to the
   Library, where collections are. **Find public namespaces to join** follows your
   namespaces until you have joined one; afterwards, and while you search, it is in the
-  footer. The footer also says in one line what a namespace holds: memories, code or
-  tracker data.
+  footer. **Invite people to this namespace** in the footer opens the members of the
+  namespace in use on the add field; below admin (maintainer on a repository) it is
+  unavailable, with the reason. The footer also says in one line what a namespace holds:
+  memories, code or tracker data.
 
 ### The admin drawer
 
