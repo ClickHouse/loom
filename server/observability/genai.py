@@ -143,6 +143,7 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "code_query_expand",
         "code_hyde",  # The hypothetical-answer passage
         "code_pick",  # code.search's listwise pick over the ranking's header lines
+        "code_cause",  # After a confident pick, the sentence that states the cause
         # memory.ask's auxiliary legs, each its own stage so the ask spend can be split by
         # helper instead of lumped under "other". A stage literal that is not in this set
         # fails tests/unit/test_llm_stage_registry.py.

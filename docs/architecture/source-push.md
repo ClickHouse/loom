@@ -15,7 +15,8 @@ renewal without preventing secret resealing or setup retirement.
 - `server/knowledge/app/source_push.py` (`receive`, `_fresh`, `_put`, `renew_drive`,
   `reseal_registry`) authenticates hints and coordinates registry lifecycle writes.
 - `server/knowledge/domain/source_push.py` (`fingerprint`, `verify_drive`,
-  `verify_notion`, `verify_linear`) binds setup and verifies provider proof;
+  `verify_notion`, `verify_linear`, `IRRELEVANT_TYPES`) binds setup, verifies provider
+  proof and says whether a proven delivery requests a sync;
   `server/knowledge/store/source_push.py` (`get`, `put`) persists registry versions.
 - `server/knowledge/app/sources.py` (`sources_lease`, `deactivate_namespace_sources`)
   coordinates source lifecycle changes;
@@ -70,6 +71,62 @@ Provider identity is read using the source's existing credential during setup.
 Notification bodies have a fixed size limit. Duplicate valid notifications
 coalesce with the existing pending sync request; a waiting full sync is preserved.
 Successful callbacks answer HTTP 200 within a four-second handler budget.
+
+## Deliveries that request a sync
+
+A delivery to an active setup is refused when its proof fails, whatever type it
+announces; the type is read only after the proof. A proven delivery requests a sync
+unless it cannot concern the source's documents:
+
+- A `linear` or `notion` delivery requests none when its `type` is on its provider's
+  deny-list (`IRRELEVANT_TYPES`): `Issue` and `Comment` for `linear`, and
+  `comment.created`, `comment.updated` and `comment.deleted` for `notion`. Every other
+  type, and a delivery that names none, requests a sync.
+- A `gdrive` delivery requests a sync only when its resource state is `change`. A `sync`
+  message says that a channel was created.
+
+A delivery that requests nothing is answered 200. The receiver does not read the sync
+state for it and writes no row.
+
+The list holds only types a source's turn never requests. A `linear` source's turn
+requests projects and their documents (`server/knowledge/app/source_sync_linear.py`),
+and a `notion` source's turn pages, blocks, databases and data sources
+(`server/knowledge/app/source_sync_notion.py`). Neither requests an issue or a comment.
+The tracker feed that copies a team's issues and comments
+(`server/tracker/app/linear_feed.py`) polls and takes no request from a delivery. A type
+about a document, a project, a page, a database or a data source is never on the list,
+and a type leaves the list in the change that makes a turn request it.
+
+The list denies types and allows the rest. A type that is missing from it costs one
+sync request that finds nothing to write. A wrong value on an allow-list would drop
+every request of a kind without an error. A type that is wrongly on the list costs its
+source the head of the next pass and loses no change: a request only orders the pass
+(`run_sync` in `server/knowledge/app/source_sync.py`), which reaches the other sources
+in rotation. A delivery about an item outside the source's own items also requests a
+sync: the turn decides what is read, not the payload.
+
+Each denied type has a delivery in `tests/unit/fixtures/source_push_deliveries.json`.
+`tests/unit/test_source_push_proofs.py` fails for a denied type without one.
+
+### Event types to subscribe to
+
+A subscription needs only the events that announce something a turn reads:
+
+| Source kind | Subscribe to                                                                                    | What the requested turn does                                                   |
+| ----------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document    |
+| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read fails the turn |
+| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                           |
+| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                          |
+| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                |
+| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists a page that is now in the source; leaves out one in the trash            |
+| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                    |
+| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                               |
+
+A payload is never evidence of a deletion: a turn decides what to retire from the
+provider's API ([syncing a source](../features/knowledge.md#syncing-a-source)). A
+delivery requests an incremental turn, so a `notion` or `gdrive` document of a page in
+the trash or a removed file stays until the next complete full listing.
 
 ## Drive coverage and renewal
 

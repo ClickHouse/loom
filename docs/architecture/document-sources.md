@@ -49,13 +49,17 @@ namespace has had, worker copies included; after `namespace.delete`, `collection
 or `code.repo.remove`, which retire sources without erasing, copies a later build wrote
 for a worker source stay until a build with worker cleanup removes them.
 
-`knowledge.source.check`, `remove`, `update`, `rotate`, `sync_now`, `push_configure`,
+`knowledge.source.remove` removes a worker source as namespace retirement does: its
+owner, with the writer role, or the namespace's administrator writes it inactive, its
+credentials cleared, its stored registration kept and nothing queued, and answers
+`documents_pending` 0 even with `delete_documents`: this build writes no worker copy,
+and copies a later build wrote stay until that build's cleanup removes them.
+`knowledge.source.check`, `update`, `rotate`, `sync_now`, `push_configure`,
 `push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
 which does not clear on retry, and `add` refuses the name of a removed one the same way.
-`knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp`
-whichever marker it carries, and withhold its `owner_subject`, `created_by`,
-`items`, `config`, `sync` and documents, with `owned_by_caller` false even for its
-owner.
+`knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
+marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `config`,
+`sync` and documents, with `owned_by_caller` false even for its owner.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
@@ -1259,18 +1263,22 @@ Account restore cleanup discovers raw account and connected-source history, incl
 replaced registrations and source-only orphan owners. It stops every proven random
 Keeper key under its exact owner lease, queues every historical source id, clears only
 matching current registrations, and physically deletes account and source history with
-raw residue verification. Ordinary disconnect still refuses another live generation.
-The cleanup runs before publication in `loom reconcile` for either restored store. For a
+raw residue verification. Ordinary disconnect still refuses another live generation. The
+cleanup runs before publication in `loom reconcile` for either restored store. For a
 ClickHouse-only deployment, stop every serving process, restore its configured stores,
-then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The script
-accepts only the configured deployment and preserves its authority and cell checks;
-it does not attach cleanup to the generic loader's arbitrary database or scratch target.
-Recent background-worker activity refuses cleanup, and so does any source row carrying a
-source-worker marker, since this build cannot account for worker history. Local
-completion precedes bounded best-effort provider revocation outside leases, and
-revocation failure cannot restore credentials. Complete the separate mirror-content
-restore cleanup before serving; account cleanup alone does not prove every mirror
-document, chunk, head and original was erased.
+then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The
+script accepts only the configured deployment and preserves its authority and cell
+checks; it does not attach cleanup to the generic loader's arbitrary database or scratch
+target. Recent background-worker activity refuses cleanup, and so does any source row
+carrying a source-worker marker. Owner erasure is not in the erasure ledger that
+`loom reconcile` replays, so a restore can bring back the worker rows of an owner whose
+deletion erased them after the restore point; native rows go because the cleanup deletes
+every connected row, while worker rows are bound to Postgres worker accounts it does not
+clean up, so skipping them would keep erased rows. Local completion precedes bounded
+best-effort provider revocation outside leases, and revocation failure cannot restore
+credentials. Complete the separate mirror-content restore cleanup before serving;
+account cleanup alone does not prove every mirror document, chunk, head and original was
+erased.
 
 A source N-1 can operate on (`shared`, `access: namespace`, with items today's config
 can express) keeps today's columns as they are: `kind`, its credential in
@@ -1345,18 +1353,35 @@ statements and census keys against these, and its tests pin each one:
   account cleanup alone does not certify that every source copy or crawl entry is erased.
   Native account cleanup and its census match native connected rows only, never a row
   carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
-  `worker`): such a row belongs to a worker connection, not to the native account. This
-  build cannot erase a worker row. Owner erasure, which SCIM user deletion runs, still
-  stops and revokes every account it covers, then holds back erasure for an owner with
-  worker rows in any namespace of any org it covers: an owner it names, one whose native
-  account it found, or one a verified alias ties to it in that owner's org, including an
-  owner with no native account. It refuses with `PRECONDITION_FAILED` after the
-  revocations, as deployment restore refuses worker history; an account the revocation
-  cutoff leaves untouched is not erased and does not refuse. SCIM deletion still revokes
-  the user's service accounts when it refuses. This build creates no worker rows and only
-  writes existing ones inactive; the build that creates them adds their account cleanup,
-  and clears a worker row's credentials whenever it writes the row inactive, since
-  namespace retirement rewrites active rows only.
+  `worker`): such a row belongs to a worker connection, not to the native account.
+  Owner erasure, which SCIM user deletion runs, erases worker rows apart: after it stops
+  and revokes every account it covers, it takes each owner whose worker rows it covers
+  (an owner it names, one whose native account it found, or one a verified alias ties to
+  it in that owner's org, including an owner with no native account), deletes the
+  owner's Postgres worker accounts, challenges and reader links, then every raw version
+  of the owner's worker rows, active or not, in each namespace of the org under that
+  namespace's source lease, and counts what is left in every namespace with sequential
+  consistency; a row left answers 503 and a retry runs it again. A registration holds
+  the owner's account row, under the namespace's knowledge lock taken shared, until its
+  registry write has landed or can no longer land, so the account delete, which takes
+  that lock exclusively, either comes first and the registration is refused, or waits
+  and the registry scan after it finds the row. A registration whose write went
+  unanswered holds the row until the write can no longer land, at most the source
+  lease's TTL and its send bound; an owner erasure meanwhile may answer 503 having
+  deleted nothing, and succeeds on retry. The collection's enrollment and approval
+  writers and its live reads can stall or be refused in that time too
+  ([source registration](mcp-source-worker-boundary.md#source-registration)). The native
+  rows go last. As for the Postgres rows, a source registered at or after the owner's
+  revocation cutoff is kept (its `created_at`, carried to every version, decides), and
+  an owner with no revocation keeps every row. A registration's `created_at` is taken
+  before its last caller check, so a cutoff that lands after that check reaches its row.
+  A team reader's link to an erased source is the reader's row: it names only the opaque
+  source id and stays until the reader's own deletion or the namespace's erasure. The
+  source has no sync state to erase, since no build syncs a worker source.
+  `knowledge.source.worker_register` creates active worker rows
+  ([source registration](mcp-source-worker-boundary.md#source-registration)), which hold
+  no credential; every other writer writes a worker row only inactive, clearing its
+  credentials, since namespace retirement rewrites active rows only.
 - A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
   authenticate as a mirrored reader. The copies only they presented drop out of the
   union, so the next complete turn writes an empty permission list for them and they stop
@@ -1437,8 +1462,8 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                        |
 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 50000   | a source's stored documents plus the new ones a turn writes, at most 200,000; at it a turn tries no new file |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected sources in one namespace                                                                |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected sources                                                                              |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                     |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                   |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                  |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound   |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                     |

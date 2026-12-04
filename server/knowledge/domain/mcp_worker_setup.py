@@ -30,6 +30,7 @@ SELECTION_CHECK_SECONDS = 2  # not a setting: MAX_SETUP_RESOURCES is sized from 
 MAX_SETUP_RESOURCES = 240  # not a setting: the proof's deadline derives from it
 _MAX_SETUP_ID_BYTES = 1024  # not a setting: bounds the encoded identity in a selection
 MAX_SETUP_SELECTION_BYTES = 128 * 1024  # not a setting: bounds the stored selection payload
+MAX_WORKER_PROFILE_PAGE = 50  # not a setting: bounds one approval read of a profile page
 
 type ReaderPolicy = Literal["owner_only", "current_team_access"]
 
@@ -40,8 +41,24 @@ def proof_seconds(selected: int) -> int:
     return (math.ceil(selected / SELECTION_PARALLELISM) + 1) * SELECTION_CHECK_SECONDS
 
 
+type SetupRejection = Literal[
+    "authority_unavailable",
+    "invalid_selection",
+    "selection_unverified",
+    "invalid_setup",
+    "team_unavailable",
+    "unsupported_mode",
+    "storage_unqualified",
+    "stale_preview",
+]
+
+
 class WorkerSetupRejected(ValueError):
-    """A setup input or current authority does not allow this plan."""
+    """A setup input or current authority does not allow this plan; `reason` is its code."""
+
+    def __init__(self, reason: SetupRejection) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True, repr=False)
