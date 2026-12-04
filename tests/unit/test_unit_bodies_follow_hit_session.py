@@ -486,8 +486,10 @@ async def test_a_search_taking_no_budget_scans_no_copy_for_a_hint(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_failed_copy_read_leaves_the_shared_row_its_clip(monkeypatch):
-    # A body read never fails a search: the other hits keep their bodies.
+    # A body read never fails a search: the other hits keep their bodies, and the response
+    # says the step served fewer bodies.
     from server.memory.store import shared as shared_repo
+    from server.observability import degradations
 
     async def fake_get_many(identity, keys, **_):
         return [
@@ -501,10 +503,12 @@ async def test_a_failed_copy_read_leaves_the_shared_row_its_clip(monkeypatch):
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     fact, shared = _hit("fact", session_id="s1"), _hit("runbook", session_id="-")
     shared._row_identity = ("_shared", "-", "-")
+    degradations.begin()
     counts = await _expand_unit_bodies([fact, shared], _input())
     assert fact.content_excerpt == "the fact's body"
     assert (shared.content_excerpt, shared.body_truncated, shared.next) == (CLIP, True, "")
     assert counts == (1, 1, len("the fact's body") // 4)
+    assert degradations.current() == ["memory.search: unit_bodies_unread (RuntimeError)"]
 
 
 @pytest.mark.asyncio

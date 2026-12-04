@@ -398,6 +398,7 @@ async def _expand_unit_bodies(
         try:
             got = await shared_repo.shared_values(input.org, ns, sorted(keys))
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
+            degradations.partial("memory.search", "unit_bodies_unread", e)
             log.debug("unit bodies shared read failed for %s: %s", ns, e)
             return {}
         out: dict[str, str] = {}
