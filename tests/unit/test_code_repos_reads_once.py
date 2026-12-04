@@ -17,6 +17,7 @@ import pytest
 
 from server.auth import authz
 from server.code.app import index_status, repos
+from server.core.errors import BackendUnavailableError, IdentityIncompleteError
 from server.operations.base import Role
 
 
@@ -126,3 +127,45 @@ def test_the_listing_hands_the_gate_its_grant() -> None:
     gate = src[src.index("async def _listing_gate(") :]
     gate = gate[: gate.index("\ndef ", 1)]
     assert "**_known_grant_kw(roles, key, grants_read=grants_read)" in gate
+
+
+@pytest.mark.parametrize(
+    ("refusal", "noted"),
+    [
+        (PermissionError("no access"), False),
+        (IdentityIncompleteError("scoped token needs org and namespace"), False),
+        (BackendUnavailableError("cannot read whether SCIM deactivated the subject"), True),
+    ],
+)
+def test_the_listing_gate_names_a_check_it_could_not_run_not_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception, noted: bool
+) -> None:
+    """A refusal lists the entry request-only and is the answer; a check that could not
+    run lists it the same way without knowing, and says so."""
+    from types import SimpleNamespace
+
+    from server.identity.app import namespace_classification
+    from server.observability import degradations
+
+    async def check(*a: Any, **k: Any) -> None:
+        raise refusal
+
+    monkeypatch.setattr(authz, "check_authorized", check)
+    monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda o, n: False)
+    caller = SimpleNamespace(org="o", has_role=lambda role: False)
+
+    async def gate() -> tuple[bool | None, list[str]]:
+        degradations.begin()
+        listed = await repos._listing_gate(
+            caller,
+            SimpleNamespace(org="o", namespace="n"),
+            policies={("o", "n"): "approval"},
+            roles={},
+            grants_read=True,
+        )
+        return listed, degradations.current()
+
+    listed, notes = asyncio.run(gate())
+    assert listed is False  # request-only either way
+    unread = "BACKEND_UNAVAILABLE: cannot read whether SCIM deactivated the subject"
+    assert notes == ([f"identity: listing_gate_unchecked ({unread})"] if noted else [])

@@ -1214,6 +1214,7 @@ bit or treat a passing grade as approval. Consolidation excludes pending sources
 Legacy rejected native rows and snapshots without the review field conservatively require
 review; an explicit false field on an ordinary rejected fact preserves its correction path.
 
-Clients accepting proposals must send `approved_sha256` for each key and use an
+Clients accepting proposals must send the full canonical content hash from
+`memory.history` as `approved_sha256` for each key and use an
 authenticated human administrator independent of the proposer. Automatic policies continue
 to reject failed proposals and leave passing proposals pending human review.

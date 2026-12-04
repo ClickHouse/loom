@@ -59,6 +59,7 @@ from server.code.app.symbol.uses import _mention_leg, _symbol_uses
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -101,8 +102,9 @@ async def _symbol_neighbours(
         entries, _capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception:
+    except Exception as e:  # the definitions are served without the block
         logger.warning("code.symbol: neighbours block failed for %r", input.name, exc_info=True)
+        degradations.partial("code_index", "neighbours_dropped", e)
         return [], 0
     return entries, tokens
 
@@ -111,10 +113,11 @@ async def _dependency_presence(
     input: CodeSymbolInput, org: str, ns: str
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """When the namespace defines no such symbol and its entry names `depends_on`
-    namespaces, the definition's presence per dependency (the shared presence run: every
-    namespace authorized at VIEWER first, fail closed, one deadline). A location, a
-    symbol_id or an entry without dependencies asks nothing; an authorization failure
-    answers nothing rather than failing the miss."""
+    namespaces, the definition's presence per dependency the caller may read (the shared
+    presence run, one deadline). Loom added those namespaces, so one the caller cannot
+    read is left out unnamed; one whose grant could not be read is noted, unnamed, as a
+    possibly short answer. A location, a symbol_id or an entry without dependencies asks
+    nothing."""
     if input.symbol_id or not input.name or _parse_location(input.name):
         return [], {}
     from server.code.domain.index.repos import repo_for_namespace
@@ -123,7 +126,9 @@ async def _dependency_presence(
     deps = tuple(d for d in cfg.depends_on if d != ns) if cfg is not None else ()
     if not deps:
         return [], {}
+    from server.auth.authz import row_reach
     from server.code.app import presence as code_presence
+    from server.operations.base import Role
 
     def sub_for(dep: str) -> CodeSymbolInput:
         return input.model_copy(
@@ -140,17 +145,24 @@ async def _dependency_presence(
         )
 
     try:
-        with code_span("symbol.dependency", seeds=len(deps)):
+        verdicts = await asyncio.gather(*(row_reach(org, d, Role.VIEWER) for d in deps))
+        if None in verdicts:  # a grant read failed: a dependency may be missing, unnamed
+            degradations.partial("identity", "dependency_unverified")
+        readable = [d for d, ok in zip(deps, verdicts, strict=True) if ok]
+        if not readable:
+            return [], {}
+        with code_span("symbol.dependency", seeds=len(readable)):
             rows = await code_presence.run(
                 input,
-                list(deps),
+                readable,
                 sub_for,
                 handle_code_symbol,
                 row_of=code_presence._symbol_row,
                 op="code.symbol",
             )
-    except Exception:
+    except Exception as e:  # the miss is served without its dependency rows
         logger.info("code.symbol: dependency presence declined for %s/%s", org, ns, exc_info=True)
+        degradations.partial("code_index", "dependency_presence_unread", e)
         return [], {}
     return rows, code_presence.summarize(rows)
 
@@ -255,7 +267,8 @@ async def _chunk_hashes(
         return await repo.chunk_hashes_for_symbols(
             org, ns, [str(r.get("symbol_id") or "") for r in head], rows=head
         )
-    except Exception:  # noqa: BLE001 — additive, never fatal
+    except Exception as err:  # noqa: BLE001 — additive, never fatal
+        degradations.partial("code_index", "body_hash_unread", err)
         return {}
 
 

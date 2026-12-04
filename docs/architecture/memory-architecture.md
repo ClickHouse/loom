@@ -99,7 +99,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
    source and destination revisions, after an independent authenticated human
-   administrator supplies the hash of the content reviewed. Linked subjects count as
+   administrator supplies the full canonical hash of the content reviewed. The dashboard
+   reads the complete value and its hash from one `memory.history` revision; projected
+   read tokens cannot approve a different full value. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
    Automatic grading can reject or mark a proposal ready, but never accepts one.
 7. **Build the version row** (`_set_build_memory_row`). Over a live row,
@@ -1153,7 +1155,8 @@ and shared duplicate selection by phrase completion.
    the side legs, which the assembler folds in later, find no shared row. A pool with no
    shared definition reads nothing more; one whose source cannot be read loses every shared
    definition, noted on `memory.search`'s `degraded`. A parked next page applies the same
-   check, and so does `memory.search_trace`, whose response has no `degraded`.
+   check, and so does `memory.search_trace`, whose response carries the note in the
+   `degraded` the transport adds to every response.
 
 6. **Fuse and rank** (`fusion.py`, `ranking.py`). The per-mode rank expression
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,

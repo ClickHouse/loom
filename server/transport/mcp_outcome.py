@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import llm_free, request_work
 from server.core.naming import present
-from server.observability import genai
+from server.observability import degradations, genai
 from server.operations.payloads import response_field
 from server.transport._common import ledger_identity
 from server.transport.arg_check import response_body as http_response_body
@@ -105,9 +105,11 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     from server.transport.mcp_tools import search_answer
 
     answer = search_answer(result.model_dump(), call.arguments, call.rl_ns, call.mcp_session_id)
-    answer["structuredContent"] = request_work.flag_response(
-        _coerce_bigints(answer["structuredContent"])
-    )
+    structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
+    answer["structuredContent"] = request_work.flag_response(structured)
+    if notes := structured.get("degraded"):
+        # The text summary a client reads first says so too.
+        answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
     if request_work.mirror_marked():
         answer["content"] = [
             {"type": "text", "text": json.dumps({"mirrored": True})},

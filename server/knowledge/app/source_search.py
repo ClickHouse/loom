@@ -13,6 +13,7 @@ from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.store import source_candidates as store
+from server.observability import degradations
 
 
 @dataclass(frozen=True)
@@ -91,8 +92,9 @@ async def collect_leg(
                 if batch and len(out) < limit:
                     await take(batch)
     except Exception:  # noqa: BLE001 — an unconditional discovery failure invalidates every mirror leg
+        degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
-        request_work.mark_mirrored(unread=True)
+        request_work.mark_mirrored()
     return [] if plan.failed or plan.unread else out
 
 
