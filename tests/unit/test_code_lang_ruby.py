@@ -12,7 +12,11 @@ import pytest
 pytest.importorskip("tree_sitter_ruby")
 
 from server.code.app.index.ingest_chunks import _chunks_for
-from server.code.app.index.ingest_edges import _lane_site_edges, _py_island_edges
+from server.code.app.index.ingest_edges import (
+    _lane_site_edges,
+    _py_island_edges,
+    _scope_dialects_for,
+)
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_resolve import _resolve_lane_includes
 from server.code.domain.extract.lane_units import bind_sites, span_chunks
@@ -27,6 +31,7 @@ from server.code.domain.extract.lang_ruby import (
     wanted_paths,
 )
 from server.code.domain.extract.lang_text import text_lang_for_path
+from server.code.domain.extract.lang_ts_islands import narrow_by_dialect
 from server.code.domain.extract.name_scope import qualified_name_class
 from server.code.domain.extract.treesitter import ParsedFile
 from tests.unit.code_fixtures import assert_linear
@@ -772,6 +777,20 @@ end
         ("writes", "root.setup::entries")
     ]
     assert {e.from_symbol_id for e in edges} <= {s.id for s in pf.symbols}
+
+
+def test_a_root_files_table_keeps_its_dialect_when_an_island_narrows_by_it() -> None:
+    class Repo:
+        async def symbol_paths_for_ids(self, org: str, ns: str, ids: list[str]) -> Any:
+            return {"rb": "setup.rb", "ch": "db/ch.sql"}
+
+        async def live_facets_for_path(self, org: str, ns: str, path: str) -> Any:
+            name = "postgres" if path == "setup.rb" else "clickhouse"
+            return [{"facet_kind": "dialect", "ordinal": 0, "name": name}]
+
+    table = {"entries": [("rb", "root.setup::entries", "table"), ("ch", "db.ch::entries", "table")]}
+    dialects = asyncio.run(_scope_dialects_for(Repo(), "o", "n", table))  # type: ignore[arg-type]
+    assert narrow_by_dialect(table, "postgres", dialects)["entries"] == [table["entries"][0]]
 
 
 @pytest.mark.parametrize(

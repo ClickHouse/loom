@@ -943,21 +943,24 @@ async def _scope_dialects_for(
 ) -> dict[str, str]:
     """{module scope: dialect} for the defining files of every name the table holds MORE
     than one definition of — the file-level `dialect` facet that `narrow_by_dialect`
-    reads. One id → path read, then one facet read per path; a file whose tables are all
-    unambiguous pays nothing."""
-    from server.code.domain.extract.lang_python import module_scope
-
-    ambiguous_ids = [c[0] for cands in table.values() if len(cands) > 1 for c in cands]
-    if not ambiguous_ids:
+    reads, keyed by the scope each candidate is named in (a root Ruby file's is
+    `root.<name>`). One id → path read, then one facet read per path; a file whose tables
+    are all unambiguous pays nothing."""
+    ambiguous = [c for cands in table.values() if len(cands) > 1 for c in cands][:200]
+    if not ambiguous:
         return {}
-    paths = await repo.symbol_paths_for_ids(org, ns, ambiguous_ids[:200])
-    out: dict[str, str] = {}
+    paths = await repo.symbol_paths_for_ids(org, ns, [c[0] for c in ambiguous])
+    by_path: dict[str, str] = {}
     for path in sorted(set(paths.values())):
         for f in await repo.live_facets_for_path(org, ns, path):
             if str(f["facet_kind"]) == "dialect" and int(f["ordinal"]) == 0:
-                out[module_scope(path)] = str(f["name"])
+                by_path[path] = str(f["name"])
                 break
-    return out
+    return {
+        qn.split("::", 1)[0]: by_path[paths[sid]]
+        for sid, qn, _kind in ambiguous
+        if paths.get(sid) in by_path
+    }
 
 
 async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
