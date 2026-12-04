@@ -107,7 +107,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "decision.record",
             "help.get",
             "help.search",
-            "knowledge.citations.check",
             "knowledge.outline",
             "knowledge.query",
             "knowledge.synthesize",

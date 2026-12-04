@@ -4,22 +4,26 @@ Against a private server and the ClickHouse it writes to, for each scenario: the
 client's wall time, the server's `latency_ms` from `loom.agent_events`, and what the
 request's statements read (`system.query_log`, joined on the request id that prefixes
 each `query_id`). Then, in this process, the longest wait of an event loop while the
-canonical form of documents at the per-document bound runs in a thread, as the handler
+compared form of documents at the per-document bound runs in a thread, as the handler
 runs it.
 
-ClickHouse reads a cited document together with rows of its granule (up to 64
-documents or 10 MiB), so `read MiB` can be many times the text the check compares. The
-scenarios show both ends: documents that share a granule, and one cited document a
-granule.
+ClickHouse reads a cited document together with the granule that holds its key in each
+data part that covers it (up to 64 documents a part), so `read MiB` can be many times
+the text the check compares. The scenarios show both ends: documents that share a
+granule, and one cited document a granule.
 
 It seeds four namespaces of an org of its own in `loom.documents`: 50 documents of
 40 KiB, 50 at the 512 KiB bound, 50 that are 1 KiB over it, and 3,200 of 40 KiB, of
 which every 64th is cited. The check reads that table alone, so the rows are inserted
-directly: `knowledge.add` would chunk and embed 180 MiB that no scenario reads. Run it
-only against a ClickHouse you started. It needs no provider.
+directly: `knowledge.add` would chunk and embed 180 MiB that no scenario reads. It
+deletes those rows when it ends. Run it only against a ClickHouse you started. It needs
+no provider.
 
     PYTHONPATH=$PWD .venv/bin/python bench/knowledge_citations_cost.py \\
         --base-url http://localhost:7777 --calls 100
+
+Calls are paced at the sustained rate of the op's rate-limit class, so a run of 100
+calls a scenario takes about 20 minutes.
 
 The ClickHouse target and the signing secret are the ones `server.settings` reads
 (`LOOM_CH_*` and `LOOM_JWT_SECRET`, from the environment or `.env`).
@@ -42,7 +46,9 @@ import httpx
 from bench._http import raise_for_status, retry_after_s
 from server.auth import keyring
 from server.auth.jwt import mint_token
-from server.knowledge.app.citations import MAX_DOCUMENT_BYTES, _canonical
+from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
+from server.knowledge.api.models_citations import MAX_DOCUMENT_BYTES
+from server.knowledge.domain.citations import compared_text, text_sha256
 from server.settings import settings
 
 OP = "knowledge.citations.check"
@@ -57,8 +63,8 @@ NAMESPACES = {
 GRANULE_ROWS = 64
 INSERT_BYTES = 8 * 1024 * 1024
 WARM_UP = 3
-# Under the refill of the `knowledge.read` class, so no call waits out a 429.
-PAUSE_S = 0.11
+# Just under the refill of the op's rate-limit class, so no call waits out a 429.
+PAUSE_S = 1.05 / DEFAULT_LIMITS[op_class_for(OP)].rate
 
 Scenario = tuple[str, str, list[dict[str, Any]], dict[str, int]]
 
@@ -104,6 +110,17 @@ def _seed(ch: Any, org: str) -> None:
             if len(rows) * size >= INSERT_BYTES or d == count - 1:
                 ch.insert("loom.documents", rows, column_names=names)
                 rows = []
+
+
+def _unseed(ch: Any, org: str) -> None:
+    """Delete the documents this run wrote, which are all of its org's."""
+    ch.command("DELETE FROM loom.documents WHERE org = {org:String}", parameters={"org": org})
+
+
+def _form(text: str) -> str:
+    """What the handler runs in a thread for one document, less the search for a quote:
+    the compared form and its hash."""
+    return text_sha256(compared_text(text))
 
 
 def _scenarios() -> list[Scenario]:
@@ -214,7 +231,7 @@ def _report(ch: Any, org: str, name: str, wall: list[float], ids: list[str]) -> 
 
 
 async def _loop_wait(texts: list[str], rounds: int) -> tuple[float, float, float]:
-    """For each round: the longest gap a 1 ms ticker saw while the canonical forms of
+    """For each round: the longest gap a 1 ms ticker saw while the compared forms of
     `texts` ran in a thread, one after another; the longest it saw over the same time
     with nothing running; and the time the round took. The median of each over the
     rounds, in ms: a median, so that another process's burst does not set the figure."""
@@ -236,7 +253,7 @@ async def _loop_wait(texts: list[str], rounds: int) -> tuple[float, float, float
         gap = 0.0
         began = time.perf_counter()
         for text in texts:
-            await asyncio.to_thread(_canonical, text)
+            await asyncio.to_thread(_form, text)
         spent = time.perf_counter() - began
         busy.append(gap)
         took.append(spent * 1000)
@@ -293,33 +310,36 @@ def main() -> None:
     http = httpx.Client(
         base_url=args.base_url, timeout=120, headers={"Authorization": f"Bearer {token}"}
     )
-    _seed(ch, org)
-    print(f"org {org}, {args.calls} calls per scenario, load average {os.getloadavg()}")
-    runs = _run(http, org, args.calls)
+    try:
+        _seed(ch, org)
+        print(f"org {org}, {args.calls} calls per scenario, load average {os.getloadavg()}")
+        runs = _run(http, org, args.calls)
 
-    # The ledger and the query log are written behind the answers.
-    ch.command("SYSTEM FLUSH LOGS query_log")
-    total = len(runs) * (args.calls + WARM_UP)
-    for _ in range(60):
-        landed = ch.query(
-            "SELECT count() FROM loom.agent_events"
-            " WHERE org = {o:String} AND operation = {op:String}",
-            parameters={"o": org, "op": OP},
-        ).result_rows[0][0]
-        if landed >= total:
-            break
-        time.sleep(1)
+        # The ledger and the query log are written behind the answers.
+        ch.command("SYSTEM FLUSH LOGS query_log")
+        total = len(runs) * (args.calls + WARM_UP)
+        for _ in range(60):
+            landed = ch.query(
+                "SELECT count() FROM loom.agent_events"
+                " WHERE org = {o:String} AND operation = {op:String}",
+                parameters={"o": org, "op": OP},
+            ).result_rows[0][0]
+            if landed >= total:
+                break
+            time.sleep(1)
 
-    print(
-        "| scenario | client p50 / p99 ms | server p50 / p99 ms | statements | read_rows"
-        " | read MiB | memory MiB, max | statement ms, sum |"
-    )
-    print("| --- | --- | --- | --- | --- | --- | --- | --- |")
-    for name, wall, ids in runs:
-        _report(ch, org, name, wall, ids)
+        print(
+            "| scenario | client p50 / p99 ms | server p50 / p99 ms | statements | read_rows"
+            " | read MiB | memory MiB, max | statement ms, sum |"
+        )
+        print("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for name, wall, ids in runs:
+            _report(ch, org, name, wall, ids)
+    finally:
+        _unseed(ch, org)
 
     texts = [_text("big", d, MAX_DOCUMENT_BYTES) for d in range(4)]
-    print("\ncanonical form in a thread, medians of 30 rounds in ms:")
+    print("\ncompared form in a thread, medians of 30 rounds in ms:")
     print("  longest loop wait in a round, the same with nothing running, the round")
     for label, batch in (("one 512 KiB document", texts[:1]), ("four, in turn", texts)):
         busy, idle, took = asyncio.run(_loop_wait(batch, 30))

@@ -1233,7 +1233,9 @@ cited source's revision, version and text size, without the text, from the newer
 head and the latest `loom.documents` row; its second is `get_many_by_uris` for the
 documents it compares. A quote is therefore checked against a commit ClickHouse does not
 have yet, and a document whose delete is committed answers `missing` before the delete
-is published.
+is published. That is four statements for each namespace a call reads, two in each
+place, and the second read deletes a head ClickHouse no longer backs, as it does for
+every caller.
 A document whose source URI or writer's id holds text a Postgres key column cannot store
 has no head: it is read from ClickHouse, and any write of it (a delete, a metadata edit,
 a restore) is refused (422), so only an erasure removes it.

@@ -1144,7 +1144,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'citation: {"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": '
         '"keeps every pinned row"}.\n'
         "Each citation answers `found`, `not_in_cited_revision`, or `unchecked` with a "
-        "`reason`. The match is exact after Unicode and whitespace are normalised, so a "
+        "`reason`. The match is exact and on whole words at the quote's edges, after runs "
+        "of whitespace and Unicode compatibility forms are folded (superscripts and "
+        "subscripts are kept): copy the quote from the hit's `content`, in whole words. A "
         "retyped or paraphrased quote reads `not_in_cited_revision`. `found` means the "
         "words are in the document, not that they support the claim.\n"
         "Keep `recheck` and `text_sha256` of a `found` answer to check again without the "

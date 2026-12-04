@@ -6582,10 +6582,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.add": 50,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
-    # Two reads a namespace and the canonical form of up to 2 MiB of text. Priced at its
-    # bounds with bench/knowledge_citations_cost.py on a machine under load: 50 documents
-    # with a granule each ran at p50 389 ms and p99 1372 ms, the worst of its scenarios.
-    "knowledge.citations.check": 1500,
+    # The usual call: one namespace, and at most one document's bound of text (512 KiB)
+    # compared. Under the ClickHouse authority that is an identifier read and a text read,
+    # each with sequential consistency (about 10 ms of Keeper round trip each on a
+    # replicated store), then the compared form of the text in a thread; under the
+    # Postgres authority each read also reads the namespace's heads, so two statements
+    # more. A reference into a restricted namespace other than the request's own adds
+    # that namespace's audit-row wait, which this handler makes, not the transport's
+    # gate; the budget absorbs it. Priced with bench/knowledge_citations_cost.py; the
+    # larger call is the `bulk` shape below.
+    "knowledge.citations.check": 400,
     # The live document and the catalog rows, and with sample_rows the first rows of the
     # first 20 datasets: three reads, the last about 20 ms (a key range a dataset).
     "knowledge.dataset_get": 80,
@@ -7001,6 +7007,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "undo": memory.restore's Undo, + its audit-record wait.
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.save_message": {"rewrite": 350},
+    # "bulk": references that name more than one namespace (two statements each under the
+    # ClickHouse authority, four under the Postgres authority, for up to four namespaces),
+    # or more text compared than one document may hold, up to 2 MiB. Priced at those
+    # bounds with bench/knowledge_citations_cost.py.
+    "knowledge.citations.check": {"bulk": 1500},
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).

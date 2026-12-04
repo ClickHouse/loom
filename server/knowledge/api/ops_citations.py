@@ -10,7 +10,8 @@ from server.knowledge.api.models_citations import (
 from server.knowledge.app.citations import handle_knowledge_citations_check
 from server.operations.base import Operation, Role
 
-# A read: no audit row and no stored state, so clients may approve it as read-only.
+# A read: the op is not audited and stores no state, so clients may approve it as
+# read-only.
 knowledge_citations_check = Operation(
     name="knowledge.citations.check",
     maturity="experimental",

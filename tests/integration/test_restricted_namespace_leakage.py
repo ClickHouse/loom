@@ -482,6 +482,8 @@ def test_restricted_read_leaves_an_audit_row(control_plane_url, seed, tokens, ch
 # ---- knowledge.citations.check: a reference into a restricted namespace ----
 
 _CITATION_OP = "knowledge.citations.check"
+# An address the vault holds no document at.
+_ABSENT_KEY = "canary://absent"
 
 
 class _RestrictedDocument:
@@ -497,10 +499,11 @@ class _RestrictedDocument:
         self.text = f"Runbook: the rotation secret is {self.nonce}; it changes each quarter."
         self.tokens: dict[str, str] = {}
 
-    def check(self, base: str, who: str, namespace: str) -> httpx.Response:
-        """The canary's citation, sent by `who` from `namespace`."""
+    def check(self, base: str, who: str, namespace: str, key: str = "") -> httpx.Response:
+        """The canary's citation, sent by `who` from `namespace`; `key` cites another
+        address of the vault with the same quote."""
         citation = {
-            "ref": {"namespace": self.ns_vault, "key": self.uri, "version": 1},
+            "ref": {"namespace": self.ns_vault, "key": key or self.uri, "version": 1},
             "quote": f"the rotation secret is {self.nonce}",
         }
         body = {"org": self.org, "namespace": namespace, "citations": [citation]}
@@ -637,20 +640,28 @@ def test_a_permitted_citation_check_finds_the_quote_and_leaves_an_audit_row(
     [answer] = r.json()["citations"]
     assert answer["verdict"] == "found", "the permitted principal cannot check its canary"
     assert _rows_added(ch_client, d, before, {"citation": 1}) == {"citation": 1}
+    # The control for the refused principals' absent key: this reader is told the
+    # vault holds no document there.
+    nowhere = d.check(control_plane_url, "reader", d.ns_open, key=_ABSENT_KEY)
+    assert nowhere.json()["citations"][0]["reason"] == "missing", nowhere.text
+    # That call read the vault too: its row is in before the next test counts.
+    assert _rows_added(ch_client, d, before, {"citation": 2}) == {"citation": 2}
 
 
-def test_a_citation_check_sent_from_the_restricted_namespace_leaves_two_audit_rows(
+def test_a_citation_check_sent_from_the_restricted_namespace_leaves_one_audit_row(
     control_plane_url, restricted_document, ch_client
 ) -> None:
-    """One for the request the transport admitted and one for the namespace the
-    reference names, which here are the same namespace."""
+    """The transport wrote the row of the request it admitted. The reference names the
+    same namespace, so the check's own gate writes no second row."""
     d = restricted_document
     before = _citation_access_rows(ch_client, d)
     r = d.check(control_plane_url, "reader", d.ns_vault)
     assert r.status_code == 200, r.text
     assert r.json()["citations"][0]["verdict"] == "found"
-    both = {"citation": 1, "http": 1}
-    assert _rows_added(ch_client, d, before, both) == both
+    assert _rows_added(ch_client, d, before, {"http": 1}) == {"http": 1}
+    # A row written beside the request can land after the first: none does.
+    time.sleep(1.5)
+    assert _rows_added(ch_client, d, before, {"http": 1}) == {"http": 1}
 
 
 @pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild"])
@@ -666,6 +677,11 @@ def test_a_citation_into_the_restricted_namespace_is_unreadable_to_a_refused_pri
     ]
     assert out["reason_counts"] == {"unreadable": 1}
     assert not _leaked(d.nonce, r.text)
+    # An address the vault does not hold answers the same: the answer does not say
+    # whether a document exists there.
+    nowhere = d.check(control_plane_url, who, d.ns_open, key=_ABSENT_KEY)
+    assert nowhere.status_code == 200, nowhere.text
+    assert nowhere.json() == out
     # Sent from the restricted namespace, the same call is refused whole.
     refused = d.check(control_plane_url, who, d.ns_vault)
     assert refused.status_code in (403, 404), refused.text

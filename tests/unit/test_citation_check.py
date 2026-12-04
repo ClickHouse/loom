@@ -3,6 +3,9 @@ bounds and gate, against a recording stand-in for ClickHouse."""
 
 from __future__ import annotations
 
+import random
+import re
+import sys
 import unicodedata
 from datetime import datetime
 from typing import Any
@@ -11,22 +14,29 @@ import pydantic
 import pytest
 
 from server.auth import authz
-from server.core.errors import ValidationError
+from server.core import request_work
+from server.core.ch import sequential_reads_active
 from server.core.hashing import canonical_document_text, sha256_text
-from server.core.ratelimit import op_class_for
+from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
 from server.knowledge.api.models_citations import (
     MAX_CITATIONS,
     MAX_QUOTE_CHARS,
+    MIN_QUOTE_CHARS,
     Citation,
+    CitationAnswer,
+    CitationRef,
     KnowledgeCitationsCheckInput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.app import citations as app
-from server.knowledge.domain.citations import holds, locate, text_sha256
+from server.knowledge.domain import citations as matcher
+from server.knowledge.domain.citations import compared_text, holds, locate, text_sha256
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations import toolsets
 from server.operations.base import Role
-from server.operations.dashboard import AGENT_STEP, NOT_IN_DASHBOARD
+from server.operations.dashboard import NOT_IN_DASHBOARD
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from server.transport import mcp_op
 from server.transport.lean_results import lean_result
 from tests.unit.ch_fake import RecordingCH
@@ -46,25 +56,25 @@ TEXT_SQL = "SELECT org, namespace, source_uri, doc_id"
 
 
 def test_golden_vector() -> None:
-    """A stored token and text hash stay valid only while the canonical form, the token
-    format and the interpreter's Unicode tables stay as they are. A change to any of
-    them fails here, so it is a decision."""
-    assert unicodedata.unidata_version == "15.0.0"
-    canonical = canonical_document_text(TEXT)
+    """A stored token and text hash stay valid only while the compared form and the
+    token format stay as they are. A change to either fails here, so it is a decision.
+    A later version of Unicode does not move them: the normal form of a character that
+    is assigned stays as it is."""
+    canonical = compared_text(TEXT)
     assert canonical == CANONICAL
-    assert locate(canonical, canonical_document_text(QUOTE)) == TOKEN
+    assert locate(canonical, compared_text(QUOTE)) == TOKEN
     assert text_sha256(canonical) == TEXT_SHA
     assert holds(canonical, TOKEN)
 
 
 def test_quote_matches_across_whitespace_and_compatibility_forms() -> None:
-    doc = canonical_document_text("The ﬁle limit is ５０ MB.\r\n\tIt is ﬁxed\nper tenant.")
+    doc = compared_text("The ﬁle limit is ５０ MB.\r\n\tIt is ﬁxed\nper tenant.")
     for quote in (
         "The file limit is 50 MB.",  # a ligature, a no-break space, full-width digits
         "limit is 50 MB. It is fixed per tenant.",  # across the line break and the tab
         "  It   is fixed\n\nper tenant.  ",  # whitespace in the quote itself
     ):
-        assert locate(doc, canonical_document_text(quote)), quote
+        assert locate(doc, compared_text(quote)), quote
 
 
 @pytest.mark.parametrize(
@@ -98,14 +108,14 @@ def test_quote_matches_across_whitespace_and_compatibility_forms() -> None:
 )
 def test_retyped_quote_is_not_found(source: str, retyped: str) -> None:
     """The match is exact: a quote a model retyped is not the document's words."""
-    doc = canonical_document_text(f"Intro. {source} Outro.")
-    assert locate(doc, canonical_document_text(source))
-    assert locate(doc, canonical_document_text(retyped)) == ""
+    doc = compared_text(f"Intro. {source} Outro.")
+    assert locate(doc, compared_text(source))
+    assert locate(doc, compared_text(retyped)) == ""
 
 
 def test_quote_cut_short_of_its_trailing_punctuation_is_found() -> None:
     """Dropping the end of a quote leaves words the document holds."""
-    doc = canonical_document_text("Intro. The sweep keeps every pinned row. Outro.")
+    doc = compared_text("Intro. The sweep keeps every pinned row. Outro.")
     assert locate(doc, "The sweep keeps every pinned row.")
     assert locate(doc, "The sweep keeps every pinned row")
 
@@ -123,35 +133,35 @@ def test_token_past_the_end_does_not_hold() -> None:
 
 
 def test_first_occurrence_is_named() -> None:
-    twice = canonical_document_text("always check twice. then: always check twice. done")
+    twice = compared_text("always check twice. then: always check twice. done")
     assert locate(twice, "always check twice").startswith("0:18:")
 
 
 def test_offsets_count_code_points() -> None:
     """A token's start and length count code points of the canonical text, not UTF-16
     units or bytes, whatever the script."""
-    astral = canonical_document_text("Deploy \U0001f680 only after the canary passes.")
+    astral = compared_text("Deploy \U0001f680 only after the canary passes.")
     assert locate(astral, "only after the canary").startswith("9:21:")
-    cjk = canonical_document_text("保留策略：清理任务保留所有已固定的行，其余全部删除。")
+    cjk = compared_text("保留策略：清理任务保留所有已固定的行，其余全部删除。")
     token = locate(cjk, "清理任务保留所有已固定的行")
     assert token.startswith("5:13:") and holds(cjk, token)
     # NFKC composes a base letter and its combining mark into one code point.
-    combining = canonical_document_text("Le café ferme à dix-huit heures.")
-    token = locate(combining, canonical_document_text("ferme à dix-huit heures"))
+    combining = compared_text("Le café ferme à dix-huit heures.")
+    token = locate(combining, compared_text("ferme à dix-huit heures"))
     assert token.startswith("8:23:") and holds(combining, token)
 
 
 def test_quote_cut_inside_combining_sequence_is_the_known_miss() -> None:
     """A quote that ends on the base letter of a combining sequence, as a chunk edge can
     cut it, is not found: the document composes the letter with its mark."""
-    doc = canonical_document_text("The café closes at eighteen hours on weekdays.")
+    doc = compared_text("The café closes at eighteen hours on weekdays.")
     assert "café" in doc
-    assert locate(doc, canonical_document_text("The cafe") + " closes at") == ""
-    assert locate(doc, canonical_document_text("The café closes at"))
+    assert locate(doc, compared_text("The cafe") + " closes at") == ""
+    assert locate(doc, compared_text("The café closes at"))
 
 
 def test_text_with_lone_surrogate_never_raises() -> None:
-    bad = canonical_document_text("alpha beta \ud800 gamma delta epsilon")
+    bad = compared_text("alpha beta \ud800 gamma delta epsilon")
     assert text_sha256(bad) == ""
     assert not holds(bad, f"0:{len(bad)}:{'0' * 64}")
     assert locate(bad, "gamma delta epsilon").startswith("13:19:")
@@ -161,7 +171,7 @@ def test_extraction_quirks_are_pinned() -> None:
     """What an extractor can leave in a document's text, and whether a quote typed
     without it is found: a ligature is (NFKC unfolds it); a soft hyphen, a zero-width
     character and a hyphenated line break are not."""
-    doc = canonical_document_text(
+    doc = compared_text(
         "The ﬁnal report is conﬁdential. Reten­tion is thirty days. "
         "Dele​tion is permanent. Each back-\nup is encrypted."
     )
@@ -170,6 +180,139 @@ def test_extraction_quirks_are_pinned() -> None:
     assert locate(doc, "Deletion is permanent.") == ""
     assert locate(doc, "Each backup is encrypted.") == ""
     assert locate(doc, "Each back- up is encrypted.")
+
+
+@pytest.mark.parametrize(
+    ("text", "quote"),
+    [
+        ("Inactive namespaces are swept nightly.", "active namespaces are swept nightly"),
+        ("It is unsupported in this release.", "supported in this release"),
+        ("Namespaces are swept nightly.", "Namespaces are swept night"),
+        ("Rows 2110 to 2190 are kept.", "110 to 2190 are kept"),
+        ("The max_len bound is fixed.", "len bound is fixed"),
+        ("The bound max_len is fixed.", "The bound max"),
+    ],
+    ids=["prefix", "negation", "suffix", "digits", "underscore-before", "underscore-after"],
+)
+def test_quote_inside_a_longer_word_is_not_found(text: str, quote: str) -> None:
+    """A quote that starts or ends on a letter, a digit or an underscore stands on whole
+    words: the same characters inside a longer word are other words."""
+    doc = compared_text(text)
+    start = doc.find(quote)
+    assert start >= 0
+    assert locate(doc, quote) == ""
+    assert not holds(doc, f"{start}:{len(quote)}:{sha256_text(quote)}")
+    # The same quote where the text holds it as words of its own.
+    whole = compared_text(f"{text} Then: {quote}.")
+    token = locate(whole, quote)
+    assert token.startswith(f"{len(doc) + 7}:") and holds(whole, token)
+
+
+def test_quote_edge_on_punctuation_needs_no_word_edge() -> None:
+    """The rule is about the quote's own first and last character: where that is
+    punctuation, what stands beside it is not looked at."""
+    doc = compared_text('He said"keep every pinned row"twice.')
+    assert locate(doc, '"keep every pinned row"').startswith("7:")
+    assert locate(doc, "keep every pinned row").startswith("8:")
+
+
+def test_script_without_spaces_matches_inside_a_sentence() -> None:
+    """Chinese, Japanese hiragana, Thai, Lao, Khmer and Myanmar write no spaces between
+    words, so each of their characters is a word: a quote starts and ends anywhere."""
+    chinese = compared_text("保留策略：清理任务保留所有已固定的行，其余全部删除。")
+    token = locate(chinese, compared_text("任务保留所有已固定的行，其余全部"))
+    assert token.startswith("7:") and holds(chinese, token)
+    thai = compared_text("งานล้างข้อมูลเก็บทุกแถวที่ปักหมุดไว้และลบส่วนที่เหลือ")
+    assert locate(thai, "เก็บทุกแถวที่ปักหมุดไว้")
+    # A letter of a spaced script beside one of them is still held to its own word.
+    mixed = compared_text("清理任务keeps每一行pinned的数据")
+    assert locate(mixed, "任务keeps每一行pinned的")
+    assert locate(mixed, "eeps每一行pinned的数据") == ""
+    assert locate(mixed, "清理任务keeps每一行pinn") == ""
+
+
+def test_superscripts_and_subscripts_are_not_folded() -> None:
+    """NFKC reads a superscript as its plain character, which changes a number: `10⁶`
+    would be `106`. They stay as written, and the rest of the folding stays."""
+    doc = compared_text("The ﬁle holds 10⁶ rows of H₂O data, at most ５０ MB™.")
+    assert doc == "The file holds 10⁶ rows of H₂O data, at most 50 MB™."
+    assert canonical_document_text("holds 10⁶ rows of H₂O") == "holds 106 rows of H2O"
+    assert locate(doc, compared_text("The file holds 10⁶ rows of H₂O data"))
+    folded = canonical_document_text(doc)
+    for retyped in ("file holds 106 rows", "rows of H2O data", "at most 50 MBTM."):
+        # Folding every compatibility form would hold these words.
+        assert retyped in folded
+        assert locate(doc, retyped) == "", retyped
+    # The form is stable: text already in it does not change.
+    assert compared_text(doc) == doc
+
+
+def test_kept_characters_are_all_in_the_planes_that_are_scanned() -> None:
+    """The class of kept characters is built from planes 0 and 1. Whatever Unicode
+    version the interpreter carries, no other plane holds one, and each is a starter,
+    so normalising the text around one is normalising the text."""
+    tags = ("<super>", "<sub>")
+    everywhere = [
+        chr(point)
+        for point in range(sys.maxunicode + 1)
+        if unicodedata.decomposition(chr(point)).startswith(tags)
+    ]
+    kept = matcher._kept()
+    assert len(everywhere) > 200 and all(kept.fullmatch(char) for char in everywhere)
+    assert all(unicodedata.combining(char) == 0 for char in everywhere)
+    scanned = "".join(chr(point) for point in range(0x20000) if not 0xD800 <= point < 0xE000)
+    assert len(kept.findall(scanned)) == len(everywhere)
+
+
+def _reference(text: str, needle: str) -> int:
+    """The first whole-word place of `needle`, by testing every place in turn."""
+    word = re.compile(matcher._WORD).fullmatch
+    for start in range(len(text) - len(needle) + 1):
+        end = start + len(needle)
+        if text[start:end] != needle:
+            continue
+        if start > 0 and word(text[start - 1]) and word(text[start]):
+            continue
+        if end < len(text) and word(text[end - 1]) and word(text[end]):
+            continue
+        return start
+    return -1
+
+
+@pytest.mark.parametrize("places_by_find", [matcher._PLACES_BY_FIND, 0])
+def test_both_searches_answer_as_the_place_by_place_reference(
+    monkeypatch: pytest.MonkeyPatch, places_by_find: int
+) -> None:
+    """The search that tests places one by one and the search of the marked text name
+    the same place. Short needles over a small alphabet make places dense, with word
+    characters, an underscore, punctuation, a space, a digit and an ideograph."""
+    monkeypatch.setattr(matcher, "_PLACES_BY_FIND", places_by_find)
+    rng = random.Random(7)
+    found = 0
+    for _ in range(4000):
+        text = "".join(rng.choice("ab_ .漢1") for _ in range(rng.randint(0, 40)))
+        needle = "".join(rng.choice("ab_ .漢1") for _ in range(rng.randint(1, 4)))
+        token = locate(text, needle)
+        want = _reference(text, needle)
+        assert (int(token.split(":")[0]) if token else -1) == want, (text, needle)
+        assert not token or holds(text, token)
+        found += want >= 0
+    assert found > 500
+
+
+def test_many_places_inside_words_end_in_the_marked_search() -> None:
+    """A quote that stands inside longer words in more places than are tested one by
+    one is still answered exactly: not found where no place is whole, and found at the
+    one whole place, which is past all of them."""
+    cell = "ab.ab.ab.ab.a"
+    table = "ab." * (matcher._PLACES_BY_FIND * 4)
+    assert table.count("ab.ab") > matcher._PLACES_BY_FIND
+    assert locate(table, cell) == ""
+    assert matcher.locate_each(table + " " + cell, [cell, "b.ab.ab.ab.ab.a", cell]) == [
+        f"{len(table) + 1}:13:{sha256_text(cell)}",
+        "",
+        f"{len(table) + 1}:13:{sha256_text(cell)}",
+    ]
 
 
 # ---- the wire models --------------------------------------------------------------
@@ -209,26 +352,19 @@ def test_lone_surrogate_in_quote_or_key_is_refused() -> None:
         assert e.value.errors()[0]["loc"] == loc
 
 
-def test_input_constructs_with_both_or_neither_mode() -> None:
-    """The model has no rule across fields: the transport validates the body before the
-    namespace gate, so the handler refuses, after it."""
-    both = _input({"ref": {"key": "doc", "version": 1}, "quote": QUOTE, "recheck": TOKEN})
-    neither = _input({"ref": {"key": "doc", "version": 1}})
-    assert both.citations[0].quote and both.citations[0].recheck
-    assert not neither.citations[0].quote and not neither.citations[0].recheck
-
-
-async def test_both_or_neither_mode_is_refused_by_the_handler(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ch = RecordingCH().install(monkeypatch)
+def test_both_or_neither_mode_is_refused_at_its_citation() -> None:
+    """A citation carries the quote or the token of an earlier answer, exactly one: the
+    model refuses the other two shapes, as a 422 that names the citation."""
     for citation in (
         {"ref": {"key": "doc", "version": 1}, "quote": QUOTE, "recheck": TOKEN},
         {"ref": {"key": "doc", "version": 1}},
+        {"ref": {"key": "doc", "version": 1}, "quote": "", "recheck": ""},
     ):
-        with pytest.raises(ValidationError, match=r"citations\.1: send `quote` or `recheck`"):
-            await app.handle_knowledge_citations_check(_input(_cite(), citation))
-    assert ch.calls == []
+        with pytest.raises(pydantic.ValidationError) as e:
+            _input(_cite(), citation)
+        error = e.value.errors()[0]
+        assert error["loc"] == ("citations", 1)
+        assert "send `quote` or `recheck`, exactly one of them" in error["msg"]
 
 
 def test_hit_field_names_get_a_correction() -> None:
@@ -240,6 +376,18 @@ def test_hit_field_names_get_a_correction() -> None:
         assert "`key`" in error["msg"] and "`version`" in error["msg"]
 
 
+def test_the_descriptions_carry_the_bounds_the_handler_holds() -> None:
+    """The wire text is built from the constants the handler reads, and each field's
+    description fits the one line a generated SDK keeps of it."""
+    quote = Citation.model_fields["quote"].description or ""
+    assert f"at least {MIN_QUOTE_CHARS} characters" in quote and "whole words" in quote
+    for model in (CitationRef, Citation, CitationAnswer):
+        for name, field in model.model_fields.items():
+            assert len(field.description or "") <= 160, name
+    reasons = CitationAnswer.model_fields["reason"].description or ""
+    assert reasons.count(". ") == 0 and reasons.count("`") == 16
+
+
 def test_the_wire_bounds() -> None:
     assert _input(*[_cite()] * MAX_CITATIONS)
     for body in (
@@ -247,7 +395,7 @@ def test_the_wire_bounds() -> None:
         [_cite()] * (MAX_CITATIONS + 1),
         [_cite(quote="q" * (MAX_QUOTE_CHARS + 1))],
         [_cite(key="")],
-        [_cite(key="k" * 1025)],
+        [_cite(key="k" * (MAX_LIST_BYTES + 1))],
         [_cite(sha256="abc")],
         [_cite(version=-1)],
         [_cite(kind="k" * 33)],
@@ -267,6 +415,8 @@ class Documents:
     def __init__(self) -> None:
         self.heads: dict[tuple[str, str], dict[str, Any]] = {}
         self.texts: dict[tuple[str, str], dict[str, Any]] = {}
+        # For each statement, whether it ran with sequential consistency.
+        self.sequential: list[bool] = []
 
     def put(
         self,
@@ -301,6 +451,7 @@ class Documents:
     def _answer(self, held: dict[tuple[str, str], dict[str, Any]]) -> Any:
         def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             assert params["org"] == ORG
+            self.sequential.append(sequential_reads_active())
             return [
                 held[(params["ns"], uri)] for uri in params["uris"] if (params["ns"], uri) in held
             ]
@@ -516,6 +667,21 @@ async def test_personal_alias_without_an_end_user_is_unreadable(
     assert ch.calls == []
 
 
+async def test_both_reads_see_the_callers_own_write(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identifier read and the text read run with sequential consistency, as
+    `knowledge.get` reads, so a check sent right after a write is answered for that
+    write on any replica. The scope ends with each read."""
+    docs.put("doc")
+    docs.put("doc", namespace="team")
+    ch = docs.install(monkeypatch)
+    assert await _check(_cite(), _cite(namespace="team")) == [FOUND, FOUND]
+    assert len(ch.statements(HEADS_SQL)) == 2 and len(ch.statements(TEXT_SQL)) == 2
+    assert docs.sequential == [True] * 4
+    assert not sequential_reads_active()
+
+
 async def test_statement_bound_per_namespace(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,6 +705,59 @@ async def test_statement_bound_per_namespace(
     ch.calls.clear()
     assert await _check(_cite("absent", namespace="a")) == [_unchecked("missing")]
     assert len(ch.calls) == 1
+
+
+async def test_statement_bound_per_namespace_under_the_postgres_authority(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority each of the two reads also reads the heads: a
+    readable namespace costs two ClickHouse and two Postgres statements, at most 16 for
+    a request. A head ClickHouse does not back costs the text read one more ClickHouse
+    read, where every write is, and the delete of that head: what `get_many_by_uris`
+    does for every reader."""
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    namespaces = [NS, "a", "b", "c"]
+    for ns in namespaces:
+        for key in ("one", "two"):
+            docs.put(key, namespace=ns)
+    ch = docs.install(monkeypatch)
+    postgres: list[tuple[str, str]] = []
+    unbacked: dict[str, pg_documents.Head] = {}
+
+    async def head_revisions(org: str, namespace: str, held: dict[str, int]) -> dict[str, Any]:
+        postgres.append(("head_revisions", namespace))
+        return {}
+
+    async def heads(org: str, namespace: str, uris: list[str]) -> dict[str, pg_documents.Head]:
+        postgres.append(("heads", namespace))
+        return dict(unbacked) if namespace == NS else {}
+
+    async def drop_unbacked(org: str, namespace: str, uri: str, version: int) -> None:
+        postgres.append((f"drop {uri}@{version}", namespace))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
+    monkeypatch.setattr(pg_documents, "heads", heads)
+    monkeypatch.setattr(pg_documents, "drop_unbacked", drop_unbacked)
+    citations = [_cite(key, namespace=ns) for key in ("one", "two") for ns in namespaces]
+    assert await _check(*citations) == [FOUND] * 8
+    assert len(ch.statements(HEADS_SQL)) == 4 and len(ch.statements(TEXT_SQL)) == 4
+    assert sorted(postgres) == sorted(
+        (read, ns) for read in ("head_revisions", "heads") for ns in namespaces
+    )
+
+    # A published head at a version ClickHouse does not hold.
+    ch.calls.clear()
+    postgres.clear()
+    docs.sequential.clear()
+    unbacked["one"] = pg_documents.Head({**docs.texts[(NS, "one")], "version": 999}, owed=False)
+    assert await _check(_cite("one"), _cite("two")) == [FOUND] * 2
+    assert len(ch.statements(HEADS_SQL)) == 1 and len(ch.statements(TEXT_SQL)) == 2
+    assert ch.statements(TEXT_SQL)[1].params["uris"] == ["one"]
+    assert postgres == [("head_revisions", NS), ("heads", NS), ("drop one@999", NS)]
+    assert docs.sequential == [True] * 3
 
 
 async def test_fifth_namespace_is_over_budget(
@@ -646,8 +865,8 @@ async def test_duplicates_read_once_and_keep_order(
     docs.put("doc")
     ch = docs.install(monkeypatch)
     forms: list[str] = []
-    canonical = app._canonical
-    monkeypatch.setattr(app, "_canonical", lambda text: forms.append(text) or canonical(text))
+    verdicts = app._verdicts
+    monkeypatch.setattr(app, "_verdicts", lambda *args: forms.append(args[1]) or verdicts(*args))
     altered = _cite(quote="keeps every locked row. It drops")
     answers = await _check(*[_cite(), altered] * (MAX_CITATIONS // 2))
     assert answers == [FOUND, NOT_FOUND] * (MAX_CITATIONS // 2)
@@ -686,6 +905,95 @@ async def test_race_with_upsert_is_found_or_superseded(
         _unchecked("missing"),
         _unchecked("too_large"),
     ]
+
+
+async def test_text_budgets_are_held_on_the_bytes_that_were_read(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write between the two reads can replace a document with a larger one. The
+    bound of one document and the request's budget are held again on the UTF-8 bytes of
+    the text that was read, not on its characters and not on what the first read
+    measured."""
+    wide = "行" * 400_000  # 1.2 MiB in 400,000 characters
+    assert len(wide) < app.MAX_DOCUMENT_BYTES < len(wide.encode())
+    docs.put("wide")
+    docs.put_text("wide", wide, revision=2)
+    at_bound = TEXT + "x" * (app.MAX_DOCUMENT_BYTES - len(TEXT.encode()))
+    for key in ("a", "b", "c", "d", "e"):
+        docs.put(key)
+        docs.put_text(key, at_bound)
+    ch = docs.install(monkeypatch)
+    keys = ["wide", "a", "b", "c", "d", "e"]
+    answers = await _check(*[_cite(key) for key in keys])
+    assert [(a["verdict"], a.get("reason", "")) for a in answers] == [
+        ("unchecked", "too_large"),
+        *[("found", "")] * 4,
+        ("unchecked", "over_budget"),
+    ]
+    assert [s.params["uris"] for s in ch.statements(TEXT_SQL)] == [keys]
+
+
+async def test_one_audit_row_for_each_restricted_namespace_named(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The transport's gate writes the audit row of the namespace it admitted, so the
+    handler writes the row of every other namespace the references name, and of all of
+    them when no transport is in front."""
+    for ns in (NS, "team"):
+        docs.put("doc", namespace=ns)
+    docs.install(monkeypatch)
+    noted: list[tuple[str, str, str]] = []
+
+    async def note(auth: Any, *, op: str, org: str, namespace: str, transport: str) -> bool:
+        noted.append((op, namespace, transport))
+        return True
+
+    monkeypatch.setattr(app, "note_restricted_access", note)
+    request_work.begin().admitted = (ORG, NS)
+    assert await _check(_cite(), _cite(namespace="team")) == [FOUND] * 2
+    assert noted == [(OP, "team", "citation")]
+    noted.clear()
+    request_work.begin()
+    assert await _check(_cite(), _cite(namespace="team")) == [FOUND] * 2
+    assert noted == [(OP, NS, "citation"), (OP, "team", "citation")]
+
+
+async def test_a_call_past_the_usual_one_is_priced_as_its_shape(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The usual call names one namespace and compares at most one document's bound of
+    text. More of either is the `bulk` shape, which has a budget of its own."""
+    assert set(OP_SHAPE_BUDGETS_P99_MS[OP]) == {app.BULK_SHAPE}
+    docs.put("doc")
+    docs.put("half", text_bytes=app.MAX_DOCUMENT_BYTES // 2)
+    docs.put("other-half", text_bytes=app.MAX_DOCUMENT_BYTES // 2 + 1)
+    docs.put("doc", namespace="team")
+    docs.install(monkeypatch)
+    for citations, shape in (
+        ([_cite(), _cite("absent"), _cite("half")], ""),
+        ([_cite("half"), _cite("other-half")], app.BULK_SHAPE),
+        ([_cite(), _cite(namespace="team")], app.BULK_SHAPE),
+        ([_cite(), _cite(namespace="acl-0123456789abcdef01234567")], ""),
+    ):
+        note_budget_shape("")
+        await _check(*citations)
+        assert current_budget_shape() == shape, citations
+
+
+async def test_a_key_at_the_statement_bound_is_cited(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document's address is bounded by what one statement parameter carries, as it
+    is where a document is fetched: the longest key that fits is cited, and one byte
+    more is not sent."""
+    longest = "k" * (MAX_LIST_BYTES - 4)
+    docs.put(longest)
+    ch = docs.install(monkeypatch)
+    assert await _check(_cite(longest)) == [FOUND]
+    assert ch.statements(HEADS_SQL)[0].params["uris"] == [longest]
+    ch.calls.clear()
+    assert await _check(_cite(longest + "k")) == [_unchecked("over_budget")]
+    assert ch.calls == []
 
 
 async def test_racing_writes_hash_reference_is_superseded(
@@ -810,12 +1118,16 @@ def test_the_op_is_a_viewer_read_called_by_name() -> None:
     op = OPERATIONS_BY_NAME[OP]
     assert op.read_only and op.required_role is Role.VIEWER and op.maturity == "experimental"
     assert not op.audit and not op.writes
-    # Its bucket is the knowledge reads', not the write-shaped knowledge.add one.
-    assert op_class_for(OP) == "knowledge.read"
+    # A bucket of its own, tighter than the knowledge reads': one call compares up to
+    # 2 MiB of text.
+    assert op_class_for(OP) == OP
+    assert DEFAULT_LIMITS[OP].rate < DEFAULT_LIMITS["knowledge.query"].rate
+    assert DEFAULT_LIMITS[OP].capacity < DEFAULT_LIMITS["knowledge.read"].capacity
     # Reached by name through loom_op: in no roster, and not hidden from MCP.
     assert not toolsets.hidden_from_mcp(OP, code_upload_tools=False)
     assert toolsets.op_toolsets(OP) == []
-    assert NOT_IN_DASHBOARD[OP] == AGENT_STEP
+    # The dashboard checks a quote on a document's preview.
+    assert OP not in NOT_IN_DASHBOARD
 
 
 def test_help_row_requires_citations_and_purpose_fits() -> None:
@@ -872,5 +1184,5 @@ def test_the_text_hash_is_not_the_stored_content_hash() -> None:
     change it; the stored `content_sha256` covers the title too."""
     from server.core.hashing import sha256_document_text
 
-    assert text_sha256(canonical_document_text(TEXT)) == sha256_text(CANONICAL)
+    assert text_sha256(compared_text(TEXT)) == sha256_text(CANONICAL)
     assert sha256_document_text(f"Retention\n{TEXT}") != TEXT_SHA

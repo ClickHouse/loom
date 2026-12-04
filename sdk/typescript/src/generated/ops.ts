@@ -3688,7 +3688,7 @@ export interface KnowledgeBulkDeleteOutput {
 export interface Citation {
   /** The document revision the citation names. */
   ref: CitationRef;
-  /** The quoted words, at least 12 characters, compared exactly after Unicode and whitespace are normalised; send this or `recheck`, not both. */
+  /** The quoted words, at least 12 characters, matched exactly and on whole words at their edges; send this or `recheck`, not both. */
   quote?: string;
   /** The `recheck` value an earlier `found` answer returned, sent back unchanged to check the same passage again without the quote. */
   recheck?: string;
@@ -3716,9 +3716,9 @@ export interface KnowledgeCitationsCheckInput {
 }
 
 export interface CitationAnswer {
-  /** `found` (the words are in the cited text), `not_in_cited_revision` (the cited text was compared and does not hold them) or `unchecked` (no comparison was made). */
+  /** `found` (the cited text holds the words, on whole words), `not_in_cited_revision` (it was compared and does not) or `unchecked` (nothing was compared). */
   verdict: "found" | "not_in_cited_revision" | "unchecked";
-  /** Why no comparison was made; empty unless `unchecked`. `superseded`: the live text is not known to be the cited text. `missing`: nothing this caller can read is  */
+  /** Why no comparison was made: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget` or `kind_not_checked`. */
   reason?: string;
   /** Opaque; empty unless `found`. Store it and send it back unchanged to check this passage again without the quote. It is not a position in any text an op serves. */
   recheck?: string;
@@ -11927,7 +11927,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.dataset_approve", group: "knowledge", method: "datasetApprove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },

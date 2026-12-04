@@ -209,6 +209,8 @@ export interface KnowledgeDocument {
   ingested_at?: string | null;
   superseded?: boolean | null;
   doc_id?: string | null;
+  /** The document's revision: 0 for one that has no revision number. */
+  revision?: number | null;
 }
 
 export async function getKnowledge(
@@ -220,6 +222,38 @@ export async function getKnowledge(
     namespace: id.namespace,
     source_uri: sourceUri,
   });
+}
+
+// The characters of a quote one knowledge.citations.check citation takes (its `quote`
+// bounds; the least is counted after runs of whitespace become one space).
+export const QUOTE_MIN = 12;
+export const QUOTE_MAX = 2000;
+
+export interface QuoteAnswer {
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  /** Why nothing was compared, when the verdict is `unchecked`. */
+  reason: string;
+}
+
+/** POST /v1/knowledge.citations.check for one quote of one document: whether the words are
+ *  in the document's live text, which must still be at `revision`. */
+export async function checkQuote(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  revision: number,
+  quote: string,
+  signal?: AbortSignal,
+): Promise<QuoteAnswer> {
+  const out = await post<{ citations: QuoteAnswer[] }>(
+    "/v1/knowledge.citations.check",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      citations: [{ ref: { key: sourceUri, version: revision }, quote }],
+    },
+    signal,
+  );
+  return out.citations[0];
 }
 
 /** How often agents opened each document over `days` (`knowledge.get` reads; the dashboard's own previews left out). */

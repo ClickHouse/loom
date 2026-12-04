@@ -958,7 +958,9 @@ knowledge search concentrates on a few documents. See
 the words quoted from it, and answers for each one whether those words are in the
 revision it cites. It calls no model and no embedder, stores nothing and returns no
 document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
-over MCP through `loom_op`. Citations of code go to `code.verify_citations`.
+over MCP through `loom_op`. In the dashboard, a document's preview in the Library has
+**Check a quote**, which sends one quote for the document shown and names the line of the
+extracted text a found quote starts on. Citations of code go to `code.verify_citations`.
 
 A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
 `version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
@@ -1003,14 +1005,31 @@ Each citation is answered at its own position:
 and sums to the number of citations. `reason_counts` counts each reason that occurred.
 `note` repeats in words what the verdicts do and do not mean.
 
-**The match is exact.** Both the quote and the document go through one canonical form
-(Unicode NFKC, runs of whitespace collapsed to one space), and the quote must then be a
-substring of the document. Line breaks, indentation and compatibility forms such as a
-ligature do not matter. Everything else does: a quote whose case, quote marks or dashes
-were changed, whose Markdown markup was dropped, or whose middle was replaced by an
-ellipsis reads `not_in_cited_revision`. Copy the quote from the hit's `content`. The
-comparison is made on the whole document, so a quote that crosses two chunks is found. A
-quote must be at least 12 characters after normalisation and at most 2,000.
+**The match is exact, on whole words.** Both the quote and the document go through one
+compared form, and the quote must then stand in the document, starting and ending on
+whole words.
+
+- **What is folded.** Each run of whitespace becomes one space, so line breaks and
+  indentation do not matter. Unicode compatibility forms are folded (NFKC): a ligature
+  reads as its letters, a full-width or half-width form as the plain character, a
+  no-break space as a space. Superscripts and subscripts are the exception and stay as
+  written, because folding one changes a number: `10⁶ rows` is not `106 rows`.
+- **Whole words at the quote's edges.** Where a quote starts or ends on a letter, a digit
+  or an underscore, the character beside it in the document is none of those: "active
+  namespaces" is not found in "inactive namespaces", and "supported in" is not found in
+  "unsupported in". An edge on punctuation or a symbol needs no word edge. In text of a
+  script written without spaces between words (Han ideographs, hiragana, Thai, Lao,
+  Khmer, Myanmar) every character is a word by itself, so a quote may start and end
+  anywhere in it.
+- **Everything else matters.** A quote whose case, quote marks or dashes were changed,
+  whose Markdown markup was dropped, or whose middle was replaced by an ellipsis reads
+  `not_in_cited_revision`.
+
+Copy the quote from the hit's `content`, in whole words. A chunk of a long passage is cut
+at a number of characters, so its first or last word can be a piece of a word: a quote
+that takes in that piece is not found, and the same quote without it is. The comparison
+is made on the whole document, so a quote that crosses two chunks is found. A quote must
+be at least 12 characters in its compared form and at most 2,000 as sent.
 
 **`found` is not support.** It says the words are in the document. A runbook that reads
 "Never run the sweep while a backup is in progress" answers `found` for the quote "run
@@ -1037,7 +1056,7 @@ A rechunk and a reindex give every document they touch a new revision without ch
 its text, so they supersede every reference that carries a revision only. Keep
 `text_sha256` of a `found` answer and send it as `ref.sha256`: such a reference still
 reads `found` afterwards. `text_sha256` covers the document's text alone, in its
-canonical form; it is not the `content_sha256` the document row stores, which covers the
+compared form; it is not the `content_sha256` the document row stores, which covers the
 title too. `recheck` is a value to send back, not a place in any text an op serves: to
 show a reviewer the passage, use the hit's `content` and, for an ingested file, its
 `locator`.
@@ -1050,9 +1069,9 @@ show a reviewer the passage, use the hit's `content` and, for an ingested file, 
 | `missing`               | Nothing this caller can read is live under the key: never written, deleted, erased, or a passage of a [connected source](#document-sources), which is not checked. | Check the key and the namespace. A passage of a connected source stays unchecked.                                                                           |
 | `unreadable`            | The caller has no viewer access to the namespace the reference names.                                                                                              | Ask for access, or have a reader with access run the check.                                                                                                 |
 | `revision_not_recorded` | The reference carries revision 0 and no hash.                                                                                                                      | Take the reference from a hit that carries a revision. A live document whose own revision is 0 gets a number when it is written again (`knowledge.upsert`). |
-| `quote_too_short`       | The quote is under 12 characters after normalisation; a match would say nothing.                                                                                   | Quote a longer passage.                                                                                                                                     |
+| `quote_too_short`       | The quote is under 12 characters in its compared form; a match would say nothing.                                                                                  | Quote a longer passage.                                                                                                                                     |
 | `too_large`             | The document's stored text is over 512 KiB, and the check does not read it.                                                                                        | None in this op. Show the citation as unchecked.                                                                                                            |
-| `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys.                                                                | Send this citation again in another call.                                                                                                                   |
+| `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys, which holds 100,000 bytes.                                     | Send this citation again in another call. A key that does not fit the list by itself stays unchecked.                                                       |
 | `kind_not_checked`      | The reference's `kind` is not `document`.                                                                                                                          | None. The citation is counted, so the counts cover every citation sent.                                                                                     |
 
 A request is refused whole only for its own shape or its own namespace: a citation that
@@ -1061,9 +1080,10 @@ caller cannot read is a 403. A reference may name another namespace than the req
 (`ref.namespace`; `@me` is the caller's personal namespace). Each namespace a request
 names is checked as a viewer read by the caller, and a citation into one the caller
 cannot read answers `unreadable` with no token and no text hash, whether the document
-exists or not. A check that reads a
-[restricted](../architecture/security.md#restricted-namespaces) namespace leaves one
-`namespace.restricted_access` audit row for it.
+exists or not. A check leaves one `namespace.restricted_access` audit row for each
+[restricted](../architecture/security.md#restricted-namespaces) namespace it reads: the
+row of the request's own namespace is the one every request to it leaves, and the check
+writes the row of any other namespace its references name.
 
 ### Running the check
 
@@ -1071,13 +1091,29 @@ There is nothing to turn on and no setting. The op is
 [experimental](../reference/status.md): no MCP toolset lists it, and `loom_op` calls it
 by name. One call reads at most 2 MiB of document text, from at most 4 namespaces, and
 skips any document whose stored text is over 512 KiB; a citation past a bound answers
-`unchecked` with `too_large` or `over_budget`. A call draws from the `knowledge.read`
-rate-limit bucket.
+`unchecked` with `too_large` or `over_budget`.
+
+The op has a [rate-limit class](../reference/http-api.md#rate-limits) of its own,
+`knowledge.citations.check`: a burst of 10 calls and one call a second for a namespace.
+The bucket is the request's namespace's, whatever its references name. The class is
+sized by the time a call at its bounds holds the server's interpreter, so send the
+citations of one answer in one call, up to 50, not one call a citation.
+
+Both reads of a call see the caller's own acknowledged write, as `knowledge.get` does: a
+document written a moment ago is checked at the revision that write returned. For each
+namespace it reads, a call runs two statements under the ClickHouse authority, an
+identifier read and a text read, and four under the
+[Postgres authority](../architecture/storage-authority.md), where each read also reads
+the namespace's document heads. The text read is the one `knowledge.get` uses: under the
+Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
+confirms that with one more read and removes the head, as it does for every caller.
+Beyond that, a call leaves only its ledger row and the audit rows above.
 
 Those bounds are on the text Loom compares. ClickHouse reads a cited document together
-with rows of its granule, up to 64 documents or 10 MiB, as it does for `knowledge.get`.
-A call that cites 50 documents scattered over a large namespace therefore reads many
-times the text it compares; a call that cites one document, or neighbours, does not.
+with the granule that holds its key, up to 64 documents, in each data part that covers
+its key, as it does for `knowledge.get`. A call that cites 50 documents scattered over a
+large namespace therefore reads many times the text it compares; a call that cites one
+document, or neighbours, does not.
 
 Each call's row in `loom.agent_events` carries `out_verdict_counts` and
 `out_reason_counts` in `args`, as `name=count` pairs, and a digest of the citations in

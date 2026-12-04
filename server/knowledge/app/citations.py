@@ -1,10 +1,10 @@
 """knowledge.citations.check: whether each quote is in the document revision it cites.
 
-The check is an exact substring test on the live document's text in one canonical form
-(`server.knowledge.domain.citations`). It calls no model, stores nothing and returns no
-source text. Every path that cannot compare text answers `unchecked` with a reason: no
-path answers `found` without comparing text, and none answers `not_in_cited_revision`
-without holding the cited text. A store error fails the request.
+The check looks for the quote, on whole words, in the live document's text, both in one
+compared form (`server.knowledge.domain.citations`). It calls no model, stores nothing
+and returns no source text. Every path that cannot compare text answers `unchecked` with
+a reason: no path answers `found` without comparing text, and none answers
+`not_in_cited_revision` without holding the cited text. A store error fails the request.
 
 `check_citations` is what a caller inside the server uses; the op's handler wraps it.
 """
@@ -18,11 +18,13 @@ from dataclasses import dataclass, field
 from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
-from server.core.errors import ValidationError
-from server.core.hashing import canonical_document_text
+from server.core import request_work
+from server.core.ch import own_write_reads
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.api.models_citations import (
+    MAX_DOCUMENT_BYTES,
+    MIN_QUOTE_CHARS,
     Citation,
     CitationAnswer,
     CitationRef,
@@ -30,26 +32,35 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
-from server.knowledge.domain.citations import holds, locate, text_sha256, token_length
+from server.knowledge.domain.citations import (
+    compared_text,
+    holds,
+    locate_each,
+    text_sha256,
+    token_length,
+)
 from server.knowledge.store import documents as documents_repo
-from server.memory.domain.decision_extract import MIN_SPAN_CHARS
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 
 OP = "knowledge.citations.check"
 
-# The stored text of one document, in UTF-8 bytes: a larger one is not read.
-# not a setting: bounds how long one canonical form holds the interpreter
-MAX_DOCUMENT_BYTES = 512 * 1024
 # The stored text one request reads, in UTF-8 bytes.
 MAX_TEXT_BYTES = 2 * 1024 * 1024  # not a setting: bounds one viewer call's memory and CPU
 # The distinct namespaces one request's references may name, the request's included.
 MAX_NAMESPACES = 4  # not a setting: bounds one viewer call's statements
 
+# The shape of a call past the usual one (`OP_SHAPE_BUDGETS_P99_MS`): its references
+# name more than one namespace, or it compares more text than one document may hold.
+BULK_SHAPE = "bulk"
+
 NOTE = (
-    "The match is exact after Unicode and whitespace are normalised, and it is made "
-    "against the live document only. `found` means the words are in the cited text, not "
-    "that they support the claim. A retyped or paraphrased quote reads "
-    "`not_in_cited_revision`. `unchecked` means no comparison was made."
+    "The match is exact, on whole words at the quote's edges, against the live document "
+    "only. Before it, each run of whitespace becomes one space and Unicode compatibility "
+    "forms are folded (ligatures, full-width forms, no-break spaces), superscripts and "
+    "subscripts excepted. `found` means the words are in the cited text, not that they "
+    "support the claim. A retyped or paraphrased quote reads `not_in_cited_revision`. "
+    "`unchecked` means no comparison was made."
 )
 
 _VERDICTS = ("found", "not_in_cited_revision", "unchecked")
@@ -58,7 +69,8 @@ _VERDICTS = ("found", "not_in_cited_revision", "unchecked")
 @dataclass
 class _Pending:
     """A citation no input-only rule answered: its place in the request, its reference
-    and what to look for (the canonical quote, or the token to check again)."""
+    and what to look for (the quote in its compared form, or the token to check
+    again)."""
 
     index: int
     ref: CitationRef
@@ -92,13 +104,14 @@ async def check_citations(
     `namespace` holds a reference that names none. Every namespace the references name,
     `namespace` included, is gated here as a viewer read, so a caller no transport gated
     is held to the same rule. Runs under the reader's auth context."""
-    for n, citation in enumerate(citations):
-        if bool(citation.quote) == bool(citation.recheck):
-            raise ValidationError(f"citations.{n}: send `quote` or `recheck`, exactly one of them")
     answers: dict[int, CitationAnswer] = {}
     by_namespace = _decided_by_input(org, namespace, citations, answers)
     needed = await _identified(org, by_namespace, answers)
-    await _compared(org, _within_budget(needed, answers), answers)
+    chosen = _within_budget(needed, answers)
+    text_bytes = sum(d.text_bytes for documents in chosen.values() for d in documents)
+    if len(by_namespace) > 1 or text_bytes > MAX_DOCUMENT_BYTES:
+        note_budget_shape(BULK_SHAPE)
+    await _compared(org, chosen, answers)
 
     in_order = [answers[n] for n in range(len(citations))]
     verdict_counts = dict.fromkeys(_VERDICTS, 0)
@@ -129,9 +142,9 @@ def _decided_by_input(
         if ref.kind != "document":
             _unchecked(answers, "kind_not_checked", [n])
             continue
-        needle = canonical_document_text(citation.quote)
+        needle = compared_text(citation.quote)
         length = token_length(citation.recheck) if citation.recheck else len(needle)
-        if length < MIN_SPAN_CHARS:
+        if length < MIN_QUOTE_CHARS:
             _unchecked(answers, "quote_too_short", [n])
             continue
         if ref.version == 0 and not ref.sha256:
@@ -158,14 +171,17 @@ async def _identified(
     org: str, by_namespace: dict[str, list[_Pending]], answers: dict[int, CitationAnswer]
 ) -> dict[tuple[str, str], _Document]:
     """Step 3: one identifier read per readable namespace, no text. Returns the documents
-    whose live row may be the cited text, with the citations that name each."""
+    whose live row may be the cited text, with the citations that name each. The read
+    sees the caller's own acknowledged write, as `knowledge.get` does: a replica that
+    has not replicated it would answer for the revision the write replaced."""
     needed: dict[tuple[str, str], _Document] = {}
     for ns, pending in by_namespace.items():
         if not await _readable(org, ns):
             _unchecked(answers, "unreadable", (p.index for p in pending))
             continue
         listed = _keys_that_fit(pending)
-        heads = await documents_repo.revision_heads(org, ns, list(listed))
+        with own_write_reads():
+            heads = await documents_repo.revision_heads(org, ns, list(listed))
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -202,38 +218,46 @@ def _within_budget(
 async def _compared(
     org: str, chosen: dict[str, list[_Document]], answers: dict[int, CitationAnswer]
 ) -> None:
-    """Steps 5 and 6: one text read per namespace, then the verdict on the row that
-    carried the text."""
+    """Steps 5 and 6: one text read per namespace, under the consistency of the
+    identifier read, then the verdicts on the row that carried the text. A write since
+    the identifier read can have replaced a document with a larger one, so both text
+    budgets are held again on the bytes that were read."""
+    left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
-        rows = {
-            row.source_uri: row
-            for row in await documents_repo.get_many_by_uris(org, ns, [d.key for d in documents])
-        }
+        with own_write_reads():
+            read = await documents_repo.get_many_by_uris(org, ns, [d.key for d in documents])
+        rows = {row.source_uri: row for row in read}
         for document in documents:
             row = rows.pop(document.key, None)
             if row is None:
                 _unchecked(answers, "missing", (p.index for p in document.citing))
                 continue
-            # A write since the identifier read can have replaced it with a larger one.
-            if len(row.content) > MAX_DOCUMENT_BYTES:
+            size = len(row.content.encode("utf-8", "surrogatepass"))
+            if size > MAX_DOCUMENT_BYTES:
                 _unchecked(answers, "too_large", (p.index for p in document.citing))
-                continue
-            # One document at a time: the canonical form holds the interpreter.
-            canonical, sha = await asyncio.to_thread(_canonical, row.content)
-            for p in document.citing:
-                answers[p.index] = _verdict(p, canonical, sha, row.revision)
+            elif size > left:
+                _unchecked(answers, "over_budget", (p.index for p in document.citing))
+            else:
+                left -= size
+                # One document at a time, off the loop: the compared form and a search
+                # of a marked text hold the interpreter.
+                answers.update(
+                    await asyncio.to_thread(_verdicts, document.citing, row.content, row.revision)
+                )
 
 
 async def _readable(org: str, namespace: str) -> bool:
     """Whether the current principal reads `namespace` as a viewer: the one gate for
     every namespace a reference names. A refusal that could not be verified marks the
     request, since it decides the citation's answer. A restricted namespace that passes
-    leaves one audit row."""
+    leaves one audit row: the transport's gate wrote the row of the scope it admitted,
+    and this writes the row of any other."""
     if not await authz.row_in_scope(org, namespace, Role.VIEWER):
         return False
-    await note_restricted_access(
-        current_auth(), op=OP, org=org, namespace=namespace, transport="citation"
-    )
+    if (org, namespace) != request_work.admitted_scope():
+        await note_restricted_access(
+            current_auth(), op=OP, org=org, namespace=namespace, transport="citation"
+        )
     return True
 
 
@@ -257,22 +281,23 @@ def _keys_that_fit(pending: Sequence[_Pending]) -> dict[str, None]:
     return listed
 
 
-def _canonical(content: str) -> tuple[str, str]:
-    """A document's text in the form quotes are compared in, and the hash that names it."""
-    canonical = canonical_document_text(content)
-    return canonical, text_sha256(canonical)
-
-
-def _verdict(p: _Pending, canonical: str, sha: str, revision: int) -> CitationAnswer:
-    """The answer for one citation of a text that was read. The text hash decides
-    whether it is the cited text when the reference carries one, else the revision."""
-    cited = sha == p.ref.sha256 if p.ref.sha256 else revision == p.ref.version
-    if not cited:
-        return CitationAnswer(verdict="unchecked", reason="superseded")
-    if p.token:
-        token = p.token if holds(canonical, p.token) else ""
-    else:
-        token = locate(canonical, p.needle)
-    if not token:
-        return CitationAnswer(verdict="not_in_cited_revision")
-    return CitationAnswer(verdict="found", recheck=token, text_sha256=sha)
+def _verdicts(citing: Sequence[_Pending], content: str, revision: int) -> dict[int, CitationAnswer]:
+    """The answers for the citations of one text that was read. The text hash decides
+    whether it is the cited text when a reference carries one, else the revision."""
+    canonical = compared_text(content)
+    sha = text_sha256(canonical)
+    answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}
+    cited = [
+        p for p in citing if (sha == p.ref.sha256 if p.ref.sha256 else revision == p.ref.version)
+    ]
+    quoted = [p for p in cited if not p.token]
+    tokens = {p.index: p.token if holds(canonical, p.token) else "" for p in cited if p.token}
+    located = locate_each(canonical, [p.needle for p in quoted])
+    tokens.update(zip((p.index for p in quoted), located, strict=True))
+    for index, token in tokens.items():
+        answers[index] = (
+            CitationAnswer(verdict="found", recheck=token, text_sha256=sha)
+            if token
+            else CitationAnswer(verdict="not_in_cited_revision")
+        )
+    return answers

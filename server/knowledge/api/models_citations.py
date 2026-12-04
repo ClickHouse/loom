@@ -4,13 +4,19 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.knowledge.api.models_query import MAX_VALUE_CHARS
+from server.knowledge.api.models_query import MAX_LIST_BYTES
 
 MAX_CITATIONS = 50  # not a setting: the wire contract's bound
 MAX_QUOTE_CHARS = 2000  # not a setting: the wire contract's bound
+# The shortest quote that is compared, counted after normalisation: a shorter one stands
+# in most documents, so finding it says nothing.
+MIN_QUOTE_CHARS = 12  # not a setting: the wire contract's bound
+# The stored text of one document, in UTF-8 bytes: a larger one is not compared.
+# not a setting: bounds how long one compared form holds the interpreter
+MAX_DOCUMENT_BYTES = 512 * 1024
 
 # `start:length:sha256` over the canonical text. The digit counts bound the work of one
 # token (at most 99,999 characters to slice and hash) and leave no way to write a
@@ -43,9 +49,11 @@ class CitationRef(BaseModel):
             "means the request's; `@me` is the caller's personal namespace."
         ),
     )
+    # A document's address has no bound of its own where it is written or fetched: the
+    # bound is what one statement parameter carries, which the handler holds in bytes.
     key: str = Field(
         min_length=1,
-        max_length=MAX_VALUE_CHARS,
+        max_length=MAX_LIST_BYTES,
         description="The document's address: a knowledge hit's `source_uri`.",
     )
     version: int = Field(
@@ -74,8 +82,8 @@ class Citation(BaseModel):
         default="",
         max_length=MAX_QUOTE_CHARS,
         description=(
-            "The quoted words, at least 12 characters, compared exactly after Unicode and "
-            "whitespace are normalised; send this or `recheck`, not both."
+            f"The quoted words, at least {MIN_QUOTE_CHARS} characters, matched exactly and "
+            "on whole words at their edges; send this or `recheck`, not both."
         ),
     )
     recheck: str = Field(
@@ -101,15 +109,22 @@ class Citation(BaseModel):
             )
         return v
 
+    @model_validator(mode="after")
+    def _one_mode(self) -> Citation:
+        if bool(self.quote) == bool(self.recheck):
+            raise ValueError("send `quote` or `recheck`, exactly one of them")
+        return self
+
 
 class KnowledgeCitationsCheckInput(BaseModel):
     """Check, without a model, whether each quote is in the document revision it cites.
 
     A citation is a reference to a document (`ref`) and the quoted words (`quote`). The
     answer per citation is `found`, `not_in_cited_revision`, or `unchecked` with a reason.
-    The comparison is an exact substring test on the live document's text after Unicode
-    and whitespace are normalised. `found` says the words are there, not that they
-    support the claim. No source text is returned and nothing is stored."""
+    The quote is matched exactly, on whole words at its edges, in the live document's
+    text after whitespace and Unicode compatibility forms are normalised. `found` says
+    the words are there, not that they support the claim. No source text is returned and
+    nothing is stored."""
 
     org: str
     namespace: str = Field(
@@ -118,30 +133,26 @@ class KnowledgeCitationsCheckInput(BaseModel):
     citations: list[Citation] = Field(
         min_length=1,
         max_length=MAX_CITATIONS,
-        description="The citations to check, 1 to 50; each answers at the same position.",
+        description=(
+            f"The citations to check, 1 to {MAX_CITATIONS}; each answers at the same position."
+        ),
     )
 
 
 class CitationAnswer(BaseModel):
     verdict: Verdict = Field(
         description=(
-            "`found` (the words are in the cited text), `not_in_cited_revision` (the "
-            "cited text was compared and does not hold them) or `unchecked` (no "
-            "comparison was made)."
+            "`found` (the cited text holds the words, on whole words), "
+            "`not_in_cited_revision` (it was compared and does not) or "
+            "`unchecked` (nothing was compared)."
         )
     )
     reason: str = Field(
         default="",
         description=(
-            "Why no comparison was made; empty unless `unchecked`. `superseded`: the live "
-            "text is not known to be the cited text. `missing`: nothing this caller can "
-            "read is live under the key, and a passage of a connected source is not "
-            "checked. `unreadable`: the caller has no viewer access to the reference's "
-            "namespace. `revision_not_recorded`: the reference carries revision 0 and no "
-            "hash. `quote_too_short`: under 12 characters after normalisation. "
-            "`too_large`: the document's stored text is over 512 KiB. `over_budget`: the "
-            "request's text, namespace or key budget is spent; send the citation again in "
-            "another call. `kind_not_checked`: the reference's kind is not `document`."
+            "Why no comparison was made: `superseded`, `missing`, `unreadable`, "
+            "`revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget` or "
+            "`kind_not_checked`."
         ),
     )
     recheck: str = Field(

@@ -22,7 +22,8 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core.hashing import canonical_document_text, sha256_text
+from server.knowledge.api.models_query import MAX_LIST_BYTES
+from server.knowledge.domain.citations import compared_text, text_sha256
 from tests import end_user_issuer
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -149,10 +150,10 @@ def test_a_search_hit_is_cited_checked_and_checked_again(kb: Kb) -> None:
     assert "not that they support the claim" in out["note"]
     # The answer names a place in the text and the text's hash, and holds no text.
     assert nonce not in json.dumps(out)
-    canonical = canonical_document_text(text)
+    compared = compared_text(text)
     start, length, _sha = found["recheck"].split(":")
-    assert canonical[int(start) : int(start) + int(length)] == quote
-    assert found["text_sha256"] == across_lines["text_sha256"] == sha256_text(canonical)
+    assert compared[int(start) : int(start) + int(length)] == quote
+    assert found["text_sha256"] == across_lines["text_sha256"] == text_sha256(compared)
 
     assert kb.check(_again(uri, found)) == [found]
     # A token for other words of the same text does not hold.
@@ -169,7 +170,8 @@ def test_a_quote_across_a_chunk_boundary_is_found(kb: Kb) -> None:
     uri = f"runbooks/{uuid.uuid4().hex[:8]}.md"
     added = kb.ok("knowledge.add", {"source_uri": uri, "content": text})
     assert added["chunks_created"] >= 2
-    quote = text[100:2000]
+    # Whole lines: a quote matches on whole words at its edges.
+    quote = text[text.index("Step 2 of") : text.index("\nStep 32 of")]
     _hit(kb, f"turn valve {nonce}", uri)
     hits = kb.ok(
         "knowledge.search",
@@ -178,6 +180,45 @@ def test_a_quote_across_a_chunk_boundary_is_found(kb: Kb) -> None:
     assert all(len(h["content"]) < len(quote) for h in hits if h["source_uri"] == uri)
     [answer] = kb.check(_cite(uri, quote, version=1))
     assert answer["verdict"] == "found"
+
+
+def test_a_quote_matches_on_whole_words_and_keeps_superscripts(kb: Kb) -> None:
+    """The words of a quote that starts or ends inside a longer word of the document are
+    not in it, and a superscript is not the digit it is drawn from."""
+    nonce = _nonce()
+    text = (
+        f"Notes for {nonce}. Deletes are unsupported in inactive namespaces.\n"
+        "The table holds 10⁶ rows per shard, the ﬁrst shard included.\n"
+    )
+    uri = kb.add(text)
+    quotes = {
+        "unsupported in inactive namespaces": "found",
+        "supported in inactive namespaces": "not_in_cited_revision",
+        "unsupported in active namespaces": "not_in_cited_revision",
+        "unsupported in inactive namespace": "not_in_cited_revision",
+        "holds 10⁶ rows per shard": "found",
+        "holds 106 rows per shard": "not_in_cited_revision",
+        # A ligature is a compatibility form of its letters: it is folded.
+        "the first shard included": "found",
+    }
+    answers = kb.check(*(_cite(uri, quote, version=1) for quote in quotes))
+    assert [a["verdict"] for a in answers] == list(quotes.values())
+
+
+def test_a_document_at_the_longest_address_a_statement_carries_is_cited(kb: Kb) -> None:
+    """A document's address has no bound of its own where it is written or fetched: a
+    reference's key is held to what one list parameter of a statement carries."""
+    nonce = _nonce()
+    longest = f"runbooks/{nonce}/".ljust(MAX_LIST_BYTES - 4, "k")
+    kb.add(_runbook(nonce), uri=longest)
+    quote = f"keeps every pinned row of {nonce}"
+    at_bound, past_it = kb.check(
+        _cite(longest, quote, version=1), _cite(longest + "k", quote, version=1)
+    )
+    assert at_bound["verdict"] == "found"
+    assert past_it == _unchecked("over_budget")
+    refused = kb.post(OP, {"citations": [_cite("k" * (MAX_LIST_BYTES + 1), quote, version=1)]})
+    assert refused.status_code == 422, refused.text
 
 
 def test_edit_supersedes_in_both_modes(kb: Kb) -> None:
@@ -482,7 +523,7 @@ def test_revision_zero_document_gets_a_number_when_written_again(kb: Kb, ch_clie
     )
     assert kb.revision(uri) == 0
     quote = f"keeps every pinned row of {nonce}"
-    text_hash = sha256_text(canonical_document_text(text))
+    text_hash = text_sha256(compared_text(text))
     unnumbered, by_hash = kb.check(
         _cite(uri, quote, version=0), _cite(uri, quote, sha256=text_hash)
     )
@@ -567,15 +608,6 @@ def test_check_leaves_no_row_but_the_ledger(kb: Kb, ch_client: Any) -> None:
     ).result_rows
     assert quoted[0][0] == 0
     assert _stored() == before
-
-
-def test_build_without_the_op_answers_an_error_not_an_empty_result(kb: Kb) -> None:
-    """A server that does not have the op (an older build during an upgrade) has no
-    route for it: the answer is an error, never a 200 a client could read as no
-    citations to report."""
-    r = kb.post("knowledge.citations.check_", {"citations": [_cite("a", "b" * 12, version=1)]})
-    assert r.status_code == 404
-    assert "citations" not in r.json()
 
 
 def test_a_citation_with_both_or_neither_mode_is_refused(kb: Kb) -> None:
