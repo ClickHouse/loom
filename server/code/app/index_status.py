@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -35,7 +35,7 @@ from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.app.ttl_cache import TtlCache
-from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.compiler_tiers import compiler_tiers, state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
@@ -327,7 +327,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     `state`: the namespace's state when the caller read every namespace's in one statement; the
     shared counts row rides in it."""
     from server.code.app.index.producer_inference import read_tree, runnable_producers
-    from server.code.domain.index.compiler_tiers import WATERMARK_KEYS, compiler_tiers
+    from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
@@ -669,9 +669,12 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     if input.commit:
         # Per-commit coverage, after the cached status (it is
         # this call's question, not the repository's).
-        _fresh_heads(st, state)  # Never a cached head
         from server.code.app.index.commit_coverage import commit_coverage
         from server.code.app.index.mirrors import history_dir
+        from server.code.app.index.producer_inference import read_tree, runnable_producers
+
+        runs = runnable_producers(cfg, await read_tree(CodeRepo(), cfg))
+        _fresh_heads(st, state, cfg.scip_producer, runs)  # Never a cached head or tier
 
         git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name
         cov = await commit_coverage(
@@ -706,19 +709,21 @@ _UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
 _NOT_LOOKED_UP: Any = object()
 
 
-def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
-    """The heads a coverage answer is judged against, from this call's state read. The cached
-    status is stale-while-revalidate: a web process not asked for an hour would answer its
-    hour-old `git_head`, so one call could say a commit was covered and the next that it was
-    not."""
+def _fresh_heads(
+    st: CodeIndexStatusOutput, state: IndexState, entry_producer: str, runs: Collection[str]
+) -> None:
+    """The heads and compiler tiers a coverage answer is judged against: this call's state
+    read and the tiers the entry `runs` over its tree now, each card keeping its cached lag.
+    The cached status is stale-while-revalidate: a web process not asked for an hour would
+    answer its hour-old `git_head` and tiers, so one call could say a commit was covered and
+    the next that it was not. An empty state (a failed read) keeps the cached ones."""
     for key in ("git_head", "clone_head"):
         if value := state_value(state, key):
             setattr(st, key, value)
-    st.compiler_tiers = [t.model_copy() for t in st.compiler_tiers]  # not the cached row's
-    for tier in st.compiler_tiers:
-        if (value := state_value(state, tier.watermark_key)) and value != tier.commit:
-            tier.commit = value
-            tier.updated_at = str((state.get(tier.watermark_key) or {}).get("updated_at") or "")
+    if state:
+        lags = {t.watermark_key: t.lag for t in st.compiler_tiers}
+        tiers = compiler_tiers(entry_producer, state, lags, runs)
+        st.compiler_tiers = [CodeCompilerTier(**t) for t in tiers]
 
 
 async def _state_for_status(org: str, ns: str) -> dict[str, Any]:

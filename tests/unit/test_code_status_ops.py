@@ -334,6 +334,54 @@ async def test_a_tier_whose_last_build_file_went_holds_back_no_commit(
 
 
 @pytest.mark.asyncio
+async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_cached_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status is cached, the tree is not: a go.mod that goes, then comes back, changes
+    whether a commit waits on Go at the next call."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    a, b = "a" * 40, "b" * 40
+    tree = {"CMakeLists.txt", "go.mod"}
+
+    class GoModComesAndGoes(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return {
+                "git_head": {"value": b},
+                "scip_commit": {"value": b},
+                "scip_commit_go": {"value": a},
+            }
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return {p for p in paths if p in tree}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", GoModComesAndGoes)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    async def waiting_on() -> list[str]:
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
+        assert out.commit_coverage is not None
+        return out.commit_coverage.waiting_on
+
+    assert await waiting_on() == ["Go"]
+    tree.discard("go.mod")
+    assert await waiting_on() == []
+    tree.add("go.mod")  # Go resumes from its watermark at A
+    assert await waiting_on() == ["Go"]
+
+
+@pytest.mark.asyncio
 async def test_index_status_uses_repo_entry_branch_not_scalar() -> None:
     from server.code.api.models_status import CodeIndexStatusInput
 

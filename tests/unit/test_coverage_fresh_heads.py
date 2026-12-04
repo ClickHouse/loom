@@ -32,7 +32,7 @@ def test_a_stale_cached_status_takes_the_fresh_state_rows() -> None:
         "clone_head": {"value": b"5e65b017\x00"},
         "scip_commit": {"value": "5e65b017", "updated_at": "2026-09-25 17:32:00"},
     }
-    _fresh_heads(st, state)
+    _fresh_heads(st, state, "clang", ("clang",))
     assert (st.git_head, st.clone_head) == ("585f97e8", "5e65b017")
     assert st.compiler_tiers[0].commit == "5e65b017"
     assert st.compiler_tiers[0].updated_at == "2026-09-25 17:32:00"
@@ -42,5 +42,17 @@ def test_a_stale_cached_status_takes_the_fresh_state_rows() -> None:
 
 def test_an_empty_state_read_keeps_the_cached_heads() -> None:
     st = _cached().model_copy()
-    _fresh_heads(st, {})
+    _fresh_heads(st, {}, "clang", ("clang",))
     assert st.git_head == "5d00ecff" and st.compiler_tiers[0].commit == "old0"
+
+
+def test_a_cached_card_of_a_tier_the_entry_stopped_running_goes() -> None:
+    """Go's card is cached from before its last go.mod went: this call's tiers decide."""
+    st = _cached().model_copy()
+    go = st.compiler_tiers[0].model_copy(
+        update={"producer": "go", "label": "Go", "watermark_key": "scip_commit_go"}
+    )
+    st.compiler_tiers = [*st.compiler_tiers, go]
+    state = {"scip_commit": {"value": "5e65b017"}, "scip_commit_go": {"value": "0ld60"}}
+    _fresh_heads(st, state, "clang", ("clang",))
+    assert [(t.producer, t.commit, t.lag) for t in st.compiler_tiers] == [("clang", "5e65b017", 3)]
