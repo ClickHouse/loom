@@ -206,6 +206,11 @@ the link works once, for seven days. The server emails it when `smtp_url`, `mail
 for the admin to pass on. A handle no account holds is refused with 404, so a typo is never
 kept as a grant for whoever signs up under that handle later.
 
+The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
+at most 20 invitations an hour per inviter and 3 a day per address, counted in
+`loom.auth_attempts` across the deployment (`server.auth.attempts`). Past either limit
+the invitation is still made, and its link is the inviter's to pass on.
+
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
 token accepts: a service account, a grant principal or a token of another org is refused.

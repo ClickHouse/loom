@@ -47,6 +47,7 @@ class World:
         self.grants: list[tuple[GrantsCreateInput, str | None]] = []
         self.grant_error: BaseException | None = None
         self.mail: list[dict[str, Any]] = []
+        self.may_mail = True
 
 
 @pytest.fixture
@@ -101,6 +102,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod, "_enforce_code_ceiling", no_ceiling)
     monkeypatch.setattr(mod, "invite_change", claimed)
     monkeypatch.setattr(mod.invite_mail, "send_invite", send)
+
+    async def may_mail(*_a: Any) -> bool:
+        return w.may_mail
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
     signed_in("admin-ann")
     yield w
     set_current_auth(None)
@@ -185,6 +191,38 @@ async def test_an_email_no_account_holds_gets_a_link_kept_only_as_its_hash(world
     assert world.mail[0]["to"] == "michael@example.com"
     listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
     assert [r.email for r in listed.rows] == ["michael@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_past_the_mail_limits_the_link_is_still_made_and_not_emailed(world: World) -> None:
+    world.may_mail = False
+    out = await invite("michael@example.com")
+    assert (out.outcome, out.emailed, world.mail) == ("invited", False, [])
+    assert out.invite_id in world.invites
+
+
+@pytest.mark.asyncio
+async def test_mail_waits_for_the_settings_then_counts_inviter_and_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, str]] = []
+
+    class Gate:
+        def __init__(self, name: str, answer: bool) -> None:
+            self.name, self.answer = name, answer
+
+        async def allow(self, key: str) -> bool:
+            asked.append((self.name, key))
+            return self.answer
+
+    monkeypatch.setattr(mod, "_mail_by_inviter", Gate("inviter", True))
+    monkeypatch.setattr(mod, "_mail_by_address", Gate("address", False))
+    monkeypatch.setattr(invite_mail, "can_send", lambda: False)
+    assert await mod._may_mail("o", "ann", "m@example.com") is False
+    assert asked == []
+    monkeypatch.setattr(invite_mail, "can_send", lambda: True)
+    assert await mod._may_mail("o", "ann", "m@example.com") is False
+    assert asked == [("inviter", "o/ann"), ("address", "m@example.com")]
 
 
 @pytest.mark.asyncio

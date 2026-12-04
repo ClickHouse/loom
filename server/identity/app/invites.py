@@ -17,6 +17,7 @@ import re
 import time
 from datetime import UTC, datetime
 
+from server.auth.attempts import Attempts
 from server.auth.grant_claims import invite_change
 from server.core.errors import GrantWouldDowngradeError, NotFoundError, ValidationError
 from server.core.principals import SERVICE_ACCOUNT, has_aliases, is_reserved_subject
@@ -46,6 +47,11 @@ from server.settings import settings
 
 # The open invitations a namespace lists.
 _LISTED = 200
+# Invitation emails, so that the server's mail is no relay for a namespace admin (whom any
+# sign-up can make): per inviter, and per address invited. Past either the invitation is
+# still made, and its link is the inviter's to pass on.
+_mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
+_mail_by_address = Attempts("invite.mail.address", 3, 86400)
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _GONE = "this invitation link is used, cancelled or expired: ask for a new one"
 
@@ -123,7 +129,9 @@ async def _invite(input: GrantsInviteInput, email: str) -> GrantsInviteOutput:
     path = domain.link_path(input.org, input.namespace, secret)
     base = settings.public_base_url.strip().rstrip("/")
     url = f"{base}{path}" if base else ""
-    emailed = await invite_mail.send_invite(
+    emailed = await _may_mail(
+        input.org, invite.created_by, email
+    ) and await invite_mail.send_invite(
         email,
         inviter=invite.created_by,
         namespace=input.namespace,
@@ -140,6 +148,14 @@ async def _invite(input: GrantsInviteInput, email: str) -> GrantsInviteOutput:
         expires_at=datetime.fromtimestamp(invite.expires_at, UTC),
         emailed=emailed,
     )
+
+
+async def _may_mail(org: str, inviter: str, email: str) -> bool:
+    """Whether this invitation may be emailed: the server sends mail, and neither the
+    inviter nor the address is past its limit."""
+    if not invite_mail.can_send():
+        return False
+    return await _mail_by_inviter.allow(f"{org}/{inviter}") and await _mail_by_address.allow(email)
 
 
 async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsListInvitesOutput:
