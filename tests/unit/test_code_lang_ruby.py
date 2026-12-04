@@ -270,6 +270,36 @@ end
     ]
 
 
+def test_an_eval_without_a_receiver_defines_on_what_self_is() -> None:
+    # `self` is the class in a method of `class << self`, and its singleton class beside them
+    src = b"""class A
+  class << self
+    def c
+      class_eval do
+        def w; end
+      end
+    end
+    class_eval do
+      def s; end
+    end
+  end
+  def self.d
+    class_eval do
+      def v; end
+    end
+  end
+end
+"""
+    assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
+        "root.a::A",
+        "root.a::A.c",
+        "root.a::A#w",
+        "root.a::A.s",
+        "root.a::A.d",
+        "root.a::A#v",
+    ]
+
+
 def test_requires_are_include_specifiers_and_dynamic_ones_are_not() -> None:
     pf = parse_ruby("lib/billing.rb", BILLING)
     # `require_relative "x"` keeps a leading `./` so it resolves beside the file

@@ -265,8 +265,10 @@ def _string_literal(call: Any, source: bytes) -> str:
     return "".join(node_text(c, source) for c in first.named_children)  # `%q(x)` too
 
 
-# (owner names, a `def` is a singleton method, `self` is an instance)
-_Context = tuple[tuple[str, ...], bool, bool]
+# what `self` is where a node reads: a class, a singleton class or an instance
+_CLASS, _META, _INSTANCE = "class", "singleton class", "instance"
+# (owner names, a `def` is a singleton method, what `self` is)
+_Context = tuple[tuple[str, ...], bool, str]
 
 
 class _Reader:
@@ -279,7 +281,7 @@ class _Reader:
     def read(self, root: Any) -> None:
         # (node, context, doc comment, the siblings before a class body)
         stack: list[tuple[Any, _Context, str, tuple[Any, ...]]] = [
-            (root, ((), False, False), "", ())
+            (root, ((), False, _CLASS), "", ())
         ]
         while stack:
             node, ctx, doc, lead = stack.pop()
@@ -301,7 +303,7 @@ class _Reader:
 
     def _visit(self, node: Any, ctx: _Context, doc: str) -> _Context | None:
         """The context the node's children read under; None skips them."""
-        names, single, instance = ctx
+        names, single, self_is = ctx
         t = node.type
         if t in ("class", "module"):
             return self._namespace(node, ctx, doc)
@@ -309,14 +311,14 @@ class _Reader:
             # `class << Const` reads as `def Const.x`; an object's singleton class names nothing
             value = node.child_by_field_name("value")
             if value is not None and value.type == "self":
-                return None if instance else (names, True, False)
+                return None if self_is == _INSTANCE else (names, True, _META)
             owner = _const_parts(value, self.source)[0] if value is not None else []
-            return (tuple(owner), True, False) if owner else None
+            return (tuple(owner), True, _META) if owner else None
         if t == "method":
             self._method(node, names, single, doc)
-            return names, single, not single  # an instance method runs on an instance
+            return names, single, _CLASS if single else _INSTANCE
         if t == "singleton_method":
-            return names, single, self._singleton_method(node, names, instance, doc)
+            return names, single, self._singleton_method(node, names, self_is, doc)
         if t == "call":
             self._require(node)
             return self._block_context(node, ctx)
@@ -326,28 +328,30 @@ class _Reader:
         """Where a `def` in the call's block lands: `define_method`'s block runs on an
         instance, `X.class_eval`'s and `X = Struct.new`'s define in X and
         `X.instance_eval`'s on X itself. None for a class or object the file does not name."""
-        names, single, instance = ctx
+        names, single, self_is = ctx
         method = call.child_by_field_name("method")
         if call.child_by_field_name("block") is None or method is None:
             return ctx
         name = node_text(method, self.source)
         receiver = call.child_by_field_name("receiver")
         if name == "define_method":
-            return names, single, True
+            return names, single, _INSTANCE
         if receiver is not None and (node_text(receiver, self.source), name) in _CLASS_BUILDERS:
             # `Point = Struct.new(:x) do … end` defines in Point; a class no constant names
             # holds nothing the index can name
             parent = call.parent
             left = parent.child_by_field_name("left") if parent.type == "assignment" else None
             parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
-            return ((*parts,) if rooted else (*names, *parts), False, False) if parts else None
+            return ((*parts,) if rooted else (*names, *parts), False, _CLASS) if parts else None
         if name not in _EVALS and name not in _INSTANCE_EVALS:
             return ctx
         on_singleton = name in _INSTANCE_EVALS
         if receiver is None or receiver.type == "self":
-            return None if instance else (names, single or on_singleton, False)
+            if self_is == _INSTANCE:
+                return None
+            return names, self_is == _META or on_singleton, self_is
         owner = tuple(_const_parts(receiver, self.source)[0])
-        return (owner, on_singleton, False) if owner else None
+        return (owner, on_singleton, _CLASS) if owner else None
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
         self.pf.symbols.append(
@@ -377,7 +381,7 @@ class _Reader:
             sig += f" < {_squash(node_text(sup.named_children[0], self.source))}"
         kind = KIND_CLASS if node.type == "class" else KIND_MODULE
         self._add(f"{self.scope}::{'::'.join(inner)}", parts[-1], kind, sig, node, doc)
-        return inner, False, False
+        return inner, False, _CLASS
 
     def _method_qn(self, owner: tuple[str, ...], single: bool, name: str) -> str:
         if not owner:
@@ -392,25 +396,23 @@ class _Reader:
         qn = self._method_qn(names, single, name)
         self._add(qn, name, KIND_FUNCTION, _params(node, self.source), node, doc)
 
-    def _singleton_method(
-        self, node: Any, names: tuple[str, ...], instance: bool, doc: str
-    ) -> bool:
+    def _singleton_method(self, node: Any, names: tuple[str, ...], self_is: str, doc: str) -> str:
         """`def self.x` or `def Const.x`; one on an instance or a variable names nothing.
-        Returns whether `self` in its body is an instance."""
+        Returns what `self` is in its body: the object it is defined on."""
         name_node = node.child_by_field_name("name")
         target = node.child_by_field_name("object")
         owner: tuple[str, ...] | None
         if target is None or target.type == "self":
-            owner = None if instance or target is None else names
-            body_instance = instance
+            owner = None if self_is == _INSTANCE or target is None else names
+            body_self = self_is
         else:
             owner = tuple(_const_parts(target, self.source)[0]) or None
-            body_instance = owner is None
+            body_self = _INSTANCE if owner is None else _CLASS
         if name_node is not None and owner is not None:
             name = node_text(name_node, self.source)
             qn = self._method_qn(owner, True, name)
             self._add(qn, name, KIND_FUNCTION, _params(node, self.source), node, doc)
-        return body_instance
+        return body_self
 
     def _require(self, call: Any) -> None:
         method = call.child_by_field_name("method")
