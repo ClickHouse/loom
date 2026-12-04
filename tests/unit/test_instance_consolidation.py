@@ -14,7 +14,7 @@ from server.cli.instance_export import select_namespaces
 from server.cli.instance_plan import MapError, TargetOrg, parse_map, plan
 
 SOURCE = "dep-1"
-EMPTY = TargetOrg({}, frozenset(), frozenset())
+EMPTY = TargetOrg({}, frozenset())
 
 
 def _account(org: str, name: str, email: str) -> dict[str, Any]:
@@ -39,7 +39,6 @@ def _plan(
     targets: dict[str, TargetOrg] | None = None,
     rules: Any = None,
     signs_in: dict[str, list[str]] | None = None,
-    groups: dict[str, set[str]] | None = None,
     links: dict[str, dict[str, list[str]]] | None = None,
     bundle: str = "b1",
 ) -> Any:
@@ -51,7 +50,6 @@ def _plan(
         namespace_rows=rows,
         selected={o: sorted(r["namespace"] for r in rows if r["org"] == o) for o in orgs},
         grant_subjects=subjects if isinstance(subjects, dict) else {"acme": subjects or set()},
-        groups=groups or {},
         links=links or {},
         revoked=set(),
         targets=targets or {"acme": target or EMPTY},
@@ -89,7 +87,7 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
     """The target's alice is someone else: the source's alice and her grants land on the
     handle the map names, never on the target's alice."""
     rows = [_account("acme", "alice", "alice@x"), _ns("acme", "team", "alice")]
-    target = TargetOrg({"alice": {"kind": "memory"}}, frozenset({"alice"}), frozenset())
+    target = TargetOrg({"alice": {"kind": "memory"}}, frozenset({"alice"}))
     refused = _plan(rows, subjects={"alice"}, target=target)
     assert any("already has namespace 'alice'" in p for p in refused.problems)
     assert refused.proposals == {"subjects": {"acme/alice": {"claim": "alice-legacy"}}}
@@ -104,7 +102,6 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
     landed = TargetOrg(
         {**target.namespaces, "alice-legacy": {}, "team": {}},
         target.subjects | {"alice-legacy"},
-        frozenset(),
         landed=frozenset(
             {("alice-legacy", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")}
         ),
@@ -121,61 +118,82 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
 
 def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     rows = [_ns("acme", "team", "ci-bot"), _ns("acme", "u-ann-ab12cd34", "x")]
-    target = TargetOrg({"team": {"kind": "memory"}}, frozenset(), frozenset({"eng"}))
-    p = _plan(rows, subjects={"ci-bot", "group:eng", "group:ops", "sa:ci", "bob@x"}, target=target)
+    target = TargetOrg({"team": {"kind": "memory"}}, frozenset())
+    subjects = {"ci-bot", "group:eng", "agent:helper", "everyone", "sa:ci", "bob@x"}
+    p = _plan(rows, subjects=subjects, target=target)
     assert p.proposals["namespaces"]["acme/team"] == {"rename": "team-legacy"}
     assert "acme/u-ann-ab12cd34" in p.proposals["namespaces"]  # the form JIT gives a person
-    assert p.proposals["subjects"] == {"acme/ci-bot": "drop", "acme/group:eng": "drop"}
-    decided = {s.subject: s.action for s in p.subjects}
-    assert decided == {"group:ops": "keep", "sa:ci": "drop", "bob@x": "keep"}
-
-
-def test_principals_of_a_shared_target_org_need_the_map() -> None:
-    """`everyone`, `user:` and `agent:` also name the target org's own people once it
-    serves others; in an org the import alone lands in, they stay."""
-    rows = [_ns("acme", "team", "x")]
-    subjects = {"x", "everyone", "user:42", "agent:helper"}
-    alone = _plan(rows, subjects=subjects, rules={"subjects": {"acme/x": "drop"}})
-    assert alone.problems == []
-    shared = TargetOrg({"theirs": {"kind": "memory"}}, frozenset(), frozenset())
-    p = _plan(rows, subjects=subjects, target=shared, rules={"subjects": {"acme/x": "drop"}})
-    assert p.proposals["subjects"] == {
-        "acme/everyone": "drop",
-        "acme/user:42": "drop",
-        "acme/agent:helper": "drop",
-    }
-    kept = _plan(
-        rows,
-        subjects=subjects,
-        target=shared,
-        rules={"subjects": {"acme/x": "drop", **dict.fromkeys(p.proposals["subjects"], "keep")}},
+    # Groups, agents and everyone hold grants on collections only: no such grant moves.
+    assert p.proposals["subjects"] == dict.fromkeys(
+        ("acme/ci-bot", "acme/group:eng", "acme/agent:helper", "acme/everyone"), "drop"
     )
-    assert kept.problems == []
+    decided = {s.subject: s.action for s in p.subjects}
+    assert decided == {"sa:ci": "drop", "bob@x": "keep"}
+    # `keep` passes the same checks.
+    keep = {"subjects": dict.fromkeys(p.proposals["subjects"], "keep")}
+    again = _plan(rows, subjects=subjects, target=target, rules=keep)
+    assert set(again.proposals["subjects"]) == set(p.proposals["subjects"])
 
 
-def test_two_end_users_never_land_as_one() -> None:
+def test_end_users_of_a_shared_target_org_need_the_map() -> None:
+    """`user:42` may name another person of a target org that serves others; in an org the
+    import alone lands in, it stays."""
+    rows = [_ns("acme", "team", "x")]
+    rules = {"subjects": {"acme/x": "drop"}}
+    assert _plan(rows, subjects={"x", "user:42"}, rules=rules).problems == []
+    shared = TargetOrg({"theirs": {"kind": "memory"}}, frozenset())
+    p = _plan(rows, subjects={"x", "user:42"}, target=shared, rules=rules)
+    assert p.proposals["subjects"] == {"acme/user:42": "drop"}
+    rules["subjects"]["acme/user:42"] = "keep"
+    assert _plan(rows, subjects={"x", "user:42"}, target=shared, rules=rules).problems == []
+
+
+def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
     rows = [_ns("acme", "team", "x")]
     rules = {"subjects": {"acme/x": "drop", "acme/user:a": "user:c", "acme/user:b": "user:c"}}
-    target = TargetOrg({}, frozenset({"user:c"}), frozenset())
-    p = _plan(rows, subjects={"x", "user:a", "user:b"}, target=target, rules=rules)
+    p = _plan(rows, subjects={"x", "user:a", "user:b"}, rules=rules)
     assert any("both land as 'user:c'" in s for s in p.problems)
+    rules["subjects"]["acme/user:b"] = "user:d"  # an end user the target has not seen yet
+    assert _plan(rows, subjects={"x", "user:a", "user:b"}, rules=rules).problems == []
+    rules["subjects"]["acme/user:b"] = "x"
+    target = TargetOrg({}, frozenset({"x"}))
+    p = _plan(rows, subjects={"x", "user:a", "user:b"}, target=target, rules=rules)
+    assert any("an end user maps to an end user" in s for s in p.problems)
+
+
+def test_a_namespace_anyone_could_join_asks_for_approval_in_a_shared_org() -> None:
+    rows = [{**_ns("acme", "team", "x"), "visibility": "public"}, _ns("acme", "notes", "x")]
+    rules = {"subjects": {"acme/x": "drop"}}
+    alone = _plan(rows, subjects={"x"}, rules=rules)
+    assert not any(d.approval for d in alone.namespaces)
+    shared = TargetOrg({"theirs": {"kind": "memory"}}, frozenset())
+    p = _plan(rows, subjects={"x"}, target=shared, rules=rules)
+    assert {d.source: d.approval for d in p.namespaces} == {"team": True, "notes": False}
+    # A merge lands in the target's own namespace: it never makes the org this import's.
+    merged = TargetOrg(
+        {"theirs": {"kind": "memory"}},
+        frozenset(),
+        merged=frozenset({("theirs", f"{SOURCE}/acme/old")}),
+    )
+    p = _plan(rows, subjects={"x", "user:7"}, target=merged, rules=rules)
+    assert p.proposals["subjects"] == {"acme/user:7": "drop"}
+
+
+def test_the_digest_names_whether_sign_on_links_land() -> None:
+    rows = [_account("acme", "alice", "a@x")]
+    off = _plan(rows, links={"acme": {"alice": ["a@x"]}})
+    on = _plan(rows, links={"acme": {"alice": ["a@x"]}}, rules={"sso_same_issuer": True})
+    assert off.problems == on.problems == [] and off.digest != on.digest
 
 
 def test_two_source_orgs_into_one_target_org() -> None:
-    """A name or group two source orgs both bring to one target org refuses the plan, and
-    each org's principals are shared with the other's."""
+    """A name two source orgs both bring to one target org refuses the plan, and each
+    org's end users may be the other's people."""
     rows = [_ns("a", "team", "x"), _ns("b", "team", "x")]
     rules = {"orgs": {"a": "t", "b": "t"}, "subjects": {"a/x": "drop", "b/x": "drop"}}
-    p = _plan(
-        rows,
-        subjects={"a": {"x", "everyone"}, "b": {"x"}},
-        targets={"t": EMPTY},
-        rules=rules,
-        groups={"a": {"eng"}, "b": {"eng"}},
-    )
+    p = _plan(rows, subjects={"a": {"x", "user:7"}, "b": {"x"}}, targets={"t": EMPTY}, rules=rules)
     assert "b: team and a/team both land on namespace 'team'" in p.problems
-    assert any("group 'eng' of a and of b both land in t" in s for s in p.problems)
-    assert p.proposals["subjects"] == {"a/everyone": "drop"}
+    assert p.proposals["subjects"] == {"a/user:7": "drop"}
 
 
 def test_an_email_another_account_signs_in_with_refuses_the_claim() -> None:
@@ -196,35 +214,17 @@ def test_an_email_another_account_signs_in_with_refuses_the_claim() -> None:
 
 def test_a_resumed_run_plans_the_same_digest() -> None:
     rows = [_account("acme", "alice", "alice@x"), _ns("acme", "team", "alice")]
-    subjects = {"alice", "group:eng", "user:7"}
-    first = _plan(rows, subjects=subjects, groups={"acme": {"eng"}})
+    subjects = {"alice", "user:7"}
+    first = _plan(rows, subjects=subjects)
     assert first.problems == []
     landed = TargetOrg(
         {"alice": {"kind": "memory"}, "team": {"kind": "memory"}},
         frozenset({"alice"}),
-        frozenset({"eng"}),
-        landed=frozenset(
-            {
-                ("alice", f"{SOURCE}/acme/alice"),
-                ("team", f"{SOURCE}/acme/team"),
-                ("group:eng", f"{SOURCE}/acme/group:eng"),
-            }
-        ),
+        landed=frozenset({("alice", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")}),
     )
-    again = _plan(
-        rows,
-        subjects=subjects,
-        target=landed,
-        groups={"acme": {"eng"}},
-        signs_in={"alice@x": ["acme/alice"]},
-    )
+    again = _plan(rows, subjects=subjects, target=landed, signs_in={"alice@x": ["acme/alice"]})
     assert again.problems == [] and again.digest == first.digest
-    other = _plan(
-        rows,
-        subjects=subjects,
-        target=TargetOrg(landed.namespaces, landed.subjects, landed.groups),
-        groups={"acme": {"eng"}},
-    )
+    other = _plan(rows, subjects=subjects, target=TargetOrg(landed.namespaces, landed.subjects))
     assert other.problems  # the same names, not landed by this source
     assert _plan(rows, subjects=subjects, bundle="b2").digest != first.digest
 
@@ -250,25 +250,14 @@ def test_names_and_flags_the_map_refuses() -> None:
         parse_map({"namespaces": {"acme/team": {"merge": "t", "grants": "no"}}})
 
 
-def test_one_namespace_brings_the_accounts_and_groups_its_grants_name() -> None:
+def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     rows = [
         _account("acme", "alice", "a@x"),
         _account("acme", "bob", "b@x"),
         _account("acme", "carol", "c@x"),
-        _account("acme", "dan", "d@x"),
         _ns("acme", "team", "alice"),
         _ns("acme", "acl-mirror", "alice"),
     ]
-    grants = [
-        {"org": "acme", "namespace": "team", "subject": "bob"},
-        {"org": "acme", "namespace": "team", "subject": "group:eng"},
-    ]
-    groups = [
-        {"org": "acme", "group_id": "eng", "members": ["carol"]},
-        {"org": "acme", "group_id": "ops", "members": ["dan"]},
-    ]
-    selected, group_ids = select_namespaces(rows, grants, groups, ["team"])
-    assert selected == {"acme": ["alice", "bob", "carol", "team"]}
-    assert group_ids == {"acme": ["eng"]}
-    selected, _ = select_namespaces(rows, grants, groups, None)
-    assert selected == {"acme": ["alice", "bob", "carol", "dan", "team"]}
+    grants = [{"org": "acme", "namespace": "team", "subject": "bob"}]
+    assert select_namespaces(rows, grants, ["team"]) == {"acme": ["alice", "bob", "team"]}
+    assert select_namespaces(rows, grants, None) == {"acme": ["alice", "bob", "carol", "team"]}

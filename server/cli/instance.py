@@ -81,7 +81,8 @@ def _print_plan(bundle: Any, p: Any) -> None:
     for d in p.namespaces:
         land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
         account = f" (account, {d.account})" if d.account else ""
-        print(f"  namespace {d.source_org}/{d.source} → {land}{account}")
+        joins = " (self-join needs approval: the target org serves others)" if d.approval else ""
+        print(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}")
     for s in p.subjects:
         to = f" → {s.target}" if s.action in ("map", "claim") else ""
         note = f"  [{s.note}]" if s.note else ""
@@ -108,9 +109,9 @@ def _print_plan(bundle: Any, p: Any) -> None:
 def _cmd_import(args: argparse.Namespace) -> int:
     import yaml
 
-    from server.cli._ch import run_connected
+    from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError
-    from server.cli.instance_import import apply, build_plan, load_target
+    from server.cli.instance_import import apply, build_plan, check, load_target
     from server.cli.instance_plan import MapError, parse_map
 
     try:
@@ -123,6 +124,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
     async def _run(ch: Any) -> int:
         targets, signs_in = await load_target(ch, target_orgs)
         p = build_plan(bundle, rules, targets, signs_in)
+        await check(ch, bundle, p, targets)
         _print_plan(bundle, p)
         if p.problems:
             return 1
@@ -131,8 +133,11 @@ def _cmd_import(args: argparse.Namespace) -> int:
         if args.expect_plan != p.digest:
             print(f"--expect-plan {args.expect_plan!r} is not this plan ({p.digest}): review it")
             return 2
+        # The target orgs are declared, and a recording cell records them, only to write a
+        # reviewed plan.
+        await check_acceptance(orgs=target_orgs)
         receipt = await apply(ch, bundle, p, rules, targets)
         print(json.dumps(receipt, indent=2, default=str))
         return 0
 
-    return run_connected(_run, orgs=() if args.dry_run else target_orgs)
+    return run_connected(_run, orgs=())

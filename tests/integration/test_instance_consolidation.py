@@ -1,16 +1,19 @@
 """`loom instance export` and `loom instance import` against a real ClickHouse: one org
-moves into another that already has an account and a namespace with the same names. The
-dry run refuses until the map settles both; the apply lands them under the mapped names
-with every field of the source rows, merges a third namespace into the target's, leaves
-the target's own rows alone, and a second apply of the same plan writes nothing."""
+moves into another that already has an account, a grant subject and a namespace with the
+source's names. The dry run refuses until the map settles each; the apply lands them under
+the mapped names with every field of the source rows, merges a namespace into the
+target's without touching a key the target holds, and leaves the target's own rows alone.
+Running it again, finished or resumed part way, writes nothing."""
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +29,10 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")
 
 HASH = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA"
 KEYS = ("deploys", "oncall")
+ORIGINAL = b"# Runbook\nRestart with make restart.\n"
 # What a restore owns on a row it writes: everything else is the source's.
 RESTORED = {"version", "version_text", "actor", "source_class"}
+SEQ = " SETTINGS select_sequential_consistency = 1"
 
 
 @pytest.fixture(autouse=True)
@@ -60,13 +65,26 @@ async def _account(ch: Any, org: str, name: str, email: str, active: bool = True
     )
 
 
-def _op(url: str, token: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
-    r = httpx.post(
-        f"{url}/v1/{name}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60
-    )
-    assert r.status_code == 200, (name, r.text)
-    out: dict[str, Any] = r.json()
-    return out
+class _Api:
+    def __init__(self, url: str, token: str, org: str) -> None:
+        self.url, self.token, self.org = url, token, org
+
+    def op(self, name: str, **body: Any) -> dict[str, Any]:
+        r = httpx.post(
+            f"{self.url}/v1/{name}",
+            json={"org": self.org, **body},
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=60,
+        )
+        assert r.status_code == 200, (name, r.text)
+        out: dict[str, Any] = r.json()
+        return out
+
+    def get(self, namespace: str, key: str) -> dict[str, Any]:
+        return self.op("memory.get", namespace=namespace, agent="a", memory_key=key)
+
+    def set(self, namespace: str, key: str, value: str) -> None:
+        self.op("memory.set", namespace=namespace, agent="a", memory_key=key, value=value)
 
 
 def _cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -80,66 +98,112 @@ def _cli(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _get(url: str, token: str, org: str, namespace: str, key: str) -> dict[str, Any]:
-    body = {"org": org, "namespace": namespace, "agent": "a", "memory_key": key}
-    return _op(url, token, "memory.get", body)
+async def _seed_source(ch: Any, src: _Api) -> None:
+    for name in ("alice", "bob", "carol"):
+        await _account(ch, src.org, name, f"{name}@src.test")
+    # SCIM deprovisioned carol: the account stays, its key is SCIM's and spelled as it was.
+    expires = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=30)
+    await ch.insert(
+        "loom.revoked_tokens", [{"jti": "\x00scim:Carol", "expires_at": expires, "reason": "scim"}]
+    )
+    src.op("namespace.register", namespace="team", owner_email="alice", visibility="public")
+    for subject, role in (("alice", "writer"), ("bob", "viewer"), ("carol", "viewer")):
+        src.op("grants.create", namespace="team", subject=subject, role=role)
+    for key in KEYS:
+        src.set("team", key, f"the team's {key} rule")
+    src.set("team", "vault", "the vault code is SECRET-123")
+    src.op("blacklist.add", namespace="team", pattern="SECRET-", reason="no vault codes")
+    src.op(
+        "knowledge.add",
+        namespace="team",
+        source_uri="runbook.md",
+        content="# Runbook\nRestart the service.",
+        title="Runbook",
+        original_bytes_b64=base64.b64encode(ORIGINAL).decode(),
+        original_filename="runbook.md",
+        blob_content_type="text/markdown",
+    )
+    src.op("namespace.register", namespace="notes", owner_email="alice")
+    src.op(
+        "memory.set",
+        namespace="notes",
+        agent="a",
+        memory_key="standup",
+        value="standup is at ten",
+        tags=["rituals"],
+        confidence=0.8,
+        ttl_seconds=86400,
+        sensitivity="low",
+    )
+    src.set("notes", KEYS[0], "the notes' own deploy rule")  # a key the target's team holds
+
+
+async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
+    """Everything an apply writes on the target, to tell that a run wrote nothing."""
+    p = {"org": dst.org}
+
+    async def rows(sql: str) -> list[tuple[Any, ...]]:
+        return sorted(tuple(r.values()) for r in await ch.query_all(sql + SEQ, params=p))
+
+    return {
+        "memories": {
+            (ns, key): dst.get(ns, key)["version"]
+            for ns, key in [("team-legacy", k) for k in KEYS] + [("team", "standup")]
+        },
+        "document": dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")[
+            "revision"
+        ],
+        "namespaces": await rows(
+            "SELECT namespace, owner_email, updated_at FROM loom.namespaces FINAL "
+            "WHERE org = {org:String}"
+        ),
+        "grants": await rows(
+            "SELECT namespace, subject, role, version FROM loom.namespace_grants FINAL "
+            "WHERE org = {org:String}"
+        ),
+        "blacklist": await rows(
+            "SELECT namespace, pattern, scope, toString(pattern_id) FROM loom.blacklist FINAL "
+            "WHERE org = {org:String}"
+        ),
+    }
 
 
 async def test_an_org_moves_into_a_live_one_under_the_map(
     ch: Any, control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
-    src, dst = unique_org("isrc"), unique_org("idst")
-    s = mint_test_token(org=src, roles=["admin"])
-    t = mint_test_token(org=dst, roles=["admin"])
-    await _account(ch, src, "alice", "alice@src.test")
-    _op(
-        control_plane_url,
-        s,
-        "namespace.register",
-        {"org": src, "namespace": "team", "owner_email": "alice"},
-    )
-    _op(
-        control_plane_url,
-        s,
-        "grants.create",
-        {"org": src, "namespace": "team", "subject": "alice", "role": "writer"},
-    )
-    for key in KEYS:
-        body = {"org": src, "namespace": "team", "agent": "a", "memory_key": key}
-        _op(control_plane_url, s, "memory.set", {**body, "value": f"the team's {key} rule"})
-    notes = {"org": src, "namespace": "notes", "owner_email": "alice"}
-    _op(control_plane_url, s, "namespace.register", notes)
-    standup = {"org": src, "namespace": "notes", "agent": "a", "memory_key": "standup"}
-    _op(control_plane_url, s, "memory.set", {**standup, "value": "standup is at ten"})
-    # The target's own alice and team are someone else's.
-    await _account(ch, dst, "alice", "alice@dst.test")
-    _op(
-        control_plane_url,
-        t,
-        "namespace.register",
-        {"org": dst, "namespace": "team", "owner_email": "alice"},
-    )
-    theirs = {"org": dst, "namespace": "team", "agent": "a", "memory_key": KEYS[0]}
-    _op(control_plane_url, t, "memory.set", {**theirs, "value": "the target's own rule"})
+    src_org, dst_org = unique_org("isrc"), unique_org("idst")
+    src = _Api(control_plane_url, mint_test_token(org=src_org, roles=["admin"]), src_org)
+    dst = _Api(control_plane_url, mint_test_token(org=dst_org, roles=["admin"]), dst_org)
+    await _seed_source(ch, src)
+    # The target's alice and team are someone else's, and its bob holds a grant.
+    await _account(ch, dst_org, "alice", "alice@dst.test")
+    dst.op("namespace.register", namespace="team", owner_email="alice")
+    dst.op("grants.create", namespace="team", subject="bob", role="viewer")
+    dst.set("team", KEYS[0], "the target's own rule")
 
     bundle = tmp_path / "bundle"
-    out = _cli("export", "--org", src, "--out", str(bundle))
+    out = _cli("export", "--org", src_org, "--out", str(bundle))
     assert out.returncode == 0, out.stderr
     # A source is another deployment: its accounts do not sign in to this one.
-    await _account(ch, src, "alice", "alice@src.test", active=False)
+    for name in ("alice", "bob", "carol"):
+        await _account(ch, src_org, name, f"{name}@src.test", active=False)
 
     mapping = tmp_path / "map.yaml"
-    mapping.write_text(yaml.safe_dump({"orgs": {src: dst}}))
+    mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}}))
     refused = _cli("import", "--bundle", str(bundle), "--map", str(mapping))
     assert refused.returncode == 1, refused.stderr
     proposals = yaml.safe_load(refused.stdout.split("plan again):\n", 1)[1])
     assert proposals == {
-        "namespaces": {f"{src}/team": {"rename": "team-legacy"}},
-        # The minted token's subject: no account, email or principal the target knows.
-        "subjects": {f"{src}/alice": {"claim": "alice-legacy"}, f"{src}/test-suite": "drop"},
+        "namespaces": {f"{src_org}/team": {"rename": "team-legacy"}},
+        "subjects": {
+            f"{src_org}/alice": {"claim": "alice-legacy"},  # the target's alice
+            f"{src_org}/bob": {"claim": "bob-legacy"},  # a grant there names bob
+            # The minted token's subject: no account, email or principal the target knows.
+            f"{src_org}/test-suite": "drop",
+        },
     }
-    proposals["namespaces"][f"{src}/notes"] = {"merge": "team"}
-    mapping.write_text(yaml.safe_dump({"orgs": {src: dst}, **proposals}))
+    proposals["namespaces"][f"{src_org}/notes"] = {"merge": "team"}
+    mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}, **proposals}))
     dry = _cli("import", "--bundle", str(bundle), "--map", str(mapping))
     assert dry.returncode == 0, dry.stdout + dry.stderr
     digest = re.search(r"^plan (\w+)$", dry.stdout, re.M)
@@ -148,57 +212,89 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     applied = _cli("import", "--bundle", str(bundle), *plan)
     assert applied.returncode == 0, applied.stdout + applied.stderr
 
-    versions = {}
     for key in KEYS:
-        before = _get(control_plane_url, s, src, "team", key)
-        after = _get(control_plane_url, t, dst, "team-legacy", key)
+        before, after = src.get("team", key), dst.get("team-legacy", key)
         assert before["found"] and after["found"]
         assert {k for k in before if before[k] != after[k]} == RESTORED
         assert (after["source_class"], after["actor"]) == ("imported", "process:cli:instance")
-        versions[key] = after["version"]
-    assert _get(control_plane_url, t, dst, "team", KEYS[0])["value"] == "the target's own rule"
-    assert not _get(control_plane_url, t, dst, "team", KEYS[1])["found"]
-    # A merge writes through memory.bulk_set: the fact and its validity are the source's.
-    before = _get(control_plane_url, s, src, "notes", "standup")
-    merged = _get(control_plane_url, t, dst, "team", "standup")
+    assert not dst.get("team-legacy", "vault")["found"]  # its refusal landed first
+    # The merge adds the key the target lacks, with the source's validity, and no other.
+    before, merged = src.get("notes", "standup"), dst.get("team", "standup")
     assert (merged["value"], merged["memory_type"]) == (before["value"], before["memory_type"])
     assert merged["valid_at"] == (before["valid_at"] or before["created_at"])
+    carried = ("tags", "confidence", "sensitivity")
+    assert [merged[k] for k in carried] == [before[k] for k in carried]
+    expiry = [datetime.fromisoformat(m["expires_at"]) for m in (before, merged)]
+    assert abs(expiry[0] - expiry[1]) < timedelta(minutes=5)  # the source's, as a TTL
     assert (merged["source_class"], merged["actor"]) == ("imported", "process:cli:instance")
-    versions["standup"] = merged["version"]
+    assert dst.get("team", KEYS[0])["value"] == "the target's own rule"
+    assert not dst.get("team", KEYS[1])["found"]
+
+    doc = dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")
+    assert (doc["found"], doc["content"], doc["title"]) == (
+        True,
+        "# Runbook\nRestart the service.",
+        "Runbook",
+    )
+    blob = await ch.query_one(
+        "SELECT blob_path FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace = 'team-legacy' AND source_uri = 'runbook.md'" + SEQ,
+        params={"org": dst_org},
+    )
+    assert blob is not None and blob["blob_path"] == hashlib.sha256(ORIGINAL).hexdigest()
 
     accounts = await ch.query_all(
-        "SELECT namespace, owner_email, contact_email, password_hash FROM loom.namespaces FINAL "
-        "WHERE org = {org:String} AND namespace IN ('alice', 'alice-legacy') ORDER BY namespace",
-        params={"org": dst},
+        "SELECT namespace, owner_email, contact_email, password_hash, join_policy "
+        "FROM loom.namespaces FINAL WHERE org = {org:String} ORDER BY namespace" + SEQ,
+        params={"org": dst_org},
     )
     assert [tuple(r.values()) for r in accounts] == [
-        ("alice", "alice", "alice@dst.test", HASH),
-        ("alice-legacy", "alice-legacy", "alice@src.test", HASH),
+        ("alice", "alice", "alice@dst.test", HASH, "inherit"),
+        ("alice-legacy", "alice-legacy", "alice@src.test", HASH, "inherit"),
+        ("bob-legacy", "bob-legacy", "bob@src.test", HASH, "inherit"),
+        ("carol", "carol", "carol@src.test", "", "inherit"),  # revoked: nobody claims it
+        ("team", "alice", "", "", "inherit"),
+        # Public on the source: in an org that serves others a self-join waits for approval.
+        ("team-legacy", "alice-legacy", "", "", "approval"),
     ]
     grants = await ch.query_all(
         "SELECT namespace, subject, role FROM loom.namespace_grants FINAL "
-        "WHERE org = {org:String} AND revoked_at IS NULL ORDER BY namespace, subject",
-        params={"org": dst},
+        "WHERE org = {org:String} AND revoked_at IS NULL ORDER BY namespace, subject" + SEQ,
+        params={"org": dst_org},
     )
-    assert ("team-legacy", "alice-legacy", "writer") in [tuple(r.values()) for r in grants]
-    assert all(r["namespace"] != "team" for r in grants if r["subject"] == "alice-legacy")
+    assert [tuple(r.values()) for r in grants if r["namespace"] == "team-legacy"] == [
+        ("team-legacy", "alice-legacy", "writer"),
+        ("team-legacy", "bob-legacy", "viewer"),
+        ("team-legacy", "carol", "viewer"),
+    ]
+    assert {r["subject"] for r in grants if r["namespace"] == "team"} == {"bob", "test-suite"}
+    state = await _state(ch, dst)
+    assert [b[:3] for b in state["blacklist"]] == [("team-legacy", "SECRET-", "namespace")]
 
     audit = (
-        "SELECT event_type, namespace, JSONExtractString(subject, 'plan') AS plan "
-        "FROM loom.audit_log WHERE org = {org:String} AND event_type LIKE 'instance.import%' "
-        "ORDER BY event_type, namespace SETTINGS select_sequential_consistency = 1"
+        "SELECT event_type, namespace, JSONExtractString(subject, 'name') AS name, "
+        "JSONExtractString(subject, 'plan') AS plan FROM loom.audit_log "
+        "WHERE org = {org:String} AND event_type LIKE 'instance.import%' "
+        "ORDER BY event_type, name" + SEQ
     )
-    landed = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst})]
+    landed = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
+    created = ("alice-legacy", "bob-legacy", "carol", "team-legacy")
     assert landed == [
-        (event, name, digest[1])
-        for event in ("instance.import", "instance.import.done")
-        for name in ("alice-legacy", "team", "team-legacy")
+        *[("instance.import", n, n, digest[1]) for n in created],
+        *[("instance.import.done", n, n, digest[1]) for n in sorted((*created, "team"))],
+        ("instance.import.merge", "team", "team", digest[1]),
     ]
 
+    # Resumed part way: every landing recorded, none finished.
+    await ch.execute(
+        "ALTER TABLE loom.audit_log DELETE WHERE org = {org:String} "
+        "AND event_type = 'instance.import.done' SETTINGS mutations_sync = 2",
+        {"org": dst_org},
+    )
+    resumed = _cli("import", "--bundle", str(bundle), *plan)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert await _state(ch, dst) == state
     again = _cli("import", "--bundle", str(bundle), *plan)
     assert again.returncode == 0, again.stdout + again.stderr
-    assert f"plan {digest[1]}" in again.stdout
-    assert [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst})] == landed
-    for key in KEYS:
-        assert _get(control_plane_url, t, dst, "team-legacy", key)["version"] == versions[key]
-    assert _get(control_plane_url, t, dst, "team", "standup")["version"] == versions["standup"]
+    assert await _state(ch, dst) == state
+    assert [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})] == landed

@@ -25,6 +25,8 @@ from server.cli.instance_bundle import BundleWriter
 # A namespace name of these forms is not the organization's to move: a mirror's or a code
 # store's (the index rebuilds them), a collection (moved with its owner's account).
 _NOT_EXPORTED_PREFIXES = ("acl-", "crs-", "col-")
+# SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
+_SCIM = "\\0scim:"
 _STREAM_SETTINGS = {
     "max_execution_time": 0,
     # UTC with its zone: a plain DateTime would read in the source server's time zone.
@@ -115,35 +117,25 @@ def exported_namespace(row: dict[str, Any]) -> bool:
 
 
 def select_namespaces(
-    rows: list[dict[str, Any]],
-    grants: list[dict[str, Any]],
-    groups: list[dict[str, Any]],
-    wanted: list[str] | None,
-) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Per org, the namespaces the bundle carries, and the groups their grants name: every
-    exported namespace, or the `wanted` ones together with the accounts that own them,
-    hold grants on them or belong to a group that does, so the plan can place every
-    subject they name."""
+    rows: list[dict[str, Any]], grants: list[dict[str, Any]], wanted: list[str] | None
+) -> dict[str, list[str]]:
+    """Per org, the namespaces the bundle carries: every exported namespace, or the
+    `wanted` ones together with the accounts that own them or hold grants on them, so the
+    plan can place every subject they name."""
     from server.cli.instance_plan import is_account
 
     out: dict[str, set[str]] = {}
     for r in rows:
         if exported_namespace(r) and (wanted is None or r["namespace"] in wanted):
             out.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
-    named: dict[str, set[str]] = {}
-    for r in rows:
-        if r["namespace"] in out.get(str(r["org"]), set()):
-            named.setdefault(str(r["org"]), set()).add(str(r.get("owner_email") or ""))
-    for g in grants:
-        if g["namespace"] in out.get(str(g["org"]), set()):
-            named.setdefault(str(g["org"]), set()).add(str(g["subject"]))
-    group_ids: dict[str, list[str]] = {}
-    for g in groups:
-        org = str(g["org"])
-        if f"group:{g['group_id']}" in named.get(org, set()):
-            group_ids.setdefault(org, []).append(str(g["group_id"]))
-            named[org].update(str(m) for m in g.get("members") or [])
     if wanted is not None:
+        named: dict[str, set[str]] = {}
+        for r in rows:
+            if r["namespace"] in out.get(str(r["org"]), set()):
+                named.setdefault(str(r["org"]), set()).add(str(r.get("owner_email") or ""))
+        for g in grants:
+            if g["namespace"] in out.get(str(g["org"]), set()):
+                named.setdefault(str(g["org"]), set()).add(str(g["subject"]))
         for r in rows:
             if (
                 is_account(r)
@@ -151,10 +143,7 @@ def select_namespaces(
                 and r["namespace"] in named.get(str(r["org"]), ())
             ):
                 out.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
-    return (
-        {org: sorted(names) for org, names in out.items()},
-        {org: sorted(ids) for org, ids in group_ids.items()},
-    )
+    return {org: sorted(names) for org, names in out.items()}
 
 
 def _write(w: BundleWriter, section: str, rows: Iterable[dict[str, Any]]) -> None:
@@ -178,25 +167,26 @@ async def _identity_sections(
     ch: Any,
     orgs: list[str],
     selected: dict[str, list[str]],
-    group_ids: dict[str, list[str]],
 ) -> None:
     p: dict[str, Any] = {
         "orgs": orgs,
         "pairs": _pairs(selected),
-        "groups": [(org, g) for org, ids in group_ids.items() for g in ids],
         "subjects": sorted({ns for _, ns in _pairs(selected)}),
     }
     in_orgs = "org IN {orgs:Array(String)}"
     in_ns = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
-    await _table(w, ch, "types", f"SELECT * FROM loom.namespace_types FINAL WHERE {in_ns}", p)
+    await _table(
+        w, ch, "namespace_types", f"SELECT * FROM loom.namespace_types FINAL WHERE {in_ns}", p
+    )
+    # A policy only restricts: carried as written, it never widens what a caller may do.
     await _table(
         w,
         ch,
-        "groups",
-        "SELECT * FROM loom.principal_groups FINAL "
-        "WHERE (org, group_id) IN {groups:Array(Tuple(String, String))} AND NOT deleted",
+        "namespace_policies",
+        f"SELECT * FROM loom.namespace_policies FINAL WHERE {in_ns} AND tombstoned_at IS NULL",
         p,
     )
+    await _table(w, ch, "namespace_guides", f"SELECT * FROM loom.namespace_guides WHERE {in_ns}", p)
     await _table(
         w, ch, "sso_links", f"SELECT * FROM loom.sso_links FINAL WHERE {in_ns} AND linked = 1", p
     )
@@ -240,14 +230,16 @@ async def _identity_sections(
         """,
         p,
     )
-    # An account the source revoked outright lands with no password.
+    # An account the source revoked outright, by an operator or by SCIM and under any
+    # case (grants fold case), lands with no password.
     await _table(
         w,
         ch,
         "revoked",
-        "SELECT jti AS subject, reason FROM loom.revoked_tokens FINAL "
-        "WHERE jti IN {subjects:Array(String)} AND issued_before IS NULL AND expires_at > now()",
-        p,
+        f"SELECT lower(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
+        "FROM loom.revoked_tokens FINAL WHERE subject IN {lowered:Array(String)} "
+        "AND issued_before IS NULL AND expires_at > now()",
+        {**p, "lowered": sorted({s.lower() for s in p["subjects"]})},
     )
 
 
@@ -271,12 +263,12 @@ async def _memories(
     with w.section("memories") as sink:
         for org, names in selected.items():
             for ns in names:
-                async for r in _memory_heads(ch, org, ns):
+                async for r in memory_heads(ch, org, ns):
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
 
 
-async def _memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
+async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
     """A namespace's live heads: from the authority under Postgres (ClickHouse may lag a
     committed delete), one streamed read of ClickHouse otherwise."""
     from server.core import pg
@@ -312,10 +304,12 @@ async def _documents(
     with w.section("documents") as sink:
         for org, names in selected.items():
             for ns in names:
+                # An end user's document stays behind: the writer takes its user from the
+                # caller's token only, so the target could not erase it as theirs.
                 async for d in stream_rows(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
-                    "AND namespace = {ns:String} AND superseded_at IS NULL",
+                    "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-'",
                     {"org": org, "ns": ns},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
@@ -352,7 +346,14 @@ async def _left_behind(ch: Any, orgs: list[str]) -> dict[str, Any]:
         "UNION ALL SELECT 'session_briefs', org, count() FROM loom.session_briefs FINAL "
         "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org "
         "UNION ALL SELECT 'tasks', org, count() FROM loom.tasks FINAL "
-        "WHERE org IN {orgs:Array(String)} AND is_deleted = 0 GROUP BY org",
+        "WHERE org IN {orgs:Array(String)} AND is_deleted = 0 GROUP BY org "
+        "UNION ALL SELECT 'shared', org, count() FROM loom.shared FINAL "
+        "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org "
+        "UNION ALL SELECT 'memory_records', org, count() FROM loom.memory_records FINAL "
+        "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org "
+        "UNION ALL SELECT 'documents_of_end_users', org, count() FROM loom.documents FINAL "
+        "WHERE org IN {orgs:Array(String)} AND superseded_at IS NULL AND user_id != '-' "
+        "GROUP BY org",
         params=p,
     )
     return {"code_repos": repos, "knowledge_sources": sources, "rows": rows}
@@ -378,27 +379,22 @@ async def export(
             p,
         )
     ]
-    groups = [
-        r
-        async for r in stream_rows(
-            ch,
-            f"SELECT org, group_id, members FROM loom.principal_groups FINAL {in_orgs} "
-            "AND NOT deleted",
-            p,
-        )
-    ]
-    selected, group_ids = select_namespaces(rows, grants, groups, namespaces)
+    selected = select_namespaces(rows, grants, namespaces)
     # An account pulled in for the grants it holds brings its row, not its content.
     content = {
         org: [n for n in names if namespaces is None or n in namespaces]
         for org, names in selected.items()
     }
+    found = {n for names in content.values() for n in names}
+    missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
+    if missing:
+        raise SystemExit(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_unpublished_documents(content)
     os.umask(0o077)
     w = BundleWriter(out)
     _write(w, "namespaces", (r for r in rows if r["namespace"] in selected.get(r["org"], ())))
-    _write(w, "grants", (g for g in grants if g["namespace"] in selected.get(g["org"], ())))
-    await _identity_sections(w, ch, orgs, selected, group_ids)
+    _write(w, "grants", (g for g in grants if g["namespace"] in content.get(g["org"], ())))
+    await _identity_sections(w, ch, orgs, selected)
     counts: Counts = {}
     await _memories(w, ch, content, counts)
     await _documents(w, ch, content, counts)
