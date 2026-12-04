@@ -278,3 +278,30 @@ async def test_issue_outside_a_transaction_refuses_before_checking_its_lifetime(
     challenge = replace(_CHALLENGE, expires_at=_ISSUED + 121)
     with pytest.raises(RuntimeError, match="requires an authority transaction"):
         await enrollment.issue_challenge(conn, challenge, _ORIGIN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("deadlocks", "erased"), [(2, True), (3, False)])
+async def test_owner_erasure_runs_again_after_a_deadlock(
+    monkeypatch: pytest.MonkeyPatch, deadlocks: int, erased: bool
+) -> None:
+    import asyncpg
+
+    conn = _Erasing([{"a"}])
+    left = [deadlocks]
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[_Erasing]:
+        if left[0]:
+            left[0] -= 1
+            raise asyncpg.exceptions.DeadlockDetectedError("deadlock detected")
+        yield conn
+
+    monkeypatch.setattr(enrollment.pg, "transaction", transaction)
+    if erased:
+        assert await enrollment.erase_subject(_ORG, _REQUESTER) == 2 * len(
+            enrollment.SUBJECT_TABLES
+        )
+    else:
+        with pytest.raises(asyncpg.exceptions.DeadlockDetectedError):
+            await enrollment.erase_subject(_ORG, _REQUESTER)

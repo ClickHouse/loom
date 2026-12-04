@@ -289,29 +289,43 @@ async def erase_subject(org: str, subject: str, *, before: int | None = None) ->
     locks it; a live frame holds that lock shared until it is handed off. A namespace
     that gains a row once the locks are held starts the transaction again holding it
     too, so the locks are always taken in one order."""
+    import asyncpg
+
     if pg.unstorable((org, subject)):
         return 0
     known: set[str] = set()
+    deadlocks = 0
     while True:
-        async with pg.transaction() as conn:
-            known |= await _namespaces(conn, org, subject)
-            for namespace in sorted(known):
-                await conn.execute(
-                    f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
-                )
-            if await _namespaces(conn, org, subject) <= known:
-                removed = 0
-                for table, written_at in _WRITTEN_AT.items():
-                    count = await conn.fetchval(
-                        f"WITH gone AS (DELETE FROM {table} WHERE org = $1 AND subject = $2"
-                        f" AND ($3::bigint IS NULL OR {written_at} < $3) RETURNING 1)"
-                        " SELECT count(*) FROM gone",
-                        org,
-                        subject,
-                        before,
+        try:
+            async with pg.transaction() as conn:
+                known |= await _namespaces(conn, org, subject)
+                for namespace in sorted(known):
+                    await conn.execute(
+                        f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
                     )
-                    removed += int(count)
-                return removed
+                if await _namespaces(conn, org, subject) <= known:
+                    return await _delete_subject(conn, org, subject, before)
+        except asyncpg.exceptions.DeadlockDetectedError:
+            # A user erasure whose scope grows locks against this order, and Postgres
+            # aborts one side, as namespace erasure retries; the third deadlock raises.
+            deadlocks += 1
+            if deadlocks > 2:
+                raise
+
+
+async def _delete_subject(conn: Connection, org: str, subject: str, before: int | None) -> int:
+    removed = 0
+    for table, written_at in _WRITTEN_AT.items():
+        count = await conn.fetchval(
+            f"WITH gone AS (DELETE FROM {table} WHERE org = $1 AND subject = $2"
+            f" AND ($3::bigint IS NULL OR {written_at} < $3) RETURNING 1)"
+            " SELECT count(*) FROM gone",
+            org,
+            subject,
+            before,
+        )
+        removed += int(count)
+    return removed
 
 
 async def _namespaces(conn: Connection, org: str, subject: str) -> set[str]:

@@ -648,7 +648,8 @@ async def sources_lease(
 ) -> AsyncIterator[None]:
     """Hold the lease that serializes every write of a namespace's sources. Busy
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
-    (LeaseUnavailable), never writes unlocked."""
+    (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
+    never writing unlocked."""
     end = time.monotonic() + wait_s
     # The TTL outlives the few reads and inserts of one write with room to spare (a
     # holder that dies is taken over after it).
