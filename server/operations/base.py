@@ -64,6 +64,13 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
+# The `client_timeout_s` of an op that, under the Postgres storage authority, first
+# waits until no process can still be copying what it removes into ClickHouse
+# (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
+# erasure's two. 300 s is also how long Node's built-in `fetch` waits for headers.
+# not a setting: the generated TypeScript op table carries it, out of a setting's reach
+PUBLISHER_WAIT_TIMEOUT_S = 300
+
 
 @dataclass(frozen=True)
 class Operation:
@@ -130,6 +137,10 @@ class Operation:
     # response, when the op picks it (a collection created from its title); None
     # files it under the namespace the gate authorized.
     audit_namespace: Callable[[Any, Any], str] | None = None
+    # The per-attempt timeout, in seconds, the TypeScript SDK gives this op while its caller
+    # set none; 0 leaves the SDK's own default (60 s). Set for an op whose handler can
+    # outlast that default (`PUBLISHER_WAIT_TIMEOUT_S`).
+    client_timeout_s: int = 0
 
     @property
     def read_only(self) -> bool:

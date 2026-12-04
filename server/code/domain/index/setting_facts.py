@@ -334,15 +334,15 @@ def _sampler_end(text: str) -> int:
 
 
 def verdict_of(facts: Facts, *, control_ok: bool) -> tuple[str, list[str]]:
-    """`known` when the tree declares the setting; `not_a_setting` when the
-    positive control found its own declaration and this name has none;
-    `unknown` when the control failed (the declaration files are not in the
-    index or the read fell over)."""
+    """`known` when the tree declares the setting, whatever the control says; for a name
+    with no declaration, `not_a_setting` when the positive control found its own
+    declaration and `unknown` when it did not (no control configured, or the declaration
+    files are not in the index): the control gates only the negative."""
+    if facts.declaration is not None:
+        return "known", []
     if not control_ok:
         return "unknown", ["control_failed"]
-    if facts.declaration is None:
-        return "not_a_setting", ["no_declaration"]
-    return "known", []
+    return "not_a_setting", ["no_declaration"]
 
 
 __all__ = [

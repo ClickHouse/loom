@@ -445,6 +445,9 @@ async def _brief_after_pack(
             merge_sha=merge_sha,
             parent_sha=parent_sha,
             changed_paths=changed_paths,
+            # the rows of the PR's files are at the merge this step wrote; `git_head`
+            # moves after it
+            rows_at=merge_sha,
         )
         result.briefs_built += 1
     except Exception as e:  # noqa: BLE001 — a missing brief is a miss, built on read

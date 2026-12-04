@@ -63,7 +63,6 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         # Per-hit bookkeeping the reader never acts on (otherwise a memory
         # hit carries ~15 fields for a one-word answer).
         "temporal_confidence",
-        "body_truncated",
         "verified",
         "about_other",
         "session_id",
@@ -76,6 +75,12 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         "section_path",
     }
 )
+
+# Flags kept only when set: a row served short says so (`body_truncated`), which nothing
+# else says for a row whose `next` is empty (a record, a shared row other than a governed
+# definition, and under search.query a governed definition too); every other hit leaves
+# it off.
+KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.
@@ -112,7 +117,9 @@ def lean(payload: Any, *, top: bool = False, model: Any = Any) -> Any:
             if opaque:
                 out[k] = v
                 continue
-            if not mapping and k in DIAGNOSTIC_KEYS:
+            if not mapping and (
+                k in DIAGNOSTIC_KEYS or (k in KEEP_WHEN_SET and v is not True)
+            ):
                 continue
             lv = lean(v, model=child)
             if (

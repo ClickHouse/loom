@@ -18,11 +18,13 @@ for the same tool call collapses onto the same RMT key.
 
 from __future__ import annotations
 
+import itertools
 import re
 from datetime import datetime
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -44,7 +46,12 @@ from server.memory.domain.observation_tags import (
     is_self_referential,
 )
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.rows import version_over
+from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
+
+# A (memory_id, version) pair renders in at most 64 bytes with its ", ".
+_PAIRS_PER_FIELD = FIELD_BYTES // 64
+# 16 rows hold about 13 of each scope's 32 refusal stripes, about 55 fences, at once.
+_ROWS_PER_WRITE = 16
 
 # Episodic rows are replay fodder for the extractor, not durable facts;
 # truncate hard so a long tool_output can't bloat the extraction prompt.
@@ -369,6 +376,14 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     )
 
 
+def _ready_version(existing: MemoryRow) -> dict[str, Any]:
+    """The next version of a pending observation, tagged READY."""
+    new_tags = list(existing.tags or [])
+    if CRYSTALLIZE_READY_TAG not in new_tags:
+        new_tags.append(CRYSTALLIZE_READY_TAG)
+    return build_memory_version_row(existing, version=version_over(existing), tags=new_tags)
+
+
 async def handle_observe_crystallize(
     input: ObserveCrystallizeInput,
 ) -> ObserveCrystallizeOutput:
@@ -426,23 +441,18 @@ async def handle_observe_crystallize(
         session_id=input.session_id,
     )
 
+    # One strong read (whole rows, for the version builder) per slice that fits one
+    # ClickHouse field as its keys and as the read's (memory_id, version) pairs.
+    # Writes are smaller: a ClickHouse write holds every row's fences at once.
     enqueued = 0
-    for key in keys:
-        # get_by_key returns the full row; build_memory_version_row needs
-        # every column to mirror forward. The bulk get_many_by_keys projects
-        # a subset and would zero tags/entities on the rewrite.
-        existing = await memory_repo.get_by_key(identity, key, fresh=True, scope=WHOLE_NAMESPACE)
-        if existing is None:
-            continue
-        new_tags = list(existing.tags or [])
-        if CRYSTALLIZE_READY_TAG not in new_tags:
-            new_tags.append(CRYSTALLIZE_READY_TAG)
-        version_row = memory_repo.build_memory_version_row(
-            existing,
-            version=version_over(existing),
-            tags=new_tags,
-        )
-        await memory_repo.insert_versions_over_heads([version_row], [existing], ch=ch)
-        enqueued += 1
+    for batch in itertools.batched(keys, _PAIRS_PER_FIELD):
+        for part in chunks(batch):
+            heads = await memory_repo.get_many_by_keys(
+                identity, part, scope=WHOLE_NAMESPACE, strong=True
+            )
+            for group in itertools.batched(heads, _ROWS_PER_WRITE):
+                version_rows = [_ready_version(existing) for existing in group]
+                await memory_repo.insert_versions_over_heads(version_rows, group, ch=ch)
+                enqueued += len(version_rows)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)
