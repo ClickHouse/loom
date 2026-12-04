@@ -1127,6 +1127,7 @@ export interface CodeImpactInput {
   per_hop_limit?: number;
   offset?: number;
   pr_number?: number;
+  new_side_sha?: string;
 }
 
 export interface CodeImpactOutput {
@@ -1689,6 +1690,8 @@ export interface CodeReviewBriefInput {
 }
 
 export interface CodeReviewBriefOutput {
+  verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
+  verdict_causes?: string[];
   pr_number?: number;
   merge_sha?: string;
   source?: "precomputed" | "built" | "built_from_mirror" | "missing";
@@ -2129,7 +2132,7 @@ export interface CollectionDeleteOutput {
   deleted: boolean;
   /** The erasure of what the collection held; `erasure.status` follows it. */
   erasure_id?: string;
-  /** That erasure's outcome: `completed`, or `failed` while the recovery worker retries it. */
+  /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work. */
   erasure_status?: string;
 }
 
@@ -4662,6 +4665,43 @@ export interface KnowledgeSourceListOutput {
   enabled?: boolean;
   accepts_sources?: boolean;
   self_service?: boolean;
+}
+
+export interface KnowledgeSourceLiveInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection that owns the source. */
+  namespace: string;
+  /** Name of the registered source in the collection. */
+  name: string;
+  /** Exact selected resource identifier returned by source setup. */
+  resource_id: string;
+}
+
+export interface KnowledgeSourceLiveDocument {
+  /** Registered source that served the read. */
+  source_id: string;
+  /** The selected resource identifier. */
+  resource_id: string;
+  /** Stable source URI to cite; never fetched. */
+  uri: string;
+  /** Upstream display link, when the worker supplied one. */
+  source_link: string | null;
+  /** Unix seconds when the worker read the document. */
+  fetched_at: number;
+  /** Document title. */
+  title: string;
+  /** Current document text, up to 4,000,000 bytes. */
+  text: string;
+  /** Media type of the text. */
+  mime_type: string;
+}
+
+export interface KnowledgeSourceLiveOutput {
+  /** `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. */
+  status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
+  /** The document when `status` is `ok`. */
+  document?: KnowledgeSourceLiveDocument | null;
 }
 
 export interface KnowledgeSourceParseLinksInput {
@@ -7270,6 +7310,7 @@ export interface MemorySearchInput {
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
+  kinds_first?: string[];
   quality_filter?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
@@ -7301,6 +7342,7 @@ export interface MemorySearchInput {
   key_axis?: boolean | null;
   bodies?: "full" | "excerpt" | "none" | "unit" | "source";
   body_budget_tokens?: number;
+  short_summaries?: boolean;
   source_span_chars?: number;
   paging?: boolean | null;
   page?: string;
@@ -7399,6 +7441,7 @@ export interface MemorySearchTraceInput {
   session_id?: string | null;
   session_ids?: string[];
   exclude_keys?: string[];
+  kinds_first?: string[];
   quality_filter?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
@@ -7430,6 +7473,7 @@ export interface MemorySearchTraceInput {
   key_axis?: boolean | null;
   bodies?: "full" | "excerpt" | "none" | "unit" | "source";
   body_budget_tokens?: number;
+  short_summaries?: boolean;
   source_span_chars?: number;
   paging?: boolean | null;
   page?: string;
@@ -8919,6 +8963,25 @@ export interface OpsHealthOutput {
   overall: "ok" | "warn" | "fail";
 }
 
+export interface OpsIncidentsInput {
+  org?: string;
+}
+
+export interface OpsIncident {
+  kind: "readiness" | "provider" | "worker" | "requests";
+  subject: string;
+  severity: "warn" | "error";
+  detail: string;
+  age_s?: number | null;
+}
+
+export interface OpsIncidentsOutput {
+  status: "ok" | "degraded";
+  incidents?: OpsIncident[];
+  window_minutes: number;
+  requests: "read" | "not_permitted" | "unread";
+}
+
 export interface OpsProjectionFailuresListInput {
   org: string;
   namespace?: string | null;
@@ -9524,6 +9587,7 @@ export interface RunCompleteInput {
   final_response?: string;
   confidence?: number;
   memories_used?: string[];
+  memories_delivered?: string[] | null;
   recalled_keys?: string[];
   outcome?: "" | "positive" | "negative" | "none";
   weight?: number;
@@ -9538,6 +9602,7 @@ export interface RunCompleteOutput {
   status: "active" | "completed" | "failed" | "cancelled";
   duration_ms: number;
   used_applied?: number;
+  undelivered?: number;
   evidence_applied?: number;
   harm_applied?: number;
   memories_written?: string[];
@@ -9647,6 +9712,25 @@ export interface RunListOutput {
   total?: number | null;
 }
 
+export interface RunRetractCreditInput {
+  org: string;
+  namespace: string;
+  run_id?: string;
+  since?: string | null;
+  until?: string | null;
+  dry_run?: boolean;
+}
+
+export interface RunRetractCreditOutput {
+  run_id?: string;
+  used_retracted?: number;
+  evidence_retracted?: number;
+  harm_retracted?: number;
+  events_written?: number;
+  more?: boolean;
+  dry_run?: boolean;
+}
+
 export interface SearchQueryInput {
   org: string;
   namespace: string;
@@ -9654,6 +9738,7 @@ export interface SearchQueryInput {
   query: string;
   top_k?: number;
   tags?: string[];
+  kinds_first?: string[];
   namespace_scope?: "this" | "all_mine";
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   bodies?: "full" | "excerpt" | "none" | "unit";
@@ -10776,6 +10861,8 @@ export interface OpSpec {
   readonly budgetP99Ms: number;
   readonly audit: boolean;
   readonly readOnly: boolean;
+  /** The attempt timeout while the caller set none (`Operation.client_timeout_s`). */
+  readonly clientTimeoutMs?: number;
 }
 
 export type OpName =
@@ -10939,6 +11026,7 @@ export type OpName =
   | "knowledge.source.check"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
+  | "knowledge.source.live"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
   | "knowledge.source.push_confirm"
@@ -11070,6 +11158,7 @@ export type OpName =
   | "observe.record"
   | "ops.capabilities"
   | "ops.health"
+  | "ops.incidents"
   | "ops.projection_failures.list"
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
@@ -11102,6 +11191,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.retract_credit"
   | "search.query"
   | "session.brief_delete"
   | "session.brief_get"
@@ -11321,6 +11411,7 @@ export interface OpMap {
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
+  "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
   "knowledge.source.push_confirm": { input: KnowledgeSourcePushConfirmInput; output: PushStatusOutput };
@@ -11452,6 +11543,7 @@ export interface OpMap {
   "observe.record": { input: ObserveRecordInput; output: ObserveRecordOutput };
   "ops.capabilities": { input: OpsCapabilitiesInput; output: OpsCapabilitiesOutput };
   "ops.health": { input: OpsHealthInput; output: OpsHealthOutput };
+  "ops.incidents": { input: OpsIncidentsInput; output: OpsIncidentsOutput };
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
@@ -11484,6 +11576,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
@@ -11608,7 +11701,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.verify_citations", group: "code", method: "verifyCitations", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "collection.budget_set", group: "collection", method: "budgetSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.create", group: "collection", method: "create", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.delete", group: "collection", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "collection.delete", group: "collection", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
@@ -11647,7 +11740,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true },
   { name: "extraction_policy.clear", group: "extraction_policy", method: "clear", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
@@ -11690,19 +11783,20 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false },
+  { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.query_history.add", group: "knowledge", method: "queryHistoryAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.query_history.list", group: "knowledge", method: "queryHistoryList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "knowledge.query_history.remove", group: "knowledge", method: "queryHistoryRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.reads", group: "knowledge", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -11776,7 +11870,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "memory.record.query", group: "memory", method: "recordQuery", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false },
-  { name: "memory.redact", group: "memory", method: "redact", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "memory.redact", group: "memory", method: "redact", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "memory.reindex", group: "memory", method: "reindex", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "memory.reject", group: "memory", method: "reject", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "memory.related", group: "memory", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
@@ -11834,6 +11928,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "ops.health", group: "ops", method: "health", idempotent: true, role: "org_admin", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
+  { name: "ops.incidents", group: "ops", method: "incidents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -11866,6 +11961,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
@@ -11928,4 +12024,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 379;
+export const GENERATED_OP_COUNT = 382;

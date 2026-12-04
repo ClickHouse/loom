@@ -168,8 +168,8 @@ def _add_claim_release_parser(sub: Any) -> None:
         help="Release a self-signup claim: revoke its grants, clear the owner, deactivate it. "
         "The name stays reserved.",
     )
-    p_release.add_argument("--org", required=True)
-    p_release.add_argument("--namespace", required=True)
+    p_release.add_argument("--org", required=True, help="Org that owns the claim")
+    p_release.add_argument("--namespace", required=True, help="Namespace of the claim to release")
     p_release.add_argument(
         "--yes",
         "-y",
@@ -222,8 +222,10 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
         "per new chunk. Dry run by default (counts the documents and chunks); "
         "--apply re-chunks.",
     )
-    p_rechunk.add_argument("--org", required=True)
-    p_rechunk.add_argument("--namespace", required=True)
+    p_rechunk.add_argument("--org", required=True, help="Org that owns the namespace")
+    p_rechunk.add_argument(
+        "--namespace", required=True, help="Namespace whose knowledge documents are re-chunked"
+    )
     p_rechunk.add_argument("--source-uri", default="", help="Only this document")
     add_apply_flags(p_rechunk, writes="re-chunk and re-embed the documents")
     p_rechunk.set_defaults(func=_cmd_rechunk)
@@ -236,7 +238,12 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
             "schema (cedar) a policy gateway governs the surface with."
         ),
     )
-    p_actions.add_argument("--format", choices=("json", "cedar"), default="json")
+    p_actions.add_argument(
+        "--format",
+        choices=("json", "cedar"),
+        default="json",
+        help="json: MCP tools/list manifest with loom extras; cedar: Cedar schema",
+    )
     p_actions.add_argument("-o", "--output", default="-", help="file path, or - for stdout")
     p_actions.set_defaults(func=_cmd_export_actions)
 
@@ -246,10 +253,16 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
         "(the term-frequency views only see inserts; supersession and tombstones "
         "leave stale vocabulary behind).",
     )
-    p_lex.add_argument("--org", required=True)
-    p_lex.add_argument("--namespace", required=True)
-    p_lex.add_argument("--no-knowledge", dest="knowledge", action="store_false")
-    p_lex.add_argument("--no-memory", dest="memory", action="store_false")
+    p_lex.add_argument("--org", required=True, help="Org that owns the namespace")
+    p_lex.add_argument(
+        "--namespace", required=True, help="Namespace whose lexical stats are recomputed"
+    )
+    p_lex.add_argument(
+        "--no-knowledge", dest="knowledge", action="store_false", help="Skip knowledge chunks"
+    )
+    p_lex.add_argument(
+        "--no-memory", dest="memory", action="store_false", help="Skip memory excerpts"
+    )
     p_lex.set_defaults(func=_cmd_lexical_stats_rebuild)
 
 

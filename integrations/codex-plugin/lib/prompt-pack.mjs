@@ -107,8 +107,8 @@ export function codeLookup(prompt, token) {
 }
 
 /** Typed requests carry only a validated identifier, identity and fixed bounds. */
-export function lookupBody(repo, lookup, { topK = 3, token, pick = false } = {}) {
-  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token, pick });
+export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
+  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token });
   const name = String(lookup.name || "");
   if (
     !/^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/.test(name) ||
@@ -278,15 +278,20 @@ function cardRequest(p) {
   return QUOTED_VALUE_RE.test(value) ? value.slice(1, -1).trim() : value;
 }
 
+/** The query of the per-prompt code.search: the request in one line, redacted,
+ *  2,000 characters at most. */
+const promptQuery = (prompt, token) => redactHead(searchQuery(prompt), 2000, token).slice(0, 2000);
+
 /** Body for the per-prompt code.search. The query is redacted: code.search
- *  keeps it in loom.code_search_trace. The request names no reranker and no
- *  model-backed leg, so a prompt starts no model call but the query's
- *  embedding, whatever the deployment's defaults name
- *  (LOOM_CODE_SEARCH_RERANK_DEFAULT, a HyDE or concept-expansion model). With
- *  the install's pick option (`pick`) a query that reads as a bug report asks
- *  for the listwise pick, the one model call that option turns on. */
-export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {}) {
-  const query = redactHead(searchQuery(prompt), 2000, token).slice(0, 2000);
+ *  keeps it in loom.code_search_trace. The request names no model-backed leg,
+ *  and no reranker but the listwise pick for a query that reads as a bug
+ *  report (`issueShaped`). So a prompt starts no model call but the query's
+ *  embedding and that pick, whatever the deployment's defaults name
+ *  (LOOM_CODE_SEARCH_RERANK_DEFAULT, a HyDE or concept-expansion model), and
+ *  the pick only where the deployment names a pick model
+ *  (LOOM_CODE_SEARCH_PICK_MODEL): elsewhere the server ranks as for "none". */
+export function searchBody(repo, prompt, { topK = 3, token } = {}) {
+  const query = promptQuery(prompt, token);
   return {
     org: repo.org,
     namespace: repo.namespace,
@@ -298,7 +303,7 @@ export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {})
     annotate: false,
     // the pointers are all this hook renders; the pre-edit hook serves the files' memories
     include_lessons: false,
-    rerank: pick && issueShaped(query) ? PICK : "none",
+    rerank: issueShaped(query) ? PICK : "none",
     llm_legs: "none",
     consumer: "claude-code-prompt-pack",
   };
@@ -307,7 +312,8 @@ export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {})
 // The listwise pick: the server's pick model chooses the pointers among its ranked
 // results and says how sure it is (`pick_confidence`).
 export const PICK = "builtin:pick";
-// The most pointers a picked answer sends: the gate's precision was measured on three.
+// The most pointers a picked answer sends, whatever `topK` asks for: the model orders its
+// picks most likely first, and a session reads every pointer again on each later request.
 export const PICK_CAP = 3;
 // The server's reading of a bug report, the only query it runs the pick for: twelve
 // words or more, or a word that starts like one of these
@@ -350,17 +356,26 @@ export function issueShaped(query) {
   );
 }
 
-/** Whether an answer the pick was asked for may be sent: only when the model
- *  said it is confident its first pick is a definition the fix changes. A
- *  server that made no pick (no pick model, a failed call, an older release)
- *  and a `medium` or `low` answer send none. An answer the pick was not asked
- *  for is not held to it. */
-export function pickHolds(body, res) {
-  return !pickAsked(body) || res?.pick_confidence === "high";
-}
+/** Whether a prompt's lookup (`codeLookup`) asks for the listwise pick: a search
+ *  whose query reads as a bug report. It reads the prompt alone, so the hook
+ *  knows the prompt's bound before it looks the repository up. */
+export const pickAsked = (lookup, token) =>
+  lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
 
-/** Whether a search body asks for the listwise pick. */
-export const pickAsked = (body) => body?.rerank === PICK;
+// The server's bounds on `deadline_ms` (tests/fixtures/search-intent.json holds both
+// sides to them). It reads 1 to 199 as the smaller, 0 as no deadline, and refuses a
+// negative one and one over the larger.
+export const DEADLINE_MIN_MS = 200;
+export const DEADLINE_MAX_MS = 60000;
+// What the deadline leaves of the prompt's bound for the page and the network.
+export const DEADLINE_MARGIN_MS = 300;
+
+/** The `deadline_ms` of a search the pick is asked for, with `left` ms of the
+ *  prompt's bound left when it is sent: `left` less the margin, inside the
+ *  server's bounds. The floor is what bounds a search sent with the margin or
+ *  less left, where the difference is zero or negative. */
+export const pickDeadline = (left) =>
+  Math.min(DEADLINE_MAX_MS, Math.max(DEADLINE_MIN_MS, Math.round(left) - DEADLINE_MARGIN_MS));
 
 /** Gate on the index's own verdict, not on the caller's optimism: the answer
  *  it labels low-risk (`retrieval_risk`, banded by the deployment's own
@@ -569,11 +584,16 @@ export const LONG_RANGE_LINES = 200;
 
 /**
  * The pointers a search answer sends: the units that pass the place test
- * (`isPlace`), in rank order, at most `cap`, and no range inside another. The
- * model re-reads the pointers on every later request, so a unit that fails
- * the test is not carried by one that passes. The test reads a unit's path
- * and kind: it does not say the fix is made there, and no rule here drops an
- * answer that holds only other places.
+ * (`isPlace`), at most `cap`, and no range inside another. The model re-reads
+ * the pointers on every later request, so a unit that fails the test is not
+ * carried by one that passes. The test reads a unit's path and kind: it does
+ * not say the fix is made there, and no rule here drops an answer that holds
+ * only other places.
+ *
+ * The first-ranked result's file leads: the highest-ranked of the pointers
+ * in that file is listed first, also when the unit sent for it ranks below
+ * another file's (a class sent as a method, a first result that is no place).
+ * The others keep rank order, as all do when that file has no pointer.
  *
  * A range and the ranges inside it (a class and its own methods) send one
  * pointer, chosen in two steps:
@@ -589,10 +609,12 @@ export const LONG_RANGE_LINES = 200;
  * `query` is the text the search was asked with (it says whether tests or
  * documentation were asked for) and `text` the prompt (it says what is named:
  * a mention anywhere in it counts, also in a sentence that tells the agent
- * what not to edit and in a pasted traceback). For a `picked` answer the
- * server's confidence is in its first result, and the pick was measured on
- * its first `cap`: when the first is no place nothing is sent, and no result
- * below them is.
+ * what not to edit and in a pasted traceback). A `picked` answer (the pick
+ * model said `high` or `medium` of it) is its first `cap` results, and its
+ * first result decides: when that is no place nothing is sent, and no result
+ * below the first `cap` is. `high` is the model's word about that first
+ * result. `medium` says only that one of the picks probably is the place: it
+ * is held to the same rule by choice, one rule for both words.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
@@ -624,7 +646,9 @@ export function places(res, { query, text = query, cap = 3, picked = false } = {
   const sent = new Set(outermost.flatMap(byName).map(byLength));
   // No range inside another: two ranges that overlap without one holding the other can each choose a unit inside both.
   const apart = (unit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const chosen = ranked.filter((unit) => sent.has(unit) && apart(unit));
+  const lead = chosen.find((unit) => unit.path === results[0].path);
+  return (lead ? [lead, ...chosen.filter((unit) => unit !== lead)] : chosen).slice(0, cap);
 }
 
 export function pointerOf(unit) {
@@ -666,15 +690,25 @@ export function renderPack(res, { cap = 3, header } = {}) {
  * sent (none unless the answer passes the gates, then its places to edit),
  * and `text`, the block that lists them, "" for none. A file or a definition
  * is named by the whole prompt, not only by the request the search was asked
- * with. A picked answer sends at most `PICK_CAP`.
+ * with.
+ *
+ * The pick model's word (`pick_confidence`) says how the answer is read.
+ * `high` (it is confident of its first pick) or `medium` (one of its picks
+ * probably is the place): the model chose the results, and at most `PICK_CAP`
+ * are sent under the picked rules of `places`. `low` (probably none of its
+ * picks is the place): none is sent. No word: the answer as served, under
+ * the plain rules. That is an answer no pick was asked for, a deployment
+ * with no pick model, a call the server skipped, cut at the request's
+ * deadline or lost, a call its inference gateway refused for the caller, and
+ * a page whose first unit is not the pick's first (the server clears the word
+ * there and keeps the picked order).
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
-  const picked = pickAsked(body);
+  const word = res?.pick_confidence;
+  const picked = word === "high" || word === "medium";
   const cap = picked ? Math.min(topK, PICK_CAP) : topK;
   const pointers =
-    accept(res, minConfidence) && pickHolds(body, res)
-      ? places(res, { query: body.query, text: prompt, cap, picked })
-      : [];
+    accept(res, minConfidence) && word !== "low" ? places(res, { query: body.query, text: prompt, cap, picked }) : [];
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length }).text };
 }
 

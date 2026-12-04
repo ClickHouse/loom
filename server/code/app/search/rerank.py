@@ -12,9 +12,11 @@ from typing import Any
 from server.code.app.search_legs import MODEL_LEG_MIN_MS
 from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
+from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.memory.domain.rerank_names import BUILTIN_PICK
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -174,6 +176,7 @@ async def _rerank_units(
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
+        degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
         return units, False
     # The service fails open by handing back the SAME candidate list (a provider error, or a reply
@@ -243,6 +246,7 @@ def _pick_client(*, issue: bool) -> Any:
     try:
         client = get_llm_client_without_fallback(model)
     except Exception as e:  # noqa: BLE001 — a model no client is built for keeps the ranking
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick model %r has no client (%s); ranking kept", model, e)
         return None
     return None if isinstance(client, FakeLLMClient) else client
@@ -289,7 +293,8 @@ async def _pick_units(
     the first `_PICK_POOL` distinct units and names those a fix most likely changes,
     most likely first, with how sure it is of them. Returns the units with the picks
     first in the model's order, how many it picked and its confidence word; the input
-    order, 0 and "" when the call fails or its reply does not parse."""
+    order, 0 and "" when the call fails, the inference gateway refuses it for the caller
+    or asks it to wait, or its reply does not parse."""
     from server.observability.genai import llm_stage
     from server.settings.budgets import llm_max_tokens
 
@@ -313,9 +318,17 @@ async def _pick_units(
                 response_format=_PICK_FORMAT,
             )
         picks, said = _parse_picks(reply.text, len(candidates))
+    except ModelCallRefused as e:
+        # The gateway's answer for the caller at the pick's model, which it logged and no
+        # one retries: it refused no other call of the search, so the search goes on.
+        # `partial`: provider health does not count a refusal for the caller.
+        degradations.partial("llm", "pick_skipped", e)
+        logger.warning("code.search pick refused (%s); ranking kept", e)
+        return units, 0, ""
     except customer.HOLDS:
-        raise  # a refusal or an unread switch, not a provider fault
+        raise  # held before anything is sent, as the search's embedding is
     except Exception as e:  # noqa: BLE001 — fail-open keeps the ranking
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick failed (%s); ranking kept", e)
         return units, 0, ""
     picked = [candidates[i] for i in picks]

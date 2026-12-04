@@ -987,6 +987,10 @@
               "body",
               "options"
             ],
+            "source_live": [
+              "body",
+              "options"
+            ],
             "source_parse_links": [
               "body",
               "options"
@@ -1546,6 +1550,10 @@
               "body",
               "options"
             ],
+            "incidents": [
+              "body",
+              "options"
+            ],
             "projection_failures_list": [
               "body",
               "options"
@@ -1701,6 +1709,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "retract_credit": [
               "body",
               "options"
             ]
@@ -3562,6 +3574,7 @@
           "confidence",
           "memories_used",
           "recalled_keys",
+          "memories_delivered",
           "outcome",
           "weight",
           "duration_ms",
@@ -3590,6 +3603,12 @@
           "offset",
           "order_by",
           "q"
+        ],
+        "retract_credit": [
+          "run_id",
+          "since",
+          "until",
+          "dry_run"
         ],
         "scope": [
           "begin_kwargs"

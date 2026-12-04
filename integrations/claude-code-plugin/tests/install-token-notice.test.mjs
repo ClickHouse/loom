@@ -12,6 +12,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installTokenNotice } from "../lib/plugin-options.mjs";
 import { assertMode, hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url));
@@ -100,7 +101,7 @@ test("the primer names the mismatch for Claude Code's plugin, and not for Codex,
       ),
       fallback,
     );
-    assert.ok(fallback.includes(`--config server_url=${url}`), fallback);
+    assert.ok(fallback.includes(`--config "server_url=${url}/mcp?toolset=coding&schema_profile=plugin"`), fallback);
     const codex = await session({}, CODEX);
     assert.ok(codex.length > 0, "the Codex primer still renders");
     assert.equal(codex.includes(NOTICE), false);
@@ -120,22 +121,24 @@ test("the primer names the mismatch for Claude Code's plugin, and not for Codex,
 test("an install token written over a config that named another server is saved beside its own", async () => {
   const { srv, url } = await server();
   const dir = home({ url: SAVED_FOR });
-  const env = { CLAUDE_PLUGIN_OPTION_SERVER_URL: url, CLAUDE_PLUGIN_OPTION_TOKEN: "opt.tok" };
+  const env = {
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: `${url}/mcp?toolset=coding&schema_profile=plugin&mode=code`,
+    CLAUDE_PLUGIN_OPTION_TOKEN: "opt.tok",
+  };
   try {
     const first = await run(dir, env);
     assert.equal(first.includes(NOTICE), false, "the session that writes the token says nothing");
     const written = JSON.parse(fs.readFileSync(path.join(dir, ".loom", "config.json"), "utf8"));
     assert.deepEqual(written, { url, token: "opt.tok" });
-    // the hook saved the install URL and the recall option for the status script, and
-    // the setting of the prompt's code pointers for the setup script, in this session's tmp
+    // the hook saved the install URL for the status script, in this session's tmp
     const stateFile = () => fs.readdirSync(dir).find((f) => /^loom-install-[0-9a-f]{12}\.json$/.test(f));
     const state = () => JSON.parse(fs.readFileSync(path.join(dir, stateFile()), "utf8"));
-    assert.deepEqual(state(), { url, plugin: true, mode: "", pointers: "auto", context: "", recall: "" });
+    assert.deepEqual(state(), { url, plugin: true, mode: "code", pointers: "auto", context: "", recall: "" });
     const second = await run(dir, env);
     assert.equal(second.includes(NOTICE), false, "the saved token is the one the MCP entry sends");
-    // a session without the option drops the saved URL, and a hand-wired one the file
+    // a session without the option saves the default endpoint's base, and a hand-wired one drops the file
     await run(dir, { LOOM_BASE_URL: url });
-    assert.deepEqual(state(), { url: "", plugin: true, mode: "", pointers: "auto", context: "", recall: "" });
+    assert.deepEqual(state(), { url, plugin: true, mode: "both", pointers: "auto", context: "", recall: "" });
     await run(dir, { LOOM_BASE_URL: url }, GENERIC);
     assert.equal(stateFile(), undefined);
   } finally {
@@ -143,6 +146,34 @@ test("an install token written over a config that named another server is saved 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const [kind, saved, secret] of [
+  ["userinfo", "https://alice:saved-url-password@saved.example/proxy", "saved-url-password"],
+  ["query", "https://saved.example/proxy?access_token=saved-query-token", "saved-query-token"],
+  ["other query", "https://saved.example/proxy?auth=opaque-query-credential", "opaque-query-credential"],
+  ["long userinfo", `https://client:${"p".repeat(300)}@saved.example/proxy`, "p".repeat(300)],
+]) {
+  test(`the token notice protects credentials in a saved URL's ${kind}`, () => {
+    for (const [env, matching] of [
+      [
+        {
+          LOOM_CLIENT: "claude-code",
+          CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://saved.example/proxy/mcp?toolset=coding",
+        },
+        "https://saved.example/proxy",
+      ],
+      [{ LOOM_CLIENT: "claude-code" }, "http://localhost:7777"],
+    ]) {
+      const plan = { write: false, configHasToken: true, configUrl: saved };
+      const notice = installTokenNotice(plan, env);
+      assert.ok(notice.includes(NOTICE), notice);
+      assert.equal(notice.includes(secret), false, notice);
+      assert.equal(notice.includes(saved), false, notice);
+      assert.ok(notice.includes("invalid server URL"), notice);
+      assert.equal(installTokenNotice({ ...plan, configUrl: matching }, env), "");
+    }
+  });
+}
 
 test("LOOM_API_KEY is saved for the helper of Claude Code's plugin, never over a saved token and never printed", async () => {
   const { srv, url, sent } = await server();

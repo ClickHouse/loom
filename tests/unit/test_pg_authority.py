@@ -25,7 +25,7 @@ from server.core.errors import BackendTimeoutError, BackendUnavailableError, Ove
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
-from server.erasure.store.steps_pg import PG_CENSUS, PG_NO_MEMORY_CONTENT
+from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
 from server.memory.app import pg_admission
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
@@ -618,7 +618,8 @@ def test_an_erasure_of_a_scope_postgres_cannot_store_finds_nothing_there(
         assert await steps_pg.delete_pg_memory_by_namespace("o", [bad]) == 0
         assert await steps_pg.delete_pg_idempotency(bad) == 0
         zero = dict.fromkeys(steps_pg.PG_CENSUS, 0)
-        assert await steps_pg.pg_residue("o", "user_id", bad) == zero
+        user_zero = dict.fromkeys(steps_pg.pg_census("user_id"), 0)
+        assert await steps_pg.pg_residue("o", "user_id", bad) == user_zero
         assert await steps_pg.pg_residue("o", "namespace", [bad]) == zero
         assert await steps_pg.pg_residue(bad, "namespace", "n") == zero
 
@@ -1586,7 +1587,9 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
         "pg_memory.delete",
         "pg_knowledge.delete",
     ]
-    assert set(PG_CENSUS) <= set(census_tables("user_id"))
+    assert set(PG_CENSUS) <= set(census_tables("namespace"))
+    # Source worker rows name a sign-in owner, never an end user: namespace scope only.
+    assert set(PG_CENSUS) - set(census_tables("user_id")) == PG_NAMESPACE_ONLY
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     for steps in (USER_STEPS, NAMESPACE_STEPS):
         assert all(not name.startswith("pg_") for name, _ in authority_steps(steps))
@@ -5709,7 +5712,7 @@ def test_a_fallback_that_is_no_providers_stays_out_of_health() -> None:
 
     provider_health.reset()
     degradations.begin()
-    degradations.note("memory.search", "anchor_first_unchecked", "down", health=False)
+    degradations.partial("memory.search", "anchor_first_unchecked", "down")
     assert degradations.current() == ["memory.search: anchor_first_unchecked (down)"]
     assert "memory.search" not in provider_health.status()["providers"]
 
@@ -7432,3 +7435,13 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
 
     assert await peers("bob") == []
     assert await peers("-") == ["hers"]
+
+
+def test_the_publisher_wait_timeout_outlasts_two_waits_under_the_default_settings() -> None:
+    """An erasure waits out its publishers twice (`pg.wait_out`): with the server's
+    default settings both fit in the client timeout of the ops that wait."""
+    from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
+    from server.settings import settings
+
+    lease = max(settings.pg_request_lease_seconds, settings.pg_delivery_lease_seconds)
+    assert 2 * (lease + pg.insert_bound_s()) < PUBLISHER_WAIT_TIMEOUT_S

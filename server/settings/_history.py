@@ -60,9 +60,19 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         ),
     ),
     DefaultChange(
-        version="1.4.0",
+        version="1.3.0",
         name="mcp_always_load_tools",
         old="code.search,code.symbol",
+        new="",
+        why=(
+            "Leave tool loading to the host so sessions do not need unused code schemas "
+            "upfront. Set an explicit operation list to request eager loading."
+        ),
+    ),
+    DefaultChange(
+        version="1.4.0",
+        name="mcp_always_load_tools",
+        old="",
         new="search.query,code.search,code.symbol,loom_op",
         why=(
             "Expose search and operation discovery without a preliminary tool lookup; "

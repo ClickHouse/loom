@@ -225,20 +225,6 @@ def _scalar_repo(config: Settings) -> RepoConfig:
     )
 
 
-def default_git_dir() -> str:
-    """The scalar entry's bare clone (configured or derived from `code_repo`); '' when
-    no scalar repository is configured or `configured_repos()` does not list it (a
-    namespace added from the page skips it). The fallback of a read whose namespace has
-    no entry."""
-    base = _scalar_repo(settings)
-    listed = (
-        c
-        for c in configured_repos()
-        if c.source == "config" and (c.org, c.namespace) == (base.org, base.namespace)
-    )
-    return next((c.git_dir for c in listed), "")
-
-
 def checkout_for(cfg: RepoConfig, producer: str) -> str:
     """The working tree `producer` indexes for this entry: the entry's checkout for the
     producer it names, a sibling `<checkout>.<producer>` for any other, so two tiers
@@ -792,15 +778,20 @@ def _trunk_rank(branch: str) -> tuple[int, Any]:
     return (2, branch)
 
 
-def docs_namespaces(entries: list[RepoConfig] | None = None) -> dict[tuple[str, str], str]:
-    """(org, repo) → the one namespace the repository's documents live in — its trunk
-    branch's (the first in the page's branch order), so every branch of the repository
-    reads the same docs and they carry the repository's own access rules."""
-    best: dict[tuple[str, str], RepoConfig] = {}
-    for c in configured_repos() if entries is None else entries:
-        key = (c.org, c.repo)
-        rank = (_trunk_rank(str(c.git_branch or "")), c.namespace)
-        cur = best.get(key)
-        if cur is None or rank < (_trunk_rank(str(cur.git_branch or "")), cur.namespace):
-            best[key] = c
-    return {k: c.namespace for k, c in best.items()}
+def repo_members(
+    org: str, repo: str, entries: Iterable[RepoConfig] | None = None
+) -> list[RepoConfig]:
+    """Every configured entry of `org` whose `repo` is `repo` as written, in the
+    Repositories page's branch order: the trunk first, then the release branches newest
+    first, then the rest by name. The first is the repository's trunk, whose namespace
+    holds its documents, so every branch reads the same docs under the repository's own
+    access rules. An entry that fetches the repository from another remote (a fork) is
+    one of them. `entries` is one snapshot to read, default the configured entries."""
+    return sorted(
+        (
+            c
+            for c in (configured_repos() if entries is None else entries)
+            if c.org == org and c.repo == repo
+        ),
+        key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
+    )

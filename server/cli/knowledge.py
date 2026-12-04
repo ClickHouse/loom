@@ -33,7 +33,7 @@ def register_knowledge_cli(sub: Any) -> None:
         "on. Leaves a manual knowledge_source_sync row in loom.worker_status. Exits 1 when a "
         "source's turn or a document's extraction failed.",
     )
-    p_sync.add_argument("--org", required=True)
+    p_sync.add_argument("--org", required=True, help="The org of the namespace the sources live in")
     p_sync.add_argument("--namespace", required=True, help="The namespace the sources live in")
     p_sync.add_argument("--source", default="", help="Only the source of this name")
     p_sync.add_argument(

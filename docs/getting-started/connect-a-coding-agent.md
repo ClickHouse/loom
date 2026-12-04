@@ -48,7 +48,7 @@ to the first prompt, and gives the agent tools to save and search facts.
 ```bash
 claude plugin marketplace add ClickHouse/loom
 claude plugin install loom@loom \
-  --config server_url=https://loom.example.com \
+  --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin" \
   --config token=<writer JWT>
 ```
 
@@ -149,7 +149,7 @@ with `loom install`) so the tools the block names are listed.
 
 ## Share a team namespace with separate credentials
 
-Use an [authenticated multi-user deployment](quickstart.md#2-open-the-dashboard)
+Use an [authenticated multi-user deployment](quickstart.md)
 with TLS for remote clients. Single-user mode does not enforce team access boundaries.
 The server must support create-if-absent memory writes through
 `if_match_sha256: "absent"`, and its session-protection policy must admit the write.

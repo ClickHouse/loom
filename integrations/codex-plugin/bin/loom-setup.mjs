@@ -15,23 +15,25 @@
 //   node loom-setup.mjs --remove   take the block out again
 //
 // The block names a code tool, so nothing is written for an install in
-// memory mode (the plugin's `mode` option as the last session saved it, else
-// LOOM_MODE) or in a checkout a session found unindexed. Its text follows the
-// prompt's code pointers (the `prompt_pack` option as the last session saved
-// it, else LOOM_PROMPT_PACK): the pointers text under `on`, and under `auto`
-// where the hooks' last lookup found the checkout's own repository in an
-// index of their server; the search text otherwise. A run after either
-// changed replaces the block. The
-// `prompt_context` option does not change the text. No server is called.
+// memory mode (the mode the installed MCP endpoint selects, as the last
+// session saved it, else LOOM_MODE) or in a checkout a session found
+// unindexed. Its text follows the prompt's code pointers (the `prompt_pack`
+// option as the last session saved it, else LOOM_PROMPT_PACK): the pointers
+// text under `on`, and under `auto` where the hooks' last lookup found the
+// checkout's own repository in an index of their server; the search text
+// otherwise. A run after either changed replaces the block. The
+// `prompt_context` option does not change the text. The only request is an
+// agent token's exchange, at the hooks' server, where the saved one expired.
 import {
   applyInstructions,
   blockPointers,
   noBlockReason,
-  setupMode,
   setupPointers,
+  unreadCause,
 } from "../lib/agent-instructions.mjs";
 import { gitToplevel } from "../lib/loom-client.mjs";
-import { entryIsFixed, hooksServerUrl, installMode, installPointers } from "../lib/plugin-options.mjs";
+import { EndpointError } from "../lib/mcp-endpoint.mjs";
+import { entryIsFixed, hooksServerUrl, installMode, installPointers, useHooksServer } from "../lib/plugin-options.mjs";
 import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
 
 const SAID = {
@@ -46,18 +48,32 @@ const SAID = {
 };
 
 /** What a run that added the import line says: the file that holds the line,
- *  the CLAUDE.md it deleted when that is another file, and the block's file. */
-const imported = ({ file, importer, line, deleted }) =>
-  `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself beside a ` +
-  "CLAUDE.local.md or below a CLAUDE.md of your own" +
-  `${deleted ? `; deleted ${deleted}, which held only the Loom block` : ""}; the block is in ${file}`;
+ *  why the block's file went unread (`unreadCause`), the CLAUDE.md it deleted
+ *  when that is another file, and the block's file. */
+const imported = (done) => {
+  const { file, importer, line, deleted } = done;
+  return (
+    `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself ` +
+    `while ${unreadCause(done)}` +
+    `${deleted ? `; deleted ${deleted}, which held only the Loom block` : ""}; the block is in ${file}`
+  );
+};
 
 const args = process.argv.slice(2);
 const remove = args.includes("--remove");
 const root = gitToplevel(process.cwd()) || process.cwd();
-// The lookup the hooks cached: the one their server answered.
-const asked = { serverUrl: hooksServerUrl() };
-const reason = remove ? "" : noBlockReason(root, setupMode(process.env, installMode()), asked);
+// The token, its exchange and the lookup's cache key are the hooks' own, on
+// their server. A saved invalid endpoint reads as mode null below.
+try {
+  useHooksServer();
+} catch (error) {
+  if (!(error instanceof EndpointError)) throw error;
+}
+const mode = installMode();
+// The lookup the hooks cached: the one their server answered. An invalid
+// endpoint (mode null) names no server.
+const asked = mode === null ? {} : { serverUrl: hooksServerUrl() };
+const reason = remove ? "" : noBlockReason(root, mode, asked);
 if (args.some((a) => a !== "--remove")) {
   process.stderr.write("usage: loom-setup.mjs [--remove]\n");
   process.exitCode = 2;

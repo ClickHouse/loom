@@ -321,8 +321,8 @@ def _as_of(
     cfg = SimpleNamespace(git_dir="loom.git", git_branch="main")
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
 
-    async def lag(cfg: Any, head: str) -> int:
-        return 0  # the mirror's own tip: "0 behind"
+    async def lag(cfg: Any, head: str) -> tuple[int, str]:
+        return 0, ""  # the mirror's own tip: "0 behind"
 
     monkeypatch.setattr(cc, "_lag_commits_cached", lag)
     cc.invalidate_index_as_of("o", "code-loom")
@@ -368,6 +368,45 @@ def test_an_index_no_pass_ever_fetched_for_reads_stale_once_its_head_is_old(
     assert block["lag_commits"] == 0
     assert block["stale"] is True and block["status"] == "stale"
     assert block["stale_reason"] == "mirror_not_fetched" and block["fetched_at"] == ""
+
+
+def test_a_failed_lag_read_is_named_on_each_answer_the_as_of_cache_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The block keeps lag -1 for 30 s; every answer served from it names the failed
+    read, not only the one that made it."""
+    from server.observability import degradations
+
+    cfg = SimpleNamespace(git_dir="loom.git", git_branch="main")
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+    reads: list[str] = []
+
+    async def present(cfg: Any) -> bool:
+        return True
+
+    async def lag(cfg: Any, head: str) -> tuple[int, str]:
+        reads.append(head)
+        return -1, "GitError"
+
+    monkeypatch.setattr("server.code.app.index.mirrors.present_dir", present)
+    monkeypatch.setattr(cc, "_lag_commits_cached", lag)
+    repo = _AsOfRepo(_ago(minutes=5), _ago(minutes=5))
+
+    async def twice() -> list[tuple[int, list[str]]]:
+        served = []
+        for _ in range(2):
+            degradations.begin()
+            block = await cc.index_as_of(repo, "o", "code-loom")  # type: ignore[arg-type]
+            served.append((block["lag_commits"], degradations.current()))
+        return served
+
+    cc.invalidate_index_as_of("o", "code-loom")
+    try:
+        served = asyncio.run(twice())
+    finally:
+        cc.invalidate_index_as_of("o", "code-loom")
+    assert len(reads) == 1  # the second answer is the cached block
+    assert served == [(-1, ["git_mirror: lag_unknown (GitError)"])] * 2
 
 
 def test_mirror_fetch_overdue_reads_naive_clickhouse_utc() -> None:

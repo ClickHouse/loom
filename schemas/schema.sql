@@ -3163,7 +3163,13 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_events
     `event_count` Int32,
     `ts` DateTime DEFAULT now(),
     `agent` LowCardinality(String) DEFAULT '',
-    `consumer` LowCardinality(String) DEFAULT ''
+    `consumer` LowCardinality(String) DEFAULT '',
+    `run_id` String DEFAULT '',
+    `actor` LowCardinality(String) DEFAULT '',
+    `credited_at` DateTime DEFAULT ts,
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX actor_bloom_idx actor TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX credited_at_minmax credited_at TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

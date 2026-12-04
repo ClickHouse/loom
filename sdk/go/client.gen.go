@@ -1424,6 +1424,15 @@ type KnowledgeSourceListInput = wire.KnowledgeSourceListInput
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput = wire.KnowledgeSourceListOutput
 
+// KnowledgeSourceLiveDocument is a model used by Loom operations.
+type KnowledgeSourceLiveDocument = wire.KnowledgeSourceLiveDocument
+
+// KnowledgeSourceLiveInput is the request to knowledge.source.live.
+type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
+
+// KnowledgeSourceLiveOutput is the response from knowledge.source.live.
+type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
 
@@ -2399,6 +2408,15 @@ type OpsHealthInput = wire.OpsHealthInput
 // OpsHealthOutput is the response from ops.health.
 type OpsHealthOutput = wire.OpsHealthOutput
 
+// OpsIncident is a model used by Loom operations.
+type OpsIncident = wire.OpsIncident
+
+// OpsIncidentsInput is the request to ops.incidents.
+type OpsIncidentsInput = wire.OpsIncidentsInput
+
+// OpsIncidentsOutput is the response from ops.incidents.
+type OpsIncidentsOutput = wire.OpsIncidentsOutput
+
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
 type OpsProjectionFailuresListInput = wire.OpsProjectionFailuresListInput
 
@@ -2770,6 +2788,12 @@ type RunListOutput = wire.RunListOutput
 
 // RunReflection is a model used by Loom operations.
 type RunReflection = wire.RunReflection
+
+// RunRetractCreditInput is the request to run.retract_credit.
+type RunRetractCreditInput = wire.RunRetractCreditInput
+
+// RunRetractCreditOutput is the response from run.retract_credit.
+type RunRetractCreditOutput = wire.RunRetractCreditOutput
 
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
@@ -5733,6 +5757,17 @@ func (s KnowledgeService) SourceList(ctx context.Context, opts ...Option[Knowled
 	return callOperation[KnowledgeSourceListOutput](s.client, ctx, "knowledge.source.list", in)
 }
 
+// SourceLive calls knowledge.source.live.
+func (s KnowledgeService) SourceLive(ctx context.Context, in KnowledgeSourceLiveInput) (*KnowledgeSourceLiveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceLiveOutput](s.client, ctx, "knowledge.source.live", in)
+}
+
 // SourceParseLinks calls knowledge.source.parse_links.
 func (s KnowledgeService) SourceParseLinks(ctx context.Context, in KnowledgeSourceParseLinksInput) (*KnowledgeSourceParseLinksOutput, error) {
 	if in.Namespace == "" {
@@ -7534,6 +7569,16 @@ func (s OpsService) Health(ctx context.Context, opts ...Option[OpsHealthInput]) 
 	return callOperation[OpsHealthOutput](s.client, ctx, "ops.health", in)
 }
 
+// Incidents calls ops.incidents.
+// Use WithInput to supply additional request fields.
+func (s OpsService) Incidents(ctx context.Context, opts ...Option[OpsIncidentsInput]) (*OpsIncidentsOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[OpsIncidentsOutput](s.client, ctx, "ops.incidents", in)
+}
+
 // ProjectionFailuresList calls ops.projection_failures.list.
 // Use WithInput to supply additional request fields.
 func (s OpsService) ProjectionFailuresList(ctx context.Context, opts ...Option[OpsProjectionFailuresListInput]) (*OpsProjectionFailuresListOutput, error) {
@@ -7980,6 +8025,19 @@ func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*Ru
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[RunListOutput](s.client, ctx, "run.list", in)
+}
+
+// RetractCredit calls run.retract_credit.
+// Use WithInput to supply additional request fields.
+func (s RunService) RetractCredit(ctx context.Context, opts ...Option[RunRetractCreditInput]) (*RunRetractCreditOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunRetractCreditOutput](s.client, ctx, "run.retract_credit", in)
 }
 
 // Query calls search.query.

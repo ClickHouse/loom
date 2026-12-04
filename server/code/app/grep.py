@@ -11,7 +11,7 @@ import math
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -65,6 +65,7 @@ from server.code.store.index import CodeRepo
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import caller_shaped, class_timeout_s
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -375,6 +376,7 @@ async def _cover_batch_chunks(
     except TimeoutError:
         return chunks, "batch pattern scan timed out"
     except Exception as error:  # noqa: BLE001 — preserve exact hits on optional read failure
+        degradations.partial("code_index", "pattern_scan_dropped", error)
         logger.debug("batch pattern scan failed: %s", type(error).__name__)
         return chunks, "batch pattern scan failed"
     return sorted(chunks + witnesses, key=lambda row: (row["path"], row["start_line"])), ""
@@ -543,19 +545,23 @@ async def _grep_lines(
     limit = input.effective_limit
     served_limit = page_limit or limit
     as_of = _as_of_early(repo, org, ns)  # Beside the reads
-    scan = await _scan_grep_lines(
-        repo,
-        org,
-        ns,
-        input,
-        route=route,
-        scope=scope,
-        line_re=line_re,
-        budget=budget,
-        first_page=not offset,
-        limit=limit,
-        page_limit=served_limit,
-    )
+    # The scan's notes are the pool's, which later pages name again; this page's own
+    # reads (context, definitions, neighbours) note only on this page.
+    with degradations.unit():
+        scan = await _scan_grep_lines(
+            repo,
+            org,
+            ns,
+            input,
+            route=route,
+            scope=scope,
+            line_re=line_re,
+            budget=budget,
+            first_page=not offset,
+            limit=limit,
+            page_limit=served_limit,
+        )
+        scan_noted = degradations.current()
     route, related_pattern, note = scan.route, scan.related_pattern, scan.note
     trace_run_id = new_trace_run_id()
     matches = scan.matches[offset : offset + served_limit]
@@ -636,6 +642,7 @@ async def _grep_lines(
             complete_contexts=complete_contexts,
             match_commits=scan.match_commits,
             scope=scope,
+            degraded=scan_noted,
         )
     lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
     # one entry per matched FILE (ids and paths alike — grep has no unit ids,
@@ -1041,6 +1048,7 @@ async def _extra_related_source(
         return None, {"partial": True, "partial_reason": f"{stage} timed out"}
     except Exception as error:  # noqa: BLE001 — preserve exact evidence on optional read failure
         logger.debug("%s failed: %s", stage, type(error).__name__)
+        degradations.partial("code_index", "related_source_dropped", error)
         return None, {"partial": True, "partial_reason": f"{stage} failed"}
     if batch and evidence is not None:
         bodies = await definitions_for(
@@ -1200,9 +1208,9 @@ async def _grep_neighbours(
         entries, capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception:
-        # A failed graph read leaves the grep hits intact.
+    except Exception as e:  # a failed graph read leaves the grep hits intact
         logger.warning("code.grep: neighbours block failed for %r", input.pattern, exc_info=True)
+        degradations.partial("code_index", "neighbours_dropped", e)
         return [], False, 0, route
     return entries, capped, tokens, route + "+neighbours"
 
@@ -1447,10 +1455,12 @@ def _issue_grep_cursor(
     complete_contexts: CompleteContexts = frozenset(),
     match_commits: dict[tuple[str, int], str],
     scope: SearchScope,
+    degraded: Sequence[str] = (),
 ) -> str:
     """Store every extracted line (served ones included, so offsets are
     pool positions) and return the cursor for the page after `served`;
-    "" when nothing was extracted past it or the tier is off."""
+    "" when nothing was extracted past it or the tier is off. `degraded`: the
+    scan's notes, which each later page names again."""
     from server.code.app import search_cursor as paging
 
     if not paging.enabled() or len(matches) <= served:
@@ -1473,6 +1483,7 @@ def _issue_grep_cursor(
             "line_mapping": _GREP_LINE_MAPPING_VERSION,
             "partial": partial,
             "partial_reason": partial_reason,
+            "degraded": list(degraded),
             **({"context_source": context_source} if context_source else {}),
             **({"complete_contexts": sorted(complete_contexts)} if complete_contexts else {}),
         },
@@ -1480,6 +1491,25 @@ def _issue_grep_cursor(
         route="grep",
     )
     return paging.encode(kind="g", run_id=pool_id, offset=served, params=ph, indexed_commit="")
+
+
+def _pool_page(
+    pool: list[dict[str, Any]], commits: list[Any], offset: int, limit: int, excluded: set[str]
+) -> tuple[list[dict[str, Any]], dict[tuple[str, int], str], int]:
+    """The page from `offset`: up to `limit` matches outside the `excluded` paths, their
+    commits, and the pool position after the last match read."""
+    page: list[dict[str, Any]] = []
+    match_commits: dict[tuple[str, int], str] = {}
+    i = offset
+    while i < len(pool) and len(page) < limit:
+        m = pool[i]
+        commit = commits[i] if i < len(commits) else ""
+        i += 1
+        if str(m.get("path") or "") in excluded:
+            continue
+        match_commits[(m["path"], m["line"])] = str(commit or "")
+        page.append(m)
+    return page, match_commits, i
 
 
 async def _serve_grep_page(
@@ -1515,21 +1545,13 @@ async def _serve_grep_page(
     payload = row["payload"]
     if payload.get("line_mapping") != _GREP_LINE_MAPPING_VERSION:
         return None, "source_line_mapping_changed", offset
+    degradations.restore(payload.get("degraded"))  # what the scan's fallbacks left
     pool = [dict(m) for m in (payload.get("matches") or [])]
     pool_commits = payload.get("match_commits") or []
     limit = input.effective_limit
-    excluded = set(input.exclude_unit_ids)
-    page: list[dict[str, Any]] = []
-    match_commits: dict[tuple[str, int], str] = {}
-    i = offset
-    while i < len(pool) and len(page) < limit:
-        m = pool[i]
-        commit = pool_commits[i] if i < len(pool_commits) else ""
-        i += 1
-        if str(m.get("path") or "") in excluded:
-            continue
-        match_commits[(m["path"], m["line"])] = str(commit or "")
-        page.append(m)
+    page, match_commits, i = _pool_page(
+        pool, pool_commits, offset, limit, set(input.exclude_unit_ids)
+    )
     has_more = i < len(pool)
     next_cursor = (
         paging.encode(

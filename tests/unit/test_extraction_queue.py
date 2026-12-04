@@ -35,7 +35,7 @@ from server.memory.app import extraction_queue as q
 from server.memory.app import extraction_queue as queue
 from server.memory.app import pending_disclosure
 from server.memory.workers import extraction_queue as worker
-from server.observability import cost_accumulator
+from server.observability import cost_accumulator, degradations
 from server.observability.budget import budget_snapshot
 from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -547,12 +547,24 @@ async def test_pending_disclosure_caches_per_scope_and_fails_quiet(
             raise RuntimeError("no table")
 
     pending_disclosure.reset_cache()
+    unread = ["memory: pending_count_unread (RuntimeError)"]
+    degradations.begin()
     assert (
         await pending_disclosure.pending_extraction(
             org="o", namespace="n", agent="*", user_id=None, ch=_Broken()
         )
         == 0
     )
+    assert degradations.current() == unread
+    # The remembered failure answers the next search, which names it too.
+    degradations.begin()
+    assert (
+        await pending_disclosure.pending_extraction(
+            org="o", namespace="n", agent="*", user_id=None, ch=ch
+        )
+        == 0
+    )
+    assert degradations.current() == unread
 
 
 # ---------------------------------------------------------------- status op

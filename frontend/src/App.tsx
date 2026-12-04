@@ -39,6 +39,7 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
 import {
   useStore,
@@ -92,7 +93,6 @@ const Documents = lazy(() => import("./views/Documents").then((m) => ({ default:
 const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
 const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
 const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
-const Help = lazy(() => import("./views/Help").then((m) => ({ default: m.Help })));
 const Sharing = lazy(() => import("./views/Sharing").then((m) => ({ default: m.Sharing })));
 const Browse = lazy(() => import("./views/Browse").then((m) => ({ default: m.Browse })));
 const CodeView = lazy(() => import("./views/Code").then((m) => ({ default: m.CodeView })));
@@ -269,6 +269,9 @@ export default function App() {
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
       if (!v) {
+        // A /help entry an earlier build pushed: its page on the docs site.
+        const docs = helpAddressDocs(window.location);
+        if (docs) return window.location.replace(docs);
         // An /assistant entry (an earlier build pushed it): the landing page, the assistant over it.
         if (assistantAddress()) void loadDockRuntime().then((m) => m.openFromAssistantAddress(true));
         return;
@@ -751,8 +754,6 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Spending />; // file unchanged, just relabelled
     case "admin:agents":
       return <Agents />;
-    case "help":
-      return <Help />;
     case "admin:users":
       return <AdminUsersView />;
     case "admin:settings":

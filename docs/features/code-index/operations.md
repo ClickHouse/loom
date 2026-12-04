@@ -19,6 +19,12 @@ name, or an indexed namespace's name with a longer or shorter commit hash, when 
 caller can read exactly one match. The result says so in `namespace_resolved`
 ([MCP reference](../../reference/mcp.md#sessions-and-identity)).
 
+On every surface, a code call's `namespace` may name a branch as
+`<repository or namespace>@<branch>` (`ClickHouse/ClickHouse@26.4`). It runs on the
+namespace that indexes that branch of the repository, and authorization runs on that
+namespace as on any other. A branch the repository does not index, or the caller cannot
+read, answers `UNKNOWN_BRANCH` and lists the branches the caller can read.
+
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
 Every answer that returns results carries a `trace_run_id`; report what you did with the
 hits through `code.outcome` so ranking learns from it.
@@ -592,12 +598,19 @@ for row in r.get("co_change_missing", []):
 ```
 
 The diff shape returns the functions the changed lines sit in, the tests linked to them, and
-`co_change_missing`; `files` alone treats every function in those files as changed.
+`co_change_missing`; `files` alone treats every function in those files as changed. A
+line the diff removes sits in a function the index holds. A line it adds sits in a
+function of the diff's new side, which `code.impact` reads for an open pull request
+(`pr_number`) from its overlay: one the index holds, found by the name the parser gives
+it there, or one the pull request adds, which holds its own lines. Without a new side, a
+line the diff adds that is not blank sits in no function, and so does each line of a
+hunk sent with its header alone that replaces lines: `causes` holds `unmapped_changes`
+and `epistemic` is `lower_bound`.
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
-name the same tests; test-map rows of the impacted paths ride as `test_map` rows. A
-change with nothing but leads lists at most four of them here too, and
-`code.test_gate` says in `tests_unnamed` how many more there are.
+name the same tests; test-map rows of the impacted paths ride as `test_map` rows. At
+most four leads are listed here too, and `code.test_gate` says in `tests_unnamed` how
+many more there are.
 Both shapes return `owners`: recency-weighted PR authors over the seed paths, with
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve
@@ -628,7 +641,9 @@ touches only the definitions it edits. Added lines that replace nothing touch th
 definition that holds the lines on both sides of them. When the diff carries its lines
 and not only its hunk headers, the added text decides two more cases: lines that are all
 decorators touch the definition below them, and in Python a run indented as deep as the
-line above it touches the definition that line ends. Text added directly above a
+line above it touches the definition that line ends. A Python decorator the diff removes
+or replaces directly above a `def` or `class` is a line of that definition as well, so
+it touches the function and not the class around it. Text added directly above a
 definition is otherwise a new definition, which the index does not hold. A run added after
 a definition's last line and indented less than that line is not placed: the index holds
 no column for a definition, so the run may sit in that definition or in one around it (a
@@ -653,7 +668,13 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
 - `test_map`: mined history ties the file to an edited file, and says nothing about a
   touched definition. The history is the merged changes the indexed commit contains,
   as of the last `code_graph_stats` pass
-  ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)).
+  ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)). `evidence`
+  names the methods that mined the row. A row the file changed with in merged PRs
+  (`pr_cooccurrence`) comes first, then a row that names the file (its path, an include,
+  a name it registers), then a row only a coverage run made: a coverage run
+  that measured a touched definition is a `coverage` row of its own, so a run left here
+  executed some line of the file, as a suite that calls every function of a directory
+  does for each of them.
 - `file_neighbor`: the file calls `callees` other definitions of the edited files and says
   nothing about a touched definition. Neighbours are a lead when little else is known:
   they are listed only while the other kinds leave fewer than four rows, and never more
@@ -664,8 +685,9 @@ A `static_call` row carries `via` when the chain does not start at the definitio
 (it calls the function a touched nested function is defined in) or `fixture` (it reaches
 through a fixture). Within a kind a file a call chain names a test in is first, the
 nearest hop before the others, then the file linked to more of the touched definitions,
-then the one with more tests doing so, then the more specific `coverage` row. A test file
-is listed once, under its strongest kind.
+then the one with more tests doing so, then the surer `test_map` class above, then the
+more specific `coverage` or `test_map` row. A test file is listed once, under its
+strongest kind.
 
 One row stands ahead of its kind. The test file named after an edited Python module
 (`test_foo.py` for `foo.py`) carries `named_for` with the module's path and comes right
@@ -675,17 +697,20 @@ no call chain; it is a `stem_partner` row unless a call chain links the file too
 several files that carry the name, the one that shares more directories with the module
 is the named one. A tie names none, and a package's `__init__.py` has none.
 
-A `static_call` row at two or more hops and a `file_neighbor` row are leads: a base class
-that every test reaches through its subclasses, or a file many tests call into, links to
-dozens of test files. When every row of a change is a lead, `tests` names at most four of
-them, the strongest first, and `tests_unnamed` counts the ones left out. The cut does not
-fall between `file_neighbor` rows the order cannot tell apart: when the fifth row is as
+A `static_call` row at two or more hops, a `test_map` row and a `file_neighbor` row are
+leads: a base class that every test reaches through its subclasses, a suite that runs
+every function of a directory, or a file many tests call into, links to dozens of test
+files. `tests` names at most four leads, the strongest first, beside every row of
+another kind, and `tests_unnamed` counts the leads left out. A `test_map` row of a file
+changed with the edited file in merged PRs ranks among the `static_call` rows, after a
+one-hop chain and ahead of a longer one. The cut does not fall
+between `file_neighbor` rows the order cannot tell apart: when the fifth lead is as
 strong as the fourth, every neighbour of that strength is left out, so seven files that
-each call one definition of the edited file name none. `static_call` rows of one strength
-are cut by path: each links a test to a touched definition, so a change a call chain
-links to tests always names one. `tests_unnamed` is a lower bound: the index reads at
-most 200 neighbour files, and counts no neighbour beside four or more `static_call` rows.
-A row of any other kind keeps the whole list, and `tests_unnamed` is then 0.
+each call one definition of the edited file name none. `static_call` and `test_map` rows
+of one strength are cut by path: a change a call chain links to tests always names one.
+`tests_unnamed` is a lower bound: the index reads at most 200 test-map rows and 200
+neighbour files, and counts no neighbour beside four or more other rows. It is 0 when
+four or fewer rows are leads.
 
 The touched definitions land in two lists with different meanings:
 
@@ -770,21 +795,20 @@ statement removed after it) is not listed. So when nothing matches at an older c
 never wrote.
 
 The commit must be one the indexed head contains
-([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
-namespace's mirror; `at_commit` equal to the indexed head's full sha reads no mirror. A
-namespace with no indexed head, a commit the mirror places outside the indexed head, an
-abbreviation that matches more than one object on the mirror and no single commit, or
-hex that git reads as a branch or tag name whose commit's sha does not start with it, is
-refused with a validation error that names why: the last one asks for the full sha, which
-git always reads as the commit. An entry's mirror that is still cloning, retrying a
-failed clone or has not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE`
-with a retry hint when this host clones or fetches it (the entry names a remote this host
-may reach): the read starts that clone or fetch. Otherwise what the mirror lacks is
-refused. A git call that fails or times out answers 503 too. A namespace no entry indexes
-reads the scalar entry's mirror when it is in the scalar entry's org (`LOOM_CODE_ORG`),
-and is refused otherwise. Nothing fetches into its mirror for such a read, so a host that
-keeps no mirrors or holds none of it, or a mirror that does not hold the indexed head, is
-refused too. No refusal falls back to an answer at the head.
+([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the mirror
+of the namespace's repository entry; `at_commit` equal to the indexed head's full sha
+reads no mirror. A namespace no entry indexes is refused for any other commit with
+`no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
+entry's (`LOOM_CODE_*`) included. A namespace with no indexed head, a commit the mirror
+lacks or places outside the indexed head, an abbreviation that matches more than one
+object on the mirror and no single commit, or hex that git reads as a branch or tag name
+whose commit's sha does not start with it, is refused with a validation error that names
+why: the last one asks for the full sha, which git always reads as the commit. An
+entry's mirror that is still cloning, retrying a failed clone or has not fetched the
+indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when this host
+clones or fetches it (the entry names a remote this host may reach): the read starts
+that clone or fetch. Otherwise what the mirror lacks is refused. A git call that fails
+or times out answers 503 too. No refusal falls back to an answer at the head.
 
 ## History, PRs and releases
 
@@ -835,7 +859,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
 | `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                           |
 | `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
-| `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                                         |
+| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                      |
 | `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
 
 `code.repos` finds a fork's parent by asking GitHub whether a `repos` candidate is a fork.

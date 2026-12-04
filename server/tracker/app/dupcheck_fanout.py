@@ -34,8 +34,12 @@ async def _may_read_tracker(
     read only with a grant on itself; a standard one by whoever may read it or any code
     namespace bound to it. `hides_answer`: the caller named it (see `row_in_scope`).
     `operator`: the operator's repositories (`binding.operator_repositories`) when the
-    caller read them once for many trackers; None: `code_namespaces_linking` reads them."""
-    from server.auth.authz import row_in_scope
+    caller read them once for many trackers; None: `code_namespaces_linking` reads them.
+    Refused where a grant could not be read and no other way admits: that marks the
+    request when `hides_answer`, else is noted (`identity: tracker_unverified`), unnamed."""
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
+    from server.observability import degradations
     from server.operations.base import Role
     from server.tracker.app.binding import code_namespaces_linking
     from server.tracker.domain.namespaces import tracker_namespace
@@ -43,16 +47,21 @@ async def _may_read_tracker(
     target = tracker_namespace(org, ns)
     if target is None:
         return False
-    if await row_in_scope(org, ns, Role.VIEWER, hides_answer=hides_answer):
-        return True
-    if target.restricted:
-        return False
-    code = [c for c, kind in code_kinds.items() if kind == "code"]
-    # The org's links: a maintainer's, else the operator's map for its own repositories.
-    for code_ns in code_namespaces_linking(org, ns, code, operator=operator):
-        if await row_in_scope(org, code_ns, Role.VIEWER, hides_answer=hides_answer):
-            return True
-    return False
+    verdict = await row_reach(org, ns, Role.VIEWER)
+    if not verdict and not target.restricted:
+        code = [c for c, kind in code_kinds.items() if kind == "code"]
+        # The org's links: a maintainer's, else the operator's map for its own repositories.
+        for code_ns in code_namespaces_linking(org, ns, code, operator=operator):
+            linked = await row_reach(org, code_ns, Role.VIEWER)
+            if linked:
+                return True
+            if linked is None:
+                verdict = None
+    if verdict is None and hides_answer:
+        note_answered_unverified()
+    elif verdict is None:
+        degradations.partial("identity", "tracker_unverified")
+    return bool(verdict)
 
 
 async def readable_tracker_namespaces(
