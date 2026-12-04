@@ -35,14 +35,49 @@ class _Resp:
 class _Server:
     """Fake conversation.append endpoint with idempotency and recording switch."""
 
-    def __init__(self, *, logging_on: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        logging_on: bool = True,
+        append_fields: list[str] | None = None,
+        ignored_args: list[str] | None = None,
+    ) -> None:
         self.logging_on = logging_on
+        self.append_fields = (
+            append_fields
+            if append_fields is not None
+            else [
+                "org",
+                "namespace",
+                "agent",
+                "thread_id",
+                "msg_id",
+                "role",
+                "content",
+                "ts",
+                "source_class",
+            ]
+        )
+        self.ignored_args = ignored_args or []
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[dict[str, Any]] = []
 
     def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
+        if getattr(req, "full_url", "").endswith("/v1/ops.capabilities"):
+            return _Resp(
+                {"ops": [{"name": "conversation.append", "request_fields": self.append_fields}]}
+            )
         body = json.loads(req.data)
         self.calls.append(body)
+        if self.ignored_args:
+            return _Resp(
+                {
+                    "msg_id": body["msg_id"],
+                    "stored": True,
+                    "reason": "",
+                    "ignored_args": self.ignored_args,
+                }
+            )
         if not self.logging_on:
             return _Resp({"msg_id": body["msg_id"], "stored": False, "reason": "logging_disabled"})
         key = (body["thread_id"], body["msg_id"])
@@ -369,6 +404,16 @@ def test_redaction_uses_ascii_word_boundaries_and_unicode_whitespace() -> None:
     assert "tok_bearer_123" not in redacted
     assert "dXNlcjpwYXNz" not in redacted
 
+    bom_secrets = (
+        'api_key\ufeff=\ufeff"bomsecretval" '
+        "Bearer\ufeffbom-secret-token "
+        "Authorization:\ufeffBasic\ufeffdXNlcjpib20="
+    )
+    bom_redacted = redact_secrets(bom_secrets)
+    assert "bomsecretval" not in bom_redacted
+    assert "bom-secret-token" not in bom_redacted
+    assert "dXNlcjpib20=" not in bom_redacted
+
 
 def test_missing_turn_timestamps_do_not_reorder_replies(tmp_path: Path) -> None:
     from server.cli._transcript_exports import read_export_zip
@@ -688,3 +733,25 @@ def test_normalize_timestamps_caps_at_now_without_tying(tmp_path: Path) -> None:
     ceiling = datetime.now(UTC)
     assert all(t.ts is not None and t.ts <= ceiling for t in turns)
     assert turns[0].ts < turns[1].ts < turns[2].ts  # type: ignore[operator]
+
+
+def test_old_server_without_ts_or_source_class_is_rejected_before_sending(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "claude.zip"
+    _make_zip(src, _claude_export())
+
+    old_server = _Server(
+        append_fields=["org", "namespace", "agent", "thread_id", "msg_id", "role", "content"]
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", old_server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 4
+    assert old_server.calls == []
+    assert old_server.rows == {}
+    assert "does not support historical ts/source_class" in capsys.readouterr().err
+
+    ignored_server = _Server(ignored_args=["ts", "source_class"])
+    monkeypatch.setattr(urllib.request, "urlopen", ignored_server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="1")) == 4
+    assert len(ignored_server.calls) == 1
+    assert "ignored ts/source_class" in capsys.readouterr().err

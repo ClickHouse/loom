@@ -30,12 +30,12 @@ _SECRET_ASSIGNMENT_RE = re.compile(
 _JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}", re.ASCII)
 _BEARER_RE = re.compile(r"(?a:\b)(Bearer)[\s\ufeff]+[^\s\ufeff\"'\\]+", re.IGNORECASE)
 _BASIC_AUTH_RE = re.compile(
-    r"""((?a:\b)Authorization["']?[\s\ufeff]*[:=][\s\ufeff]*["']?Basic)"""
-    r"""[\s\ufeff]+[^\s\ufeff"'\\]+""",
+    r"((?a:\b)Authorization[\"']?[\s\ufeff]*[:=][\s\ufeff]*[\"']?Basic)[\s\ufeff]+[^\s\ufeff\"'\\]+",
     re.I,
 )
 _URL_CREDENTIALS_RE = re.compile(
-    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.I
+    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}://)[^\s\ufeff/@\"']{1,256}:[^\s\ufeff/@\"']{0,256}@",
+    re.I,
 )
 
 

@@ -148,6 +148,56 @@ def _http_error_line(e: urllib.error.HTTPError) -> str:
     return error_line(e.code, str(e.reason), raw)
 
 
+def _check_export_append_support(base: str, headers: dict[str, str]) -> int:
+    """Verify via `ops.capabilities` that `conversation.append` accepts `ts` and `source_class`."""
+    import json as _json
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"{base}/v1/ops.capabilities",
+        data=b"{}",
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_resp = resp.read()
+    except urllib.error.HTTPError as e:
+        print(f"ERROR: could not check server capabilities: {_http_error_line(e)}", file=sys.stderr)
+        return 6
+    except urllib.error.URLError as e:
+        print(f"ERROR: network error checking server capabilities: {e}", file=sys.stderr)
+        return 7
+    except OSError as e:
+        print(
+            f"ERROR: no answer from {base} ({type(e).__name__}: {e})",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        parsed = _json.loads(raw_resp or b"{}")
+    except _json.JSONDecodeError:
+        parsed = {}
+    ops = parsed.get("ops") if isinstance(parsed, dict) else None
+    append_op = next(
+        (
+            op
+            for op in (ops if isinstance(ops, list) else [])
+            if isinstance(op, dict) and op.get("name") == "conversation.append"
+        ),
+        None,
+    )
+    fields = set(append_op.get("request_fields") or []) if append_op else set()
+    if not {"ts", "source_class"} <= fields:
+        print(
+            f"ERROR: server at {base} does not support historical ts/source_class on "
+            "conversation.append; upgrade the server before importing exports",
+            file=sys.stderr,
+        )
+        return 4
+    return 0
+
+
 def _post_conversation_turn(
     base: str,
     headers: dict[str, str],
@@ -297,6 +347,10 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
     org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
 
+    cap_code = _check_export_append_support(base, headers)
+    if cap_code != 0:
+        return cap_code
+
     written = 0
     skipped = 0
     for c in picked:
@@ -319,6 +373,13 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
             code, resp = _post_conversation_turn(base, headers, body, idx, written)
             if code != 0:
                 return code
+            ignored = {str(x) for x in (resp.get("ignored_args") or [])}
+            if ignored & {"ts", "source_class"}:
+                print(
+                    "ERROR: server ignored ts/source_class on conversation.append; aborting import",
+                    file=sys.stderr,
+                )
+                return 4
             reason = str(resp.get("reason") or "")
             if resp.get("stored") is False:
                 if reason == "logging_disabled":
