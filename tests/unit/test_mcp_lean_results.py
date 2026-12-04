@@ -171,6 +171,20 @@ def test_lean_cuts_the_payload_by_more_than_half() -> None:
     assert after < before / 2, (before, after)
 
 
+def test_a_row_served_short_says_so() -> None:
+    """`body_truncated` stays when it is true: a shared row served short under
+    `bodies="unit"` has an empty `next`, so nothing else says it was cut."""
+    rows = [
+        {"memory_key": "release/checklist", "content_excerpt": "h", "body_truncated": True},
+        {"memory_key": "whole", "content_excerpt": "w", "body_truncated": False, "next": ""},
+    ]
+    out = lean_result({"results": rows, "abstain": False}, {"query": "release checklist"})
+    assert out["results"] == [
+        {"memory_key": "release/checklist", "content_excerpt": "h", "body_truncated": True},
+        {"memory_key": "whole", "content_excerpt": "w"},
+    ]
+
+
 def test_explain_keeps_everything() -> None:
     assert lean_result(PAYLOAD, {"query": "x", "explain": True}) is PAYLOAD
     assert lean_result(PAYLOAD, None) == lean(PAYLOAD)

@@ -83,6 +83,7 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -174,6 +175,7 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -267,6 +269,7 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -362,6 +365,7 @@
     "query": "where do I go",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -455,6 +459,7 @@
     "query": "q",
     "top_k": 2,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "this",
     "recipe": "",
     "bodies": "none",
@@ -548,6 +553,7 @@
     "query": "q",
     "top_k": 100,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -643,6 +649,7 @@
     "tags": [
      "a"
     ],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "fast",
     "bodies": "excerpt",
@@ -755,6 +762,7 @@
     "query": "crash in merge",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -797,6 +805,7 @@
     "query": "q",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -871,6 +880,7 @@
     "query": "q",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
@@ -964,9 +974,224 @@
     "query": "q",
     "top_k": 5,
     "tags": [],
+    "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "excerpt",
+    "page": "",
+    "explain": false,
+    "repo_namespace": ""
+   }
+  }
+ ],
+ "summaries_served_short": [
+  {
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "loom_search 'q': 3 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n[2026-03-02] [pr/7] (semantic) PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\") reads the whole record]\n\n[2026-03-02] [pr/7] (semantic) PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\") reads the whole record]\n\n[2026-03-02] [fp/ttl] (semantic) A TTL warning on a view is not a bug.\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
+     }
+    ],
+    "isError": false,
+    "structuredContent": {
+     "memory": {
+      "results": [
+       {
+        "memory_key": "pr/7",
+        "memory_type": "semantic",
+        "content_excerpt": "PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026",
+        "rank_score": 0.8,
+        "valid_at": "2026-03-02T00:00:00",
+        "agent": "pr-bot",
+        "source": "fact",
+        "body_truncated": true,
+        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\")"
+       },
+       {
+        "memory_key": "pr/7",
+        "memory_type": "semantic",
+        "content_excerpt": "PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026",
+        "rank_score": 0.8,
+        "valid_at": "2026-03-02T00:00:00",
+        "agent": "pr-bot",
+        "source": "fact",
+        "body_truncated": true,
+        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\")"
+       },
+       {
+        "memory_key": "fp/ttl",
+        "memory_type": "semantic",
+        "content_excerpt": "A TTL warning on a view is not a bug.",
+        "rank_score": 0.8,
+        "valid_at": "2026-03-02T00:00:00",
+        "agent": "pr-bot",
+        "source": "fact"
+       }
+      ]
+     },
+     "knowledge": {
+      "results": [
+       {
+        "source_uri": "loom://runbooks/freeze",
+        "content": "The freeze starts two days\nbefore the cut.",
+        "namespace": "team",
+        "similarity": 0.52,
+        "tags": [
+         "kind:runbook"
+        ],
+        "section": "Release > Freeze"
+       }
+      ]
+     },
+     "profile": {
+      "results": [
+       {
+        "label": "home_city",
+        "value": "Lives in\nBerlin",
+        "namespace": "alice",
+        "score": 0.7
+       }
+      ]
+     },
+     "conversations": {
+      "results": [
+       {
+        "thread_id": "4ab6",
+        "msg_id": "8a46",
+        "role": "user",
+        "content": "which location\nare you on?",
+        "ts": "2026-07-14 11:07:12"
+       },
+       {
+        "thread_id": "9c01",
+        "content_excerpt": "the other thread",
+        "created_at": "2026-07-15 08:00:00",
+        "namespace": "team"
+       }
+      ]
+     },
+     "namespaces_skipped": []
+    }
+   },
+   "asked": {
+    "org": "acme",
+    "namespace": "alice",
+    "agent": "claude-code",
+    "query": "q",
+    "top_k": 5,
+    "tags": [],
+    "kinds_first": [],
+    "namespace_scope": "all_mine",
+    "recipe": "",
+    "bodies": "full",
+    "page": "",
+    "explain": false,
+    "repo_namespace": ""
+   }
+  }
+ ],
+ "summaries_served_short_without_a_block": [
+  {
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "loom_search 'q': 3 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [pr/7] (ns=alice) PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\") reads the whole record]\n  - [pr/7] (ns=alice) PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026 [cut here: memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\") reads the whole record]\n  - [fp/ttl] (ns=alice) A TTL warning on a view is not a bug.\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
+     }
+    ],
+    "isError": false,
+    "structuredContent": {
+     "memory": {
+      "results": [
+       {
+        "memory_key": "pr/7",
+        "memory_type": "semantic",
+        "content_excerpt": "PR#7 (SQL): TTL columns refuse updates. changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes changes\u2026",
+        "rank_score": 0.8,
+        "valid_at": "2026-03-02T00:00:00",
+        "agent": "pr-bot",
+        "source": "fact",
+        "body_truncated": true,
+        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s1\")"
+       },
+       {
+        "memory_key": "pr/7",
+        "memory_type": "semantic",
+        "content_excerpt": "PR#7 (docs): the TTL page names it. edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits edits e\u2026",
+        "rank_score": 0.8,
+        "valid_at": "2026-03-02T00:00:00",
+        "agent": "pr-bot",
+        "source": "fact",
+        "body_truncated": true,
+        "next": "memory.get(namespace=\"alice\", memory_key=\"pr/7\", agent=\"pr-bot\", session_id=\"s2\")"
+       },
+       {
+        "memory_key": "fp/ttl",
+        "memory_type": "semantic",
+        "content_excerpt": "A TTL warning on a view is not a bug.",
+        "rank_score": 0.8,
+        "valid_at": "2026-03-02T00:00:00",
+        "agent": "pr-bot",
+        "source": "fact"
+       }
+      ]
+     },
+     "knowledge": {
+      "results": [
+       {
+        "source_uri": "loom://runbooks/freeze",
+        "content": "The freeze starts two days\nbefore the cut.",
+        "namespace": "team",
+        "similarity": 0.52,
+        "tags": [
+         "kind:runbook"
+        ],
+        "section": "Release > Freeze"
+       }
+      ]
+     },
+     "profile": {
+      "results": [
+       {
+        "label": "home_city",
+        "value": "Lives in\nBerlin",
+        "namespace": "alice",
+        "score": 0.7
+       }
+      ]
+     },
+     "conversations": {
+      "results": [
+       {
+        "thread_id": "4ab6",
+        "msg_id": "8a46",
+        "role": "user",
+        "content": "which location\nare you on?",
+        "ts": "2026-07-14 11:07:12"
+       },
+       {
+        "thread_id": "9c01",
+        "content_excerpt": "the other thread",
+        "created_at": "2026-07-15 08:00:00",
+        "namespace": "team"
+       }
+      ]
+     },
+     "namespaces_skipped": []
+    }
+   },
+   "asked": {
+    "org": "acme",
+    "namespace": "alice",
+    "agent": "claude-code",
+    "query": "q",
+    "top_k": 5,
+    "tags": [],
+    "kinds_first": [],
+    "namespace_scope": "all_mine",
+    "recipe": "",
+    "bodies": "full",
     "page": "",
     "explain": false,
     "repo_namespace": ""
