@@ -208,6 +208,7 @@ JSONEOF
       mkdir -p "$WORK/modern-yarn"
       ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
       yarn_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
+      yarn_env+=(YARN_ENABLE_TELEMETRY=0)
     fi
   fi
   if [[ ${#targets[@]} -eq 0 ]]; then
@@ -217,8 +218,12 @@ JSONEOF
     # delta that selected none (only TypeScript files no member owns changed), still
     # writes an empty index: the root pass is what the list exists to avoid.
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
-      env "${yarn_env[@]}" NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-        "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
+      (
+        # A subshell, not `env`: env would read a binary path holding `=` as a variable.
+        [[ ${#yarn_env[@]} -eq 0 ]] || export "${yarn_env[@]}"
+        NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+          "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
+      )
     else
       : >"$WORK/index.scip"
     fi

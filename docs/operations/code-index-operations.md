@@ -681,7 +681,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository.
   The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
   `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
-  fails the TypeScript pass even when the link points inside the repository.
+  fails the TypeScript pass even when the link points inside the repository. The indexer
+  also runs Yarn to list a yarn workspace's projects, with the repository's Yarn binary
+  ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's
+  rc file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`

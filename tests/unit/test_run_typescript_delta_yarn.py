@@ -20,7 +20,8 @@ _SCRIPT = (
 # Records the `yarn` scip-typescript would list the workspaces with.
 _FAKE_SCIP = """#!/usr/bin/env bash
 echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-}\
- rc=${YARN_RC_FILENAME-} work=${TMPDIR##*/}" >>"$CALLS"
+ rc=${YARN_RC_FILENAME-}${YARN_ENABLE_TELEMETRY:+ telemetry=$YARN_ENABLE_TELEMETRY}\
+ work=${TMPDIR##*/}" >>"$CALLS"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
@@ -43,7 +44,8 @@ def _workspace(
 ) -> tuple[Path, str, dict[str, str]]:
     """A committed yarn workspace, its head commit, and the harness environment over it.
     `layout` "link" commits yarn.lock as a link to the lockfile; "pnpm" adds a
-    pnpm-workspace.yaml."""
+    pnpm-workspace.yaml; "relbin" puts an untracked yarn-modern first on PATH through a
+    relative entry."""
     repo = tmp_path / "repo"
     files = {
         "package.json": '{"name": "root", "private": true, "workspaces": ["pkgs/*"]}',
@@ -88,9 +90,15 @@ def _workspace(
             if tool.name != "yarn-modern":
                 (shadow / tool.name).symlink_to(tool)
         system.append(str(shadow))
+    relative = []
+    if layout == "relbin":
+        (repo / "relbin").mkdir()
+        (repo / "relbin" / "yarn-modern").write_text("#!/bin/sh\necho modern\n")
+        (repo / "relbin" / "yarn-modern").chmod(0o755)
+        relative = ["relbin"]
     env = {
         **os.environ,
-        "PATH": os.pathsep.join([str(bin_dir), *system]),
+        "PATH": os.pathsep.join([*relative, str(bin_dir), *system]),
         "CALLS": str(tmp_path / "calls"),
         "DELTA_OUT": str(tmp_path / "delta.json"),
         "PYTHON": str(bin_dir / "python"),
@@ -114,10 +122,18 @@ MODERN = "__metadata:\n  version: 10\n"
 @pytest.mark.parametrize(
     ("lockfile", "projects", "modern_yarn", "layout", "expected"),
     [
-        (MODERN, None, True, "", "yarn=modern ignore_path=1 rc=.loom-indexer-{work}.yml"),
+        (
+            MODERN,
+            None,
+            True,
+            "",
+            "yarn=modern ignore_path=1 rc=.loom-indexer-{work}.yml telemetry=0",
+        ),
         ("# yarn lockfile v1\n", None, True, "", "yarn=classic ignore_path=1 rc="),
         # A classic lockfile needs no yarn-modern.
         ("# yarn lockfile v1\n", None, False, "", "yarn=classic ignore_path=1 rc="),
+        # A classic lockfile never looks for yarn-modern, so a relative one does not matter.
+        ("# yarn lockfile v1\n", None, True, "relbin", "yarn=classic ignore_path=1 rc="),
         # A linked yarn.lock is not read as a modern lockfile.
         (MODERN, None, True, "link", "yarn=classic ignore_path=1 rc="),
         # Named projects pass no workspace flag, so scip-typescript never runs yarn.
@@ -157,13 +173,9 @@ def test_a_modern_yarn_workspace_without_the_shipped_modern_yarn_stops_and_says_
 def test_a_yarn_modern_found_through_a_relative_path_entry_stops_and_says_so(
     tmp_path: Path,
 ) -> None:
-    repo, head, env = _workspace(tmp_path, MODERN)
     # The harness runs inside the checkout, so a relative entry is resolved there. An
     # absolute yarn-modern later on PATH does not make the first one usable.
-    (repo / "relbin").mkdir()
-    (repo / "relbin" / "yarn-modern").write_text("#!/bin/sh\necho modern\n")
-    (repo / "relbin" / "yarn-modern").chmod(0o755)
-    env["PATH"] = os.pathsep.join(["relbin", env["PATH"]])
+    repo, head, env = _workspace(tmp_path, MODERN, layout="relbin")
     result = _run(repo, "--full", head, env)
     assert result.returncode == 1
     assert "the first one is not at an absolute path" in result.stderr
