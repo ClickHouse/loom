@@ -35,10 +35,13 @@ the request. A selection holds at most 240 identities, so a proof's deadline, on
 seconds. The resulting setup grant is as old as its oldest check and expires when that
 check is 300 seconds old, the age setup accepts, which leaves at least 56 seconds to
 preview and confirm the largest selection. A worker that needs longer for one identity
-makes the proof answer `timeout`. Access checks, the proof's and a stored-copy
-confirmation's, use two request slots of their own on Loom's side of each worker, apart
-from the live reads' `max_live_requests`, so neither refuses the other in Loom. The
-bundled worker admits both through one read limit, so there they share its slots.
+makes the proof answer `timeout`. A proof reserves two request slots of its own on
+Loom's side of the worker for its whole run, so proofs on one worker run one at a time
+on each server process: a second is refused `overloaded` before it sends any check, and
+a proof never fails partway for capacity. Stored-copy confirmations have two slots that
+proofs never take, and live reads keep `max_live_requests`, so none of the three refuses
+another in Loom. The bundled worker admits live reads and access checks through one read
+limit, so there they share its slots.
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by
@@ -66,8 +69,8 @@ change an approval: an impersonated or answer token cannot, and the change appli
 to the approval generation the administrator read. Removing an approval needs no
 provisioned profile. A worker's optional `max_live_requests`, 8 by default and at most
 64, caps its concurrent live reads on each server process; a read over the cap answers
-`overloaded`. Access checks and enrollment requests have their own two slots each and do
-not count against it.
+`overloaded`. Selection proofs, stored-copy checks and enrollment requests each have two
+slots of their own and do not count against it.
 
 The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries configure
 mutual TLS; the client key must be an unencrypted PEM. `grant_key_file` names Loom's

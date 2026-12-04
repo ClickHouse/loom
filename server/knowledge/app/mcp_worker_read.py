@@ -7,9 +7,10 @@ import hashlib
 import math
 import ssl
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 
 import httpx
@@ -28,9 +29,12 @@ _ENROLLMENT_PATH = "/v1/enroll"
 _MAX_ENROLLMENT_BODY = 8192 + 64
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
-# Access checks (the selection proof, a stored-copy confirmation) have their own slots,
-# as many as a proof runs at once, so they and live reads never refuse each other here.
-_CHECK_CAPACITY = SELECTION_PARALLELISM
+# Access checks have slots apart from live reads, so neither refuses the other here: one
+# selection proof reserves its share for its whole run, and stored-copy checks have theirs.
+_PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
+_STORED_CHECK_SLOTS = SELECTION_PARALLELISM  # not a setting: a share proofs never take
+# The request slots each share holds on one channel.
+type _Share = Literal["live", "proof", "stored"]
 # not a setting: the fixed check-access answer (ids, a digest, a time), with margin
 _MAX_CHECK_BODY = 1024
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
@@ -157,6 +161,14 @@ class WorkerAccess(BaseModel):
     document: None
 
 
+class ProofCheck(Protocol):
+    """A selection proof's access check, as `WorkerReadChannel.selection_proof` yields it."""
+
+    async def __call__(
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
+    ) -> WorkerAccess: ...
+
+
 def _answers(reading: WorkerReading | WorkerAccess, issued: _Issued) -> None:
     if reading.request_id != issued.request_id or not (
         issued.issued_at - _CLOCK_SKEW_S <= reading.fetched_at < issued.expires_at
@@ -223,11 +235,13 @@ class WorkerReadChannel:
         self._key = signing_key
         self._seconds = grant_seconds
         self._maximum = max_response_bytes
-        self._slots: dict[WorkerOperation, int] = {
+        self._slots: dict[_Share, int] = {
             "live": max_inflight,
-            "check_access": _CHECK_CAPACITY,
+            "proof": _PROOF_SLOTS,
+            "stored": _STORED_CHECK_SLOTS,
         }
-        self._busy: dict[WorkerOperation, int] = {"live": 0, "check_access": 0}
+        self._busy: dict[_Share, int] = {"live": 0, "proof": 0, "stored": 0}
+        self._proving = False
         self._enrolling = 0
         self._client = httpx.AsyncClient(
             trust_env=False,
@@ -236,7 +250,9 @@ class WorkerReadChannel:
             timeout=grant_seconds,
             verify=tls or True,
             limits=httpx.Limits(
-                max_connections=max_inflight + _CHECK_CAPACITY + _ENROLLMENT_CAPACITY,
+                max_connections=(
+                    max_inflight + _PROOF_SLOTS + _STORED_CHECK_SLOTS + _ENROLLMENT_CAPACITY
+                ),
                 max_keepalive_connections=max_inflight,
             ),
         )
@@ -297,6 +313,7 @@ class WorkerReadChannel:
         return await self._exchange(
             scope,
             "live",
+            "live",
             require_current,
             lambda payload, issued: _validate_reading(payload, scope, issued),
         )
@@ -304,24 +321,45 @@ class WorkerReadChannel:
     async def check_access(
         self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
     ) -> WorkerAccess:
-        """Confirm the requester's current upstream access to `scope`'s resource, without its
-        content. `require_current` checks `scope` before the request and after the reply."""
+        """Confirm the requester's current upstream access to `scope`'s stored copy, without
+        its content. `require_current` checks `scope` before the request and after the reply."""
         return await self._exchange(
-            scope, "check_access", require_current, _validate_access, check_first=True
+            scope, "check_access", "stored", require_current, _validate_access, check_first=True
+        )
+
+    @asynccontextmanager
+    async def selection_proof(self) -> AsyncIterator[ProofCheck]:
+        """Reserve the proof share for one selection proof's whole run, or refuse it before
+        any check is sent, so a proof never fails partway for capacity. The yielded check
+        works as `check_access` does, in that share."""
+        if self._proving:
+            raise WorkerReadRefused("overloaded")
+        self._proving = True
+        try:
+            yield self._proof_check
+        finally:
+            self._proving = False
+
+    async def _proof_check(
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
+    ) -> WorkerAccess:
+        return await self._exchange(
+            scope, "check_access", "proof", require_current, _validate_access, check_first=True
         )
 
     async def _exchange[T](
         self,
         scope: WorkerReadScope,
         operation: WorkerOperation,
+        share: _Share,
         require_current: Callable[[], Awaitable[WorkerReadScope]],
         validate: Callable[[bytearray, _Issued], T],
         *,
         check_first: bool = False,
     ) -> T:
-        if self._busy[operation] >= self._slots[operation]:
+        if self._busy[share] >= self._slots[share]:
             raise WorkerReadRefused("overloaded")
-        self._busy[operation] += 1
+        self._busy[share] += 1
         try:
             with private_work():
                 async with asyncio.timeout(self._seconds):
@@ -349,4 +387,4 @@ class WorkerReadChannel:
         except httpx.HTTPError:
             raise WorkerReadRefused("unavailable") from None
         finally:
-            self._busy[operation] -= 1
+            self._busy[share] -= 1

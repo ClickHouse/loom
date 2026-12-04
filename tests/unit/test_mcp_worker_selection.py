@@ -1,6 +1,8 @@
 import asyncio
 import json
+import time
 import unittest
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from unittest.mock import create_autospec, patch
 from uuid import UUID
@@ -17,6 +19,17 @@ from server.knowledge.domain.mcp_identity import ResourceIdentity, selection_sha
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
 
+def _reserving(channel):
+    """Make a mocked channel's proof reservation yield its `check_access` mock."""
+
+    @asynccontextmanager
+    async def proof():
+        yield channel.check_access
+
+    channel.selection_proof = proof
+    return channel
+
+
 class TestSelectionVerification(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         connection = ReaderConnection("alice", UUID(int=1), UUID(int=2), 3, "b" * 64)
@@ -27,7 +40,7 @@ class TestSelectionVerification(unittest.IsolatedAsyncioTestCase):
         self.resources = tuple(
             ResourceIdentity(id=f"urn:document:{number}", type="resource") for number in range(5)
         )
-        self.channel = create_autospec(WorkerReadChannel, instance=True)
+        self.channel = _reserving(create_autospec(WorkerReadChannel, instance=True))
         self.started: list[str] = []
         self.inflight = 0
         self.peak = 0
@@ -119,9 +132,26 @@ class _VirtualTimeLoop(asyncio.SelectorEventLoop):
 
     def _run_once(self) -> None:
         ready, scheduled = self._ready, self._scheduled  # type: ignore[attr-defined]
-        if not ready and scheduled:
-            self._virtual = max(self._virtual, scheduled[0].when())
+        # The base loop drops cancelled timers only after this, so skip them here.
+        live = [handle.when() for handle in scheduled if not handle.cancelled()]
+        if not ready and live:
+            self._virtual = max(self._virtual, min(live))
         super()._run_once()  # type: ignore[misc]
+
+
+def test_the_virtual_clock_skips_cancelled_timers() -> None:
+    # A cancelled timer before the next live one must not make the loop wait in real
+    # time for the gap between them.
+    async def wait() -> float:
+        loop = asyncio.get_running_loop()
+        loop.call_later(1, lambda: None).cancel()
+        await asyncio.sleep(30)
+        return loop.time()
+
+    started = time.monotonic()
+    with asyncio.Runner(loop_factory=_VirtualTimeLoop) as runner:
+        assert runner.run(wait()) == 30
+    assert time.monotonic() - started < 5
 
 
 def _prove(count: int, per_check: float, *, first: float | None = None) -> tuple[int, float]:
@@ -130,7 +160,7 @@ def _prove(count: int, per_check: float, *, first: float | None = None) -> tuple
     virtual time the proof took."""
     connection = ReaderConnection("alice", UUID(int=1), UUID(int=2), 3, "b" * 64)
     authority = SelectionAuthority("org", "team", UUID(int=4), UUID(int=5), 6, 7, connection)
-    channel = create_autospec(WorkerReadChannel, instance=True)
+    channel = _reserving(create_autospec(WorkerReadChannel, instance=True))
     checked: list[str] = []
 
     async def check(scope, *, require_current):
@@ -202,6 +232,7 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
             self.live_started.set()
             await self.release_live.wait()
             return httpx.Response(503)
+        self.checks = getattr(self, "checks", 0) + 1
         await asyncio.sleep(0.01)  # two checks overlap
         body = {
             "status": "ok",
@@ -251,11 +282,23 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
             return scope
 
         live = asyncio.create_task(channel.run(scope, require_current=still))
-        await self.live_started.wait()
-        with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
-            await channel.run(scope, require_current=still)
-        receipt = await self._prove(channel, 4)
-        self.assertEqual(receipt.selection_generation, self.authority.selection_generation)
-        self.release_live.set()
-        with self.assertRaisesRegex(WorkerReadRefused, "^unavailable$"):
-            await live
+        try:
+            await self.live_started.wait()
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.run(scope, require_current=still)
+            receipt = await self._prove(channel, 4)
+            self.assertEqual(receipt.selection_generation, self.authority.selection_generation)
+        finally:
+            self.release_live.set()
+            live.cancel()
+            await asyncio.gather(live, return_exceptions=True)
+
+    async def test_a_second_proof_is_refused_before_any_check(self):
+        channel = self._channel(max_inflight=1)
+        async with channel.selection_proof():
+            self.checks = 0
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await self._prove(channel, 4)
+            self.assertEqual(self.checks, 0)
+        await self._prove(channel, 2)
+        self.assertEqual(self.checks, 2)

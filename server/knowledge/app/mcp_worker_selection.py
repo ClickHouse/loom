@@ -21,7 +21,7 @@ from server.knowledge.domain.mcp_worker_setup import (
 from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerMode
 
 if TYPE_CHECKING:
-    from server.knowledge.app.mcp_worker_read import WorkerReadChannel
+    from server.knowledge.app.mcp_worker_read import ProofCheck, WorkerReadChannel
 
 
 @dataclass(frozen=True, repr=False)
@@ -68,11 +68,13 @@ async def verify_worker_selection(
     except WorkerSetupRejected:
         raise WorkerReadRefused("denied") from None
     with private_work():
-        try:
-            async with asyncio.timeout(setup.proof_seconds(len(items))):
-                oldest = await _check_all(authority, items, channel, current)
-        except TimeoutError:
-            raise WorkerReadRefused("timeout") from None
+        # Refused `overloaded` before any check while another proof holds the reservation.
+        async with channel.selection_proof() as check:
+            try:
+                async with asyncio.timeout(setup.proof_seconds(len(items))):
+                    oldest = await _check_all(authority, items, check, current)
+            except TimeoutError:
+                raise WorkerReadRefused("timeout") from None
     return VerifiedSelectionGrant(
         authority.org,
         authority.connection,
@@ -90,7 +92,7 @@ async def verify_worker_selection(
 async def _check_all(
     expected: SelectionAuthority,
     items: tuple[ResourceIdentity, ...],
-    channel: WorkerReadChannel,
+    check: ProofCheck,
     current: Callable[[], Awaitable[SelectionAuthority | None]],
 ) -> int:
     """Each check rechecks authority before its request and after its reply, and is
@@ -109,7 +111,7 @@ async def _check_all(
         # moment the worker's answer can describe.
         stamps.append(int(time.time()))
         async with asyncio.timeout(setup.SELECTION_CHECK_SECONDS):
-            await channel.check_access(scope, require_current=require_current)
+            await check(scope, require_current=require_current)
 
     parallelism = setup.SELECTION_PARALLELISM
     for start in range(0, len(items), parallelism):
