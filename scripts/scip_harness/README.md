@@ -205,10 +205,10 @@ checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is
 enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other
 `workspaces` root (`yarn-modern`, from `scripts/install-code-toolchains.sh`,
 instead when its `yarn.lock` is a modern lockfile). The first `yarn-modern` on
-PATH must sit in an absolute directory: the harness runs inside the checkout,
-where a relative entry would find a file the repository committed. **An unbuilt
-monorepo loses every cross-package reference**: a package's `exports` table
-points at its `dist/`, which does not exist, so
+PATH must be found through an absolute PATH entry: the harness runs inside the
+checkout, where a relative entry would find a file the repository committed.
+**An unbuilt monorepo loses every cross-package reference**: a package's
+`exports` table points at its `dist/`, which does not exist, so
 `import { f } from "@langfuse/shared"` resolves to nothing. Run
 `scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
 the workspace packages' `exports` (dist → src) into each consumer's

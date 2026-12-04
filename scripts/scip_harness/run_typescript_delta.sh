@@ -31,8 +31,8 @@
 # The checkout needs node_modules (`pnpm install --frozen-lockfile --ignore-scripts` is
 # enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other `workspaces` root,
 # and `yarn-modern` (scripts/install-code-toolchains.sh) instead when its `yarn.lock` is a
-# modern lockfile. The first `yarn-modern` on PATH must sit in an absolute directory: the
-# harness runs inside the checkout, where a relative entry would find a committed file.
+# modern lockfile. The first `yarn-modern` on PATH must be found through an absolute PATH
+# entry: the harness runs inside the checkout, where a relative entry finds committed files.
 set -euo pipefail
 
 # shellcheck source=lib.sh
