@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import anyio
 
@@ -27,9 +27,20 @@ class RequiredTailError(RuntimeError):
 
 
 PublicationFence = Callable[[Callable[[], Awaitable[None]]], Awaitable[None]]
-_Publication = tuple[
-    object, Context, Callable[[], Awaitable[Any]], Callable[[], bool], PublicationFence | None
-]
+
+
+class _Publication(NamedTuple):
+    owner: object
+    context: Context
+    check: Callable[[], Awaitable[Any]]
+    fresh: Callable[[], bool]
+    fence: PublicationFence | None
+
+
+def _fenced(publications: Iterable[_Publication]) -> bool:
+    return any(p.fence is not None for p in publications)
+
+
 _publication_group: ContextVar[dict[int, _Publication] | None] = ContextVar(
     "loom_publication_group", default=None
 )
@@ -161,7 +172,7 @@ def retain_publication(
     target = _publication_group.get()
     if target is None:
         target = tail.publications
-    target[id(owner)] = (owner, copy_context(), check, fresh, fence)
+    target[id(owner)] = _Publication(owner, copy_context(), check, fresh, fence)
     return True
 
 
@@ -208,10 +219,10 @@ async def _publication_barrier(tail: _Tail) -> None:
     """Renew retained inputs after accounting and after each awaited send boundary."""
     checks = tuple(tail.publications.values())
     try:
-        for _owner, context, check, _fresh, _fence in checks:
-            await _publication_check(context, check)
+        for p in checks:
+            await _publication_check(p.context, p.check)
         # A later renewal can outlive an earlier proof's deadline.
-        if not all(context.run(fresh) for _owner, context, _check, fresh, _fence in checks):
+        if not all(p.context.run(p.fresh) for p in checks):
             raise RequiredTailError()
     except Exception:  # noqa: BLE001 — publication failures expose only a constant refusal
         tail.required_failed = True
@@ -224,19 +235,19 @@ async def _publication_barrier(tail: _Tail) -> None:
 async def _publish(tail: _Tail, deliver: Callable[[], Awaitable[None]]) -> None:
     await _publication_barrier(tail)
     checks = tuple(tail.publications.values())
-    if not any(fence is not None for _owner, _context, _check, _fresh, fence in checks):
+    if not _fenced(checks):
         await deliver()
         return
 
     async def checked_delivery() -> None:
-        if not all(context.run(fresh) for _owner, context, _check, fresh, _fence in checks):
+        if not all(p.context.run(p.fresh) for p in checks):
             raise RequiredTailError()
         await deliver()
 
     guarded: Callable[[], Awaitable[None]] = checked_delivery
-    for _owner, context, _check, _fresh, fence in reversed(checks):
-        if fence is not None:
-            guarded = _guarded_delivery(context, fence, guarded)
+    for p in reversed(checks):
+        if p.fence is not None:
+            guarded = _guarded_delivery(p.context, p.fence, guarded)
     try:
         await guarded()
     except BaseException:
@@ -251,9 +262,7 @@ async def _publish_body(
 ) -> None:
     body = message["body"]
     size = len(body)
-    if size <= _FENCED_BODY_CHUNK_BYTES or not any(
-        fence is not None for _owner, _context, _check, _fresh, fence in tail.publications.values()
-    ):
+    if size <= _FENCED_BODY_CHUNK_BYTES or not _fenced(tail.publications.values()):
         await _publish(tail, partial(send, message))
         return
 
