@@ -18,6 +18,7 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.code.app.index.pass_budget import PassBudget
+from server.core.errors import ValidationError
 from server.knowledge.app import (
     connected_accounts,
     mcp_worker_runtime,
@@ -915,23 +916,20 @@ async def test_a_lapsing_copy_is_kept_when_a_later_refusal_ends_the_turn(world) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["unavailable", "denied"])
-async def test_a_copy_whose_refusal_ended_a_turn_goes_last_next_time(world, reason) -> None:
-    # doc:one always fails (a plain denial: a reply naming another resource); the next
-    # turn reaches doc:two first.
-    world.stored = {_uri(i) for i in _IDS}
-    world.worker.refusals["doc:one"] = reason
-    world.worker.upstream["doc:one"] = False
-    old = datetime.now(UTC) - timedelta(seconds=3000)
-    detail = _detail(old)
-    detail[source_sync_worker._COPIES][resource_digest("doc:one")]["verified_at"] = (
-        old - timedelta(seconds=100)
-    ).isoformat()
-    first, _ = await world.turn(detail)
-    assert first.status == reason and world.worker.calls == [("check", "doc:one")]
-    again = {source_sync_worker._COPIES: first.kind_state[source_sync_worker._COPIES]}
-    await world.turn(again)
-    assert world.worker.calls[1:] == [("check", "doc:two"), ("check", "doc:one")]
+async def test_a_deactivation_mid_turn_stops_the_next_read(world, monkeypatch) -> None:
+    # The owner's whole standing is read for every request, not only at the turn's start.
+    world.stored = set()
+    calls = {"n": 0}
+
+    async def standing(org, subject, since):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise ValidationError("owner deactivated", code="CONNECTION_UNAVAILABLE")
+
+    monkeypatch.setattr(source_sync_worker.connected_accounts, "_standing", standing)
+    result, _ = await world.turn()
+    assert world.worker.calls == [] and not world.written
+    assert result.status == "denied"
 
 
 @pytest.mark.asyncio

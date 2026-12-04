@@ -7,8 +7,7 @@ or a `selected_refresh` one whose interval has passed, is read through the worke
 owner and written with an access list naming the owner alone; an unchanged digest writes
 nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds` has its
 access checked (a digest, no content). Resources without a copy go first, then the stored
-copies by oldest confirmation, and a copy whose refusal ended a turn in the last half stale
-window goes after the rest. Only copies spend the pass's document bound.
+copies by oldest confirmation. Only copies spend the pass's document bound.
 
 A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
 retires that resource's copy, once the registration and the owner's authority are read
@@ -18,13 +17,14 @@ reply that failed validation) ends the turn with every copy kept. A `timeout` or
 retires a copy; a copy answering `unsupported` as its confirmation would lapse before the
 next pass is retired when another copy was confirmed after its own check fell due and the
 owner's authority, read again, still holds, so the others stay vouched for. Any other
-refusal keeps every copy, ends the turn and records no listing. A resource left without a
-copy is tried again after a wait: its refresh interval or, for a snapshot, half the stale
-window after a denial or an `unsupported` answer, and half the stale window after a timeout
-or any other refusal that ended the turn. The listing the mirror read gate needs records
-the oldest confirmation of every stored copy, so a copy whose access was not confirmed
-within the stale window stops every copy of the source being served until it is confirmed
-or retired.
+refusal keeps every copy, ends the turn and records no listing; a stored copy whose request
+keeps ending turns keeps every copy of the source unserved until it answers or the source
+is removed, which fails closed. A resource left without a copy is tried again after a wait:
+its refresh interval or, for a snapshot, half the stale window after a denial or an
+`unsupported` answer, and half the stale window after a timeout or any other refusal that
+ended the turn. The listing the mirror read gate needs records the oldest confirmation of
+every stored copy, so a copy whose access was not confirmed within the stale window stops
+every copy of the source being served until it is confirmed or retired.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
@@ -176,7 +176,7 @@ def _stale() -> timedelta:
 
 def _lapsing() -> timedelta:
     """The age at which an unconfirmable copy goes: its confirmation would lapse before the
-    next pass could confirm it. None goes before half the stale window: a copy goes only
+    next pass could confirm it. No copy is retired before half the stale window: a copy goes only
     when a peer was confirmed after its own check fell due (`_confirmed_since_due`)."""
     return _stale() - timedelta(seconds=settings.knowledge_source_sync_interval_seconds)
 
@@ -262,9 +262,10 @@ class _Turn:
         return timedelta(seconds=interval or settings.knowledge_source_acl_stale_seconds / 2)
 
     async def _standing(self, _: RequestedResource) -> ReaderStanding | None:
+        # The owner's whole standing, read for every request: a SCIM deactivation or a
+        # revocation mid-turn stops the next read and write, not only the listing.
         src = self.src
-        writes = await connected_accounts.owner_writes(src.org, src.namespace, src.owner_subject)
-        return ReaderStanding(src.owner_subject) if writes else None
+        return ReaderStanding(src.owner_subject) if await owner_standing(src) else None
 
     async def _exchange(
         self, item: ResourceIdentity, *, content: bool
@@ -348,7 +349,6 @@ class _Turn:
                 copy.entry["retry_at"] = (asked + self._wait()).isoformat()
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
-            copy.entry.pop("ended_at", None)
         return True
 
     async def _authority_holds(self) -> bool:
@@ -387,12 +387,10 @@ class _Turn:
             # worker refused, Loom's own refusal (authority that changed meanwhile, a reply
             # that failed validation) and a worker that names no reason keep every copy.
             if not refusal.upstream_access or not await self._authority_holds():
-                # Nothing is retired, but the resource goes last next time, so the next
-                # turn reaches the others before it: one that may be this resource's alone
-                # (a reply naming another resource) must not stop the rest.
-                if copy.stored:
-                    copy.entry["ended_at"] = asked.isoformat()
-                else:
+                # Nothing is retired. A resource without a copy waits, so the next turn
+                # reaches the others; a stored copy ends each turn it is checked in, and the
+                # source's copies stay unserved until it answers or the source is removed.
+                if not copy.stored:
                     copy.entry["retry_at"] = (asked + self._wait()).isoformat()
                 result.fail("denied", "denied")
                 return False
@@ -419,12 +417,10 @@ class _Turn:
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):
                 self.lapsing.append(copy)
             return True
-        # Any other refusal ends the turn. It may be this resource's alone (an upstream that
-        # keeps failing one document), so the resource goes last next time: one without a
-        # copy waits, and a stored copy sorts after the others while the mark is fresh.
-        if copy.stored:
-            copy.entry["ended_at"] = asked.isoformat()
-        else:
+        # Any other refusal ends the turn. A resource without a copy waits, so the next turn
+        # reaches the others; a stored copy keeps the source's copies unserved until it
+        # answers, which fails closed.
+        if not copy.stored:
             copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
         result.fail(reason, reason)
         return False
@@ -503,13 +499,8 @@ async def _sync_copies(
 
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
     # Every resource without a copy first, then the stored copies by oldest confirmation,
-    # so a turn the bound cuts leaves the newest confirmations for later; a copy whose
-    # refusal ended a turn in the last half stale window goes after the rest.
-    def ended_lately(c: _Copy) -> bool:
-        ended = _at(c.entry.get("ended_at"))
-        return ended is not None and now - ended < _stale() / 2
-
-    due.sort(key=lambda c: (c.stored, ended_lately(c), str(c.entry.get("verified_at") or "")))
+    # so a turn the bound cuts leaves the newest confirmations for later.
+    due.sort(key=lambda c: (c.stored, str(c.entry.get("verified_at") or "")))
     result = work.result
     for copy in due:
         if work.run.budget.exhausted():

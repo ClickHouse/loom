@@ -397,11 +397,10 @@ slots: on the worker, a copy and a live read take the same `read_limits.concurre
 answer `overloaded`. Every other copy whose access was last confirmed more than half of
 `knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
 returns the digest only. Resources without a copy go first, then the stored copies by
-oldest confirmation; a stored copy whose refusal ended a turn in the last half stale
-window goes after the rest. Copies count against the pass's mirror document bound;
-checks count against its time alone, so a worker source's turn still starts once other
-mirrored sources have used up the bound, and only its due copies wait for a pass with
-room. A copy's address is fixed by its source ID and its resource, and a registration's
+oldest confirmation. Copies count against the pass's mirror document bound; checks count
+against its time alone, so a worker source's turn still starts once other mirrored
+sources have used up the bound, and only its due copies wait for a pass with room. A
+copy's address is fixed by its source ID and its resource, and a registration's
 selection never changes, so every stored copy belongs to a selected resource.
 
 Of the worker's answers, only its report that the upstream refused the account retires a
@@ -419,10 +418,12 @@ turn, or a reply that failed validation. A worker build that names no reason nev
 causes a retirement on a denial; its copies stop being served once their access goes
 unconfirmed past the stale window. A copy answering `unsupported` follows the lapsing
 rule below with either build. `reconnect`, `overloaded` and `unavailable` end the turn
-and keep every copy; `timeout` and `unsupported` keep that resource's copy and let the
-turn go on. A `timeout` may be the upstream's or the worker's, so it never retires a
-copy. A stored copy that answers `unsupported` once its confirmation would lapse before
-the next pass (older than `knowledge_source_acl_stale_seconds` less
+and keep every copy, and a stored copy whose request keeps ending turns keeps every copy
+of the source unserved until it answers or the source is removed, which fails closed;
+`timeout` and `unsupported` keep that resource's copy and let the turn go on. A
+`timeout` may be the upstream's or the worker's, so it never retires a copy. A stored
+copy that answers `unsupported` once its confirmation would lapse before the next pass
+(older than `knowledge_source_acl_stale_seconds` less
 `knowledge_source_sync_interval_seconds`; only a copy whose check fell due can have a
 peer confirmed since, so none goes before half the window) is retired before it can hold
 back the listing of the others, its state noting `copy_unconfirmable`, but only when
