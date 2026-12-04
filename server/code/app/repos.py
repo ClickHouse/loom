@@ -43,11 +43,14 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
     `repos` candidates resolve to the first one the caller
     reads, else to the upstream of a candidate fork the request names on the public
     code host (`_resolve_candidates`)."""
+    from server.code.domain.index.repos import derived_once
+
     require_code_intel()
     slugs = _candidate_slugs(input)
-    out = await _code_repo_rows(input, set(slugs) if slugs else None)
-    if slugs and input.repos:
-        out = await _resolve_candidates(input, slugs, out)
+    with derived_once():  # the gate and the classification are asked of every entry
+        out = await _code_repo_rows(input, set(slugs) if slugs else None)
+        if slugs and input.repos:
+            out = await _resolve_candidates(input, slugs, out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
     # tier_health always: a caller asking for it by name would get a 422 from a replica
     # of the build before it during a rolling upgrade

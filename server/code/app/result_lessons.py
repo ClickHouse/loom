@@ -25,14 +25,18 @@ from server.code.api.models_navigation import CodeEnclosingInput
 from server.code.api.models_read import CodeReadInput, CodeReadOutput
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import common, enrich, memory_links
+from server.code.app.lead import LEAD_SHAPE
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain import deadline as code_deadline
 from server.code.domain.anchor import local_name
+from server.code.domain.index.repos import derived_once
 from server.core.ch import caller_shaped
 from server.identity.app import request_scope
 from server.memory.app import code_plane_reads, path_lessons
 from server.observability import degradations
+from server.observability.budget_shape import current_budget_shape
+from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 Handler = Callable[[Any], Awaitable[Any]]
@@ -81,18 +85,29 @@ def _searched_namespace(input: Any) -> str:
 
 
 def _bound_s(input: Any, started: float) -> float | None:
-    """What is left of the operation's own `deadline_ms`, when that is less than
-    `code_enrich_timeout_s`; None when no deadline narrows the read, which then takes the
-    fixed bound and is named in `degraded` when cut by it (`enrich.bounded`)."""
+    """What is left of the call's own budget when that is less than `code_enrich_timeout_s`:
+    of its `deadline_ms`, and for a `code.grep` priced by its `lead` block, of that budget,
+    whose reserve its legs left for this read. None when neither narrows the read, which
+    then takes the fixed bound and is named in `degraded` when cut by it (`enrich.bounded`)."""
     budget = None
+    left = float("inf")
     if isinstance(input, CodeSearchInput):
         budget = code_deadline.start(resolve_deadline_ms(input.deadline_ms), started=started)
     elif isinstance(input, CodeGrepInput):
         budget = code_deadline.start(input.deadline_ms, started=started)
-    if budget is None:
-        return None
-    left = budget.left_ms() / 1000
+        if current_budget_shape() == LEAD_SHAPE:
+            left = request_time_left_s("code.grep")
+    if budget is not None:
+        left = min(left, budget.left_ms() / 1000)
     return left if left < settings.code_enrich_timeout_s else None
+
+
+def lessons_read(input: Any) -> bool:
+    """Whether a call's lessons read runs when its answer names a file: asked for, on,
+    and for a token that may read every user's memories (the memory rows are not filtered
+    by user)."""
+    asked = bool(input.include_lessons and settings.code_result_lessons)
+    return asked and not request_scope.request_narrowed()
 
 
 async def lessons_for(
@@ -108,10 +123,8 @@ async def lessons_for(
     past the call's deadline, or unable to read the scope. `started` is the call's
     monotonic start."""
     offered_paths = _result_paths(paths)
-    if not (input.include_lessons and settings.code_result_lessons and offered_paths):
+    if not (offered_paths and lessons_read(input)):
         return path_lessons.Lessons([])
-    if request_scope.request_narrowed():
-        return path_lessons.Lessons([])  # a token that may not read every user's memories
 
     async def scope() -> tuple[str, list[str], str, bool]:
         org, ns = common.resolve_code_identity(input.org, _searched_namespace(input))
@@ -128,7 +141,9 @@ async def lessons_for(
     fixed = narrowed is None
     if bound <= 0:
         return path_lessons.Lessons([])
-    with code_span("enrich.lessons"):
+    # the namespace searched, each lesson namespace and each linked memory are asked for
+    # their trunk, and the gate for each namespace
+    with code_span("enrich.lessons"), derived_once():
         read_started = time.monotonic()
         resolved = await enrich.bounded(scope(), None, seconds=narrowed)
         remaining = bound - (time.monotonic() - read_started)

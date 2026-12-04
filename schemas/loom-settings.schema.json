@@ -441,7 +441,7 @@
           "exclusiveMinimum": 0,
           "maximum": 5000,
           "type": "integer",
-          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the write-mark timer's flush, which no request waits on, except run.retract_credit while a tick is already sending."
+          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the write-mark timer's flush and the read-receipt sender's inserts, which no request waits on, except run.retract_credit while a tick is already sending."
         },
         "ch_batched_insert_wait_max_ms": {
           "default": 50,
@@ -1162,7 +1162,7 @@
           "default": 0.5,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one enrichment of a code result may take before it is left empty."
+          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value near that serves such a call no `lead` block."
         },
         "code_entry_lock_wait_s": {
           "default": 14400.0,
@@ -2277,7 +2277,7 @@
         "code_search_pick_model": {
           "default": "",
           "type": "string",
-          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. The coding-agent plugins ask for it on every issue-shaped prompt they search. \"\" = off: such a request keeps the plain ranking."
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. After a pick it is sure of, a second call of the model reads the report and the text of the first three picks and states the cause in one sentence. The provider's smallest model is the one the pick was measured on. The coding-agent plugins ask for it on every issue-shaped prompt they search. \"\" = off: such a request keeps the plain ranking."
         },
         "code_search_places_query_max_words": {
           "default": 32,
@@ -3414,13 +3414,13 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Active connected sources per namespace, separate from the shared/crawl quota."
+          "description": "Active connected and worker sources per namespace, separate from the shared/crawl quota."
         },
         "knowledge_connected_sources_max_per_person": {
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Active connected sources one canonical person may register in one namespace."
+          "description": "Active connected and worker sources one canonical person may register in one namespace."
         },
         "knowledge_connected_stop_timeout_s": {
           "default": 20.0,
@@ -3883,7 +3883,7 @@
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Active document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
+          "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
         },
         "knowledge_upload_max_bytes": {
           "default": 67108864,
@@ -6590,6 +6590,11 @@
           "type": "integer",
           "description": "Table slots (32 bytes each). Every process of a server must agree; a mismatch falls back to per-process buckets and shows in /v1/health."
         },
+        "read_receipts_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Read receipts in loom.read_receipts: one row per memory row or document chunk a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
+        },
         "readiness_check_timeout_s": {
           "default": 2.0,
           "exclusiveMinimum": 0,
@@ -7693,7 +7698,7 @@
           "default": 3600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further such pass, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
+          "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
         },
         "workers_child_retirement_timeout_s": {
           "default": 1.0,

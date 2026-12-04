@@ -843,6 +843,7 @@ export interface CodeEditReadSite {
 }
 
 export interface CodeSymbolOutput {
+  lead?: Array<Record<string, unknown>>;
   definitions: CodeUnit[];
   lessons_left_out?: number;
   ambiguous?: boolean;
@@ -1019,6 +1020,8 @@ export interface CodeGrepInput {
   neighbours?: boolean | null;
   neighbour_k?: number;
   deadline_ms?: number | null;
+  /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. */
+  lead?: boolean;
 }
 
 export interface RelatedGrepEvidence {
@@ -1044,6 +1047,7 @@ export interface GrepDependency {
 export interface CodeGrepOutput {
   lessons?: Array<Record<string, unknown>>;
   lessons_left_out?: number;
+  lead?: Array<Record<string, unknown>>;
   matches: Array<Record<string, unknown>>;
   related?: RelatedGrepEvidence | null;
   contexts?: Array<Record<string, unknown>>;
@@ -1808,6 +1812,7 @@ export interface CodeSearchOutput {
   retrieval_risk?: "low" | "medium" | "high" | "abstain";
   retrieval_confidence?: number;
   pick_confidence?: "" | "high" | "medium" | "low";
+  pick_cause?: string;
   route_agreement?: number;
   calibration_explanation?: string;
   tokens_returned?: number;
@@ -1882,6 +1887,8 @@ export interface CodeSymbolInput {
   presence?: boolean;
   neighbours?: boolean | null;
   neighbour_k?: number;
+  /** Lead with the first definition's callers through overrides, test coverage and changing PRs; default true. */
+  lead?: boolean;
 }
 
 export interface CodeSymbolHistoryInput {
@@ -4856,6 +4863,185 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   probe?: KnowledgeSourceProbe;
+}
+
+export type WorkerMode = "live" | "snapshot" | "selected_refresh";
+
+export interface KnowledgeSourceWorkerApproveInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the approval belongs to. */
+  namespace: string;
+  /** Worker of the profile, as the profile list names it. */
+  worker_id: string;
+  /** Digest of the profile. */
+  profile_digest: string;
+  /** Modes to approve; an empty list revokes the approval. */
+  modes: WorkerMode[];
+  /** Approve team reads; needs at least one mode. */
+  team_access?: boolean;
+  /** The `approval_generation` last read; 0 creates the first approval. */
+  expected_generation: string;
+}
+
+export interface KnowledgeSourceWorkerApproveOutput {
+  /** `ok` carries the new generation; `stale`: the approval changed since it was read, so read it again and retry; `denied`: the caller cannot make this change; `una */
+  status: "ok" | "denied" | "stale" | "unavailable";
+  /** The approval's new generation when `status` is `ok`. */
+  approval_generation?: string | null;
+}
+
+export interface KnowledgeSourceWorkerEnrollInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection whose approval the account serves. */
+  namespace: string;
+  /** Worker of the approved profile, as the operator names it. */
+  worker_id: string;
+  /** Digest of the approved profile. */
+  profile_digest: string;
+  /** Opaque ID of the caller's worker account, as the operator gave it. */
+  connection_id: string;
+  /** Exact decimal generation of that account, as the operator gave it. */
+  connection_generation: string;
+}
+
+export interface KnowledgeSourceWorkerEnrollOutput {
+  /** `ok`: the account is linked; `denied`: it cannot be linked here; `overloaded` (enrollment busy) and `timeout` may be retried; `unavailable`: this collection's p */
+  status: "ok" | "denied" | "overloaded" | "timeout" | "unavailable";
+  /** The linked account's opaque ID when `status` is `ok`. */
+  connection_id?: string | null;
+  /** Its exact decimal generation when `status` is `ok`. */
+  connection_generation?: string | null;
+}
+
+export interface ResourceIdentity {
+  type: "resource";
+  id: string;
+}
+
+export interface KnowledgeSourceWorkerPreviewInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the source is registered in. */
+  namespace: string;
+  /** Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. */
+  name: string;
+  /** Worker of the approved profile. */
+  worker_id: string;
+  /** Digest of the approved profile. */
+  profile_digest: string;
+  /** Opaque ID of the caller's worker account linked in this collection. */
+  connection_id: string;
+  /** `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. */
+  mode: "live" | "snapshot" | "selected_refresh";
+  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
+  team_access?: boolean;
+  /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
+  selection: ResourceIdentity[];
+}
+
+export type ReaderPolicy = "owner_only" | "current_team_access";
+
+export interface KnowledgeSourceWorkerPreviewOutput {
+  /** `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overlo */
+  status: "ok" | "denied" | "name_taken" | "overloaded" | "timeout" | "unavailable";
+  /** Who reads through the source: `owner_only`, the caller. */
+  reader_policy?: ReaderPolicy | null;
+  /** Whether Loom stores a copy. */
+  stores_copy?: boolean | null;
+  /** What the mode reads and keeps. */
+  disclosure?: string | null;
+  /** Resources the selection names. */
+  selected?: number | null;
+  /** What the registration will be; send it to register. */
+  fingerprint?: string | null;
+  /** Opaque proof of the selection check; send it to register. */
+  evidence?: string | null;
+  /** Unix seconds when the evidence expires; register before. */
+  expires_at?: number | null;
+}
+
+export interface WorkerProfileCursor {
+  /** Worker of the last profile on the previous page. */
+  worker_id: string;
+  /** Digest of that profile. */
+  profile_digest: string;
+}
+
+export interface KnowledgeSourceWorkerProfilesInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection whose approvals are read. */
+  namespace: string;
+  /** Profiles per page, 1 to 50; 20 by default. */
+  limit?: number;
+  /** The previous page's `next_page`; omit for the first page. */
+  after?: WorkerProfileCursor | null;
+}
+
+export interface WorkerProfileChoice {
+  /** Opaque worker identifier. */
+  worker_id: string;
+  /** Opaque profile digest. */
+  profile_digest: string;
+  /** Modes the operator allows; empty for an approval of a removed profile. */
+  provisioned_modes: WorkerMode[];
+  /** Modes the collection approves. */
+  approved_modes: WorkerMode[];
+  /** Whether the operator allows team reads. */
+  provisioned_team_access: boolean;
+  /** Whether the collection approves team reads. */
+  approved_team_access: boolean;
+  /** Whether the worker can enroll accounts. */
+  enrollment_configured: boolean;
+  /** Whether a stored approval is active, even if the provision allows none of it. */
+  approval_active: boolean;
+  /** Exact decimal approval generation to send when changing it; 0 is none. */
+  approval_generation: string;
+}
+
+export interface KnowledgeSourceWorkerProfilesOutput {
+  /** `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. */
+  status: "ok" | "denied" | "unavailable";
+  /** Provisioned profiles and approvals of removed ones, by worker and digest. */
+  profiles?: WorkerProfileChoice[];
+  /** Cursor of the next page; none on the last. */
+  next_page?: WorkerProfileCursor | null;
+}
+
+export interface KnowledgeSourceWorkerRegisterInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the source is registered in. */
+  namespace: string;
+  /** Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. */
+  name: string;
+  /** Worker of the approved profile. */
+  worker_id: string;
+  /** Digest of the approved profile. */
+  profile_digest: string;
+  /** Opaque ID of the caller's worker account linked in this collection. */
+  connection_id: string;
+  /** `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. */
+  mode: "live" | "snapshot" | "selected_refresh";
+  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
+  team_access?: boolean;
+  /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
+  selection: ResourceIdentity[];
+  /** The preview's `fingerprint`. */
+  fingerprint: string;
+  /** The preview's `evidence`. */
+  evidence: string;
+}
+
+export interface KnowledgeSourceWorkerRegisterOutput {
+  /** `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded` */
+  status: "ok" | "denied" | "name_taken" | "stale" | "overloaded" | "unavailable";
+  /** The new source's ID on `ok`. */
+  source_id?: string | null;
+  /** The new source's name on `ok`. */
+  name?: string | null;
 }
 
 export interface KnowledgeSynthesizeInput {
@@ -11029,6 +11215,11 @@ export type OpName =
   | "knowledge.source.rotate"
   | "knowledge.source.sync_now"
   | "knowledge.source.update"
+  | "knowledge.source.worker_approve"
+  | "knowledge.source.worker_enroll"
+  | "knowledge.source.worker_preview"
+  | "knowledge.source.worker_profiles"
+  | "knowledge.source.worker_register"
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
@@ -11414,6 +11605,11 @@ export interface OpMap {
   "knowledge.source.rotate": { input: KnowledgeSourceRotateInput; output: KnowledgeSourceRotateOutput };
   "knowledge.source.sync_now": { input: KnowledgeSourceSyncNowInput; output: KnowledgeSourceSyncNowOutput };
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
+  "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
+  "knowledge.source.worker_enroll": { input: KnowledgeSourceWorkerEnrollInput; output: KnowledgeSourceWorkerEnrollOutput };
+  "knowledge.source.worker_preview": { input: KnowledgeSourceWorkerPreviewInput; output: KnowledgeSourceWorkerPreviewOutput };
+  "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
+  "knowledge.source.worker_register": { input: KnowledgeSourceWorkerRegisterInput; output: KnowledgeSourceWorkerRegisterOutput };
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
@@ -11799,6 +11995,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_preview", group: "knowledge", method: "sourceWorkerPreview", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.source.worker_register", group: "knowledge", method: "sourceWorkerRegister", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -12018,4 +12219,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 382;
+export const GENERATED_OP_COUNT = 387;

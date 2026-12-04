@@ -25,6 +25,7 @@ TRANSIENT_TABLES = {
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
     "memory_exposures": "an access log of which rows a read served",
+    "read_receipts": "which revision of an item a read served: identifiers and a hash",
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
     "context_blobs": "offloaded context whose writer sets expires_at",
@@ -175,6 +176,8 @@ def test_the_journal_files() -> None:
         "118_store_names_reserved.sql",
         "119_workspace_crawl.sql",
         "120_usage_label_provenance.sql",
+        "121_code_repo_base_namespace.sql",
+        "122_read_receipts.sql",
     ]
 
 

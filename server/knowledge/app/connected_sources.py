@@ -36,23 +36,40 @@ from server.settings import settings
 _CONNECTIONS_MIGRATION = 111
 
 
+def _owner_unavailable(source: KnowledgeSource) -> ValidationError:
+    if not domain.is_worker_source(source):
+        return accounts.unavailable()
+    # The same code as `accounts.unavailable`; a worker source has no connected account.
+    return ValidationError(
+        "the source's owner account is unavailable", code="CONNECTION_UNAVAILABLE"
+    )
+
+
 async def require_operator(source: KnowledgeSource) -> None:
-    """Local sync/retirement controls admit the owner or the namespace administrator."""
+    """Local sync/retirement controls admit the owner or the namespace administrator,
+    for a connected source and, for removal, a worker source."""
     auth = current_auth()
-    if source.credential_mode != "connected" or not request_work.mark_mirrored():
-        raise accounts.unavailable()
+    owned = source.credential_mode == "connected" or domain.is_worker_source(source)
+    if not owned or not request_work.mark_mirrored():
+        raise _owner_unavailable(source)
     if await authz.row_in_scope(source.org, source.namespace, Role.ADMIN):
         if current_auth() is not auth:
-            raise accounts.unavailable()
+            raise _owner_unavailable(source)
         return
-    org, owner = await accounts.own_subject(auth)
+    try:
+        org, owner = await accounts.own_subject(auth)
+    except ValidationError as error:
+        # An expired sign-in or a lost standing; a worker source names no connected account.
+        if error.to_detail()["code"] != "CONNECTION_UNAVAILABLE":
+            raise
+        raise _owner_unavailable(source) from None
     if (
         org != source.org
         or owner != source.owner_subject
         or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
         or current_auth() is not auth
     ):
-        raise accounts.unavailable()
+        raise _owner_unavailable(source)
 
 
 async def add(

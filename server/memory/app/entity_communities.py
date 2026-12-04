@@ -151,6 +151,8 @@ class EntityCommunitiesResult:
     # giant_share of the entities at hub_drop_max_fraction (written anyway).
     hub_fraction_used: dict[str, float] = field(default_factory=dict)
     giant: list[str] = field(default_factory=list)
+    # "org/ns" of each namespace whose read, partition or write raised; the pass carries on.
+    failed: list[str] = field(default_factory=list)
 
 
 # The graph reads that render communities for any namespace.
@@ -326,33 +328,45 @@ async def run_entity_communities(
     now = naive_utc_now()
     for org, ns in await _namespaces_with_edges(ch, cfg):
         pass_context.check_stop()
-        raw = await _edges(ch, org, ns, cfg)
-        if len(raw) > cfg.max_edges_per_namespace:
-            # Keep the strongest max_edges pairs (the read is
-            # weight-descending), as the Graph page does.
-            raw = raw[: cfg.max_edges_per_namespace]
-            result.truncated[f"{org}/{ns}"] = True
-            log.info(
-                "entity_communities: %s/%s over %d pairs; strongest %d kept (min weight %s)",
-                org,
-                ns,
-                cfg.max_edges_per_namespace,
-                len(raw),
-                raw[-1]["w"] if raw else None,
-            )
-        edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
-        # Hub drop + propagation (escalated up to ~5 partitions) is seconds
-        # of CPU on a max_edges graph: run it in a thread so the loop keeps
-        # serving requests and other workers. Only this coroutine touches
-        # `result`, and it is suspended while the thread writes to it.
-        rows, comms = await asyncio.to_thread(_partition, org, ns, edges, cfg, result, now)
-        pass_context.check_stop()  # the thread ran on past a lost lease
-        if not rows:
+        key = f"{org}/{ns}"
+        try:
+            raw = await _edges(ch, org, ns, cfg)
+            if len(raw) > cfg.max_edges_per_namespace:
+                # Keep the strongest max_edges pairs (the read is
+                # weight-descending), as the Graph page does.
+                raw = raw[: cfg.max_edges_per_namespace]
+                result.truncated[key] = True
+                log.info(
+                    "entity_communities: %s/%s over %d pairs; strongest %d kept (min weight %s)",
+                    org,
+                    ns,
+                    cfg.max_edges_per_namespace,
+                    len(raw),
+                    raw[-1]["w"] if raw else None,
+                )
+            edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
+            # Hub drop + propagation (escalated up to ~5 partitions) is seconds
+            # of CPU on a max_edges graph: run it in a thread so the loop keeps
+            # serving requests and other workers. Only this coroutine touches
+            # `result`, and it is suspended while the thread writes to it.
+            rows, comms = await asyncio.to_thread(_partition, org, ns, edges, cfg, result, now)
+            pass_context.check_stop()  # the thread ran on past a lost lease
+            if not rows:
+                continue
+            await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
+        # PassStopped and a cancel are BaseExceptions: they still end the pass.
+        except Exception as e:  # one namespace's failure must not skip the rest
+            # The result names a namespace that raised only in `failed`.
+            for recorded in (result.truncated, result.hubs_dropped, result.hub_fraction_used):
+                recorded.pop(key, None)
+            result.giant[:] = [g for g in result.giant if g != key]
+            result.failed.append(key)
+            log.warning("entity_communities: %s/%s failed", org, ns, exc_info=True)
+            pass_context.note_failure(e, key)
             continue
-        await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
         result.namespaces += 1
         result.rows_written += len(rows)
-        result.per_namespace[f"{org}/{ns}"] = len(comms)
+        result.per_namespace[key] = len(comms)
     return result
 
 

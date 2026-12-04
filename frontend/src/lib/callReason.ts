@@ -11,13 +11,17 @@ export const ROLE_LOADING = "Your role on this namespace is still loading.";
 /** Before whoami is read, for an op that turns on the token's claim, not a namespace role. */
 export const ACCESS_LOADING = "Your access is still loading.";
 
-/** The namespace-gated writes only in-page controls gate, with the registry's role for each
+/** The namespace-gated ops only in-page controls gate (a page's writes, and the reads of the
+ *  Review queue's Duplicates and Definitions tabs), with the registry's role for each
  *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
  *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
+  "memory.dedup_list": "admin",
+  "knowledge.dedup_list": "admin",
+  "memory.definitions.list": "admin",
   "memory.set": "writer",
   "memory.delete": "writer",
   "memory.verify": "writer",
@@ -28,7 +32,7 @@ export const PAGE_OP_MIN_ROLE = {
   "profile.set": "writer",
 } as const satisfies Record<string, MinRole>;
 
-/** A namespace-gated op a control can be gated on: canCall.ts's table, or the page writes. */
+/** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
 export type GatedNamespaceOp = NamespaceOp | keyof typeof PAGE_OP_MIN_ROLE;
 
 function minOf(op: GatedNamespaceOp): MinRole {

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
 from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
@@ -55,6 +56,16 @@ class WorkerApproval:
 _SCOPE = "org = $1 AND namespace = $2 AND worker_id = $3 AND profile_digest = $4"
 _FIELDS = "generation, modes, team_access, active"
 _CURRENT = f"SELECT {_FIELDS} FROM loom.mcp_worker_approvals WHERE {_SCOPE}"
+# Rows after the cursor in key order: every active approval, and any row of the
+# provisioned keys on the caller's page, so a revoked one shows its generation.
+_PAGE = f"""
+SELECT worker_id, profile_digest, {_FIELDS} FROM loom.mcp_worker_approvals
+WHERE org = $1 AND namespace = $2
+AND ($3::uuid IS NULL OR (worker_id, profile_digest) > ($3::uuid, $4::text))
+AND (active OR (worker_id, profile_digest) IN (SELECT * FROM unnest($5::uuid[], $6::text[])))
+ORDER BY worker_id, profile_digest
+LIMIT $7
+"""
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
     (org, namespace, worker_id, profile_digest, modes, team_access,
@@ -74,10 +85,17 @@ RETURNING {_FIELDS}
 """
 
 
-def _result(row: Record | None) -> WorkerApproval | None:
-    if row is None:
-        return None
+def _approval(row: Record) -> WorkerApproval:
     return WorkerApproval(row["generation"], row["modes"], row["team_access"], row["active"])
+
+
+def _result(row: Record | None) -> WorkerApproval | None:
+    return None if row is None else _approval(row)
+
+
+async def current(key: ApprovalKey) -> WorkerApproval | None:
+    """The committed approval, read outside any transaction."""
+    return _result(await pg.fetchrow(_CURRENT, *key.arguments()))
 
 
 async def current_on(
@@ -92,8 +110,7 @@ async def current_on(
 async def current_generation(
     org: str, namespace: str, worker_id: UUID, digest: str, mode: WorkerMode, team_reader: bool
 ) -> int | None:
-    key = ApprovalKey(org, namespace, worker_id, digest)
-    approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
+    approval = await current(ApprovalKey(org, namespace, worker_id, digest))
     required = MODE_BITS.get(mode, 0)
     if (
         approval is None
@@ -103,6 +120,35 @@ async def current_generation(
     ):
         return None
     return approval.generation
+
+
+async def page_after(
+    org: str,
+    namespace: str,
+    *,
+    after: tuple[UUID, str] | None,
+    provisioned: tuple[tuple[UUID, str], ...],
+    limit: int,
+) -> dict[tuple[UUID, str], WorkerApproval]:
+    """Up to `limit` + 1 approvals after `after` in key order: the active ones, and any of
+    the `provisioned` keys."""
+    if (
+        not 1 <= limit <= MAX_WORKER_PROFILE_PAGE
+        or len(provisioned) > MAX_WORKER_PROFILE_PAGE
+        or len(set(provisioned)) != len(provisioned)
+    ):
+        raise ValueError("invalid source worker approval page")
+    rows = await pg.fetch(
+        _PAGE,
+        org,
+        namespace,
+        after[0] if after else None,
+        after[1] if after else None,
+        [key[0] for key in provisioned],
+        [key[1] for key in provisioned],
+        limit + 1,
+    )
+    return {(row["worker_id"], row["profile_digest"]): _approval(row) for row in rows}
 
 
 async def replace_on(
