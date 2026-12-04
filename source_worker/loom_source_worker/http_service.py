@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
-from .enrollment import EnrollmentService
+from .enrollment import EnrollmentGrant, EnrollmentService
 from .read_service import ReadFailure, ReadService
 
 _CACHE_HEADERS = {"Cache-Control": "no-store"}
@@ -132,7 +132,7 @@ class _EnrollRoute:
             await _error("denied", 403)(scope, receive, send)
             return
         try:
-            async with self.service.slot():
+            async with self.service.admitted(auth[0][7:]) as grant:
                 try:
                     async with asyncio.timeout(_ENROLL_BODY_SECONDS):
                         body = await _enroll_body(receive)
@@ -143,14 +143,14 @@ class _EnrollRoute:
                 if body != _ENROLL_BODY:
                     await _error("invalid", 400)(scope, receive, send)
                     return
-                await self._answer(auth[0][7:], request, scope, receive, send)
+                await self._answer(grant, request, scope, receive, send)
         except ReadFailure as error:
             await _error(error.code, _STATUSES[error.code])(scope, receive, send)
 
     async def _answer(
-        self, token: str, request: Request, scope: Scope, receive: Receive, send: Send
+        self, grant: EnrollmentGrant, request: Request, scope: Scope, receive: Receive, send: Send
     ) -> None:
-        result = asyncio.create_task(self.service.statement(token))
+        result = asyncio.create_task(self.service.statement(grant))
         disconnect = asyncio.create_task(_disconnect(request))
         try:
             await asyncio.wait((result, disconnect), return_when=asyncio.FIRST_COMPLETED)

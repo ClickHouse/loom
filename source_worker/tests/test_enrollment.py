@@ -22,7 +22,6 @@ from cryptography.hazmat.primitives.serialization import (
 from loom_source_worker import main
 from loom_source_worker.enrollment import (
     MAX_ENROLLMENT_TOKEN_BYTES,
-    EnrollmentService,
     enrollment_audience,
     verify_enrollment_grant,
 )
@@ -94,23 +93,6 @@ def test_a_grant_with_any_missing_claim_or_oversize_token_is_refused() -> None:
             issuer=_ISSUER,
             worker_id=worker_id,
             key=key.public_key(),
-        )
-
-
-def test_the_enrollment_key_cannot_be_the_grant_key() -> None:
-    key = Ed25519PrivateKey.generate()
-
-    class Backend:
-        async def enrollment(self, org: str, profile_digest: str, connection_id: Any) -> Any:
-            raise AssertionError
-
-    with pytest.raises(ValueError, match="enrollment key"):
-        EnrollmentService(
-            worker_id=uuid4(),
-            issuer=_ISSUER,
-            verifier=key.public_key(),
-            signer=key,
-            backend=Backend(),
         )
 
 

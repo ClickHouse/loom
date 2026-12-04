@@ -654,3 +654,17 @@ async def test_a_stalled_body_is_invalid_and_frees_its_slot(
         assert sent[0]["status"] == 400
         assert json.loads(sent[1]["body"]) == {"status": "invalid"}
     assert worker.lookups == 0
+
+
+@pytest.mark.asyncio
+async def test_a_refused_grant_takes_no_slot_even_with_a_stalled_body(worker: _Worker) -> None:
+    app = worker.app()
+    forged = worker.grant(worker.challenge(), key=Ed25519PrivateKey.generate())
+    stalled = [asyncio.create_task(_raw(app, forged, [])) for _ in range(ENROLLMENT_CONCURRENT)]
+    await asyncio.sleep(0.05)
+    challenge = worker.challenge()
+    _loom_accepts(worker, await _post(app, worker.grant(challenge)), challenge)
+    for task in stalled:
+        sent = await task
+        assert sent[0]["status"] == 403
+        assert json.loads(sent[1]["body"]) == {"status": "denied"}

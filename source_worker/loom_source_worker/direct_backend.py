@@ -79,6 +79,19 @@ class CredentialStore(Protocol):
     async def get(self, connection_id: UUID) -> CredentialRecord: ...
 
 
+def _bearer(record: CredentialRecord, profile: ApprovedProfile) -> MCPBearer | None:
+    """The record's credential for this profile, refused unless the two agree."""
+    if record.auth == "anonymous":
+        if profile.config.bearer_audience is not None:
+            raise ReadFailure("denied")
+        return None
+    audience = record.audience
+    # A bearer record needs a token and the profile's own, present audience.
+    if record.token is None or audience is None or audience != profile.config.bearer_audience:
+        raise ReadFailure("denied")
+    return MCPBearer(record.token.get_secret_value(), audience)
+
+
 @dataclass(frozen=True, repr=False)
 class _MCPReader:
     record: CredentialRecord
@@ -91,7 +104,7 @@ class _MCPReader:
     async def read_exact(
         self, resource_id: str, *, authorize: CurrentAccess, deadline: float
     ) -> Document:
-        bearer = self._bearer()
+        bearer = _bearer(self.record, self.profile)
         if bearer is not None and bearer.token in resource_id:
             raise ReadFailure("denied")
 
@@ -121,21 +134,6 @@ class _MCPReader:
             source_link=link,
             mime_type=item.mime_type,
         )
-
-    def _bearer(self) -> MCPBearer | None:
-        if self.record.auth == "anonymous":
-            if self.profile.config.bearer_audience is not None:
-                raise ReadFailure("denied")
-            return None
-        audience = self.record.audience
-        # A bearer record needs a token and the profile's own, present audience.
-        if (
-            self.record.token is None
-            or audience is None
-            or audience != self.profile.config.bearer_audience
-        ):
-            raise ReadFailure("denied")
-        return MCPBearer(self.record.token.get_secret_value(), audience)
 
 
 class DirectBackend:
@@ -168,5 +166,5 @@ class DirectBackend:
     ) -> ConnectionBinding:
         """The current record's binding, once its credential suits the profile a read uses."""
         record, profile = await self._resolve(org, profile_digest, connection_id)
-        _MCPReader(record, profile)._bearer()
+        _bearer(record, profile)
         return record.binding

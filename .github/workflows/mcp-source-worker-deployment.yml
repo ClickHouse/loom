@@ -99,7 +99,10 @@ jobs:
           printf '%s\n' "$rendered" | kubeconform -strict -summary -kubernetes-version 1.30.0
           grep -Fq 'ipFamilies: [IPv4]' <<< "$rendered"
           # The enrollment key is mounted only when its Secret is named.
-          ! grep -Fq 'enrollment-key.pem' <<< "$rendered"
+          if grep -Fq 'enrollment-key.pem' <<< "$rendered"; then
+            echo "rendered: the enrollment key without its Secret" >&2
+            exit 1
+          fi
           enrolled=$(helm template source-worker "$chart" -f "$values" \
             --set-string inputs.enrollmentKeySecret=source-worker-enrollment-key)
           printf '%s\n' "$enrolled" | kubeconform -strict -summary -kubernetes-version 1.30.0
