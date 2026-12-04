@@ -37,7 +37,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -373,7 +375,7 @@ def configured_repos() -> list[RepoConfig]:
     degrades to the scalar single-repo config with a loud log (a typo must not
     silently stop all indexing) — loud once, then a gauge."""
     require_registry_read()
-    return _with_registry(_operator_entries())
+    return _configured()
 
 
 def known_repo_count() -> int:
@@ -429,7 +431,7 @@ def config_entries() -> list[RepoConfig]:
     restricted through an access row reads as its configuration says until then. Never
     for reading, fetching or indexing a repository:
     `tests/unit/test_repo_snapshot_contract.py` pins its callers."""
-    return _with_registry(_operator_entries()) if registry_unread() else configured_repos()
+    return _configured() if registry_unread() else configured_repos()
 
 
 def config_entry(org: str, namespace: str) -> RepoConfig | None:
@@ -507,11 +509,70 @@ def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig
     return [base]
 
 
+class _Held:
+    """What a `derived_once` block holds for its task: the operator's entries once they
+    are derived, and the configured entries with the registry snapshot they were made
+    from. None before that, and after the block, which a task started inside it may
+    outlive."""
+
+    operator: list[RepoConfig] | None = None
+    configured: tuple[tuple[Any, ...], list[RepoConfig]] | None = None
+    ended = False
+
+
+_held: ContextVar[_Held | None] = ContextVar("code_repos_held", default=None)
+
+
+@contextmanager
+def derived_once() -> Iterator[None]:
+    """Within the block, this task derives the operator's entries once. Deriving them
+    parses the configuration and takes a `realpath` and a `stat` of every entry's clone
+    directory, and a call that asks about each entry in turn (its gate, its
+    classification, its trunk) would pay that per entry. A registry snapshot that
+    replaces the one the block read is read at the next call, and nothing is held once
+    the block ends."""
+    outer = _held.get()
+    if outer is not None and not outer.ended:  # inside another block: that one's entries
+        yield
+        return
+    held = _Held()
+    token = _held.set(held)
+    try:
+        yield
+    finally:
+        _held.reset(token)
+        held.operator, held.configured, held.ended = None, None, True
+
+
 def _operator_entries() -> list[RepoConfig]:
+    held = _held.get()
+    if held is not None and held.operator is not None:
+        return held.operator
     errors: dict[str, str] = {}
     result = _configured_from_env(settings, errors)
     _publish_config_errors(errors)
+    if held is not None and not held.ended:
+        held.operator = result
     return result
+
+
+def _configured() -> list[RepoConfig]:
+    """The operator's entries, then the registry's (`_with_registry`). A `derived_once`
+    block keeps the list for as long as the registry snapshot is the one it was made
+    from: `set_registry_repos` replaces the snapshot's objects, never changes them."""
+    held = _held.get()
+    if held is None or held.ended:
+        return _with_registry(_operator_entries())
+    registry = (
+        settings.code_self_service_enabled,
+        _registry_loaded,
+        _registry_repos,
+        _page_namespaces,
+    )
+    kept = held.configured
+    if kept is None or any(a is not b for a, b in zip(kept[0], registry, strict=True)):
+        kept = held.configured = (registry, _with_registry(_operator_entries()))
+    return list(kept[1])
 
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:

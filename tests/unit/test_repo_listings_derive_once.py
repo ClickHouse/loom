@@ -14,6 +14,7 @@ Each listing's answer is asserted beside its derivation count.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -255,3 +256,49 @@ async def test_repo_names_derive_the_configured_entries_once(derivations: list[i
     """Each entry of the org is asked for its trunk."""
     repo_scope.repo_names("o")
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
+
+
+def _namespaces(org: str = "o") -> list[str]:
+    return [c.namespace for c in repos.configured_repos() if c.org == org]
+
+
+async def test_a_block_reads_a_registry_snapshot_that_replaces_the_one_it_read(
+    derivations: list[int],
+) -> None:
+    """A branch added from the page, and a maintainer's access row that restricts an
+    operator entry, are in the next answer, with nothing derived again."""
+    access = repo_config(
+        org="o", namespace="code-gears", classification="restricted", row_kind="access"
+    )
+    with repos.derived_once():
+        assert "code-widgets-25-3" in _namespaces()
+        assert namespace_classification.config_classification("o", "code-gears") == "standard"
+        repos.set_registry_repos([access], frozenset())
+        assert "code-widgets-25-3" not in _namespaces()
+        assert namespace_classification.config_classification("o", "code-gears") == "restricted"
+    assert derivations == [1]
+
+
+async def test_nothing_is_held_once_the_block_ends(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's configuration is read once per block: a change to it is in the
+    first answer after the block, and in a task the block started that outlives it."""
+    release = asyncio.Event()
+
+    async def later() -> list[str]:
+        await release.wait()
+        return _namespaces("p")
+
+    with repos.derived_once():
+        task = asyncio.create_task(later())
+        assert _namespaces("p") == ["code-p-widgets"]
+        with repos.derived_once():  # a block inside a block is the outer one
+            assert _namespaces("p") == ["code-p-widgets"]
+        monkeypatch.setattr(settings, "code_repos_json", json.dumps(ENTRIES[:-1]))
+        assert _namespaces("p") == ["code-p-widgets"]
+    assert derivations == [1]
+    release.set()
+    assert await task == []
+    assert _namespaces("p") == []
+    assert derivations == [3]

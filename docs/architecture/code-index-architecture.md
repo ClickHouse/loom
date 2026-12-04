@@ -83,6 +83,13 @@ an entry (`code/app/index/retire.py`) deactivates its rows, runs an erasure saga
 every `code_*` table for the namespace, and removes the mirror when no other entry uses
 it on the host that served the call; every other host's sweep removes its own copy.
 
+`configured_repos()` and `config_entries()` derive the operator's entries on every call:
+a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
+directory. A call that asks about every entry in turn (`code.repos`, whose gate reads
+each entry's classification) runs inside `repos.derived_once()`. Within the block the
+task derives them once, reads a registry snapshot that replaces the one it read at the
+next call, and holds nothing once the block ends.
+
 ### A repository's branches
 
 The entries of one org whose `repo` spells the same repository, whatever remote each
