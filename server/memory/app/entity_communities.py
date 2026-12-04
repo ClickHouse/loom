@@ -328,13 +328,14 @@ async def run_entity_communities(
     now = naive_utc_now()
     for org, ns in await _namespaces_with_edges(ch, cfg):
         pass_context.check_stop()
+        key = f"{org}/{ns}"
         try:
             raw = await _edges(ch, org, ns, cfg)
             if len(raw) > cfg.max_edges_per_namespace:
                 # Keep the strongest max_edges pairs (the read is
                 # weight-descending), as the Graph page does.
                 raw = raw[: cfg.max_edges_per_namespace]
-                result.truncated[f"{org}/{ns}"] = True
+                result.truncated[key] = True
                 log.info(
                     "entity_communities: %s/%s over %d pairs; strongest %d kept (min weight %s)",
                     org,
@@ -355,18 +356,17 @@ async def run_entity_communities(
             await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
         # PassStopped and a cancel are BaseExceptions: they still end the pass.
         except Exception as e:  # one namespace's failure must not skip the rest
-            key = f"{org}/{ns}"
-            # What its partition recorded describes rows that were never written.
+            # What the pass recorded for it describes rows that were never written.
             for recorded in (result.truncated, result.hubs_dropped, result.hub_fraction_used):
                 recorded.pop(key, None)
             result.giant[:] = [g for g in result.giant if g != key]
             result.failed.append(key)
             log.warning("entity_communities: %s/%s failed", org, ns, exc_info=True)
-            pass_context.note_failure(e, f"{org}/{ns}")
+            pass_context.note_failure(e, key)
             continue
         result.namespaces += 1
         result.rows_written += len(rows)
-        result.per_namespace[f"{org}/{ns}"] = len(comms)
+        result.per_namespace[key] = len(comms)
     return result
 
 

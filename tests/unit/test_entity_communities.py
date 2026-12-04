@@ -6,19 +6,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from server.memory.app import entity_communities as ec
 from server.memory.app.entity_communities import (
     EntityCommunitiesConfig,
+    EntityCommunitiesResult,
     label_propagation,
     rows_for_namespace,
     run_entity_communities,
     summarize_communities,
 )
+from server.workers import pass_context
+from tests.unit.test_entity_communities_walked import _fused_graph
 
 
 def _clique(names: list[str], w: float = 1.0) -> list[tuple[str, str, float]]:
@@ -178,10 +184,25 @@ async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(
 ) -> None:
     """The namespaces come in a stable order, so one whose edge read, partition or write
     raises would end every pass before the namespaces after it. The failure is noted on
-    the pass, the later namespaces are still written, and nothing the failed partition
-    recorded (here its truncation) is reported for rows that were never written."""
-    from server.memory.app import entity_communities as ec
-    from server.workers import pass_context
+    the pass, the later namespaces are still written, and the result reports nothing of
+    the failed namespace: it equals a clean pass over the other namespace alone."""
+    namespaces = [{"org": "o", "namespace": "a"}, {"org": "o", "namespace": "b"}]
+    # `o/a` keeps its strongest pairs and is fused: a pass that writes it records its
+    # truncation, its dropped hub, its escalated fraction and its giant community.
+    edges = {
+        "a": [*_fused_graph(), {"entity_a": "x", "entity_b": "y", "w": 0}],
+        "b": [{"entity_a": "b1", "entity_b": "b2", "w": 1}],
+    }
+    cfg = EntityCommunitiesConfig(
+        walked_days=0,
+        max_edges_per_namespace=len(_fused_graph()),
+        hub_drop_fraction=0.02,
+        hub_drop_max_fraction=0.04,
+    )
+    whole = await run_entity_communities(cfg, ch=_StubCH(namespaces=namespaces[:1], edges=edges))
+    assert whole.truncated and whole.hubs_dropped and whole.hub_fraction_used
+    assert whole.giant == ["o/a"]
+    clean = await run_entity_communities(cfg, ch=_StubCH(namespaces=namespaces[1:], edges=edges))
 
     real = ec._partition
 
@@ -192,40 +213,22 @@ async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(
         return out
 
     monkeypatch.setattr(ec, "_partition", partition)
-    ch = _FailingCH(
-        "a",
-        fail_at,
-        namespaces=[{"org": "o", "namespace": "a"}, {"org": "o", "namespace": "b"}],
-        edges={
-            "a": [
-                {"entity_a": "a1", "entity_b": "a2", "w": 2},
-                {"entity_a": "a1", "entity_b": "a3", "w": 1},
-            ],
-            "b": [{"entity_a": "b1", "entity_b": "b2", "w": 1}],
-        },
-    )
+    ch = _FailingCH("a", fail_at, namespaces=namespaces, edges=edges)
     ctx = pass_context.begin("entity_communities")
     try:
-        res = await run_entity_communities(
-            EntityCommunitiesConfig(walked_days=0, max_edges_per_namespace=1), ch=ch
-        )
+        res = await run_entity_communities(cfg, ch=ch)
     finally:
         pass_context.clear()
-    assert res.truncated == {} and res.hubs_dropped == {} and res.giant == []
     assert [(t, sorted(r["entity"] for r in rows)) for t, rows in ch.inserted] == [
         ("loom.entity_communities", ["b1", "b2"])
     ]
-    assert res.namespaces == 1 and res.rows_written == 2
-    assert res.per_namespace == {"o/b": 1}
     assert res.failed == ["o/a"]
+    assert dataclasses.replace(res, failed=[]) == clean
     assert ctx.count == 1 and ctx.failures[0][:2] == ("o/a", "RuntimeError")
 
 
 @pytest.mark.asyncio
 async def test_the_worker_outcome_counts_failed_namespaces(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from server.memory.app.entity_communities import EntityCommunitiesResult
     from server.memory.workers import entity_communities as worker
 
     rec = SimpleNamespace()
