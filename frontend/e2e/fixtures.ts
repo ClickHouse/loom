@@ -1448,9 +1448,6 @@ function runRowsFixture(n: number, namespace: string): Record<string, unknown>[]
   }));
 }
 
-/** `run.get` for one of `runs` (RunGetOutput in server/tasks/api/models_run.py): the
- *  row and what the server derives live — the keys recalled and written, the session's
- *  turns and cost, the budgets passed. An unknown id answers `found: false`. */
 /** What a run read, one row of each state: a memory recalled and reported, a document only
  *  recalled, a memory reported at a revision the run was served, and a report with no record. */
 const RUN_RELIANCE_FIXTURE = {
@@ -1495,6 +1492,9 @@ const RUN_RELIANCE_FIXTURE = {
   ],
 };
 
+/** `run.get` for one of `runs` (RunGetOutput in server/tasks/api/models_run.py): the
+ *  row and what the server derives live — the keys recalled and written, the session's
+ *  turns and cost, the budgets passed. An unknown id answers `found: false`. */
 function runGetFixture(runs: Record<string, unknown>[], runId: string): Record<string, unknown> {
   const run = runs.find((r) => r.run_id === runId);
   if (!run) {
