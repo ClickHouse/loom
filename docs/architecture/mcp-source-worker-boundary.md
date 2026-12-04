@@ -420,10 +420,11 @@ copy needs a check every half of `knowledge_source_acl_stale_seconds`, so the co
 deployment keeps served are bounded by the mirrored phase time in that window divided by
 one check's time (Loom's authority reads and the worker's upstream session). Past that
 bound the oldest listings lapse and those copies stop being served, which fails closed;
-a turn the bound cuts reads `pass bound reached`, and a source the phase does not reach keeps its last state. A `selected_refresh` copy is read
-again at most once a pass and spends the mirror document bound even when its digest is
-unchanged, so `interval_seconds` is the least time between copies, not a schedule. This
-feature is experimental and off by default.
+a turn the bound cuts reads `pass bound reached`, and a source the phase does not reach
+keeps its last state. A `selected_refresh` copy is read again at most once a pass and
+spends the mirror document bound even when its digest is unchanged, so
+`interval_seconds` is the least time between copies, not a schedule. This feature is
+experimental and off by default.
 
 Of the worker's answers, only its report that the upstream refused the account retires a
 copy at once: a `403` whose body is exactly

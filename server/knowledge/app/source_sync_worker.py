@@ -368,7 +368,10 @@ class _Turn:
         if self.result.status != "ok":
             return  # a turn a refusal ended retires nothing and records no listing
         failing = [c for c in self.lapsing if _confirmed_since_due(c, copies)]
-        if not failing or self.run.budget.exhausted() or not await self._authority_holds():
+        if failing and self.run.budget.exhausted():
+            self.result.mark(sync.TurnMark.PASS_BOUND)
+            return
+        if not failing or not await self._authority_holds():
             return
         asked = datetime.now(UTC)
         for copy in failing:
@@ -532,13 +535,12 @@ async def _vouch(
     """Record the listing at the oldest confirmation of the stored copies, once each is
     written and the owner's authority still holds. A turn that failed records nothing."""
     oldest = _oldest_confirmation(copies)
-    if (
-        oldest is None
-        or result.status != "ok"
-        or oldest.isoformat() == result.kind_state[_LISTED]
-        or run.budget.exhausted()
-        or await documents.publications_owed(src.org, src.mirror, mirror_uri_suffix(src.source_id))
-    ):
+    if oldest is None or result.status != "ok" or oldest.isoformat() == result.kind_state[_LISTED]:
+        return
+    if run.budget.exhausted():
+        result.mark(sync.TurnMark.PASS_BOUND)  # out of time before the listing: say so
+        return
+    if await documents.publications_owed(src.org, src.mirror, mirror_uri_suffix(src.source_id)):
         return
     await require_current(src)
     if not await owner_standing(src) or not await account_current(src, directory):

@@ -192,8 +192,7 @@ class WorkerSourceSetup(BaseModel):
     interval_seconds: Annotated[int, Field(ge=300, le=86_400, strict=True)] | None = Field(
         default=None,
         description="Required for `selected_refresh` and refused for the other modes: the least"
-        " seconds between a resource's copies, 300 to 86400, since a copy is read again only"
-        " in a sync pass with room in the mirror document bound.",
+        " seconds between a resource's copies, 300 to 86400.",
     )
     team_access: bool = Field(
         default=False,

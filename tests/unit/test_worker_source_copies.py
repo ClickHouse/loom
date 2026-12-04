@@ -389,6 +389,25 @@ async def test_the_document_bound_stops_copies_but_not_checks(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_turn_out_of_time_before_its_listing_says_so(world, monkeypatch) -> None:
+    # The phase's time runs out during the last check: no listing, and the mark says why.
+    world.stored = {_uri(i) for i in _IDS}
+    spent = {"now": False}
+    original = world.worker.check_access
+
+    async def check(scope, *, require_current):
+        answer = await original(scope, require_current=require_current)
+        spent["now"] = scope.resource_id == "doc:two"
+        return answer
+
+    world.worker.check_access = check
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: spent["now"])
+    result, _ = await world.turn(_detail(datetime.now(UTC) - timedelta(seconds=2000)))
+    assert world.worker.calls == [("check", "doc:one"), ("check", "doc:two")]
+    assert not world.listings and source_sync.TurnMark.PASS_BOUND in result.marks
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost", ["directory", "writer", "routes"])
 async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lost) -> None:
     world.stored = {_uri(i) for i in _IDS}
