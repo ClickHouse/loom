@@ -19,6 +19,7 @@ from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, ValidationError
 from server.core.paths import REPO_ROOT
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -77,13 +78,15 @@ def _fixture_probes() -> Probes:
 
 async def _namespace_probes(org: str, ns: str) -> Probes:
     """Probes sampled from the namespace's documented functions under the served
-    embedding model; empty when the embedder is unavailable."""
+    embedding model; empty when the embedder is unavailable, noted in `degraded` so the
+    reply names the fixed corpus rather than a namespace read that did not happen."""
     from server.embedding.embedder import get_embedder
 
     try:
         model = str(get_embedder().model_name)
-    except Exception as e:  # noqa: BLE001 — no embedder: calibrate_embedder reports it
+    except Exception as e:  # noqa: BLE001 — no embedder: the probes come from the fixture
         logger.info("code.calibrate: embedder unavailable (%s)", e)
+        degradations.partial("embedder", "calibration_probes_unread", e)
         return Probes()
     size = settings.code_calibrate_probes
     # Most doc comments pass the query filter; five candidates per probe keep a
