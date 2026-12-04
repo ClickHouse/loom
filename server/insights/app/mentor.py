@@ -263,6 +263,7 @@ class _Read:
 
     async def namespace_rows(self) -> None:
         self.facts.update(await self.store.namespace_rows())
+        self.facts["conflict_backlog"] = await self.store.conflict_backlog()
 
     async def documents(self) -> None:
         self.facts["documents"] = await self.store.live_documents()

@@ -13,12 +13,31 @@ from server.memory.store.conflicts import (
     allowlist_insert,
     allowlist_list,
     allowlist_remove,
+    count_conflict_backlog,
+    latest_resolver_pair_audit,
     list_conflicted,
     lookup_keys_for_ids,
     lookup_target,
     mark_active_by_ids,
     tombstone_ids,
 )
+
+
+@pytest.mark.asyncio
+async def test_latest_resolver_pair_audit_is_namespace_scoped_and_ordered() -> None:
+    ch = StubCH()
+    expected = {"row_hash": "h", "subject": "{}"}
+    ch.query_all_returns.append([expected])
+
+    row = await latest_resolver_pair_audit("o", "n", "new", "old", ch=ch)
+
+    assert row == expected
+    sql, params = ch.query_all_calls[0]
+    assert "event_type = 'memory.conflict_resolver'" in sql
+    assert "ORDER BY ts DESC, row_hash DESC" in sql
+    assert "LIMIT 1" in sql
+    assert "arrayExists" in sql
+    assert params == {"org": "o", "ns": "n", "mid": "new", "peer": "old"}
 
 
 class StubCH:
@@ -43,6 +62,45 @@ class StubCH:
 
     async def insert(self, table, rows, settings=None):
         self.insert_calls.append((table, rows, settings or {}))
+
+
+@pytest.mark.asyncio
+async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {"judgement": "pending_judgement", "provenance": "plugin_captured", "n": 2},
+            {"judgement": "resolver_judged", "provenance": "caller_written", "n": 1},
+            {"judgement": "cosine_only", "provenance": "unknown", "n": 3},
+        ]
+    )
+
+    out = await count_conflict_backlog("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+
+    assert out["pending_judgement"] == {"plugin_captured": 2, "caller_written": 0, "unknown": 0}
+    assert out["resolver_judged"] == {"plugin_captured": 0, "caller_written": 1, "unknown": 0}
+    assert out["cosine_only"] == {"plugin_captured": 0, "caller_written": 0, "unknown": 3}
+    sql, params = ch.query_all_calls[0]
+    assert "FROM loom.memory FINAL" in sql
+    assert "FROM loom.memory_embeddings FINAL" in sql
+    assert "GROUP BY judgement, provenance" in sql
+    assert "toUnixTimestamp(e.conflict_checked_at) = 2" in sql
+    assert "source_trace" not in sql
+    assert "m.source_class = 'asserted' AND startsWith(m.actor, 'human:')" in sql
+    assert params == {"org": "o", "ns": "n"}
+
+
+@pytest.mark.asyncio
+async def test_conflict_backlog_applies_narrow_read_scope() -> None:
+    from server.identity.domain.read_scope import ReadFilters
+
+    ch = StubCH()
+    await count_conflict_backlog(
+        "o", "n", scope=ReadFilters(scope="own_session", user_id="u1", session_id="s1"), ch=ch
+    )
+    sql, params = ch.query_all_calls[0]
+    assert "user_id = {scope_uid:String} AND session_id = {scope_sid:String}" in sql
+    assert params == {"org": "o", "ns": "n", "scope_uid": "u1", "scope_sid": "s1"}
 
 
 @pytest.mark.asyncio

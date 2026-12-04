@@ -24,13 +24,18 @@ import {
   type AutoResolvedRow,
   type ConflictRow,
   type ReviewCounts,
+  type ConflictBacklog,
   type AllowlistRow,
   type ResolveDecision,
   type LearningEntry,
   type LearningStatus,
   proposeRevision,
   type RevisionSuggestion,
+  listAuditLog,
+  parseAuditSubject,
+  type AuditEntry,
 } from "../../api";
+import { acceptResolverSuggestions, type ResolverAcceptItem, type ResolverAcceptResult } from "../../api/conflicts";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
 import { useIdentity, useStore } from "../../lib/state";
@@ -301,6 +306,10 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
   // holds in all.
   const [next, setNext] = useState<number | null>(null);
   const [total, setTotal] = useState<number | null>(null);
+  const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
+  const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
+  const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
+  const [bulkResults, setBulkResults] = useState<ResolverAcceptResult[] | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [index, setIndex] = useState(0);
@@ -324,8 +333,10 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
     setQueueFor(queueKey);
     setRows(null);
     setTotal(null);
+    setBacklog(null);
     setNext(null);
     setError(null);
+    setBulkResults(null);
     // A decision or a Load more still out was the old queue's: its controls are free here.
     setBusy(false);
     setLoadingMore(false);
@@ -363,6 +374,8 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
     (signal, live) => {
       focusAdded.current = null;
       setError(null);
+      setResolverEvents([]);
+      setBulkSelected(new Set());
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
       listConflicts({ org: identity.org, namespace: identity.namespace }, { limit: CONFLICT_PAGE, signal })
@@ -378,12 +391,28 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
           if (live()) setError(e);
         })
         .finally(() => readsOut.current.delete(goneHere));
+      listAuditLog(
+        { org: identity.org, namespace: identity.namespace },
+        {
+          limit: 500,
+          event_type: "memory.conflict_resolver",
+          fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
+          signal,
+        },
+      )
+        .then((r) => {
+          if (live()) setResolverEvents(r.rows || []);
+        })
+        .catch(() => {
+          if (live()) setResolverEvents([]);
+        });
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
       countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true, signal })
         .then((r) => {
           if (!live()) return;
           if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
+          if (!countHere.stale && countHere.taken === 0) setBacklog(r.backlog ?? null);
           onCount(countHere.stale || countHere.taken > 0 ? null : r);
         })
         .catch(() => {
@@ -401,6 +430,12 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
     decided.current = false;
     if (rows.length === 0 && next !== null) setReload((n) => n + 1);
   }, [rows, next]);
+
+  const bulkOutcome = bulkResults && (
+    <div role="status" className="mt-3 text-sm">
+      {bulkResults.map((r) => `${r.memory_id.slice(0, 8)}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`).join(" · ")}
+    </div>
+  );
 
   useEffect(() => {
     const at = focusAdded.current;
@@ -441,25 +476,132 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
   };
 
   if (error) {
-    return <ListState kind="error" things="conflicts" error={error} onRetry={() => setReload((n) => n + 1)} />;
+    return (
+      <>
+        <BacklogSummary backlog={backlog} />
+        {bulkOutcome}
+        <ListState kind="error" things="conflicts" error={error} onRetry={() => setReload((n) => n + 1)} />
+      </>
+    );
   }
   // Emptied with more past it: the reload is reading them, so the queue is loading, not empty.
   if (rows === null || (rows.length === 0 && next !== null))
-    return <QueueTable rows={[]} current={null} onPick={() => {}} loading />;
+    return (
+      <>
+        <BacklogSummary backlog={backlog} />
+        {bulkOutcome}
+        <QueueTable rows={[]} current={null} onPick={() => {}} loading />
+      </>
+    );
   if (rows.length === 0) {
     return (
-      <ListState
-        kind="empty"
-        icon="secure"
-        title="No conflicts"
-        description="A conflict appears when two memories with the same key disagree — your agent saying 'user lives in X' once and 'user lives in Y' later. None right now means your agent's been consistent."
-      />
+      <>
+        <BacklogSummary backlog={backlog} />
+        {bulkOutcome}
+        <ListState
+          kind="empty"
+          icon="secure"
+          title="No conflicts"
+          description="A conflict appears when two memories with the same key disagree — your agent saying 'user lives in X' once and 'user lives in Y' later. None right now means your agent's been consistent."
+        />
+      </>
     );
   }
 
   // A guard: the cursor can outrun the rows only between two batched updates.
   const at = Math.min(index, rows.length - 1);
   const current = rows[at];
+
+  const byId = new Map(rows.map((r) => [r.memory_id, r]));
+  const suggestions: (ResolverAcceptItem & {
+    key: string;
+    target: ConflictRow;
+    peer: ConflictRow;
+    confidence: number;
+  })[] = [];
+  const latestPairSeen = new Set<string>();
+  for (const event of resolverEvents) {
+    if (!event.row_hash) continue;
+    const subject = parseAuditSubject(event.subject);
+    const memoryId = String(subject.memory_id || "");
+    const judgedSha = String(subject.content_sha256 || "");
+    const pairs = Array.isArray(subject.pairs) ? subject.pairs : [];
+    for (const raw of pairs) {
+      if (!raw || typeof raw !== "object") continue;
+      const p = raw as Record<string, unknown>;
+      const peerId = String(p.peer_id || "");
+      const pairKey = `${memoryId}/${peerId}`;
+      if (latestPairSeen.has(pairKey)) continue;
+      latestPairSeen.add(pairKey);
+      const target = byId.get(memoryId);
+      const peer = byId.get(peerId);
+      const confidence = Number(p.confidence);
+      if (
+        !target ||
+        !peer ||
+        target.pinned ||
+        peer.pinned ||
+        target.sensitivity === "high" ||
+        peer.sensitivity === "high" ||
+        !target.conflict_with.includes(peerId) ||
+        !peer.conflict_with.includes(memoryId) ||
+        p.action !== "flag" ||
+        p.verdict !== "update" ||
+        p.same_entity !== true ||
+        p.same_attribute !== true ||
+        judgedSha !== target.content_sha256 ||
+        p.memory_sha256 !== target.content_sha256 ||
+        p.peer_sha256 !== peer.content_sha256 ||
+        !Number.isFinite(confidence)
+      )
+        continue;
+      const key = `${memoryId}/${peerId}/${event.row_hash}`;
+      suggestions.push({
+        key,
+        target,
+        peer,
+        confidence,
+        memory_id: memoryId,
+        peer_id: peerId,
+        memory_sha256: target.content_sha256,
+        peer_sha256: peer.content_sha256,
+        suggestion_hash: event.row_hash,
+      });
+    }
+  }
+  const uniqueSuggestions = [...new Map(suggestions.map((s) => [s.key, s])).values()];
+  const selectableSuggestions = uniqueSuggestions.slice(0, 100);
+
+  const acceptSelected = async () => {
+    if (resolveReason || busy) return;
+    const items = selectableSuggestions.filter((s) => bulkSelected.has(s.key));
+    if (!items.length) return;
+    const yes = await confirmAction({
+      title: `Accept ${items.length} resolver suggestion${items.length === 1 ? "" : "s"}?`,
+      message:
+        "Each suggestion is rechecked against the latest resolver audit and both current memory revisions. Changed or protected conflicts will be left for review.",
+      confirmLabel: "Accept suggestions",
+    });
+    if (!yes) return;
+    setBusy(true);
+    try {
+      const result = await acceptResolverSuggestions(
+        { org: identity.org, namespace: identity.namespace },
+        items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
+      );
+      setBulkResults(result.results);
+      setBulkSelected(new Set());
+      toast(
+        `${result.resolved} accepted · ${result.stale} stale · ${result.failed} failed`,
+        result.resolved ? "ok" : "error",
+      );
+      if (result.resolved) setReload((n) => n + 1);
+    } catch (e) {
+      toastError("Couldn't accept resolver suggestions", e);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const peerId = current.conflict_with?.[0];
   // The server's count is cached for a minute; it is never less than the rows on hand.
@@ -484,6 +626,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         if (visit.current === myVisit) setReload((n) => n + 1);
         return;
       }
+      setBacklog(null); // refreshed with the next count after this decision
       toast("Resolved", "ok");
       // The decided row and the peers the resolve wrote (affected_memory_ids: tombstoned or
       // made active) leave every list, on any visit; ids are org-wide, so no other queue
@@ -534,6 +677,75 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       <div className="mb-3 text-sm text-text-muted tabular">
         Conflict {at + 1} of {(held ?? rows.length).toLocaleString()} · resolve in order
       </div>
+      <BacklogSummary backlog={backlog} />
+      {selectableSuggestions.length > 0 && (
+        <Panel className="mb-4">
+          <SectionHeading label="Resolver update suggestions" />
+          <p className="m-0 mb-3 text-sm text-text-muted">
+            Only current, flagged update judgements with matching memory revisions are selectable.
+          </p>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <Button
+              type="secondary"
+              htmlType="button"
+              onClick={() => setBulkSelected(new Set(selectableSuggestions.map((s) => s.key)))}
+              disabled={busy || !!resolveReason}
+            >
+              Select all eligible
+            </Button>
+            <Button
+              type="empty"
+              htmlType="button"
+              onClick={() => setBulkSelected(new Set())}
+              disabled={busy || bulkSelected.size === 0}
+            >
+              Clear selection
+            </Button>
+            <span className="text-sm text-text-muted">{bulkSelected.size} selected</span>
+            <BusyButton
+              type="primary"
+              htmlType="button"
+              busy={busy}
+              disabled={bulkSelected.size === 0 || !!resolveReason}
+              onClick={() => void acceptSelected()}
+            >
+              Accept selected
+            </BusyButton>
+          </div>
+          <ul className="m-0 list-none space-y-3 p-0">
+            {selectableSuggestions.map((s) => (
+              <li key={s.key} className="border-t border-border-subtle pt-3">
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    checked={bulkSelected.has(s.key)}
+                    disabled={busy || !!resolveReason}
+                    onChange={(e) =>
+                      setBulkSelected((prev) => {
+                        const next = new Set(prev);
+                        if (e.target.checked) next.add(s.key);
+                        else next.delete(s.key);
+                        return next;
+                      })
+                    }
+                  />
+                  <span className="min-w-0">
+                    <strong>{s.target.memory_key}</strong> ← <strong>{s.peer.memory_key}</strong>
+                    <span className="ml-2 text-text-muted">update · {(s.confidence * 100).toFixed(1)}%</span>
+                    <span className="ml-2 text-text-muted">
+                      {s.target.capture_origin || "unknown"} → {s.peer.capture_origin || "unknown"}
+                    </span>
+                    <span className="mt-1 block text-xs text-text-muted">
+                      {truncate(formatValue(s.target.value), 220)} ← {truncate(formatValue(s.peer.value), 220)}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          {bulkOutcome}
+        </Panel>
+      )}
       <Panel>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
           <Side
@@ -616,6 +828,34 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         </BusyButton>
       )}
     </div>
+  );
+}
+
+function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
+  if (!backlog) return null;
+  const states = [
+    ["Awaiting resolver judgement", backlog.pending_judgement],
+    ["Resolver judged, still conflicted", backlog.resolver_judged],
+    ["Cosine-only", backlog.cosine_only],
+  ] as const;
+  return (
+    <Panel className="mb-4">
+      <h2 className="m-0 mb-2 text-base">Conflict backlog · conflicted rows</h2>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {states.map(([label, counts]) => (
+          <section key={label} aria-label={label}>
+            <h3 className="m-0 text-sm">{label}</h3>
+            <p className="m-0 text-sm text-text-muted tabular">
+              {counts.plugin_captured.toLocaleString()} captured · {counts.caller_written.toLocaleString()}{" "}
+              caller-written · {counts.unknown.toLocaleString()} unknown
+            </p>
+          </section>
+        ))}
+      </div>
+      <p className="m-0 mt-2 text-xs text-text-muted">
+        These are row counts. A conflict pair may contain more than one row.
+      </p>
+    </Panel>
   );
 }
 

@@ -264,6 +264,8 @@ export interface NamespaceInfo {
   budget_alert_inbox?: string;
   consolidation_enabled: boolean;
   conflict_threshold: number | null;
+  captured_conflict_policy?: "manual_review" | "resolver_update";
+  captured_conflict_confidence?: number;
   visibility?: "private" | "public";
   requires_approval?: boolean;
   /** The stored join word and the resolved one. */
@@ -313,6 +315,8 @@ export interface NamespaceRegisterFields {
   budget_alert_inbox?: string;
   consolidation_enabled?: boolean;
   conflict_threshold?: number | null;
+  captured_conflict_policy?: "manual_review" | "resolver_update";
+  captured_conflict_confidence?: number;
   requires_approval?: boolean;
   /** Omit to keep the stored value. */
   join_policy?: "inherit" | "open" | "approval" | "closed";
@@ -348,6 +352,12 @@ export async function registerNamespace(
   if (opts.conflict_threshold !== undefined) {
     body["conflict_threshold"] = opts.conflict_threshold;
   }
+  if (opts.captured_conflict_policy !== undefined) {
+    body["captured_conflict_policy"] = opts.captured_conflict_policy;
+  }
+  if (opts.captured_conflict_confidence !== undefined) {
+    body["captured_conflict_confidence"] = opts.captured_conflict_confidence;
+  }
   // Sent only when explicitly set. Omitting it means "unchanged" server-side, so
   // an unrelated settings save cannot silently reset a privacy choice.
   if (opts.capture_generation_io !== undefined) {
@@ -373,6 +383,8 @@ export async function reregisterNamespace(
     daily_cost_cap_usd: ns.daily_cost_cap_usd ?? 0.0,
     consolidation_enabled: ns.consolidation_enabled,
     conflict_threshold: ns.conflict_threshold,
+    captured_conflict_policy: ns.captured_conflict_policy,
+    captured_conflict_confidence: ns.captured_conflict_confidence,
     requires_approval: ns.requires_approval ?? false,
     capture_generation_io: ns.capture_generation_io,
     ...patch,

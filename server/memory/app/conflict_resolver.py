@@ -522,6 +522,38 @@ async def _settle_locked_pair(
         str(head.memory_id) in row.conflict_with or str(row.memory_id) in head.conflict_with
     ):
         return None, None  # nothing flagged between them: nothing to clear
+    captured_update = bool(
+        action in (cr.FLAG, cr.RETIRE)
+        and cr.captured_update_eligible(
+            policy=why.get("captured_conflict_policy", ""),
+            verdict=why.get("judge_verdict", ""),
+            confidence=float(why.get("judge_confidence", "0")),
+            threshold=float(why.get("captured_conflict_confidence", "1")),
+            same_entity=why.get("judge_same_entity") == "true",
+            same_attribute=why.get("judge_same_attribute") == "true",
+            winner_origin=str(getattr(row, "capture_origin", "")),
+            retired_origin=str(getattr(head, "capture_origin", "")),
+            winner_agent=str(row.agent),
+            retired_agent=str(head.agent),
+            winner_user_id=str(row.user_id),
+            retired_user_id=str(head.user_id),
+            cross_session=_cross_session(
+                row,
+                {"agent": str(head.agent), "session_id": str(head.session_id)},
+            ),
+        )
+    )
+    if captured_update:
+        action = cr.RETIRE
+        why = dict(why) | {
+            "applied_policy": "captured_resolver_update",
+            "winner_capture_origin": str(getattr(row, "capture_origin", "")),
+            "retired_capture_origin": str(getattr(head, "capture_origin", "")),
+        }
+    elif action == cr.RETIRE and (_capture_origin(row) or _capture_origin(head)):
+        # A captured row never auto-settles against a human or unknown row, and
+        # the owner’s manual-review setting overrides the general namespace policy.
+        action = cr.FLAG
     if action in (cr.RETIRE, cr.FLAG):
         # Read under the locks: a valid_at corrected during the call moves the order.
         # If this read fails the row stays unstamped and the next pass judges it again
@@ -558,6 +590,9 @@ async def _settle_locked_pair(
     else:
         counts.cleared += 1
     taken: dict[str, Any] = {"action": action}
+    if captured_update and action == cr.RETIRE:
+        taken["applied_policy"] = "captured_resolver_update"
+        taken["retired_capture_origin"] = str(getattr(head, "capture_origin", ""))
     if outranked:
         taken["reason"] = await _record_outranked(org, namespace, row, head)
     if action == cr.RETIRE and str(head.memory_id) in row.conflict_with:
@@ -565,6 +600,10 @@ async def _settle_locked_pair(
         # or it stays on the review queue, stamped and never re-checked.
         taken["flag_cleared"] = await _unlink(org, row, str(head.memory_id))
     return taken, retired
+
+
+def _capture_origin(row: Any) -> str:
+    return str(getattr(row, "capture_origin", "") or "")
 
 
 async def _outranked(org: str, namespace: str, row: Any, peer: Any) -> bool:
@@ -654,6 +693,8 @@ async def resolve_row(
     policy: str,
     counts: Counts,
     shown: frozenset[str] = frozenset(),
+    captured_policy: str = "manual_review",
+    captured_confidence: float = 0.98,
 ) -> frozenset[str] | None:
     """Judge one queue row, act on its pairs and stamp it judged; a provider failure
     raises and the row stays owed. Returns None once stamped (or skipped), else the ids
@@ -699,7 +740,16 @@ async def resolve_row(
     if peers:
         row, peers = await _still_unprotected(org, row, peers)
     if row is not None and peers:
-        unanswered = await _judge_and_act(org, namespace, row, peers, policy=policy, counts=counts)
+        unanswered = await _judge_and_act(
+            org,
+            namespace,
+            row,
+            peers,
+            policy=policy,
+            counts=counts,
+            captured_policy=captured_policy,
+            captured_confidence=captured_confidence,
+        )
         judged_ids = frozenset(str(p["memory_id"]) for p in peers)
         if unanswered & {str(x) for x in row.conflict_with} or cluster.flags_left:
             # A flagged peer the answer left out, or one past the cluster's places: stamped,
@@ -817,6 +867,8 @@ async def _judge_and_act(
     *,
     policy: str,
     counts: Counts,
+    captured_policy: str = "manual_review",
+    captured_confidence: float = 0.98,
 ) -> set[str]:
     """Judge the row and act on the answer; the ids of the peers it gave no verdict."""
     found = await _assertion_order(org, namespace, [row, *peers])
@@ -837,7 +889,20 @@ async def _judge_and_act(
         verdicts, model = await judge(new, notes)
     counts.judged += 1
     acting = asyncio.ensure_future(
-        _act_on_verdicts(org, namespace, row, peers, verdicts, policy, counts, model, new, notes)
+        _act_on_verdicts(
+            org,
+            namespace,
+            row,
+            peers,
+            verdicts,
+            policy,
+            counts,
+            model,
+            new,
+            notes,
+            captured_policy=captured_policy,
+            captured_confidence=captured_confidence,
+        )
     )
     try:
         await asyncio.shield(acting)
@@ -868,6 +933,9 @@ async def _act_on_verdicts(
     model: str,
     new: cr.Note,
     notes: list[cr.Note],
+    *,
+    captured_policy: str = "manual_review",
+    captured_confidence: float = 0.98,
 ) -> None:
     """Settle each pair the answer acts on, then one audit row for the row, written
     even when a later pair fails, for the pairs done. `new` and `notes`: the row and its
@@ -885,6 +953,19 @@ async def _act_on_verdicts(
                 if v is None
                 else _action(v, policy, cross_session=cross, same_written=same)
             )
+            if (
+                v is not None
+                and captured_policy == "resolver_update"
+                and v.verdict == cr.UPDATE
+                and v.same_entity
+                and v.same_attribute
+                and v.confidence >= captured_confidence
+                and action == cr.NOTHING
+                and not cross
+            ):
+                # The owner lowered the floor; the locked re-read must still
+                # prove that both rows carry trusted capture provenance.
+                action = cr.FLAG
             if v is None or action == cr.NOTHING:
                 # Unsure, self-contradicting, or a peer the answer left out: the pair
                 # stays as it is.
@@ -893,14 +974,26 @@ async def _act_on_verdicts(
             why = {
                 "judge_verdict": v.verdict,
                 "judge_confidence": str(v.confidence),
+                "judge_same_entity": str(v.same_entity).lower(),
+                "judge_same_attribute": str(v.same_attribute).lower(),
                 "judge_model": model,
                 "judge_prompt_version": cr.PROMPT_VERSION,
+                "captured_conflict_policy": captured_policy,
+                "captured_conflict_confidence": str(captured_confidence),
+                "captured_origin": str(getattr(row, "capture_origin", "") or ""),
             }
             taken = await _settle_pair(org, namespace, row, peer, action, counts, why=why)
             if taken is not None:
                 acted.append(
                     {"peer_id": str(peer["memory_id"]), **taken}
-                    | {"verdict": v.verdict, "confidence": v.confidence}
+                    | {
+                        "verdict": v.verdict,
+                        "confidence": v.confidence,
+                        "same_entity": v.same_entity,
+                        "same_attribute": v.same_attribute,
+                        "memory_sha256": str(row.content_sha256 or ""),
+                        "peer_sha256": str(peer.get("content_sha256") or ""),
+                    }
                 )
     except BaseException:
         # The pairs done still get their audit row, and the error raised is the one that

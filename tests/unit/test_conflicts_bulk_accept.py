@@ -1,0 +1,230 @@
+"""Current resolver suggestions can be accepted in a bounded, partial batch."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from server.memory.api.models_conflicts import (
+    ConflictsBulkAcceptInput,
+    ConflictsResolveOutput,
+)
+
+
+def _audit_record(memory_id: str, peer_id: str, sha_a: str, sha_b: str) -> dict[str, object]:
+    from server.observability.audit import audit_row
+
+    subject = {
+        "memory_id": memory_id,
+        "content_sha256": sha_a,
+        "model": "fixed-test-judge",
+        "prompt_version": "v3",
+        "pairs": [
+            {
+                "peer_id": peer_id,
+                "action": "flag",
+                "verdict": "update",
+                "confidence": 0.99,
+                "same_entity": True,
+                "same_attribute": True,
+                "memory_sha256": sha_a,
+                "peer_sha256": sha_b,
+            }
+        ],
+    }
+    return audit_row(
+        "memory.conflict_resolver",
+        "org",
+        "ns",
+        "process:loom",
+        subject,
+        ts=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+def _item(
+    record: dict[str, object], memory_id: str, peer_id: str, sha_a: str, sha_b: str
+) -> dict[str, str]:
+    return {
+        "memory_id": memory_id,
+        "peer_id": peer_id,
+        "memory_sha256": sha_a,
+        "peer_sha256": sha_b,
+        "suggestion_hash": str(record["row_hash"]),
+    }
+
+
+def test_bulk_accept_input_is_bounded() -> None:
+    with pytest.raises(ValidationError):
+        ConflictsBulkAcceptInput(
+            org="o",
+            namespace="n",
+            items=[
+                {
+                    "memory_id": str(i),
+                    "peer_id": "peer",
+                    "memory_sha256": "a" * 64,
+                    "peer_sha256": "b" * 64,
+                    "suggestion_hash": "c" * 64,
+                }
+                for i in range(101)
+            ],
+        )
+
+
+def test_bulk_accept_is_admin_only_and_hidden_from_mcp() -> None:
+    from server.memory.api.ops_conflicts import conflicts_bulk_accept
+    from server.operations.base import Role
+    from server.operations.reach import mcp_reach
+
+    assert conflicts_bulk_accept.required_role == Role.ADMIN
+    assert not mcp_reach("conflicts.bulk_accept")
+
+
+@pytest.mark.asyncio
+async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_suggestion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.store as memory_repo
+    from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.app import conflicts_ops
+    from server.memory.store import conflicts as conflicts_repo
+    from server.memory.store import key_write_lock
+    from server.observability import audit
+
+    sha_a, sha_b = "a" * 64, "b" * 64
+    record = _audit_record("winner", "loser", sha_a, sha_b)
+    loser_record = _audit_record("other", "peer", "d" * 64, "e" * 64)
+    changed_record = _audit_record("changed-winner", "changed-loser", "d" * 64, "e" * 64)
+    records = {
+        ("winner", "loser"): record,
+        ("other", "peer"): loser_record,
+        ("changed-winner", "changed-loser"): changed_record,
+    }
+    monkeypatch.setattr(
+        conflicts_repo,
+        "latest_resolver_pair_audit",
+        lambda org, ns, mid, peer: _async_value(records.get((mid, peer))),
+    )
+    rows = {
+        "winner": SimpleNamespace(
+            memory_id="winner",
+            namespace="ns",
+            agent="a",
+            user_id="u",
+            session_id="s",
+            memory_key="k1",
+            content_sha256=sha_a,
+            status="conflicted",
+            conflict_with=["loser"],
+            pinned=False,
+            sensitivity="",
+            tombstoned_at=None,
+            version=1,
+            valid_at=None,
+        ),
+        "loser": SimpleNamespace(
+            memory_id="loser",
+            namespace="ns",
+            agent="a",
+            user_id="u",
+            session_id="s",
+            memory_key="k2",
+            content_sha256=sha_b,
+            status="conflicted",
+            conflict_with=["winner"],
+            pinned=False,
+            sensitivity="",
+            tombstoned_at=None,
+            version=1,
+            valid_at=None,
+        ),
+        "changed-winner": SimpleNamespace(
+            memory_id="changed-winner",
+            namespace="ns",
+            agent="a",
+            user_id="u",
+            session_id="s",
+            memory_key="k3",
+            content_sha256="f" * 64,
+            status="conflicted",
+            conflict_with=["changed-loser"],
+            pinned=False,
+            sensitivity="",
+            tombstoned_at=None,
+            version=2,
+            valid_at=None,
+        ),
+        "changed-loser": SimpleNamespace(
+            memory_id="changed-loser",
+            namespace="ns",
+            agent="a",
+            user_id="u",
+            session_id="s",
+            memory_key="k4",
+            content_sha256="e" * 64,
+            status="conflicted",
+            conflict_with=["changed-winner"],
+            pinned=False,
+            sensitivity="",
+            tombstoned_at=None,
+            version=1,
+            valid_at=None,
+        ),
+    }
+    monkeypatch.setattr(
+        memory_repo, "get_by_id", lambda memory_id, **kwargs: _async_value(rows.get(memory_id))
+    )
+
+    async def assertion_order(org: str, ns: str, pair_rows: list[object]):
+        return resolver.AssertionOrder({str(r.memory_id): (1, 1) for r in pair_rows}, [])
+
+    monkeypatch.setattr(resolver, "_assertion_order", assertion_order)
+    monkeypatch.setattr(resolver, "_undone", lambda *args: False)
+    monkeypatch.setattr(resolver.queue, "under_erasure", lambda org: _async_value(False))
+
+    @asynccontextmanager
+    async def no_lease(*_key: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
+    called: list[ConflictsResolveInput] = []
+
+    async def resolve(inp: ConflictsResolveInput) -> ConflictsResolveOutput:
+        called.append(inp)
+        return ConflictsResolveOutput(
+            resolved=True, decision="revise", affected_memory_ids=[inp.peer_id or ""]
+        )
+
+    monkeypatch.setattr(conflicts_ops, "handle_conflicts_resolve", resolve)
+    monkeypatch.setattr(audit, "emit", _audit_emit)
+    out = await conflicts_ops.handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(
+            org="org",
+            namespace="ns",
+            items=[
+                _item(record, "winner", "loser", sha_a, sha_b),
+                _item(loser_record, "other", "peer", "d" * 64, "e" * 64),
+                _item(changed_record, "changed-winner", "changed-loser", "d" * 64, "e" * 64),
+            ],
+        )
+    )
+
+    assert [r.status for r in out.results] == ["resolved", "stale", "stale"]
+    assert (out.requested, out.resolved, out.stale, out.failed) == (3, 1, 2, 0)
+    assert len(called) == 1
+    assert called[0].decision == "revise" and called[0].peer_id == "loser"
+
+
+async def _async_value(value):
+    return value
+
+
+async def _audit_emit(*args, **kwargs):
+    return "hash"

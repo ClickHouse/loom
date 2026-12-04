@@ -22,6 +22,123 @@ def test_writer_actor_kind_comes_from_the_token() -> None:
     assert writer_actor(fallback="process:consolidation") == "process:consolidation"
 
 
+def test_capture_origin_is_signed_and_first_write_ignores_body_value() -> None:
+    from datetime import UTC, datetime
+
+    from server.auth.jwt import TokenError, mint_token, verify_token
+    from server.memory.store.rows import build_first_version_row
+
+    token = mint_token(
+        "sa:claude", "o", ["n"], ["writer"], capture_origin="claude-code", secret="s3" * 16
+    )
+    auth = verify_token(token, secret="s3" * 16)
+    assert auth.capture_origin == "claude-code"
+    with pytest.raises(TokenError):
+        mint_token("sa:claude", "o", ["n"], ["writer"], capture_origin="fake", secret="s3" * 16)
+
+    set_current_auth(auth)
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    row = build_first_version_row(
+        {
+            "org": "o",
+            "namespace": "n",
+            "agent": "agent",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "fact",
+            "memory_type": "semantic",
+            "value": "{}",
+            "version": 1,
+            "content_sha256": "a" * 64,
+            "actor": "process:claude",
+            "source_class": "observed",
+            "capture_origin": "codex",
+        },
+        now=at,
+    )
+    assert row["capture_origin"] == "claude-code"
+    set_current_auth(None)
+
+
+def test_memory_version_builder_carries_capture_origin() -> None:
+    from datetime import datetime
+
+    from server.memory.store.rows import MemoryRow, build_memory_version_row
+
+    row = MemoryRow(
+        memory_id="id",
+        org="o",
+        namespace="n",
+        agent="agent",
+        user_id="-",
+        session_id="-",
+        memory_key="fact",
+        memory_type="semantic",
+        value="value",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=datetime(2026, 1, 1),
+        expires_at=None,
+        capture_origin="codex",
+    )
+    assert build_memory_version_row(row, version=2)["capture_origin"] == "codex"
+
+
+@pytest.mark.parametrize(
+    ("winner_origin", "retired_origin", "winner_user", "threshold", "expected"),
+    [
+        ("claude-code", "codex", "u1", 0.70, True),
+        ("", "codex", "u1", 0.70, False),
+        ("claude-code", "", "u1", 0.70, False),
+        ("claude-code", "codex", "u1", 0.90, False),
+        ("claude-code", "codex", "u2", 0.70, False),
+    ],
+)
+def test_captured_settlement_requires_owner_policy_trusted_same_subject_update(
+    winner_origin: str,
+    retired_origin: str,
+    winner_user: str,
+    threshold: float,
+    expected: bool,
+) -> None:
+    from server.memory.domain.conflict_resolution import captured_update_eligible
+
+    assert (
+        captured_update_eligible(
+            policy="resolver_update",
+            verdict="update",
+            confidence=0.80,
+            threshold=threshold,
+            same_entity=True,
+            same_attribute=True,
+            winner_origin=winner_origin,
+            retired_origin=retired_origin,
+            winner_agent="agent",
+            retired_agent="agent",
+            winner_user_id=winner_user,
+            retired_user_id="u1",
+            cross_session=False,
+        )
+        is expected
+    )
+    assert not captured_update_eligible(
+        policy="resolver_update",
+        verdict="contradiction",
+        confidence=0.99,
+        threshold=0.50,
+        same_entity=True,
+        same_attribute=True,
+        winner_origin="claude-code",
+        retired_origin="codex",
+        winner_agent="agent",
+        retired_agent="agent",
+        winner_user_id="u1",
+        retired_user_id="u1",
+        cross_session=False,
+    )
+
+
 def test_trace_conventions_imply_a_class() -> None:
     assert prov.class_from_trace("pipeline:set_from_messages|prompt=x") == "extracted"
     assert prov.class_from_trace("conversation:abc") == "extracted"

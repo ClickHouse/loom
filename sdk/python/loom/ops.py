@@ -109,6 +109,7 @@ OpName = Literal[
     "collection.move",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
+    "conflicts.bulk_accept",
     "conflicts.list",
     "conflicts.propose_revision",
     "conflicts.resolve",
@@ -491,6 +492,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.move",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
+    "conflicts.bulk_accept",
     "conflicts.list",
     "conflicts.propose_revision",
     "conflicts.resolve",
@@ -1640,6 +1642,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         80,
+        True,
+        False,
+    ),
+    "conflicts.bulk_accept": OpSpec(
+        "conflicts.bulk_accept",
+        "ConflictsBulkAcceptInput",
+        "ConflictsBulkAcceptBody",
+        "ConflictsBulkAcceptOutput",
+        True,
+        "admin",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -8562,6 +8576,41 @@ class ConflictsAllowlistRemoveOutput(TypedDict, total=False):
     removed: Required[bool]
 
 
+class ConflictsBulkAcceptInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    items: Required[list["ConflictsResolverAcceptItem"]]
+
+
+class ConflictsResolverAcceptItem(TypedDict, total=False):
+    memory_id: Required[str]
+    peer_id: Required[str]
+    memory_sha256: Required[str]
+    peer_sha256: Required[str]
+    suggestion_hash: Required[str]
+
+
+class ConflictsBulkAcceptBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    items: Required[list["ConflictsResolverAcceptItem"]]
+
+
+class ConflictsBulkAcceptOutput(TypedDict, total=False):
+    results: Required[list["ConflictBulkResult"]]
+    requested: Required[int]
+    resolved: Required[int]
+    stale: Required[int]
+    failed: Required[int]
+
+
+class ConflictBulkResult(TypedDict, total=False):
+    memory_id: Required[str]
+    peer_id: Required[str]
+    status: Required[Literal["resolved", "stale", "failed"]]
+    reason: NotRequired[str]
+
+
 class ConflictsListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -8589,6 +8638,7 @@ class ConflictsListOutput(TypedDict, total=False):
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]
+    backlog: NotRequired[Optional["ConflictBacklog"]]
     keys: NotRequired[Optional[list[str]]]
 
 
@@ -8603,6 +8653,23 @@ class ConflictRow(TypedDict, total=False):
     conflict_with: Required[list[str]]
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
+    capture_origin: NotRequired[str]
+
+
+class ConflictBacklog(TypedDict, total=False):
+    "Conflicted rows split by resolver state and conservative provenance."
+
+    pending_judgement: NotRequired["ConflictSourceCounts"]
+    resolver_judged: NotRequired["ConflictSourceCounts"]
+    cosine_only: NotRequired["ConflictSourceCounts"]
+
+
+class ConflictSourceCounts(TypedDict, total=False):
+    "Conflicted row counts for one resolver state, not pair counts."
+
+    plugin_captured: NotRequired[int]
+    caller_written: NotRequired[int]
+    unknown: NotRequired[int]
 
 
 class ConflictsProposeRevisionInput(TypedDict, total=False):
@@ -13252,6 +13319,9 @@ class MemoryAutoRetirement(TypedDict, total=False):
     judge_confidence: NotRequired[Optional[float]]
     judge_model: NotRequired[str]
     judge_prompt_version: NotRequired[str]
+    applied_policy: NotRequired[str]
+    winner_capture_origin: NotRequired[str]
+    retired_capture_origin: NotRequired[str]
 
 
 class MemoryBacklinksInput(TypedDict, total=False):
@@ -17088,6 +17158,7 @@ class MentorBriefOutput(TypedDict, total=False):
     sessions: Required[int]
     usage: NotRequired[dict[str, int]]
     planes: NotRequired[list["MentorPlane"]]
+    conflict_backlog: NotRequired[dict[str, dict[str, int]]]
     hints: NotRequired[list["MentorHint"]]
     adoption: NotRequired[list["MentorAdoption"]]
     usage_evidence: NotRequired[list["UsageRung"]]
@@ -17346,6 +17417,8 @@ class NamespaceGetOutput(TypedDict, total=False):
     rerank_endpoint: NotRequired[Optional[str]]
     classify_endpoint: NotRequired[Optional[str]]
     default_conflict_policy: NotRequired[Optional[str]]
+    captured_conflict_policy: NotRequired[str]
+    captured_conflict_confidence: NotRequired[float]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     tag_registry: NotRequired[Optional[list[dict[str, Any]]]]
@@ -17704,6 +17777,8 @@ class NamespaceRegisterInput(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
+    captured_conflict_policy: NotRequired[Optional[Literal["manual_review", "resolver_update"]]]
+    captured_conflict_confidence: NotRequired[Optional[float]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
 
@@ -17779,6 +17854,8 @@ class NamespaceRegisterBody(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
+    captured_conflict_policy: NotRequired[Optional[Literal["manual_review", "resolver_update"]]]
+    captured_conflict_confidence: NotRequired[Optional[float]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
 

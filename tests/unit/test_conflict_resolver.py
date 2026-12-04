@@ -1483,7 +1483,17 @@ def pass_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     from server.memory.workers import conflict_resolver as worker
     from server.observability import budget
 
-    e = NS(owed=[], recheck=[], resolved=[], over=set(), raise_for={}, slow=0.0, stamped=[])
+    e = NS(
+        owed=[],
+        recheck=[],
+        resolved=[],
+        over=set(),
+        raise_for={},
+        slow=0.0,
+        stamped=[],
+        policy_rows={},
+        captured_options=[],
+    )
     e.left_owed = set()
     monkeypatch.setattr(worker, "_state", worker._State())
     e.in_flight = e.most_in_flight = 0
@@ -1521,7 +1531,15 @@ def pass_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         e.cap_reads.append(kw)
         return (org, namespace) in e.over
 
-    async def resolve(q, *, policy, counts, shown=frozenset()):
+    async def resolve(
+        q,
+        *,
+        policy,
+        counts,
+        shown=frozenset(),
+        captured_policy="manual_review",
+        captured_confidence=0.98,
+    ):
         e.in_flight += 1
         e.most_in_flight = max(e.most_in_flight, e.in_flight)
         await asyncio.sleep(e.slow)
@@ -1529,6 +1547,7 @@ def pass_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         if q["memory_key"] in e.raise_for:
             raise e.raise_for[q["memory_key"]]
         e.resolved.append((q["org"], q["namespace"], q["memory_key"], policy))
+        e.captured_options.append((captured_policy, captured_confidence))
         counts.judged += 1
         return frozenset({"m2"}) if q["memory_key"] in e.left_owed else None
 
@@ -1538,6 +1557,14 @@ def pass_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     async def policy(org, namespace, ch=None):
         return "newest_wins"
 
+    async def namespace_row(org, namespace, *, ch=None):
+        return {
+            "default_conflict_policy": "newest_wins",
+            "captured_conflict_policy": "manual_review",
+            "captured_conflict_confidence": 0.98,
+            **e.policy_rows.get((org, namespace), {}),
+        }
+
     monkeypatch.setattr(queue, "owed_rows", owed)
     monkeypatch.setattr(queue, "unjudged_conflicted_rows", recheck)
     monkeypatch.setattr(queue, "queued_namespaces", namespaces)
@@ -1546,9 +1573,24 @@ def pass_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     monkeypatch.setattr(budget, "namespace_over_cap", over)
     monkeypatch.setattr(resolver, "resolve_row", resolve)
     monkeypatch.setattr("server.memory.app.conflicts.namespace_conflict_policy", policy)
+    monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", namespace_row)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     e.run = worker.run_pass
     return e
+
+
+async def test_a_pass_reads_the_captured_conflict_policy_for_each_namespace(
+    pass_env: NS,
+) -> None:
+    pass_env.owed = [_q(memory_key="captured")]
+    pass_env.policy_rows[("o", "ns")] = {
+        "captured_conflict_policy": "resolver_update",
+        "captured_conflict_confidence": 0.93,
+    }
+
+    await pass_env.run()
+
+    assert pass_env.captured_options == [("resolver_update", 0.93)]
 
 
 async def test_a_pass_handles_each_tenant_on_its_own_and_each_row_once(pass_env: NS) -> None:
@@ -1611,7 +1653,9 @@ async def test_an_answer_whose_action_failed_breaks_a_refusal_streak(
 
     monkeypatch.setattr(settings, "memory_conflict_resolver_concurrency", 1)
 
-    async def resolve(q: Any, *, policy: str, counts: Any, shown: Any = frozenset()) -> None:
+    async def resolve(
+        q: Any, *, policy: str, counts: Any, shown: Any = frozenset(), **_capture: Any
+    ) -> None:
         if q["memory_key"] == "answered":
             counts.judged += 1
             raise resolver.JudgedThenFailed("RuntimeError: insert failed")
@@ -1633,7 +1677,9 @@ async def test_another_namespaces_answer_breaks_no_refusal_streak(
     whose rows stay owed instead of being stamped."""
     order = {k: asyncio.Event() for k in ("answered", "quiet")}
 
-    async def resolve(q: Any, *, policy: str, counts: Any, shown: Any = frozenset()) -> None:
+    async def resolve(
+        q: Any, *, policy: str, counts: Any, shown: Any = frozenset(), **_capture: Any
+    ) -> None:
         key = q["memory_key"]
         if key == "b-answered":
             counts.judged += 1
@@ -1829,7 +1875,7 @@ async def test_a_failure_that_escapes_a_row_ends_the_pass_with_no_row_running(
 
     running: set[str] = set()
 
-    async def resolve(q, *, policy, counts, shown=frozenset()):
+    async def resolve(q, *, policy, counts, shown=frozenset(), **_capture):
         running.add(q["memory_key"])
         try:
             await asyncio.sleep(0 if q["memory_key"] == "k1" else 0.2)

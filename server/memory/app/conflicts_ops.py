@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 import time
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
@@ -15,10 +16,13 @@ from server.core.hashing import sha256_value_json as _sha256
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.api.models_conflicts import (
+    ConflictBacklog,
     ConflictsAllowlistListInput,
     ConflictsAllowlistListOutput,
     ConflictsAllowlistRemoveInput,
     ConflictsAllowlistRemoveOutput,
+    ConflictsBulkAcceptInput,
+    ConflictsBulkAcceptOutput,
     ConflictsListInput,
     ConflictsListOutput,
     ConflictsProposeRevisionInput,
@@ -26,6 +30,7 @@ from server.memory.api.models_conflicts import (
     ConflictsResolveInput,
     ConflictsResolveOutput,
     _AllowlistRow,
+    _ConflictBulkResult,
     _ConflictCandidateMemory,
     _ConflictRevisionSuggestion,
     _ConflictRow,
@@ -38,7 +43,9 @@ log = logging.getLogger(__name__)
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
-_count_cache: dict[tuple[str, str, ReadFilters], tuple[float, int, tuple[int, int]]] = {}
+_count_cache: dict[
+    tuple[str, str, ReadFilters], tuple[float, int, tuple[int, int, dict[str, dict[str, int]]]]
+] = {}
 # A read whose ticket is at or below its namespace's drop, or the last full reset, caches nothing.
 _counts_dropped_at: dict[tuple[str, str], int] = {}
 _counts_reset_at = 0
@@ -64,10 +71,8 @@ def forget_review_counts(org: str, namespace: str) -> None:
 
 async def _review_counts_cached(
     repo: Any, org: str, namespace: str, scope: ReadFilters, *, fresh: bool = False
-) -> tuple[int, int]:
-    """The conflicted and pending counts, from this replica's cache unless `fresh`. A fresh
-    count reads with sequential consistency, so a replica that has yet to apply a decision
-    cannot serve it, and refreshes the cache."""
+) -> tuple[int, int, dict[str, dict[str, int]]]:
+    """Review counts and the row backlog split, cached together per read scope."""
     key = (org, namespace, scope)
     hit = _count_cache.get(key)
     now = time.monotonic()
@@ -76,7 +81,8 @@ async def _review_counts_cached(
     ticket = next(_count_tickets)
     with sequential_reads() if fresh else nullcontext():
         conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
-    counts = (int(conflicted), int(proposed))
+        backlog = await repo.count_conflict_backlog(org, namespace, scope=scope)
+    counts = (int(conflicted), int(proposed), backlog)
     hit = _count_cache.get(key)
     dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
     if ticket <= dropped or (hit is not None and hit[1] > ticket):
@@ -103,10 +109,15 @@ async def handle_conflicts_list(
         # (org, namespace) per `memory_conflicts_count_ttl_s` serves them all, and the count
         # reads no value column — reading the rows costs ~33 MB per tick on a large namespace.
         # The same read counts the pending proposals, so the Review queue badge is one request.
-        total, proposals = await _review_counts_cached(
+        total, proposals, backlog = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh
         )
-        return ConflictsListOutput(rows=[], total=total, proposals=proposals)
+        return ConflictsListOutput(
+            rows=[],
+            total=total,
+            proposals=proposals,
+            backlog=ConflictBacklog.model_validate(backlog),
+        )
     rows = await conflicts_repo.list_conflicted(
         input.org,
         input.namespace,
@@ -360,7 +371,7 @@ async def handle_conflicts_resolve(
     total: int | None = None
     try:
         # fresh reads with sequential consistency, so the count sees the writes above
-        total, _ = await _review_counts_cached(
+        total, _, _ = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
         )
     except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
@@ -372,6 +383,197 @@ async def handle_conflicts_resolve(
         resolved_at=now,
         total=total,
     )
+
+
+async def handle_conflicts_bulk_accept(
+    input: ConflictsBulkAcceptInput,
+) -> ConflictsBulkAcceptOutput:
+    """Accept current hash-only resolver update suggestions independently.
+
+    The transport requires ADMIN and authorizes the named namespace. Each item is
+    checked against the latest pair judgement, current row hashes, flags, pins and Undo
+    records before delegating the actual state change to the existing resolve handler.
+    """
+    results: list[_ConflictBulkResult] = []
+    seen: set[tuple[str, str]] = set()
+    for item in input.items:
+        pair = (item.memory_id, item.peer_id)
+        if pair in seen:
+            results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
+            continue
+        seen.add(pair)
+        try:
+            results.append(await _accept_bulk_item(input, item))
+        except Exception as e:  # noqa: BLE001 — one item failure must not stop independent selections
+            log.warning("conflicts.bulk_accept: item failed for %s: %s", item.memory_id, e)
+            results.append(_bulk_accept_result(item, "failed", "Item could not be resolved"))
+    return ConflictsBulkAcceptOutput(
+        results=results,
+        requested=len(results),
+        resolved=sum(r.status == "resolved" for r in results),
+        stale=sum(r.status == "stale" for r in results),
+        failed=sum(r.status == "failed" for r in results),
+    )
+
+
+def _bulk_accept_result(
+    item: Any, status: Literal["resolved", "stale", "failed"], reason: str = ""
+) -> _ConflictBulkResult:
+    return _ConflictBulkResult(
+        memory_id=item.memory_id, peer_id=item.peer_id, status=status, reason=reason
+    )
+
+
+async def _accept_bulk_item(input: ConflictsBulkAcceptInput, item: Any) -> _ConflictBulkResult:
+    from server.memory.app.provenance import writer_actor
+    from server.observability import audit
+
+    stale_reason = await _bulk_suggestion_stale_reason(input, item)
+    if stale_reason:
+        return _bulk_accept_result(item, "stale", stale_reason)
+    applied = await _resolve_current_bulk_pair(input, item)
+    if isinstance(applied, _ConflictBulkResult):
+        return applied
+    if not applied.resolved:
+        return _bulk_accept_result(item, "stale", "Conflict is no longer open")
+    await audit.emit(
+        "memory.conflict_suggestion_accepted",
+        org=input.org,
+        namespace=input.namespace,
+        actor=writer_actor("process:loom"),
+        subject={
+            "memory_id": item.memory_id,
+            "peer_id": item.peer_id,
+            "memory_sha256": item.memory_sha256,
+            "peer_sha256": item.peer_sha256,
+            "suggestion_hash": item.suggestion_hash,
+            "decision": "revise",
+        },
+    )
+    return _bulk_accept_result(item, "resolved")
+
+
+async def _bulk_suggestion_stale_reason(input: ConflictsBulkAcceptInput, item: Any) -> str | None:
+    import json
+
+    from server.memory.store import conflicts as conflicts_repo
+    from server.observability import audit
+
+    event = await conflicts_repo.latest_resolver_pair_audit(
+        input.org, input.namespace, item.memory_id, item.peer_id
+    )
+    stored_hash = event.get("row_hash", "") if event else ""
+    if isinstance(stored_hash, bytes):
+        stored_hash = stored_hash.decode("utf-8")
+    if event is None or str(stored_hash).rstrip("\x00") != item.suggestion_hash:
+        return "Resolver suggestion changed"
+    if not audit.row_matches_hash(event):
+        return "Resolver audit record failed verification"
+    subject = json.loads(str(event["subject"]))
+    pair_record = (
+        next(
+            (p for p in subject.get("pairs", []) if str(p.get("peer_id")) == item.peer_id),
+            None,
+        )
+        if str(subject.get("memory_id")) == item.memory_id
+        else None
+    )
+    eligible = bool(
+        pair_record
+        and pair_record.get("action") == "flag"
+        and pair_record.get("verdict") == "update"
+        and pair_record.get("same_entity") is True
+        and pair_record.get("same_attribute") is True
+        and str(subject.get("content_sha256") or "") == item.memory_sha256
+        and str(pair_record.get("memory_sha256") or "") == item.memory_sha256
+        and str(pair_record.get("peer_sha256") or "") == item.peer_sha256
+    )
+    return None if eligible else "Suggestion is not an eligible update"
+
+
+async def _resolve_current_bulk_pair(
+    input: ConflictsBulkAcceptInput, item: Any
+) -> ConflictsResolveOutput | _ConflictBulkResult:
+    import server.memory.store as memory_repo
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.app.provenance import writer_actor
+    from server.memory.store import conflict_resolver as resolver_queue
+    from server.memory.store.key_write_lock import key_write_locks, lock_name
+
+    rows = await _bulk_memory_pair(memory_repo, input, item)
+    winner, loser = rows
+    if winner is None or loser is None or winner.tombstoned_at or loser.tombstoned_at:
+        return _bulk_accept_result(item, "stale", "A memory is no longer live")
+    names = sorted(
+        {resolver_queue.key_identity(winner), resolver_queue.key_identity(loser)},
+        key=lambda key: lock_name(input.org, input.namespace, *key),
+    )
+    async with AsyncExitStack() as stack:
+        for identity in names:
+            await stack.enter_async_context(
+                key_write_locks.hold(input.org, input.namespace, *identity)
+            )
+        winner, loser = await _bulk_memory_pair(memory_repo, input, item)
+        if not _bulk_pair_is_current(winner, loser, item):
+            return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
+        if _bulk_pair_is_protected(winner, loser):
+            return _bulk_accept_result(item, "failed", "A memory is protected from bulk acceptance")
+        order = await resolver._assertion_order(input.org, input.namespace, [winner, loser])
+        if resolver._undone(winner, loser, order.when, order.undos):
+            return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
+        if await resolver_queue.under_erasure(input.org):
+            return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
+        return await handle_conflicts_resolve(
+            ConflictsResolveInput(
+                org=input.org,
+                namespace=input.namespace,
+                memory_id=item.memory_id,
+                peer_id=item.peer_id,
+                decision="revise",
+                reason="resolver suggestion accepted",
+                resolved_by=writer_actor(),
+            )
+        )
+
+
+async def _bulk_memory_pair(
+    repo: Any, input: ConflictsBulkAcceptInput, item: Any
+) -> tuple[Any, Any]:
+    return await asyncio.gather(
+        repo.get_by_id(
+            item.memory_id,
+            org=input.org,
+            namespace=input.namespace,
+            scope=WHOLE_NAMESPACE,
+            fresh=True,
+            strong=True,
+        ),
+        repo.get_by_id(
+            item.peer_id,
+            org=input.org,
+            namespace=input.namespace,
+            scope=WHOLE_NAMESPACE,
+            fresh=True,
+            strong=True,
+        ),
+    )
+
+
+def _bulk_pair_is_current(winner: Any, loser: Any, item: Any) -> bool:
+    return (
+        winner is not None
+        and loser is not None
+        and str(winner.content_sha256 or "") == item.memory_sha256
+        and str(loser.content_sha256 or "") == item.peer_sha256
+        and str(winner.status) == "conflicted"
+        and str(loser.status) == "conflicted"
+        and item.peer_id in {str(peer) for peer in winner.conflict_with}
+        and item.memory_id in {str(peer) for peer in loser.conflict_with}
+    )
+
+
+def _bulk_pair_is_protected(winner: Any, loser: Any) -> bool:
+    return any(row.pinned or str(row.sensitivity or "") == "high" for row in (winner, loser))
 
 
 async def _allow_pairs(

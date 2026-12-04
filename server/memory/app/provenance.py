@@ -23,3 +23,12 @@ def writer_actor(fallback: str = "") -> str:
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
     return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+
+
+def capture_origin() -> str:
+    """The integration origin bound to the verified token; request fields never set it."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    origin = str(getattr(auth, "capture_origin", "") or "") if auth is not None else ""
+    return origin if origin in {"claude-code", "codex"} else ""

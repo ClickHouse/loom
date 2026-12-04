@@ -321,6 +321,41 @@ def action_for(
     return CLEAR
 
 
+def captured_update_eligible(
+    *,
+    policy: str,
+    verdict: str,
+    confidence: float,
+    threshold: float,
+    same_entity: bool,
+    same_attribute: bool,
+    winner_origin: str,
+    retired_origin: str,
+    winner_agent: str,
+    retired_agent: str,
+    winner_user_id: str,
+    retired_user_id: str,
+    cross_session: bool,
+) -> bool:
+    """Whether an owner-approved resolver update may settle captured rows.
+
+    All provenance arguments come from the signed capture claim persisted on each
+    row; caller supplied actor, source_class and source_trace are not evidence.
+    """
+    return (
+        policy == "resolver_update"
+        and verdict == UPDATE
+        and same_entity
+        and same_attribute
+        and confidence >= threshold
+        and winner_origin in {"claude-code", "codex"}
+        and retired_origin in {"claude-code", "codex"}
+        and winner_agent == retired_agent
+        and winner_user_id == retired_user_id
+        and not cross_session
+    )
+
+
 def later_close_siblings(vectors: list[list[float]], types: list[str], floor: float) -> set[int]:
     """The indexes of a batch's rows that have an EARLIER row of the same type at
     cosine >= `floor`. The verdicts compare each row with the store only, so an

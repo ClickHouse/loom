@@ -40,6 +40,7 @@ vi.mock("../../api", async (importOriginal) => {
     getMemoryById: vi.fn(),
     listProposals: vi.fn(async () => ({ proposals: [], total: 0 })),
     proposeRevision: vi.fn(),
+    listAuditLog: vi.fn(async () => ({ rows: [] })),
     listMemoryDuplicates: vi.fn(async () => ({ clusters: [] })),
     listDocumentDuplicates: vi.fn(async () => ({ doc_clusters: [] })),
     listMemoryAgents: vi.fn(async () => []),
@@ -50,6 +51,9 @@ vi.mock("../../api", async (importOriginal) => {
 vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
+}));
+vi.mock("../../api/conflicts", () => ({
+  acceptResolverSuggestions: vi.fn(async () => ({ results: [], requested: 0, resolved: 0, stale: 0, failed: 0 })),
 }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
 const toast = vi.hoisted(() => vi.fn());
@@ -62,6 +66,7 @@ import {
   countReview,
   getMemoryById,
   listAllowlist,
+  listAuditLog,
   listAutoResolved,
   listConflicts,
   listLearnings,
@@ -75,6 +80,7 @@ import {
   restoreMemory,
   reviewLearning,
 } from "../../api";
+import { acceptResolverSuggestions } from "../../api/conflicts";
 
 const ORG = "dev";
 const WAIT = { timeout: 5000 };
@@ -177,6 +183,11 @@ const panelReads = () => vi.mocked(listAutoResolved).mock.calls.filter(([, o]) =
 describe("ReviewQueue", () => {
   beforeEach(() => {
     vi.mocked(listConflicts).mockReset();
+    vi.mocked(countReview).mockReset();
+    vi.mocked(countReview).mockResolvedValue({ total: 0 });
+    vi.mocked(listAuditLog).mockReset();
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [] });
+    vi.mocked(acceptResolverSuggestions).mockReset();
     vi.mocked(listAllowlist).mockReset();
     vi.mocked(listLearnings).mockReset();
     vi.mocked(listProposals).mockReset();
@@ -205,6 +216,124 @@ describe("ReviewQueue", () => {
       async (id) => (await listAutoResolved(id, { limit: 5 })).rows.length > 0,
     );
   });
+
+  it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    const hashC = "d".repeat(64);
+    const hashD = "e".repeat(64);
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [
+        {
+          ...conflict("a"),
+          memory_id: "a",
+          conflict_with: ["b"],
+          content_sha256: hashA,
+          value: "new",
+          capture_origin: "codex",
+        },
+        {
+          ...conflict("b"),
+          memory_id: "b",
+          conflict_with: ["a"],
+          content_sha256: hashB,
+          value: "old",
+          capture_origin: "codex",
+        },
+        {
+          ...conflict("c"),
+          memory_id: "c",
+          conflict_with: ["d"],
+          content_sha256: hashC,
+          value: "newer",
+          capture_origin: "claude-code",
+        },
+        {
+          ...conflict("d"),
+          memory_id: "d",
+          conflict_with: ["c"],
+          content_sha256: hashD,
+          value: "older",
+          capture_origin: "claude-code",
+        },
+      ],
+      next_before_version: null,
+    });
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "c".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "a",
+            content_sha256: hashA,
+            pairs: [
+              {
+                peer_id: "b",
+                peer_sha256: hashB,
+                memory_sha256: hashA,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.99,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "f".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "c",
+            content_sha256: hashC,
+            pairs: [
+              {
+                peer_id: "d",
+                peer_sha256: hashD,
+                memory_sha256: hashC,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.98,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    vi.mocked(acceptResolverSuggestions).mockResolvedValue({
+      requested: 2,
+      resolved: 1,
+      stale: 1,
+      failed: 0,
+      results: [
+        { memory_id: "a", peer_id: "b", status: "resolved" },
+        { memory_id: "c", peer_id: "d", status: "stale", reason: "Memory revision changed" },
+      ],
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listConflicts).toHaveBeenCalled(), WAIT);
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalled(), WAIT);
+    await screen.findByText("Resolver update suggestions", {}, WAIT);
+    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledTimes(1), WAIT);
+    expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
+      { memory_id: "a", peer_id: "b", memory_sha256: hashA, peer_sha256: hashB, suggestion_hash: "c".repeat(64) },
+      { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD, suggestion_hash: "f".repeat(64) },
+    ]);
+    expect(await screen.findByText(/stale/)).toBeInTheDocument();
+  }, 20000);
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null });
@@ -247,6 +376,23 @@ describe("ReviewQueue", () => {
     // The count read before the resolve says no conflict and two proposals.
     await act(async () => first({ total: 0, proposals: 2 }));
     expect(screen.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("renders the resolver and provenance backlog as row counts", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({
+      total: 3,
+      backlog: {
+        pending_judgement: { plugin_captured: 2, caller_written: 1, unknown: 0 },
+        resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 1 },
+        cosine_only: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+      },
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Conflict backlog · conflicted rows", {}, WAIT)).toBeVisible();
+    expect(screen.getByText("2 captured · 1 caller-written · 0 unknown")).toBeVisible();
+    expect(screen.getByText("These are row counts. A conflict pair may contain more than one row.")).toBeVisible();
   });
 
   it("stays on Conflicts while a conflict is open, whatever else waits", async () => {

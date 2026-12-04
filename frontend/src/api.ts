@@ -1022,6 +1022,7 @@ export interface ConflictRow {
   content_sha256: string;
   // A high row comes without its value; the inspector reads it by key.
   sensitivity?: string;
+  capture_origin?: "claude-code" | "codex" | "";
 }
 
 export async function listConflicts(
@@ -1037,10 +1038,9 @@ export async function listConflicts(
   return post("/v1/conflicts.list", body, opts.signal);
 }
 
-/** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
- *  pending (absent from a server that does not count them). `fresh` counts now instead of
- *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
- *  after a decision; its minute polls take the cache). */
+/** The namespace's Review queue counts: `total` conflicted rows, `proposals` pending, and
+ *  an optional provenance/resolver-state breakdown. `fresh` counts now instead of answering
+ *  from the replica's minute-long cache (the review queue; sidebar polls take the cache). */
 export function countReview(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts & { fresh?: boolean } = {},
@@ -1055,6 +1055,19 @@ export function countReview(
 export interface ReviewCounts {
   total?: number | null;
   proposals?: number | null;
+  backlog?: ConflictBacklog | null;
+}
+
+export interface ConflictSourceCounts {
+  plugin_captured: number;
+  caller_written: number;
+  unknown: number;
+}
+
+export interface ConflictBacklog {
+  pending_judgement: ConflictSourceCounts;
+  resolver_judged: ConflictSourceCounts;
+  cosine_only: ConflictSourceCounts;
 }
 
 /** The conflicted memory keys of a namespace, for the cards' chips
@@ -1413,6 +1426,7 @@ export interface TokenCreated {
   created_at: string;
   expires_at: string | null;
   mcp_url: string;
+  capture_origin?: "claude-code" | "codex" | null;
 }
 
 export async function listTokens(): Promise<TokenEntry[]> {
@@ -1428,6 +1442,8 @@ export async function createToken(opts: {
   ttl_days: number | null;
   /** A list's save target, one of its memory namespaces it writes; not sent with `*`. */
   saves_to?: string;
+  /** Signed server-issued provenance for a single-namespace coding-agent credential. */
+  capture_origin?: "claude-code" | "codex";
 }): Promise<TokenCreated> {
   const r = await post<Partial<TokenCreated> & Pick<TokenCreated, "token" | "name" | "namespaces">>(
     "/v1/me/service_accounts.create",

@@ -242,6 +242,18 @@ def registry_row(
         "default_conflict_policy": _set_or_stored(
             input.default_conflict_policy, existing, "default_conflict_policy", "auto_reinforce"
         ),
+        "captured_conflict_policy": _set_or_stored(
+            input.captured_conflict_policy,
+            existing,
+            "captured_conflict_policy",
+            "manual_review",
+        ),
+        "captured_conflict_confidence": _set_or_stored(
+            input.captured_conflict_confidence,
+            existing,
+            "captured_conflict_confidence",
+            0.98,
+        ),
         "auto_promote_gate": str((existing or {}).get("auto_promote_gate") or "k_supporters"),
         "evidence_threshold": int((existing or {}).get("evidence_threshold") or 5),
         # Preserved unless the form set it.
@@ -560,6 +572,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                ifNull(rerank_endpoint, '') AS rerank_endpoint,
                ifNull(classify_endpoint, '') AS classify_endpoint,
                ifNull(default_conflict_policy, '') AS default_conflict_policy,
+               ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
+               ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
                proposal_policy,
                code_change_policy,
                toString(classification) AS classification,
@@ -624,6 +638,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         rerank_endpoint=row.get("rerank_endpoint") or "",
         classify_endpoint=row.get("classify_endpoint") or "",
         default_conflict_policy=row.get("default_conflict_policy") or "auto_reinforce",
+        captured_conflict_policy=row.get("captured_conflict_policy") or "manual_review",
+        captured_conflict_confidence=float(row.get("captured_conflict_confidence") or 0.98),
         proposal_policy=_parse_proposal_policy(row.get("proposal_policy")),
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
         tag_registry=tag_registry,

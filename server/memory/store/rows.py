@@ -165,6 +165,7 @@ class MemoryRow(BaseModel):
     # observed | derived | imported | external).
     actor: str = ""
     source_class: str = ""
+    capture_origin: str = ""
     # Write-time lock. '' = unlocked; a past lock_until means
     # the lock lapsed. Read through
     # server/memory/domain/lock.effective_mode, never the raw column.
@@ -315,6 +316,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "locked_at",
     "on_expire",
     "expire_reason",
+    "capture_origin",
 )
 
 
@@ -340,6 +342,7 @@ _NON_NULLABLE_STRING_COLS = frozenset(
         "locked_by",
         "on_expire",
         "expire_reason",
+        "capture_origin",
     }
 )
 
@@ -551,6 +554,11 @@ def build_first_version_row(new: Mapping[str, Any], *, now: datetime) -> dict[st
     row.setdefault("last_reinforced_at", now)
     row.setdefault("created_at", now)
     row.update(new)
+    # A write's capture origin comes only from the verified token claim, never
+    # from memory.set input. Existing row updates use build_memory_version_row.
+    from server.memory.app.provenance import capture_origin
+
+    row["capture_origin"] = capture_origin()
     row["requires_review"] = int(
         bool(row.get("requires_review")) or row.get("status") in {"proposed"}
     )
@@ -914,6 +922,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         grounding=row.get("grounding", "") or "",
         actor=row.get("actor", "") or "",
         source_class=row.get("source_class", "") or "",
+        capture_origin=row.get("capture_origin", "") or "",
         evidence=row.get("evidence", "") or "",
         sensitivity=str(row.get("sensitivity", "") or ""),
         lock_mode=row.get("lock_mode", "") or "",

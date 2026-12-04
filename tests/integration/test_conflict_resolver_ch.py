@@ -207,11 +207,19 @@ async def _drop_vectors(ch: Any, org: str, namespace: str, key_prefix: str) -> N
 
 def _policy(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     from server.memory.app import conflicts
+    from server.memory.store import conflicts as conflicts_repo
 
     async def policy(org: str, namespace: str, ch: Any = None) -> str:
         return name
 
+    namespace_row = conflicts_repo.namespace_write_row
+
+    async def write_row(org: str, namespace: str, *, ch: Any = None) -> dict[str, Any]:
+        row = await namespace_row(org, namespace, ch=ch)
+        return {**row, "default_conflict_policy": name}
+
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
+    monkeypatch.setattr(conflicts_repo, "namespace_write_row", write_row)
 
 
 async def _later() -> None:
@@ -601,6 +609,102 @@ async def _pair(ch: Any, org: str, old: str, new: str, axis: int, *, gap: bool =
         await after_write.drain()
     await _place(ch, org, "s1", old, _vec((axis, 1.0)), owed=False)
     await _place(ch, org, "s2", new, _vec((axis, 0.8), (axis + 1, 0.6)), owed=True)
+
+
+async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(ch: Any) -> None:
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.api.models_conflicts import (
+        ConflictsBulkAcceptInput,
+        ConflictsResolverAcceptItem,
+    )
+    from server.memory.app import conflicts as conflict_app
+    from server.memory.app.conflicts_ops import handle_conflicts_bulk_accept
+    from server.observability import audit
+
+    org = unique_org("resolver-bulk-accept")
+    await _pair(ch, org, "city_old", "city_new", 150, gap=False)
+    rows = await _rows(ch, org)
+    old, new = rows["city_old"], rows["city_new"]
+    old_row, new_row = await asyncio.gather(
+        memory_repo.get_by_id(
+            old["id"], org=org, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        ),
+        memory_repo.get_by_id(
+            new["id"], org=org, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        ),
+    )
+    assert old_row is not None and new_row is not None
+    assert (
+        await conflict_app.mark_peers_conflicted(
+            org=org,
+            namespace=NS,
+            new_memory_id=new["id"],
+            peer_ids=[old["id"]],
+            expected_sha256=str(new_row.content_sha256),
+            peer_sha256={old["id"]: str(old_row.content_sha256)},
+        )
+        == "conflict"
+    )
+    suggestion_hash = await audit.emit(
+        "memory.conflict_resolver",
+        org=org,
+        namespace=NS,
+        actor="process:loom",
+        subject={
+            "memory_id": new["id"],
+            "content_sha256": str(new_row.content_sha256),
+            "model": "scripted",
+            "prompt_version": PROMPT_VERSION,
+            "pairs": [
+                {
+                    "peer_id": old["id"],
+                    "action": "flag",
+                    "verdict": "update",
+                    "confidence": 0.99,
+                    "same_entity": True,
+                    "same_attribute": True,
+                    "memory_sha256": str(new_row.content_sha256),
+                    "peer_sha256": str(old_row.content_sha256),
+                }
+            ],
+        },
+    )
+    request = ConflictsBulkAcceptInput(
+        org=org,
+        namespace=NS,
+        items=[
+            ConflictsResolverAcceptItem(
+                memory_id=new["id"],
+                peer_id=old["id"],
+                memory_sha256=str(new_row.content_sha256),
+                peer_sha256=str(old_row.content_sha256),
+                suggestion_hash=suggestion_hash,
+            )
+        ],
+    )
+
+    accepted = await handle_conflicts_bulk_accept(request)
+    retry = await handle_conflicts_bulk_accept(request)
+    after = await _rows(ch, org)
+    tombstone = await ch.query_all(
+        "SELECT status, tombstoned_at FROM loom.memory FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND memory_id = {id:UUID}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "id": old["id"]},
+    )
+
+    assert (accepted.resolved, accepted.stale, accepted.failed) == (1, 0, 0)
+    assert retry.results[0].status == "stale"
+    assert tombstone and tombstone[0]["status"] == "tombstoned"
+    assert tombstone[0]["tombstoned_at"] is not None
+    assert after["city_new"]["status"] == "active"
+    audit_rows = await ch.query_all(
+        "SELECT count() AS n FROM loom.audit_log WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND event_type = 'memory.conflict_suggestion_accepted'",
+        params={"org": org, "ns": NS},
+    )
+    assert int(audit_rows[0]["n"]) == 1
 
 
 async def test_a_row_the_provider_refuses_does_not_stop_another_orgs_update(
