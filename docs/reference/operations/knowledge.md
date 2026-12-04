@@ -961,7 +961,7 @@ Link the caller's own operator-provisioned worker account to an approved profile
 
 Preview a live worker source on the caller's linked account; nothing is written.
 
-`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · idempotent · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · write · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

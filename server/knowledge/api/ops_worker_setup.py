@@ -61,14 +61,15 @@ knowledge_source_worker_enroll = Operation(
 
 # A writer, as `knowledge.source.add` needs for a source on the caller's own account:
 # the preview is the registration's first half and spends the worker's checks, so the
-# caller who cannot register gets nothing from it. It writes nothing, so a retry runs it
-# again; one while the first still checks answers `overloaded`.
+# caller who cannot register gets nothing from it. Not idempotent, so no answer is
+# cached: every call runs the proof again, and its evidence is only what it returns. A
+# call while another still checks answers `overloaded`.
 knowledge_source_worker_preview = Operation(
     name="knowledge.source.worker_preview",
     input_model=WorkerPreviewInput,
     output_model=WorkerPreviewOutput,
     handler=handle_worker_preview,
-    idempotent=True,
+    idempotent=False,
     required_role=Role.WRITER,
     audit=False,
     maturity="experimental",

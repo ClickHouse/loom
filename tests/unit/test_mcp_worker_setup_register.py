@@ -50,6 +50,7 @@ from server.knowledge.domain.mcp_worker_setup import (
 )
 from server.knowledge.domain.mcp_worker_source import (
     ReaderConnection,
+    WorkerSourceConfig,
     decode_worker_source,
     encode_worker_source,
 )
@@ -613,8 +614,6 @@ async def test_the_registration_writer_refuses_any_other_row(monkeypatch) -> Non
 
 
 def _config():
-    from server.knowledge.domain.mcp_worker_source import WorkerSourceConfig
-
     return WorkerSourceConfig(
         version=1,
         worker_id=_WORKER,
@@ -669,7 +668,8 @@ def test_the_setup_ops_need_a_writer_with_a_whole_namespace_token() -> None:
     preview_op = OPERATIONS_BY_NAME["knowledge.source.worker_preview"]
     register_op = OPERATIONS_BY_NAME["knowledge.source.worker_register"]
     assert preview_op.required_role == register_op.required_role == Role.WRITER
-    assert preview_op.idempotent and not preview_op.audit
+    # Not idempotent: no cached answer replays evidence the proof gave earlier.
+    assert not preview_op.idempotent and not preview_op.audit
     assert not register_op.idempotent and register_op.audit
     assert {preview_op.name, register_op.name} <= NARROW_REFUSED_OPS
     assert preview_op.maturity == register_op.maturity == "experimental"
