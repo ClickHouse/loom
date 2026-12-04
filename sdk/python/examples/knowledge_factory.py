@@ -828,7 +828,8 @@ class Factory:
             answer = await self.send(role, "memory.definitions.list")
             if not self.refusal(f"{role}_definitions_list_refused", answer):
                 detail = f"memory.definitions.list answered {answer.text}, not Loom's 403"
-                detail += "; the admitted call may have registered the namespace"
+                if not answer.refused:
+                    detail += "; the admitted call may have registered the namespace"
                 out.append(miss("grant", role, detail))
         return out
 

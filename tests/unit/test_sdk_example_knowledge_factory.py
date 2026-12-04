@@ -551,9 +551,9 @@ def lost(loom: ScriptedLoom) -> None:
     raise httpx.ReadError("the connection closed before the response")
 
 
-def page() -> httpx.Response:
-    """A 200 that is no answer of the server: a proxy's page."""
-    return httpx.Response(200, text="<html>Bad gateway</html>")
+def page(status: int = 200) -> httpx.Response:
+    """An answer that is not the server's: a proxy's page."""
+    return httpx.Response(status, text="<html>A proxy's page</html>")
 
 
 def garbled(loom: ScriptedLoom) -> httpx.Response:
@@ -865,10 +865,10 @@ async def test_a_result_path_that_cannot_be_written_is_a_named_input_miss(
 
 
 @pytest.mark.parametrize(
-    "answer,named,code",
+    "answer,named,code,said",
     [
-        (coded(503, "BACKEND_UNAVAILABLE"), ("token", "reviewer"), 3),
-        (not_routed(), ("op", "ops.capabilities"), 4),
+        (coded(503, "BACKEND_UNAVAILABLE"), ("token", "reviewer"), 3, "503 BACKEND_UNAVAILABLE"),
+        (not_routed(), ("op", "ops.capabilities"), 4, "404"),
     ],
     ids=["refused", "not served"],
 )
@@ -879,13 +879,15 @@ async def test_a_failed_capabilities_read_is_a_named_miss(
     answer: httpx.Response,
     named: tuple[str, str],
     code: int,
+    said: str,
 ) -> None:
     # The first capabilities read is the reviewer's.
     server.script[("ops.capabilities", 1)] = answer
     exit_code, result = await run(kf, tmp_path / "result.json")
     assert exit_code == code and misses(result) == {named}
     found = stage(result, "preflight")["misses"][0]
-    assert found["detail"].startswith(f"ops.capabilities: {answer.status_code}")
+    # The code is the server's own: an answer that carries none names its status alone.
+    assert found["detail"] == f"ops.capabilities: {said}"
     assert stage(result, "setup")["status"] == "not_run"
     assert not server.ops("namespace.register")
 
@@ -1111,6 +1113,21 @@ async def test_a_recorded_search_that_never_shows_fails_the_evidence_read(
     assert len(reads) == 2 * kf.VISIBILITY_READS
 
 
+NUMBER = re.compile(r"(?<![\w.-])\d+(?:\.\d+)?(?![\w-]|\.\d)")
+
+
+def numbers_in(value: Any) -> set[str]:
+    """The numbers in the strings and the JSON numbers of `value`, as whole tokens: the
+    digits inside an id, a hash or a version are not one."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return set().union(*(numbers_in(item) for item in value))
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return set()
+    return set(NUMBER.findall(str(value)))
+
+
 async def test_no_request_holds_a_figure_of_the_numbers_source(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
@@ -1123,9 +1140,11 @@ async def test_no_request_holds_a_figure_of_the_numbers_source(
     figures |= {report["active_rate"].split()[0] for report in reports}
     assert figures == {"1200", "804", "1260", "819", "67.0", "65.0"}
     assert (await run(kf, tmp_path / "result.json"))[0] == 0
-    # A figure is a whole token: an id, a hash or a version that holds its digits is not.
-    sent = json.dumps([call["body"] for call in server.calls])
-    assert not figures & set(re.findall(r"(?<![\w.-])\d+(?:\.\d+)?(?![\w.-])", sent))
+    assert not figures & numbers_in([call["body"] for call in server.calls])
+    # A number that ends a sentence or starts a line is found, as is a JSON number.
+    found = numbers_in({"goal": "A report for 1200.", "content": "Counts:\n804 groups", "n": 65.0})
+    assert found == {"1200", "804", "65.0"}
+    assert numbers_in(["a1200", "1200-b", "0000-1200", "1200.5", "1.2.3", True]) == {"1200.5"}
 
 
 # ---- the reporter's namespace ------------------------------------------------------------
@@ -1842,22 +1861,40 @@ def test_every_check_of_the_expected_result_has_a_fault(kf: ModuleType) -> None:
 
 
 # A 403 without Loom's code, as a proxy answers: the call, the stage that stops on it, the
-# exit code and what the stage says.
-NOT_LOOMS: list[tuple[str, tuple[str, int], str, int, str]] = [
-    ("a preflight probe", ("memory.definitions.list", 1), "preflight", 3, "not Loom's 403"),
+# exit code, what the stage says, and the checks that fail with their details. The
+# refusal check on the call, where one is made, names the status alone.
+NOT_LOOMS: list[tuple[str, tuple[str, int], str, int, str, dict[str, str]]] = [
+    (
+        "a preflight probe",
+        ("memory.definitions.list", 1),
+        "preflight",
+        3,
+        "the operator's setup is not ready",
+        {"curator_definitions_list_refused": "403", "preflight_found_no_miss": "1 miss(es)"},
+    ),
     (
         "the reporter's registration",
         (REGISTER, 1),
         "setup",
         1,
         "namespace.register as reporter: 403",
+        {},
     ),
-    ("the curator's decision", (DECIDE, 1), "review", 1, "curator_proposal_decide_refused"),
+    (
+        "the curator's decision",
+        (DECIDE, 1),
+        "review",
+        1,
+        "failed checks: curator_proposal_decide_refused",
+        {"curator_proposal_decide_refused": "403"},
+    ),
 ]
 
 
 @pytest.mark.parametrize(
-    "call,stopped,code,said", [row[1:] for row in NOT_LOOMS], ids=[row[0] for row in NOT_LOOMS]
+    "call,stopped,code,said,failed",
+    [row[1:] for row in NOT_LOOMS],
+    ids=[row[0] for row in NOT_LOOMS],
 )
 async def test_a_403_that_is_not_looms_is_no_role_refusal(
     kf: ModuleType,
@@ -1867,14 +1904,30 @@ async def test_a_403_that_is_not_looms_is_no_role_refusal(
     stopped: str,
     code: int,
     said: str,
+    failed: dict[str, str],
 ) -> None:
-    server.script[call] = httpx.Response(403, text="<html>Forbidden</html>")
+    server.script[call] = page(403)
     exit_code, result = await run(kf, tmp_path / "result.json")
-    assert exit_code == code and said in json.dumps(stage(result, stopped))
-    # The check on the call, where one is made, names the status alone and fails.
-    assert not [check for check in result["checks"] if check["detail"] == "403" and check["passed"]]
+    assert (exit_code, stage(result, stopped)["detail"]) == (code, said)
+    assert {c["name"]: c["detail"] for c in result["checks"] if not c["passed"]} == failed
     later = kf.STAGES[kf.STAGES.index(stopped) + 1 :]
     assert {stage(result, name)["status"] for name in later} <= {"not_run", "not_exercised"}
+
+
+async def test_a_probe_miss_calls_admitted_only_a_call_that_was_not_refused(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The role gate is off for the curator's probe, and a proxy refuses the reporter's.
+    server.wrong.add("memory.definitions.list")
+    server.script[("memory.definitions.list", 2)] = page(403)
+    code, result = await run(kf, tmp_path / "result.json")
+    said = {found["what"]: found["detail"] for found in stage(result, "preflight")["misses"]}
+    answered = "memory.definitions.list answered {}, not Loom's 403"
+    admitted = "; the admitted call may have registered the namespace"
+    assert code == 3 and said == {
+        "curator": answered.format(200) + admitted,
+        "reporter": answered.format(403),
+    }
 
 
 # ---- cleanup -----------------------------------------------------------------------------
