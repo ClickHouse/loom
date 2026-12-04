@@ -34,6 +34,8 @@ pytestmark = pytest.mark.asyncio
 ORG = unique_org("read-receipts")
 FIRST = "the nightly backup of the orders cluster runs at 02:00 UTC"
 SECOND = "the nightly backup of the orders cluster runs at 04:30 UTC"
+# Each web process answers some of a run of calls; this many reach every one.
+_WEB_PROCESS_LOOKUPS = 6
 QUERY = "when does the nightly backup of the orders cluster run"
 
 _COLUMNS = (
@@ -253,19 +255,27 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
     owner = mint_test_token(org=ORG, namespaces=[home, records], roles=["writer"], subject="w")
     operator = mint_test_token(org="*", roles=["platform_admin"], subject="rr-operator")
 
-    async def default_scope(**body: Any) -> None:
-        """Set or clear the scope a read with no named scope takes (deployment-wide)."""
+    async def default_scope(**body: Any) -> bool:
+        """Set or clear the scope a read with no named scope takes (deployment-wide);
+        whether the server took it."""
         async with httpx.AsyncClient(timeout=30.0) as http:
             r = await http.post(
                 f"{control_plane_url}/v1/admin/settings.set",
                 json={"name": "memory_search_default_namespace_scope", **body},
                 headers={"Authorization": f"Bearer {operator}"},
             )
-        assert r.status_code == 200, r.text
+        return r.status_code == 200
 
     async def printed(a: Any) -> bool:
         out = await _read(a, "memory.for_file", run, path=path, tags=[repo])
         return [hit["namespace"] for hit in out["hits"]] == [records]
+
+    async def shipped(a: Any) -> bool:
+        """Clear the override, again when a clear was refused, and say whether no lookup
+        prints the row any more: each web process answers some of them."""
+        if not await default_scope(clear=True):
+            return False
+        return not any([await printed(a) for _ in range(_WEB_PROCESS_LOOKUPS)])
 
     async with Agent(
         org=ORG, namespace=home, agent="w", base_url=control_plane_url, api_key=owner
@@ -279,7 +289,7 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
             files=[path],
             tags=[repo],
         )
-        await default_scope(value="all_mine")
+        assert await default_scope(value="all_mine")
         try:
             await eventually(
                 lambda: printed(a),
@@ -287,8 +297,12 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
                 description="the file's block prints the caller's row of another namespace",
             )
         finally:
-            await default_scope(clear=True)
-            await overrides_adopted()
+            await eventually(
+                lambda: shipped(a),
+                max_wait=30.0,
+                interval=0.5,
+                description="every server process serves the shipped scope again",
+            )
 
     stored = await _stored(ch_client, records, "backup_window")
     rows = await _landed(ch_client, records, run_id=run)
@@ -715,7 +729,10 @@ async def receipts_switch(control_plane_url: str) -> AsyncIterator[httpx.AsyncCl
             yield c
         finally:
             clear = {"name": "read_receipts_enabled", "clear": True}
-            await c.post("/v1/admin/settings.set", json=clear)
+            cleared = await c.post("/v1/admin/settings.set", json=clear)
+            if "no override to reset" not in cleared.text:  # the test left one set
+                assert cleared.status_code == 200, cleared.text
+                await overrides_adopted()  # every process writes receipts for the next test
 
 
 async def test_with_receipts_off_a_read_still_answers_and_writes_none(

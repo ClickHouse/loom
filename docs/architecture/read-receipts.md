@@ -406,6 +406,12 @@ flowchart LR
   they do not fail it. They expire with the table, or leave with the user's next
   erasure. A read the user makes later in that second is counted only when its receipt
   lands after the step; the erasure then fails once and completes when run again.
+- A receipt's stamp is the clock of the replica that answered the read, and the recorded
+  second is the clock of the replica that recorded the erasure; the census compares the
+  two with no margin. A read answered before the erasure by a replica whose clock runs
+  ahead of the recorder's can be stamped after that second, and is then treated as later
+  activity: the step deletes its receipt when it has landed, and the census does not
+  count one that lands after the step.
 - A receipt of another reader that names a row the user wrote keeps the key, version and
   hash until the table's TTL, as the exposure ledger keeps the key. The hash still
   matches the erased text, so someone who reads the table and guesses the text can
@@ -430,7 +436,7 @@ flowchart LR
   and resume the erasure
   ([abandoned sagas](../features/memory/retention-and-erasure.md#abandoned-sagas)).
 
-A receipt is written half a second after its answer at the earliest, and later when its
+A receipt is written within about half a second of its answer, and later when its
 process stalls or the store is slow. One stamped up to the second a user's erasure was
 recorded in that lands between the step and the census is counted: the erasure fails
 with `loom.read_receipts` in its `residue` and completes when run again. One that lands

@@ -733,9 +733,9 @@ class ClickHouseSettings(BaseModel):
     # Longest wait, ms, of a batched or waited async insert a request waits on; it holds a
     # pooled connection meanwhile.
     ch_batched_insert_wait_max_ms: Annotated[int, LIVE] = Field(default=50, gt=0, le=1000)
-    # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the
-    # write-mark timer's flush, which no request waits on, except run.retract_credit while
-    # a tick is already sending.
+    # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
+    # write-mark timer's flush and the read-receipt sender's inserts, which no request
+    # waits on, except run.retract_credit while a tick is already sending.
     ch_batched_insert_background_wait_max_ms: Annotated[int, LIVE] = Field(
         default=200, gt=0, le=5000
     )

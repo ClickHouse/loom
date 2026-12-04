@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +37,8 @@ SHA = "a" * 64
 OTHER_SHA = "b" * 64
 MIRROR = "acl-" + "0" * 24
 STORE = "crs-" + "0" * 24
+# When a redacted row was redacted: any time, since a note reads only that it is set.
+_REDACTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 # Every op whose answer is receipted.
 RECEIPTED = {
@@ -1241,33 +1244,71 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 0, SHA)]
 
 
+class _Selected:
+    """Answers the columns a statement selects of one stored row, as ClickHouse does."""
+
+    def __init__(self, stored: dict[str, Any]) -> None:
+        self.stored = stored
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
+        return [{name: value for name, value in self.stored.items() if name in selected}]
+
+
+@pytest.mark.parametrize("redacted", [False, True])
 @pytest.mark.parametrize("section", ["_stack_pinned", "_stack_recent"])
 def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
-    written: list[list[dict[str, Any]]], section: str
+    written: list[list[dict[str, Any]]], section: str, redacted: bool
 ) -> None:
     """A stack's entries carry no revision: the statement that selects a pinned or a
-    recalled row notes the revision it read."""
+    recalled row notes the revision it read, and no hash of a redacted row."""
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
     from server.memory.app.served_reads import stack_keys
 
     stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
-
-    class _Selected:
-        """Answers the columns the statement selects, as ClickHouse does."""
-
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
-            return [{name: value for name, value in stored.items() if name in selected}]
+    stored["redacted_at"] = _REDACTED_AT if redacted else None
 
     async def handler(input: MemoryStackInput) -> Any:
         fill = stack._StackFill(budget=100)
-        await getattr(stack, section)(_Selected(), input, fill)
+        await getattr(stack, section)(_Selected(stored), input, fill)
         return SimpleNamespace(entries=fill.entries)
 
     input = MemoryStackInput(org="o", namespace="n", agent="a")
     _run(rr.records_receipts(rr.memory_rows(stack_keys))(handler), input)
-    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, SHA)]
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
+
+
+@pytest.mark.parametrize("redacted", [False, True])
+def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, redacted: bool
+) -> None:
+    """A lookup's hits carry no revision: the statement that selects the rows of a file
+    notes the revision it read, and no hash of a redacted row."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import for_file
+    from server.memory.app.served_reads import printed_rows
+
+    stored = {
+        "memory_id": "id-k",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": '"v"',
+        "tags": [],
+        "confidence": 1.0,
+        "pinned": 0,
+        "status_text": "active",
+        "agent": "a",
+        "matched_files": ["src/a.py"],
+        "version": 6,
+        "content_sha256": SHA,
+        "redacted_at": _REDACTED_AT if redacted else None,
+    }
+    monkeypatch.setattr(for_file, "get_client", lambda: _Selected(stored))
+    input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
+    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    _run(handler, input)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
 
 
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(
