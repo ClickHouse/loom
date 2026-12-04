@@ -643,6 +643,9 @@ export async function getMemory(
  *  or the caller cannot read its namespace. */
 export interface MemoryById {
   found: boolean;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
   content_sha256?: string;
   memory_id: string;
   namespace: string;

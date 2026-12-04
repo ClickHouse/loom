@@ -13,6 +13,7 @@ vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
     ...actual,
+    getMemoryById: vi.fn(),
     memoryHistory: vi.fn(),
     listProposals: vi.fn(),
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
@@ -43,6 +44,19 @@ function signIn(role: "viewer" | "writer" | "admin") {
 beforeEach(() => {
   resetNamespaceRoleCache();
   signIn("admin");
+  vi.mocked(api.getMemoryById).mockResolvedValue({
+    found: true,
+    memory_id: P.memory_id,
+    memory_key: P.memory_key,
+    namespace: "team",
+    agent: P.agent,
+    user_id: "proposal-user",
+    session_id: "proposal-session",
+    value: null,
+    version: 1,
+    pinned: false,
+    created_at: null,
+  });
   vi.mocked(api.memoryHistory).mockResolvedValue({
     rows: [
       {
@@ -72,6 +86,45 @@ async function show(rows: MemoryProposal[], total = rows.length) {
 }
 
 describe("ProposalsPanel", () => {
+  it.each([{ found: false }, { memory_id: "other" }, { namespace: "other" }, { memory_key: "other" }, { agent: "" }])(
+    "refuses review when the id lookup cannot identify the proposal: %j",
+    async (changed) => {
+      const head = await api.getMemoryById("acme", P.memory_id);
+      vi.mocked(api.getMemoryById).mockResolvedValueOnce({ ...head, ...changed });
+      await show([P]);
+      await userEvent.click(screen.getByRole("button", { name: "Accept deploy_window" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("This proposal is no longer available");
+      expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeDisabled();
+      expect(api.memoryHistory).not.toHaveBeenCalled();
+    },
+  );
+
+  it("finds the proposal when a preceding server ignores the memory id filter", async () => {
+    const target = {
+      memory_id: P.memory_id,
+      content_sha256: P.content_sha256,
+      value: "The complete proposal text",
+      version: 1,
+      status: "proposed",
+      tombstoned_at: null,
+      redacted_at: null,
+      source_trace: "",
+      created_at: "2000-01-01 00:00:00",
+    };
+    const other = { ...target, memory_id: "other", version: 2, tombstoned_at: "2000-01-02 00:00:00" };
+    vi.mocked(api.memoryHistory).mockImplementation(async (id, _key, limit) => ({
+      rows: (id.agent === P.agent && id.user_id === "proposal-user" && id.session_id === "proposal-session"
+        ? [target]
+        : [...Array.from({ length: 501 }, () => other), target]
+      ).slice(0, limit),
+    }));
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: "Accept deploy_window" }));
+    expect(await screen.findByText("The complete proposal text")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", P.memory_id, { omit_high_value: true });
+  });
+
   it("reads the selected proposal when another identity has a newer deleted revision", async () => {
     const target = {
       memory_id: P.memory_id,
@@ -93,7 +146,7 @@ describe("ProposalsPanel", () => {
     expect(await screen.findByText("The complete proposal text")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
     expect(api.memoryHistory).toHaveBeenCalledWith(
-      { org: "acme", namespace: "team", agent: "*" },
+      { org: "acme", namespace: "team", agent: P.agent, user_id: "proposal-user", session_id: "proposal-session" },
       P.memory_key,
       1,
       P.memory_id,
@@ -110,7 +163,7 @@ describe("ProposalsPanel", () => {
     expect(api.decideProposals).not.toHaveBeenCalled();
     await screen.findByText("The complete proposal text");
     expect(api.memoryHistory).toHaveBeenCalledWith(
-      { org: "acme", namespace: "team", agent: "*" },
+      { org: "acme", namespace: "team", agent: P.agent, user_id: "proposal-user", session_id: "proposal-session" },
       P.memory_key,
       1,
       P.memory_id,

@@ -100,8 +100,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
    source and destination revisions, after an independent authenticated human
    administrator supplies the full canonical hash of the content reviewed. The dashboard
-   filters `memory.history` by the proposal's `memory_id` before the version limit,
-   then reads the complete value and its hash from that revision; projected
+   reads the proposal's identity with `memory.get_by_id`, then scopes `memory.history`
+   to that identity and `memory_id` before the version limit. Both builds can read
+   the complete value and its hash from that revision; projected
    read tokens cannot approve a different full value. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
    Automatic grading can reject or mark a proposal ready, but never accepts one.

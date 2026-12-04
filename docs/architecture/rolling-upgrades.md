@@ -1232,3 +1232,10 @@ Clients accepting proposals must send the full canonical content hash from
 `memory.history` as `approved_sha256` for each key and use an
 authenticated human administrator independent of the proposer. Automatic policies continue
 to reject failed proposals and leave passing proposals pending human review.
+
+The dashboard reads the proposal's full identity by id before reading its history;
+this also scopes a history read on a build that ignores the `memory_id` filter.
+Either build can supply the complete reviewed value and hash. Approval writes must
+reach an upgraded server: a server that compares the native JSON projection rejects
+a full hash when null or empty-object members were omitted. Sending its projected
+hash would allow an omitted-member replacement to pass review.

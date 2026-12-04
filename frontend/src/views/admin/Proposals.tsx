@@ -2,7 +2,14 @@ import { useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Table } from "@clickhouse/click-ui/Table";
-import { decideProposals, memoryHistory, listProposals, type MemoryProposal, type MemoryHistoryEntry } from "../../api";
+import {
+  decideProposals,
+  getMemoryById,
+  memoryHistory,
+  listProposals,
+  type MemoryProposal,
+  type MemoryHistoryEntry,
+} from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -55,8 +62,22 @@ export function ProposalsPanel() {
   const openReview = async (proposal: MemoryProposal) => {
     setReview({ proposal });
     try {
-      const { rows } = await memoryHistory({ ...scope, agent: "*" }, proposal.memory_key, 1, proposal.memory_id);
-      const row = rows[0];
+      const head = await getMemoryById(scope.org, proposal.memory_id, { omit_high_value: true });
+      // The identity scopes history even on a build that ignores memory_id.
+      const { rows } =
+        head.found &&
+        head.memory_id === proposal.memory_id &&
+        head.namespace === scope.namespace &&
+        head.memory_key === proposal.memory_key &&
+        head.agent
+          ? await memoryHistory(
+              { ...scope, agent: head.agent, user_id: head.user_id || "-", session_id: head.session_id || "-" },
+              proposal.memory_key,
+              1,
+              proposal.memory_id,
+            )
+          : { rows: [] };
+      const row = rows.find((r) => r.memory_id === proposal.memory_id);
       setReview((current) =>
         current?.proposal === proposal
           ? {

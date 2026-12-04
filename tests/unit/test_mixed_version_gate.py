@@ -7,10 +7,15 @@ import pytest
 from scripts.gates import mixed_version
 
 
+@pytest.mark.parametrize("previous_repair", [False, True])
 @pytest.mark.parametrize("lossy", [False, True])
 @pytest.mark.parametrize("require_lossy", [False, True])
 def test_shared_repair_checks_the_selected_builds_copy(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, lossy: bool, require_lossy: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    lossy: bool,
+    require_lossy: bool,
+    previous_repair: bool,
 ) -> None:
     import json
     from types import SimpleNamespace
@@ -48,7 +53,9 @@ def test_shared_repair_checks_the_selected_builds_copy(
                 "embedding_dim": 2 if done else 0,
                 "embedding": [0.1, 0.2] if done else [],
                 "content_excerpt": build_excerpt(saved[ns]["value"], memory_key=params["source"]),
-                "content_sha256": sha256_value(copy),
+                "content_sha256": sha256_value(copy)
+                if previous_repair or ns.endswith("full")
+                else "",
                 "version": 11 if done else 10,
                 "verified": int(copy == value),
                 "tombstoned_at": None,
@@ -95,8 +102,14 @@ def test_shared_repair_checks_the_selected_builds_copy(
     monkeypatch.setattr(mixed_version.subprocess, "run", run)
     scenario = mixed_version.Scenario(server("N-1"), server("N"), server("N"), 1)
     scenario.require_lossy_copy = require_lossy
+    scenario.repair_previous_promotions = previous_repair
     scenario.shared_embedding_repair()
-    if require_lossy and not lossy:
+    assert repaired == (
+        {"shared-repair-legacy", "shared-repair-full"}
+        if previous_repair
+        else {"shared-repair-full"}
+    )
+    if require_lossy and not lossy and previous_repair:
         assert scenario.failures == ["the pinned build saves the lossy native projection"]
     else:
         assert scenario.failures == []
@@ -181,5 +194,5 @@ def test_an_isolated_container_name_is_removed_only_after_a_successful_start(
     else:
         with mixed_version.clickhouse(False) as port:
             assert port == 18123
-        assert calls[-1] == ["docker", "rm", "-f", "test-mixed-isolated"]
+        assert calls[-1] == ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"

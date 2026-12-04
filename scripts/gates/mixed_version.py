@@ -16,7 +16,7 @@ Then it writes from each build and reads from the other, and checks:
 - every asset a build's dashboard page names loads from a replica of the other
   build (needs npm);
 - after the cross-boot each build answers ready;
-- N repairs each build's promotion stub without changing its saved copy or
+- N repairs each build's hashed promotion stub without changing its saved copy or
   borrowing an attestation for different content; the pinned base must save a
   lossy native projection;
 - each build answers `insights.query` on the analyst entities at N's version,
@@ -76,6 +76,7 @@ NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
 SETTLE_S = 90.0
 # This build promotes the native JSON projection, omitting null and empty fields.
 LOSSY_PROMOTION_BASE = "f189681c6b6c85f83737aa7da6a97c7880f9ad90"
+EVENT_VIEWS_BASE = "47b479dcdae4c089aef2690428fa4c9a8f54554c"
 
 # Only promote sees this provider. Other operations keep their ordinary fake
 # embedder; no production source file in the archived build is changed.
@@ -209,7 +210,7 @@ def clickhouse(keep: bool) -> Iterator[int]:
         yield port
     finally:
         if not keep:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(
@@ -401,19 +402,20 @@ class Server:
         return bool(lease.get("held")) and reason.startswith("holds "), reason
 
 
-def mint(org: str, ns: str) -> str:
+def mint(org: str, ns: str, *, human: bool = False) -> str:
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
     from server.auth.jwt import mint_token
 
     raw = mint_token(
-        subject="sa:mixed-version",
+        subject="mixed-reviewer" if human else "sa:mixed-version",
         org=org,
         namespaces=[ns],
         roles=["admin"],
         ttl_seconds=3600,
         secret=JWT_SECRET,
+        is_service_account=not human,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -431,6 +433,7 @@ class Scenario:
         ch_port: int,
         *,
         require_lossy_copy: bool = False,
+        repair_previous_promotions: bool = True,
     ) -> None:
         self.builds = {"N-1": old, "N": new}
         self.new = new
@@ -441,6 +444,7 @@ class Scenario:
         self.token = mint(self.org, "mixed")
         self.failures: list[str] = []
         self.require_lossy_copy = require_lossy_copy
+        self.repair_previous_promotions = repair_previous_promotions
 
     def check(self, cond: bool, what: str) -> None:
         print(("  ok    " if cond else "  FAIL  ") + what)
@@ -460,6 +464,7 @@ class Scenario:
         self.absence_precondition_across()
         self.content_precondition_across()
         self.definition_read_token()
+        self.proposal_review_across()
         self.shared_embedding_repair()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
@@ -652,6 +657,130 @@ class Scenario:
                 json.loads(copied) == value, f"N promotes full JSON with {reader}'s read token"
             )
 
+    def proposal_review_across(self) -> None:
+        for reader in self.builds:
+            for kind, value in (
+                ("text", "A complete proposal."),
+                ("json", {"keep": 1, "clear": None, "nested": {}}),
+            ):
+                self.proposal_review_case(reader, kind, value)
+
+    def proposal_review_case(self, reader: str, kind: str, value: Any) -> None:
+        from server.core.hashing import sha256_value
+
+        ns = f"proposal-{reader}-{kind}"
+        author, reviewer = mint(self.org, ns), mint(self.org, ns, human=True)
+        ident = {**self.ident, "namespace": ns, "user_id": "author", "session_id": "trial"}
+        key = "proposal/fact"
+        body = {**ident, "memory_key": key}
+        wrote = self.new.call(
+            author,
+            "memory.set",
+            {
+                **body,
+                "value": value,
+                "memory_type": "semantic",
+                "proposed": True,
+                "classify": False,
+            },
+        )
+        other = {**body, "user_id": "other", "session_id": "other"}
+        self.new.call(
+            author, "memory.set", {**other, "value": "A retired fact.", "classify": False}
+        )
+        self.new.call(author, "memory.delete", other)
+        srv = self.builds[reader]
+        head = srv.call(
+            reviewer,
+            "memory.get_by_id",
+            {"org": self.org, "memory_id": wrote["memory_id"], "omit_high_value": True},
+        )
+        history = srv.call(
+            reviewer,
+            "memory.history",
+            {
+                **body,
+                **{axis: head[axis] for axis in ("agent", "user_id", "session_id")},
+                "memory_id": wrote["memory_id"],
+                "limit": 1,
+            },
+        )["rows"]
+        row = history[0] if history else {}
+        self.check(
+            row.get("memory_id") == wrote["memory_id"]
+            and row.get("status") == "proposed"
+            and row.get("value") == value
+            and row.get("content_sha256") == sha256_value(value),
+            f"{reader} reviews the full {kind} proposal beside another identity's tombstone",
+        )
+        if not row:
+            return
+        decision = {
+            "org": self.org,
+            "namespace": ns,
+            "memory_keys": [key],
+            "decision": "accept",
+            "approved_sha256": {key: row["content_sha256"]},
+        }
+        if kind == "json":
+            if self.require_lossy_copy:
+                legacy = self.builds["N-1"].call(reviewer, "memory.proposal_decide", decision)
+                self.check(
+                    legacy["decided"] == 0,
+                    f"the pinned build refuses {reader}'s full JSON approval without writing",
+                )
+            replacement = {"keep": 1, "second": None, "nested": {}}
+            self.new.call(
+                author,
+                "memory.set",
+                {
+                    **body,
+                    "value": replacement,
+                    "memory_type": "semantic",
+                    "proposed": True,
+                    "classify": False,
+                },
+            )
+            changed = self.new.call(
+                reviewer,
+                "memory.history",
+                {**body, "memory_id": wrote["memory_id"], "limit": 1},
+            )["rows"][0]
+            self.check(
+                changed["value"] == replacement and changed["status"] == "proposed",
+                "the omitted-member replacement remains a complete pending proposal",
+            )
+            refused = self.new.call(reviewer, "memory.proposal_decide", decision)
+            self.check(
+                refused["decided"] == 0,
+                f"N refuses {reader}'s approval after an omitted field changes",
+            )
+            current = self.new.call(
+                reviewer,
+                "memory.history",
+                {**body, "memory_id": wrote["memory_id"], "limit": 1},
+            )["rows"][0]
+            decision["approved_sha256"] = {key: current["content_sha256"]}
+            value = replacement
+        accepted = self.new.call(reviewer, "memory.proposal_decide", decision)
+        saved = self.new.call(author, "memory.get", body)
+        attestation = json.loads(
+            sql(
+                self.ch_port,
+                "SELECT value, status, verified_sha256 FROM loom.memory FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND memory_id = {mid:UUID} FORMAT JSONEachRow",
+                {"org": self.org, "ns": ns, "mid": wrote["memory_id"]},
+            )
+        )
+        self.check(
+            accepted["decided"] == 1
+            and saved["value"] == value
+            and attestation["status"] == "active"
+            and attestation["verified_sha256"] == sha256_value(value),
+            f"N accepts the complete {kind} proposal reviewed through {reader}",
+        )
+
     def shared_embedding_repair(self) -> None:
         """A real failed promotion on each build, repaired by N alone."""
         from server.core.hashing import sha256_value
@@ -661,7 +790,10 @@ class Scenario:
             all(srv.workers == "off" for srv in (*self.builds.values(), self.next)),
             "all background workers are off during the explicit N repair",
         )
-        for writer, kind in (("N-1", "legacy"), ("N", "full")):
+        writers = [("N", "full")]
+        if self.repair_previous_promotions:
+            writers.insert(0, ("N-1", "legacy"))
+        for writer, kind in writers:
             ns = f"shared-repair-{kind}"
             token = mint(self.org, ns)
             ident = {**self.ident, "namespace": ns}
@@ -1322,7 +1454,13 @@ def main(argv: list[str] | None = None) -> int:
             old.restart()
             nxt.start()
             failures = Scenario(
-                old, new, nxt, ch_port, require_lossy_copy=base == LOSSY_PROMOTION_BASE
+                old,
+                new,
+                nxt,
+                ch_port,
+                require_lossy_copy=base == LOSSY_PROMOTION_BASE,
+                # The event-view build writes hashless stubs, outside the repair proof.
+                repair_previous_promotions=base != EVENT_VIEWS_BASE,
             ).run_all()
     except Exception:
         for s in servers:

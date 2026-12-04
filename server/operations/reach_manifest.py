@@ -743,6 +743,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.proposal_decide": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.proposals": (
