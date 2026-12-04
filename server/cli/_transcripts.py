@@ -184,7 +184,7 @@ def _active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]
         seen.add(cur)
         rec = by_uuid[cur]
         chain.append(rec)
-        parent = rec.get("parentUuid")
+        parent = rec.get("parentUuid") or rec.get("logicalParentUuid")
         cur = parent.strip() if isinstance(parent, str) and parent.strip() else None
     chain.reverse()
     return chain

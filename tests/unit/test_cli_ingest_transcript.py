@@ -532,3 +532,42 @@ def test_discover_sorts_undated_projects_after_dated_projects(
     )
     summaries = discover_sessions()
     assert [s.project for s in summaries] == ["/work/dated", "/work/undated"]
+
+
+def test_claude_jsonl_follows_logical_parent_uuid_across_compaction(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "compacted.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-cmp",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "before compaction"},
+            },
+            {
+                "type": "system",
+                "uuid": "compact-1",
+                "parentUuid": None,
+                "logicalParentUuid": "u1",
+                "sessionId": "s-cmp",
+                "timestamp": "2026-12-01T10:01:00Z",
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2",
+                "parentUuid": "compact-1",
+                "sessionId": "s-cmp",
+                "timestamp": "2026-12-01T10:02:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "after"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["before compaction", "after"]
