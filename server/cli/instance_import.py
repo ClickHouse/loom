@@ -712,12 +712,13 @@ async def _memories(run: _Run) -> None:
     `memories_superseded`: the rows of one key under one agent, user and session, and
     under `newest_wins`, where a same-key write reaches past its own agent and session,
     one user's rows of a key, and the rows of a key with no user. There a write with no
-    user also retires the named rows of its key written before it, and a named write no
-    row with no user: those go first, so both land, as the source served them."""
+    user also retires the named rows of its key written before it, and a named write
+    retires none with no user, so the rows with no user are written first and both land,
+    as the source served them."""
     batch: dict[tuple[str, str], list[Any]] = {}
     exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], tuple[str, str, str]]] = {}
     scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], tuple[str, str, str]]] = {}
-    carried: Counter[tuple[str, str]] = Counter()  # merged rows kept, per source namespace
+    merged: Counter[tuple[str, str]] = Counter()  # merged rows kept, per source namespace
     for i, m in enumerate(run.bundle.records("memories")):
         if (got := await _kept(run, m)) is None:
             continue
@@ -727,7 +728,7 @@ async def _memories(run: _Run) -> None:
             run.held[t].add(key_in_namespace(m))
             await _batched(run, batch, d, row)
             continue
-        carried[k] += 1
+        merged[k] += 1
         rank = (to_naive_utc(row.valid_at or row.created_at) or run.now, -i)
         group: tuple[Any, ...]
         if t in run.reach:  # newest_wins: (target, user or None, key)
@@ -741,14 +742,15 @@ async def _memories(run: _Run) -> None:
     first |= {ref for (_, user, _), (_, ref) in scoped.items() if user is None}
     then = {ref for (_, user, _), (_, ref) in scoped.items() if user is not None}
     won = Counter(ref[:2] for ref in first | then)
-    for k, n in carried.items():
+    for k, n in merged.items():
         if n > won[k]:
             run.count(run.by_source[k], "memories_superseded", n - won[k])
     for wave in (first, then):  # a read each: what a merge writes is known once all is read
-        for m in run.bundle.records("memories") if wave else ():
-            if (m["org"], m["namespace"], str(m["memory_id"])) in wave:
-                d = run.by_source[(m["org"], m["namespace"])]
-                await _batched(run, batch, d, _row(run, d, m))
+        if wave:
+            for m in run.bundle.records("memories"):
+                if (m["org"], m["namespace"], str(m["memory_id"])) in wave:
+                    d = run.by_source[(m["org"], m["namespace"])]
+                    await _batched(run, batch, d, _row(run, d, m))
         for k, rows in batch.items():
             if rows:
                 await _write_memories(run, run.by_source[k], rows)

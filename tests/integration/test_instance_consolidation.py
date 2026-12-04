@@ -241,6 +241,20 @@ async def _seed_source(ch: Any, src: _Api) -> None:
             value=value,
             valid_at=at,
         )
+    # One key with no user and an end user's newer row of it.
+    for user, at, value in (
+        ("-", "2024-01-01T00:00:00Z", "the platform team owns deploys"),
+        ("u7", "2025-01-01T00:00:00Z", "release managers sign off on Fridays"),
+    ):
+        src.op(
+            "memory.set",
+            namespace="notes",
+            agent="a",
+            user_id=user,
+            memory_key="owner",
+            value=value,
+            valid_at=at,
+        )
     src.set("notes", "token", TOKEN)  # written before the source refused it
     for pattern in TOKENS:
         src.op(
@@ -350,10 +364,13 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
             # and frank, whom the map then names.
             f"{src_org}/test-suite": "drop",
             f"{src_org}/frank": "drop",
+            # An end user's id may name other people of a target that serves others.
+            f"{src_org}/user:u7": "drop",
         },
     }
     proposals["namespaces"][f"{src_org}/notes"] = {"merge": "team", "grants": True}
     proposals["subjects"][f"{src_org}/frank"] = "frank"
+    proposals["subjects"][f"{src_org}/user:u7"] = "keep"
     mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}, **proposals}))
     # The dry run reads every original back: one changed since the export refuses it.
     original = bundle / ORIGINALS / hashlib.sha256(ORIGINAL).hexdigest()
@@ -392,18 +409,20 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
 
     # Under the target's newest_wins a write of a key reaches its other sessions: of the
     # source's two only the newer lands, and the target's own row of a key it holds stays
-    # live. Read from the table: memory.get falls back to the key's row in any session.
+    # live; an end user's row lands beside the row with no user of its key. Read from the
+    # table: memory.get falls back to the key's row in any session.
     rows = await ch.query_all(
-        "SELECT memory_key, session_id, status, value FROM loom.memory FINAL "
+        "SELECT memory_key, user_id, session_id, status, value FROM loom.memory FINAL "
         "WHERE org = {org:String} AND namespace = 'team' AND tombstoned_at IS NULL "
-        "AND memory_key IN ('employer', 'city')" + SEQ,
+        "AND memory_key IN ('employer', 'city', 'owner')" + SEQ,
         params={"org": dst_org},
     )
-    assert {
-        (r["memory_key"], r["session_id"], r["status"], json.loads(r["value"])) for r in rows
-    } == {
-        ("employer", "s2", "active", "the deploy window opens at nine"),
-        ("city", "s1", "active", "the office is in Paris"),
+    columns = ("memory_key", "user_id", "session_id", "status")
+    assert {(*(r[c] for c in columns), json.loads(r["value"])) for r in rows} == {
+        ("employer", "-", "s2", "active", "the deploy window opens at nine"),
+        ("city", "-", "s1", "active", "the office is in Paris"),
+        ("owner", "-", "-", "active", "the platform team owns deploys"),
+        ("owner", "u7", "-", "active", "release managers sign off on Fridays"),
     }
     assert receipt["counts"][f"{dst_org}/team"]["memories_superseded"] == 1  # employer in s1
 

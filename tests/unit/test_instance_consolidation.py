@@ -735,8 +735,8 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         ("n", "a", "bob", "s1", "k1", "2024", "active"),
         ("n", "a", "-", "-", "k1", None, "active"),  # alice's target row has the key
         ("n", "a", "carol", "s1", "k3", "2024", "active"),
-        ("n", "b", "-", "-", "k3", "2023", "active"),  # lands beside carol's
         ("n", "a", "carol", "s2", "k3", "2025", "active"),  # later in the bundle, and newer
+        ("n", "b", "-", "-", "k3", "2023", "active"),  # after carol's, written before it
         ("n", "a", "dave", "s1", "k4", "2026", "superseded"),  # not carried
         ("n", "a", "dave", "s2", "k4", "2024", "active"),
         ("m", "a", "bob", "s1", "k1", "2025", "active"),  # the second namespace's is newer
@@ -780,7 +780,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     for policy, expected, counts in (
         (
             "newest_wins",
-            [4, 5, 7, 8],  # the row with no user first
+            [5, 4, 7, 8],  # the row with no user first
             {"memories_the_target_holds": 2, "memories_not_live": 1, "memories_superseded": 2},
         ),
         (
@@ -807,12 +807,12 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         await imp._memories(run)
         assert written == expected, policy
         assert counted == {("n", what): n for what, n in counts.items()}, policy
-    # Resumed after the rows with no user: the target holds row 4, and the rest still land.
+    # Resumed after the rows with no user: the target holds row 5, and the rest still land.
     policy, held = "newest_wins", {("a", "alice", "s1", "k1"), ("b", "-", "-", "k3")}
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
-    assert written == [5, 7, 8]
+    assert written == [4, 7, 8]
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
