@@ -5151,7 +5151,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "live, snapshot or selected_refresh; a server that keeps no worker copies answers the last two unavailable",
+               "help": "live, snapshot or selected_refresh; the last two answer unavailable",
                "metavar": null
               },
               {
@@ -5373,7 +5373,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "live, snapshot or selected_refresh; a server that keeps no worker copies answers the last two unavailable",
+               "help": "live, snapshot or selected_refresh; the last two answer unavailable",
                "metavar": null
               },
               {

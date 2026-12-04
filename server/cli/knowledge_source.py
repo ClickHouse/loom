@@ -192,8 +192,7 @@ def _worker_source(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--mode",
         required=True,
-        help="live, snapshot or selected_refresh; a server that keeps no worker copies "
-        "answers the last two unavailable",
+        help="live, snapshot or selected_refresh; the last two answer unavailable",
     )
     p.add_argument(
         "--team-access",
