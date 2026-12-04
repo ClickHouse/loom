@@ -8225,6 +8225,11 @@ fn run_complete() {
         "run.complete:used_applied"
     );
     assert_eq!(
+        encoded["undelivered"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:undelivered"
+    );
+    assert_eq!(
         encoded["evidence_applied"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:evidence_applied"
@@ -8395,6 +8400,51 @@ fn run_grade() {
         encoded["proposals_decided"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.grade:proposals_decided"
+    );
+}
+#[test]
+fn run_retract_credit() {
+    let value: clickhouse_loom::RunRetractCreditInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunRetractCreditOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["run_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "run.retract_credit:run_id"
+    );
+    assert_eq!(
+        encoded["used_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:used_retracted"
+    );
+    assert_eq!(
+        encoded["evidence_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:evidence_retracted"
+    );
+    assert_eq!(
+        encoded["harm_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:harm_retracted"
+    );
+    assert_eq!(
+        encoded["events_written"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:events_written"
+    );
+    assert_eq!(
+        encoded["more"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.retract_credit:more"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.retract_credit:dry_run"
     );
 }
 #[test]

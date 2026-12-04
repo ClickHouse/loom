@@ -2126,7 +2126,7 @@ export interface CollectionDeleteOutput {
   deleted: boolean;
   /** The erasure of what the collection held; `erasure.status` follows it. */
   erasure_id?: string;
-  /** That erasure's outcome: `completed`, or `failed` while the recovery worker retries it. */
+  /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work. */
   erasure_status?: string;
 }
 
@@ -9521,6 +9521,7 @@ export interface RunCompleteInput {
   final_response?: string;
   confidence?: number;
   memories_used?: string[];
+  memories_delivered?: string[] | null;
   recalled_keys?: string[];
   outcome?: "" | "positive" | "negative" | "none";
   weight?: number;
@@ -9535,6 +9536,7 @@ export interface RunCompleteOutput {
   status: "active" | "completed" | "failed" | "cancelled";
   duration_ms: number;
   used_applied?: number;
+  undelivered?: number;
   evidence_applied?: number;
   harm_applied?: number;
   memories_written?: string[];
@@ -9642,6 +9644,25 @@ export interface RunListInput {
 export interface RunListOutput {
   runs: RunRow[];
   total?: number | null;
+}
+
+export interface RunRetractCreditInput {
+  org: string;
+  namespace: string;
+  run_id?: string;
+  since?: string | null;
+  until?: string | null;
+  dry_run?: boolean;
+}
+
+export interface RunRetractCreditOutput {
+  run_id?: string;
+  used_retracted?: number;
+  evidence_retracted?: number;
+  harm_retracted?: number;
+  events_written?: number;
+  more?: boolean;
+  dry_run?: boolean;
 }
 
 export interface SearchQueryInput {
@@ -11101,6 +11122,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.retract_credit"
   | "search.query"
   | "session.brief_delete"
   | "session.brief_get"
@@ -11483,6 +11505,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
@@ -11865,6 +11888,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
@@ -11927,4 +11951,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 379;
+export const GENERATED_OP_COUNT = 380;

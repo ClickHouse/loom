@@ -93,6 +93,8 @@ class SwitchUnread(BackendUnavailableError):
 # provider fault, so a fail-open caller (a reranker, classify) lets these
 # through, and a job leaves its rows as they are to try again later; a queued
 # extraction request naming no customer still fails, since it never clears.
+# The code search's pick keeps the ranking when the gateway refuses the
+# pick's call, and lets require()'s holds through.
 HOLDS: tuple[type[LoomServerError], ...] = (
     Unattributed,
     ModelCallsDisabled,
