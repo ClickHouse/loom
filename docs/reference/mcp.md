@@ -210,7 +210,8 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   the host the authorization goes to.
 - Each refresh re-checks that the account is still active and re-derives its
   roles, so a released account, or a subject removed from
-  `LOOM_PLATFORM_ADMINS`, does not keep its access by refreshing.
+  `LOOM_PLATFORM_ADMINS` or from the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
+  names, does not keep its access by refreshing.
 
 [Security](../architecture/security.md) covers the token model behind this.
 

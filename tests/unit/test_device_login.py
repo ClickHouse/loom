@@ -549,12 +549,12 @@ def sso(monkeypatch):
     async def issuer_ok(iss: str) -> bool:
         return iss in ("", "https://idp.example")
 
-    async def refresh(token: str) -> str:
+    async def refresh(token: str) -> oidc.Refreshed:
         if idp["upstream"] == "refused":
             raise oidc.UpstreamRefused
         if idp["upstream"] == "down":
             raise oidc.UpstreamUnavailable("ConnectError")
-        return token + "+"
+        return oidc.Refreshed(token + "+", "")
 
     async def by_email(email: str) -> Any:
         return _USER if email == "alice@example.com" else None

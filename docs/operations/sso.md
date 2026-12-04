@@ -24,7 +24,11 @@ with their Loom password and approves. Nothing here needs configuring. See
    (for example `https://loom.example.com/oauth/callback`). No sign-out
    redirect is needed.
 4. **Assignments:** the people or groups allowed into Loom.
-5. Copy the client ID and secret, then set:
+5. Optionally, a platform-admin group: assign it to the app too, and under
+   **Sign On → OpenID Connect ID Token** set the groups claim to type
+   **Filter**, name `groups`, matching only that group. Its members sign in as
+   platform admins ([below](#platform-admins)).
+6. Copy the client ID and secret, then set:
 
 ```bash
 LOOM_OAUTH_LOGIN_PROVIDER=oidc
@@ -50,7 +54,9 @@ provider's discovery document lists it (Okta's does). It needs:
   A provider that issues no refresh token gets no Loom refresh token either:
   its sessions end when the hour-long access token does.
 
-Group claims are not mapped. Namespace access comes from Loom's own grants.
+One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
+names ([platform admins](#platform-admins)). Namespace access comes from
+Loom's own grants.
 
 Loom checks an ID token's signature with the algorithms the discovery document
 lists in `id_token_signing_alg_values_supported`, among RS256, RS384, RS512,
@@ -138,8 +144,22 @@ For a person with no account:
   was turned on stays theirs, and the person gets the next free one
   (`-2`, `-3`, then a random suffix).
 
-Platform admins are the verified emails listed in `LOOM_PLATFORM_ADMINS`.
-The provider can never grant admin.
+### Platform admins
+
+A person signs in as a platform admin when `LOOM_PLATFORM_ADMINS` lists their
+verified email, or when their verified ID token's `groups` claim holds the
+group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
+
+```bash
+LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
+```
+
+Each refresh, at most an hour apart, reads the ID token the provider issues
+with it. A person taken out of the group, or whose refresh brings no ID token
+Loom can verify for the same email, refreshes as a member without the role. A
+refresh never adds the role: a person added to the group signs in again to
+get it. The provider grants nothing else: namespace roles come from Loom's
+own grants.
 
 ## Bots and CI
 

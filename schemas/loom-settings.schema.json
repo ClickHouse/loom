@@ -6111,6 +6111,11 @@
           "type": "boolean",
           "description": "JIT provisioning: a first OIDC sign-in with no account creates a personal namespace in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains (comma-separated) restricts it; empty admits any verified email the IdP authenticates."
         },
+        "oidc_platform_admin_group": {
+          "default": "",
+          "type": "string",
+          "description": "An identity-provider group whose members sign in as platform_admin: an exact entry of the verified ID token's `groups` claim. Each refresh reads the ID token the provider issues with it, so a person taken out of the group loses the role at their session's next refresh. Empty = no group confers a role."
+        },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
           "type": "string",
@@ -6465,7 +6470,7 @@
         "platform_admins": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no platform admins."
+          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` is the other way to the role."
         },
         "policy_cache_ttl_seconds": {
           "default": 30,

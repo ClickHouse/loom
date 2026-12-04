@@ -50,6 +50,7 @@ from server.observability import audit
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.auth import oidc
     from server.auth.login import Identity
 
 log = logging.getLogger(__name__)
@@ -753,6 +754,9 @@ async def _finish_oidc_login(request: Request) -> Response:
         return _sign_in_unavailable(_restart_url(pending))
     finally:
         _exchanging.discard(state)
+    # Set here, from the verified ID token, whatever the sealed round trip carried: an account
+    # link finishes from the stored sign-in, without the token.
+    pending["platform_admin_group"] = oidc.in_platform_admin_group(id_claims)
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -842,6 +846,8 @@ async def _signed_in_as(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
         return refused
+    if pending.get("platform_admin_group"):
+        identity = (identity[0], identity[1], identity[2], ["platform_admin"])
     if verified_claims is not None:
         try:
             await sso_links.attest_domain(email, identity[1], identity[0], verified_claims)
@@ -1420,10 +1426,10 @@ async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
         raise _unavailable() from e
 
 
-async def _ask_identity_provider(grant: Grant, refresh_token: str) -> str:
+async def _ask_identity_provider(grant: Grant, refresh_token: str) -> oidc.Refreshed:
     """Spend the session's IdP refresh token; the IdP refusing means the user
     is gone there (deactivated, signed out everywhere), so the session ends.
-    Returns the IdP refresh token to keep."""
+    Returns the IdP refresh token to keep and the ID token issued with it."""
     from server.auth import oidc
 
     if not grant["upstream_refresh"]:
@@ -1522,8 +1528,11 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
+    in_admin_group = False
     if settings.oauth_login_provider == "oidc":
-        grant["upstream_refresh"] = await _ask_identity_provider(grant, refresh_token)
+        refreshed = await _ask_identity_provider(grant, refresh_token)
+        grant["upstream_refresh"] = refreshed.refresh_token
+        in_admin_group = await _still_in_admin_group(grant, refreshed.id_token)
     elif grant["upstream_refresh"]:
         # Signed in through SSO, now off: nothing vouches for the user any more.
         raise _invalid_grant("single sign-on is off here; sign in again")
@@ -1534,12 +1543,34 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if roles is None:
         await end_session(grant, "account no longer active")
         raise _invalid_grant()
+    if in_admin_group:  # asked only of a platform admin's session: it never promotes
+        roles = ["platform_admin"]
     return await issue_tokens(
         {**grant, "roles": roles},
         grant["client_id"],
         since=issued_at,
         generation=grant.get("generation", 0) + 1,
     )
+
+
+async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
+    """Whether the ID token the IdP issued with this refresh still puts the session's person
+    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Only a platform admin's refresh asks. A missing or
+    unverifiable token, or one for another verified email, answers no: the role ends."""
+    from server.auth import oidc
+
+    if "platform_admin" not in grant["roles"] or not settings.oidc_platform_admin_group:
+        return False
+    email = scim.normalized(str(grant.get("verified_email") or ""))
+    if not id_token or not email:
+        return False
+    try:
+        claims = await oidc.verify_refreshed_id_token(id_token)
+    except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
+        log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)
+        return False
+    same = scim.normalized(oidc.verified_email(claims)) == email
+    return same and oidc.in_platform_admin_group(claims)
 
 
 def _refused(e: machines.Refused) -> OAuthError:

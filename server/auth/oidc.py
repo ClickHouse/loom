@@ -24,7 +24,7 @@ import asyncio
 import logging
 import secrets
 import time
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -166,9 +166,15 @@ async def exchange_code(*, code: str, redirect_uri: str, code_verifier: str) -> 
     )
 
 
-async def refresh(refresh_token: str) -> str:
-    """Spend the IdP refresh token; returns the one to keep next (the IdP may
-    rotate it). Raises UpstreamRefused for `invalid_grant` and
+class Refreshed(NamedTuple):
+    """What spending an IdP refresh token returns."""
+
+    refresh_token: str  # the one to keep next (the IdP may rotate it)
+    id_token: str  # the ID token the IdP issued with it, unverified; '' when it sent none
+
+
+async def refresh(refresh_token: str) -> Refreshed:
+    """Spend the IdP refresh token. Raises UpstreamRefused for `invalid_grant` and
     UpstreamUnavailable for anything else that goes wrong."""
     try:
         async with asyncio.timeout(_REFRESH_DEADLINE_S):
@@ -181,7 +187,9 @@ async def refresh(refresh_token: str) -> str:
         raise UpstreamUnavailable(f"HTTP {e.response.status_code}") from e
     except (httpx.HTTPError, ValueError, KeyError, TimeoutError) as e:
         raise UpstreamUnavailable(type(e).__name__) from e
-    return str(tokens.get("refresh_token") or refresh_token)
+    return Refreshed(
+        str(tokens.get("refresh_token") or refresh_token), str(tokens.get("id_token") or "")
+    )
 
 
 def error_code(response: httpx.Response) -> str:
@@ -254,6 +262,16 @@ async def verify_id_token(id_token: str, *, nonce: str) -> dict[str, Any]:
     """Verify the IdP id_token (signature against JWKS with an algorithm the IdP
     lists, iss, aud, exp) and the nonce, returning the claims. Raises on any
     failure."""
+    claims = await verify_refreshed_id_token(id_token)
+    if not nonce or not secrets.compare_digest(str(claims.get("nonce") or ""), nonce):
+        raise ValueError("id_token nonce mismatch")
+    return claims
+
+
+async def verify_refreshed_id_token(id_token: str) -> dict[str, Any]:
+    """`verify_id_token` without the nonce, for the ID token a refresh returns: that one
+    carries the sign-in's nonce or none (OpenID Connect Core 12.2), and this process no
+    longer holds the sign-in's."""
     doc = await _discover()
     algorithms = id_token_algorithms(doc)
     key = await asyncio.to_thread(signing_key, doc["jwks_uri"], id_token, sign_in=True)
@@ -265,9 +283,15 @@ async def verify_id_token(id_token: str, *, nonce: str) -> dict[str, Any]:
         issuer=doc["issuer"],
         options={"require": ["exp", "iat", "aud", "iss"]},
     )
-    if not nonce or not secrets.compare_digest(str(claims.get("nonce") or ""), nonce):
-        raise ValueError("id_token nonce mismatch")
     return claims
+
+
+def in_platform_admin_group(claims: dict[str, Any]) -> bool:
+    """Whether verified ID token `claims` list `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in their
+    `groups` claim, exactly. A `groups` that is not a list of names lists nothing."""
+    group = settings.oidc_platform_admin_group
+    groups = claims.get("groups")
+    return bool(group) and isinstance(groups, list) and group in groups
 
 
 def verified_email(claims: dict[str, Any]) -> str:

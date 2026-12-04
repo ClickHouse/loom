@@ -445,6 +445,70 @@ def test_refresh_carries_the_re_derived_roles(monkeypatch: pytest.MonkeyPatch) -
     assert [r.name for r in verify_token(tok["access_token"]).roles] == ["WRITER"]
 
 
+@pytest.mark.parametrize(("in_group", "want"), [(True, ["PLATFORM_ADMIN"]), (False, ["WRITER"])])
+def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_group(
+    monkeypatch: pytest.MonkeyPatch, in_group: bool, want: list[str]
+) -> None:
+    from server.auth import oidc
+    from server.auth.jwt import verify_token
+    from server.settings import settings
+
+    async def demoted(subject: str, org: str, roles: list[str]) -> list[str]:
+        return ["writer"]  # LOOM_PLATFORM_ADMINS does not name the person
+
+    async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
+        return oidc.Refreshed("idp-next", "idp-id-token")
+
+    async def still(grant: dict[str, Any], id_token: str) -> bool:
+        assert id_token == "idp-id-token"
+        return in_group
+
+    c = _client()
+    rt = _refresh_token(c, roles=["platform_admin"])
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(login, "refreshed_roles", demoted)
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    monkeypatch.setattr(oauth, "_still_in_admin_group", still)
+    tok = _refresh(c, rt).json()
+    assert [r.name for r in verify_token(tok["access_token"]).roles] == want
+
+
+def _admin_grant(roles: list[str], email: str = "ada@example.com") -> dict[str, Any]:
+    return {"roles": roles, "verified_email": email}
+
+
+@pytest.mark.parametrize(
+    ("grant", "id_token", "claims", "want"),
+    [
+        (_admin_grant(["platform_admin"]), "t", {"groups": ["admins"]}, True),
+        (_admin_grant(["platform_admin"]), "t", {"groups": ["eng"]}, False),
+        (_admin_grant(["platform_admin"]), "t", {"groups": ["admins"], "email": "eve@x.io"}, False),
+        (_admin_grant(["writer"]), "t", {"groups": ["admins"]}, False),  # never promotes
+        (_admin_grant(["platform_admin"]), "", {"groups": ["admins"]}, False),  # none sent
+        (_admin_grant(["platform_admin"], ""), "t", {"groups": ["admins"], "email": ""}, False),
+        (_admin_grant(["platform_admin"]), "t", None, False),  # it fails verification
+    ],
+)
+async def test_still_in_admin_group_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    grant: dict[str, Any],
+    id_token: str,
+    claims: dict[str, Any] | None,
+    want: bool,
+) -> None:
+    from server.auth import oidc
+    from server.settings import settings
+
+    async def verify(token: str) -> dict[str, Any]:
+        if claims is None:
+            raise ValueError("signature")
+        return {"email": "ada@example.com", "email_verified": True, **claims}
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(oidc, "verify_refreshed_id_token", verify)
+    assert await oauth._still_in_admin_group(grant, id_token) is want  # type: ignore[arg-type]
+
+
 class _RowCH:
     def __init__(self, row: dict[str, object] | None) -> None:
         self.row = row

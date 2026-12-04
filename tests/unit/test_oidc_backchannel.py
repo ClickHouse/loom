@@ -134,7 +134,7 @@ async def test_the_token_and_revocation_calls_go_to_the_base(monkeypatch) -> Non
         return httpx.Response(200, json={"access_token": "a", "token_type": "Bearer"})
 
     seen = _serve(monkeypatch, respond)
-    assert await oidc.refresh("idp-refresh") == "idp-refresh"
+    assert (await oidc.refresh("idp-refresh")).refresh_token == "idp-refresh"
     await oidc.revoke("idp-refresh")
     calls = [(str(r.url), r.headers["host"]) for r in seen[1:]]
     assert calls == [

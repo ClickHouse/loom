@@ -27,7 +27,7 @@ environment and `.env`. `loom <command> --help` documents every flag, and the
 [CLI reference](../reference/cli.md) lists them all.
 
 Org-wide views (cost across namespaces, `ops.health`) need `ORG_ADMIN` or
-`PLATFORM_ADMIN`, which only `LOOM_PLATFORM_ADMINS` grants
+`PLATFORM_ADMIN`, which only `LOOM_PLATFORM_ADMINS` and `LOOM_OIDC_PLATFORM_ADMIN_GROUP` grant
 ([deployment](./deployment.md#required-environment)). The deployment-wide `/v1/admin/*`
 routes need `PLATFORM_ADMIN`; `token.mint`, `namespace.adopt` and `claim_release` need
 `ORG_ADMIN` in the org they act on. A namespace `admin` reaches none of them.

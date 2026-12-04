@@ -684,3 +684,60 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
         "someone",  # the identity resolver's owner, not the JIT account name
         {"email": "bob@acme.com", "email_verified": True},
     )
+
+
+@pytest.mark.parametrize(
+    ("groups", "carried", "want"),
+    [
+        (["eng", "loom-admins"], False, ["platform_admin"]),
+        (["eng"], False, ["writer"]),
+        ("loom-admins", False, ["writer"]),  # a groups claim that is no list lists nothing
+        (["loom-admins-old"], False, ["writer"]),  # an exact entry, never a prefix
+        (["eng"], True, ["writer"]),  # the verified ID token decides, not the sealed cookie
+    ],
+)
+async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
+    monkeypatch, groups: Any, carried: bool, want: list[str]
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import Response
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
+    pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
+    if carried:
+        pending["platform_admin_group"] = True  # type: ignore[assignment]
+    signed_in: dict[str, Any] = {}
+
+    async def exchange(**_k: Any) -> dict[str, str]:
+        return {"id_token": "t"}
+
+    async def claims(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"email": "bob@acme.com", "email_verified": True, "groups": groups}
+
+    async def account(*_a: Any) -> login.Identity:
+        return ("bob", "acme", ["bob"], ["writer"])
+
+    async def dashboard(identity: login.Identity, *_a: Any, **_k: Any) -> Response:
+        signed_in["roles"] = identity[3]
+        return Response(status_code=302)
+
+    class _Req:
+        client = None
+        query_params = {"code": "c", "state": "s"}
+        cookies = {oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": 2**31 - 1})}
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(oidc, "exchange_code", exchange)
+    monkeypatch.setattr(oidc, "verify_id_token", claims)
+    monkeypatch.setattr(oauth, "_account_for", account)
+    monkeypatch.setattr(oauth, "_dashboard_signed_in", dashboard)
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    assert (await oauth.oidc_callback(_Req())).status_code == 302  # type: ignore[arg-type]
+    assert signed_in["roles"] == want
+
+
+def test_no_group_is_the_platform_admin_group_when_none_is_set(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
+    assert not oidc.in_platform_admin_group({"groups": [""]})

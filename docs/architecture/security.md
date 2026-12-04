@@ -242,7 +242,11 @@ Each op declares `required_role`.
   reservation covers the rows that exist when the sign-up reads them; one written to a
   name while its sign-up runs lands on the new account.
 - `platform_admin` is written into the token at login for entries of
-  `LOOM_PLATFORM_ADMINS` (`platform_roles` in `server/auth/login.py`). A handle matches a
+  `LOOM_PLATFORM_ADMINS` (`platform_roles` in `server/auth/login.py`), and at an OIDC
+  sign-in whose verified ID token lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its `groups`
+  claim (`oidc.in_platform_admin_group`). A refresh keeps a group-conferred role only while
+  the ID token the provider issues with it verifies, names the same email and still lists
+  the group (`_still_in_admin_group` in `server/auth/oauth.py`). A handle matches a
   password account; an email matches only an OIDC-verified sign-in. Self-signup emails are
   unverified and never confer a role, and self-signup refuses a listed handle as a name, so
   a handle promotes only an account that existed before it was listed. An OAuth refresh
@@ -303,7 +307,8 @@ namespace, and step 8 has none to read) and the token's own role decides. It ask
 `writer`: the op makes a namespace, its caller's admin grant there and an indexing job
 that clones, stores and embeds a repository and can run its build code. A sign-in
 (password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
-`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS`, so any member adds
+`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS` or a member of
+`LOOM_OIDC_PLATFORM_ADMIN_GROUP`, so any member adds
 a repository. A token whose own role is `viewer` does not, and neither does a token
 scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
 `code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
