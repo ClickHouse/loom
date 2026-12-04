@@ -7,21 +7,24 @@ or a `selected_refresh` one whose interval has passed, is read through the worke
 owner and written with an access list naming the owner alone; an unchanged digest writes
 nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds` has its
 access checked (a digest, no content). Resources without a copy go first, then the stored
-copies by oldest confirmation, and only copies spend the pass's document bound.
+copies by oldest confirmation, and a copy whose refusal ended a turn in the last half stale
+window goes after the rest. Only copies spend the pass's document bound.
 
 A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
 retires that resource's copy, once the registration and the owner's authority are read
 again and still hold; any other denial (a grant the worker refused, Loom's own check, a
 reply that failed validation) ends the turn with every copy kept. A `timeout` or
 `unsupported` answer keeps that resource's copy and the turn goes on. A timeout never
-retires a copy; a copy answering `unsupported` as its confirmation would lapse before
-the next pass is retired when another copy was confirmed after its own check fell due
-and the owner's authority, read again, still holds, so the others stay vouched for. Any
-other refusal keeps every copy, ends the turn and records no listing. A resource left
-without a copy is tried again after a wait: its refresh interval, or half the stale
-window. The listing the mirror read gate needs records the oldest confirmation of every
-stored copy, so a copy whose access was not confirmed within the stale window stops
-every copy of the source being served until it is confirmed or retired.
+retires a copy; a copy answering `unsupported` as its confirmation would lapse before the
+next pass is retired when another copy was confirmed after its own check fell due and the
+owner's authority, read again, still holds, so the others stay vouched for. Any other
+refusal keeps every copy, ends the turn and records no listing. A resource left without a
+copy is tried again after a wait: its refresh interval or, for a snapshot, half the stale
+window after a denial or an `unsupported` answer, and half the stale window after a timeout
+or any other refusal that ended the turn. The listing the mirror read gate needs records
+the oldest confirmation of every stored copy, so a copy whose access was not confirmed
+within the stale window stops every copy of the source being served until it is confirmed
+or retired.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
@@ -384,9 +387,12 @@ class _Turn:
             # worker refused, Loom's own refusal (authority that changed meanwhile, a reply
             # that failed validation) and a worker that names no reason keep every copy.
             if not refusal.upstream_access or not await self._authority_holds():
-                if not copy.stored:
-                    # Nothing to retire, but the resource waits, so the next turn reaches
-                    # the others before it.
+                # Nothing is retired, but the resource goes last next time, so the next
+                # turn reaches the others before it: one that may be this resource's alone
+                # (a reply naming another resource) must not stop the rest.
+                if copy.stored:
+                    copy.entry["ended_at"] = asked.isoformat()
+                else:
                     copy.entry["retry_at"] = (asked + self._wait()).isoformat()
                 result.fail("denied", "denied")
                 return False

@@ -915,17 +915,20 @@ async def test_a_lapsing_copy_is_kept_when_a_later_refusal_ends_the_turn(world) 
 
 
 @pytest.mark.asyncio
-async def test_a_copy_whose_refusal_ended_a_turn_goes_last_next_time(world) -> None:
-    # doc:one always fails upstream; the next turn reaches doc:two first and vouches.
+@pytest.mark.parametrize("reason", ["unavailable", "denied"])
+async def test_a_copy_whose_refusal_ended_a_turn_goes_last_next_time(world, reason) -> None:
+    # doc:one always fails (a plain denial: a reply naming another resource); the next
+    # turn reaches doc:two first.
     world.stored = {_uri(i) for i in _IDS}
-    world.worker.refusals["doc:one"] = "unavailable"
+    world.worker.refusals["doc:one"] = reason
+    world.worker.upstream["doc:one"] = False
     old = datetime.now(UTC) - timedelta(seconds=3000)
     detail = _detail(old)
     detail[source_sync_worker._COPIES][resource_digest("doc:one")]["verified_at"] = (
         old - timedelta(seconds=100)
     ).isoformat()
     first, _ = await world.turn(detail)
-    assert first.status == "unavailable" and world.worker.calls == [("check", "doc:one")]
+    assert first.status == reason and world.worker.calls == [("check", "doc:one")]
     again = {source_sync_worker._COPIES: first.kind_state[source_sync_worker._COPIES]}
     await world.turn(again)
     assert world.worker.calls[1:] == [("check", "doc:two"), ("check", "doc:one")]
