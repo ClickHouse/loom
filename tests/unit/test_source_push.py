@@ -297,6 +297,22 @@ async def test_an_irrelevant_verified_delivery_reads_and_writes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "kind"), _IRRELEVANT)
+async def test_an_irrelevant_verified_delivery_to_a_worker_source_is_refused(
+    env: SimpleNamespace, provider: str, kind: str
+) -> None:
+    await _active(env, provider)
+    # A worker owns the source now: the callback refuses before the proof, so a denied
+    # type is not answered 200 for a worker source.
+    env.src = dataclasses.replace(env.src, credential_mode="worker")
+    writes = len(env.writes)
+    raw, headers = _proven(provider, kind)
+    with pytest.raises(DeliveryRefused, match="^push setup no longer current$"):
+        await app.receive("org", "docs", "source-id", env.reg.generation, raw, headers)
+    assert env.reads == [] and env.requests == [] and len(env.writes) == writes
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change", ["removed", "replaced", "items", "retired", "other-org", "other-namespace"]
 )

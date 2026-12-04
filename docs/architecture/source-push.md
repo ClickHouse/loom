@@ -128,8 +128,6 @@ provider's API ([syncing a source](../features/knowledge.md#syncing-a-source)). 
 delivery requests an incremental turn, so a `notion` or `gdrive` document of a page in
 the trash or a removed file stays until the next complete full listing.
 
-Issue and comment events are not needed.
-
 ## Drive coverage and renewal
 
 A Drive user change channel does not cover every shared-drive change. Setup
