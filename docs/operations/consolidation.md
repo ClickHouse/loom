@@ -107,8 +107,11 @@ subjects: # "<org>/<subject>": rule
   only: a row in another state, or past its expiry, is left out, and locks are not
   carried. A merged row's `created_at` is the import's; its validity, expiry,
   sensitivity and evidence are the source's. A document whose `source_uri` the target
-  namespace already serves is left as it is. Per-type settings, policies and the guide
-  land with a created namespace only.
+  namespace holds or has held is left as it is. Of two namespaces merged into one, the
+  first in the bundle brings an address or key both hold. Admission may decline a memory
+  (a pinned peer, or a restatement it folds into a row): the receipt counts it as
+  `memories_not_admitted`. Per-type settings, policies and the guide land with a created
+  namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
@@ -126,11 +129,12 @@ subjects: # "<org>/<subject>": rule
   the source revoked it after an earlier bundle landed it as an account that signs in,
   the plan refuses, whatever the map now does with it, until the target revokes that
   account (`loom revoke-token --subject <handle>`), which also ends the tokens and
-  sessions it has had there since. The plan reads the earlier landings in the target
-  orgs the map names. The revocation reaches the handle in every org of the target
-  deployment; where another org has an account under it, deleting the landed account
-  (`namespace.delete`) settles the plan instead, but ends only its sign-in: a token it
-  already holds keeps its grants until it expires.
+  sessions it has had there since. The plan reads earlier landings only in the target
+  org each source org lands in now. The revocation reaches the handle in every org of the
+  target deployment; where another org has an account under it, deleting the landed
+  account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
+  token it already holds keeps its grants until it expires. For a landing an earlier run
+  did not finish, the plan then asks for another handle or `drop`.
 - **Subjects.** A grant to an email admits whoever proves the address at sign-in on the
   target, as on the source; it lands under the account that verified the address there,
   if one did (see Grants). A `user:` subject is kept in a target org only the import

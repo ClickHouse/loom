@@ -521,7 +521,7 @@ async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -
         run.count(d, "refusals")
 
 
-async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool) -> None:
+async def _grants(run: _Run, decisions: list[NsDecision]) -> None:
     """Each live source grant under its mapped subject, by the import: on a created
     namespace, and on a merged one when the map carries its grants. Never written: a
     dropped subject's, a subject's the source revoked, one the person already holds at
@@ -592,8 +592,12 @@ async def _grants(run: _Run, decisions: list[NsDecision], sso_same_issuer: bool)
         run.count(d, "grants")
     with _identity():
         await grants_repo.insert_rows(rows, ch=run.ch)
-    if not sso_same_issuer:
-        return
+
+
+async def _links(run: _Run, decisions: list[NsDecision]) -> None:
+    """Under `sso_same_issuer`, each landed account's single sign-on links, but a revoked
+    account's; a link the target holds in any state is the target's."""
+    by_source = {(d.source_org, d.source): d for d in decisions}
     held_links = await run.ch.query_all(
         "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
         "WHERE org IN {orgs:Array(String)}",
@@ -777,6 +781,7 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
         groups.setdefault((m.agent, m.user_id, m.session_id), []).append(entry)
     for (agent, user_id, session_id), entries in groups.items():
         for start in range(0, len(entries), MAX_BULK_ENTRIES):
+            chunk = entries[start : start + MAX_BULK_ENTRIES]
             out = await handle_memory_bulk_set(
                 MemoryBulkSetInput.model_validate(
                     {
@@ -785,11 +790,14 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
                         "agent": agent,
                         "user_id": user_id,
                         "session_id": session_id,
-                        "entries": entries[start : start + MAX_BULK_ENTRIES],
+                        "entries": chunk,
                     }
                 )
             )
-            run.count(d, "memories", sum(1 for w in out.written if w.version))
+            written = sum(1 for w in out.written if w.version)
+            run.count(d, "memories", written)
+            if declined := len(chunk) - written:  # a pinned peer, or a restatement it merged
+                run.count(d, "memories_not_admitted", declined)
 
 
 async def _authority_documents(org: str, namespace: str, uris: list[str]) -> set[str]:
@@ -873,7 +881,9 @@ async def apply(
                 await _blacklist(run, d, patterns)
             else:
                 run.refusals[(d.source_org, d.source)] = refusals(patterns, d)
-    await _grants(run, todo, p.sso_same_issuer)
+    await _grants(run, todo)
+    if p.sso_same_issuer:
+        await _links(run, todo)
     await _memories(run, todo)
     await _documents(run, todo)
     content = carried(bundle)

@@ -556,11 +556,8 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     done = _cli("export", "--org", src_org, "--out", str(later))
     assert done.returncode == 0, done.stderr
     assert {r["subject"] for r in Bundle.open(later).records("revoked")} == {gus}
-    await ch.execute(
-        "ALTER TABLE loom.revoked_tokens DELETE WHERE jti = {jti:String} "
-        "SETTINGS mutations_sync = 2",
-        {"jti": gus},
-    )
+    lapsed = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+    await ch.insert("loom.revoked_tokens", [{"jti": gus, "expires_at": lapsed, "reason": "t"}])
     refused = _cli("import", "--bundle", str(later), "--map", str(mapping))
     assert refused.returncode == 1, refused.stdout + refused.stderr
     assert f"{dst_org}/{gus} still signs in" in refused.stdout, refused.stdout
