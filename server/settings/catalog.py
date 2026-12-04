@@ -3180,6 +3180,9 @@ class MemorySettings(BaseModel):
     # Hours the labeller waits on a session whose run is still active, so the label reads
     # how the run ended; a run active longer is judged as it stands, and 0 never waits.
     reflection_distill_active_run_wait_hours: int = Field(default=24, ge=0)
+    # Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads at
+    # most; a session waiting on its run is read but takes no judged slot.
+    reflection_distill_max_pages_per_pass: int = Field(default=5, ge=1)
 
     # ---- entity extraction ----
     # Async LLM entity tagging of memory rows (fills `entities` for search's

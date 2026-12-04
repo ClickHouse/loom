@@ -430,13 +430,53 @@ def _summary(sid: str, run_id: str, hour: int, model: str = "e") -> dict[str, An
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("qualified_sessions")
+async def test_open_runs_take_no_slot_from_the_completed_session_behind_them() -> None:
+    runs = [
+        _ledger_run("cc", "r1", "Add a test", "", 9, status="active", pending=1, session_id="s1"),
+        _ledger_run("cc", "r2", "Port the CLI", "", 9, status="active", pending=1, session_id="s2"),
+        _ledger_run("cc", "r3", "Fix the parser", "The parser test passes.", 8, session_id="s3"),
+    ]
+    summaries = [_summary("s1", "r1", 12), _summary("s2", "r2", 11), _summary("s3", "r3", 10)]
+    ch = SummaryLedgerCH(runs, summaries)
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'])
+    result = so.DistillResult()
+    # a whole page of sessions waiting on their run, and the completed one on the next page
+    await so.label_sessions(ch, llm, so.DistillConfig(max_judged_per_pass=2), result)
+    assert [r["session_id"] for _, rows in ch.inserted for r in rows] == ["s3"]
+    assert "## Final response\nThe parser test passes.\n" in llm.calls[0][1]
+    assert (result.sessions_scanned, result.deferred, result.labelled) == (3, 2, 1)
+    # the pages a pass reads stay bounded
+    bounded = SummaryLedgerCH(runs, summaries)
+    cfg = so.DistillConfig(max_judged_per_pass=2, max_pages_per_pass=1)
+    await so.label_sessions(bounded, FakeLLM([]), cfg, so.DistillResult())
+    assert bounded.inserted == []
+    assert sum("loom.session_summaries" in sql for _, sql, _ in bounded.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_unproven_summaries_take_no_slot_from_the_proven_one_behind_them(
+    monkeypatch,
+) -> None:
+    async def proven(ch, rows):
+        return [r for r in rows if r["session_id"] == "s1"]
+
+    monkeypatch.setattr("server.memory.store.summary_sources.verified_summary_batch", proven)
+    # one creation time, so the page ends inside it: s3 and s2 first, then s1
+    ch = SummaryLedgerCH([], [_summary(s, "-", 12) for s in ("s1", "s2", "s3")])
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'])
+    await so.label_sessions(ch, llm, so.DistillConfig(max_judged_per_pass=2), so.DistillResult())
+    assert [r["session_id"] for _, rows in ch.inserted for r in rows] == ["s1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
 async def test_a_session_with_two_summaries_is_judged_or_deferred_once() -> None:
     ch = SummaryLedgerCH(
         [
             _ledger_run("cc", "r1", "Add a test", "", 9, status="active", pending=1),
             _ledger_run("cc", "r2", "Fix the parser", "Done.", 8, session_id="s2"),
         ],
-        # one summary per embedding model
+        # one summary per embedding model; s2's second lands on the next page
         [
             _summary("s1", "r1", 12, "e2"),
             _summary("s1", "r1", 11, "e1"),

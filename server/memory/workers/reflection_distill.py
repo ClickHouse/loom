@@ -33,6 +33,7 @@ def _config_from_settings() -> DistillConfig:
         min_pair_similarity=float(settings.reflection_distill_min_pair_similarity),
         model=str(settings.reflection_distill_model),
         active_run_wait_hours=int(settings.reflection_distill_active_run_wait_hours),
+        max_pages_per_pass=int(settings.reflection_distill_max_pages_per_pass),
     )
 
 

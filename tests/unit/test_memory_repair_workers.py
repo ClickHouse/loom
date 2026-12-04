@@ -371,6 +371,7 @@ async def test_the_distill_pass_reads_every_setting_and_records_its_counts(
         reflection_distill_min_pair_similarity=0.6,
         reflection_distill_model="gpt-4o-mini",
         reflection_distill_active_run_wait_hours=5,
+        reflection_distill_max_pages_per_pass=3,
     )
     seen: list[DistillConfig] = []
 
@@ -389,7 +390,7 @@ async def test_the_distill_pass_reads_every_setting_and_records_its_counts(
 
     monkeypatch.setattr(reflection_distill, "run_distillation", _distill)
     await reflection_distill.run_pass()
-    assert seen == [DistillConfig(3, 7, 2, 0.9, 0.6, "gpt-4o-mini", 5)]
+    assert seen == [DistillConfig(3, 7, 2, 0.9, 0.6, "gpt-4o-mini", 5, 3)]
     assert _own_registry.snapshot()["reflection_distill"]["last_outcome"] == {
         "sessions_scanned": 5,
         "labelled": 4,

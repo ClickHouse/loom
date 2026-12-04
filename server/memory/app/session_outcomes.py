@@ -102,6 +102,7 @@ class DistillConfig:
     min_pair_similarity: float = 0.55
     model: str = ""
     active_run_wait_hours: int = 24
+    max_pages_per_pass: int = 5
 
 
 @dataclass
@@ -260,7 +261,8 @@ async def record_outcome(ch: Any, **fields: Any) -> None:
 _UNLABELLED_SQL = """
     SELECT s.org AS org, s.namespace AS namespace, s.agent AS agent,
            s.user_id AS user_id, s.session_id AS session_id, s.run_id AS run_id,
-           s.summary_text AS summary_text, s.key_facts AS key_facts, s.derived_from AS derived_from
+           s.summary_text AS summary_text, s.key_facts AS key_facts, s.derived_from AS derived_from,
+           s.created_at AS created_at, s.embedding_model AS embedding_model
     FROM loom.session_summaries AS s FINAL
     LEFT ANTI JOIN (
         SELECT org, namespace, agent, user_id, session_id FROM loom.session_outcomes_by_user FINAL
@@ -270,9 +272,21 @@ _UNLABELLED_SQL = """
       AND s.created_at > now() - INTERVAL {days:UInt16} DAY
       AND length(s.summary_text) > 0
       AND NOT has({off:Array(String)}, s.org)
-    ORDER BY s.created_at DESC
-    LIMIT {lim:UInt32}
 """
+
+# Pages run newest first; a later page starts after the last row of the one before.
+_PAGE_COLUMNS = {
+    "created_at": "DateTime",
+    "org": "String",
+    "namespace": "String",
+    "agent": "String",
+    "user_id": "String",
+    "session_id": "String",
+    "embedding_model": "String",
+}
+_PAGE_KEY = "(" + ", ".join(f"s.{c}" for c in _PAGE_COLUMNS) + ")"
+_AFTER_SQL = f"      AND {_PAGE_KEY} < {{after:Tuple({', '.join(_PAGE_COLUMNS.values())})}}\n"
+_PAGE_SQL = f"    ORDER BY {_PAGE_KEY} DESC\n    LIMIT {{lim:UInt32}}\n"
 
 
 def _session_key(r: Any) -> tuple[str, str, str, str, str]:
@@ -292,38 +306,59 @@ def _run_identity(r: Any) -> RunIdentity:
     return (*_session_key(r), named(str(r.get("run_id") or "")) or "-")
 
 
-async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult) -> None:
-    rows = await ch.query_all(
-        _UNLABELLED_SQL,
-        params={
-            "days": int(cfg.lookback_days),
-            "lim": int(cfg.max_judged_per_pass),
-            # an org whose model calls are switched off waits, and takes no slot
-            "off": sorted(await customer.switched_off_orgs()),
-        },
-    )
+async def _sessions_to_judge(
+    ch: Any, cfg: DistillConfig, result: DistillResult
+) -> tuple[list[Any], dict[RunIdentity, dict[str, Any]]]:
+    """The newest unlabelled sessions, at most `max_judged_per_pass`, and their runs. A session
+    waiting on its run takes no slot: the pass reads on, `max_pages_per_pass` pages at most."""
     from server.memory.store.summary_sources import verified_summary_batch
 
-    first: dict[tuple[str, str, str, str, str], Any] = {}
-    for r in await verified_summary_batch(ch, rows):
-        # A session holds a summary per embedding model and takes one label for all of them.
-        first.setdefault(_session_key(r), r)
-    rows = list(first.values())
-    result.sessions_scanned = len(rows)
+    lim = int(cfg.max_judged_per_pass)
+    params: dict[str, Any] = {
+        "days": int(cfg.lookback_days),
+        "lim": lim,
+        # an org whose model calls are switched off waits, and takes no slot
+        "off": sorted(await customer.switched_off_orgs()),
+    }
+    picked: list[Any] = []
+    runs: dict[RunIdentity, dict[str, Any]] = {}
+    seen: set[tuple[str, str, str, str, str]] = set()
+    for _ in range(int(cfg.max_pages_per_pass)):
+        cursor = _AFTER_SQL if "after" in params else ""
+        page = await ch.query_all(_UNLABELLED_SQL + cursor + _PAGE_SQL, params=params)
+        fresh: list[Any] = []
+        for r in await verified_summary_batch(ch, page):
+            # A session holds a summary per embedding model and takes one label for all of them.
+            if _session_key(r) not in seen:
+                seen.add(_session_key(r))
+                fresh.append(r)
+        runs |= await session_runs(
+            [_run_identity(r) for r in fresh if names_session(str(r.get("session_id") or ""))],
+            wait_hours=cfg.active_run_wait_hours,
+            ch=ch,
+        )
+        for r in fresh:
+            if len(picked) >= lim:
+                break
+            result.sessions_scanned += 1
+            if runs.get(_run_identity(r), {}).get("pending"):
+                # No label yet: one written now would hide the run's ending from every later pass.
+                result.deferred += 1
+            else:
+                picked.append(r)
+        if len(picked) >= lim or len(page) < lim:
+            break
+        params["after"] = tuple(page[-1][c] for c in _PAGE_COLUMNS)
+    return picked, runs
+
+
+async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult) -> None:
+    rows, runs = await _sessions_to_judge(ch, cfg, result)
     # The judge's call is for the session's writer, else its namespace's agent.
     writers = await _writers(ch, rows)
-    runs = await session_runs(
-        [_run_identity(r) for r in rows if names_session(str(r.get("session_id") or ""))],
-        wait_hours=cfg.active_run_wait_hours,
-        ch=ch,
-    )
     out_rows: list[dict[str, Any]] = []
     for r in rows:
         run = runs.get(_run_identity(r), {})
-        if run.get("pending"):
-            # No label yet: one written now would hide the run's ending from every later pass.
-            result.deferred += 1
-            continue
         try:
             system, user = judge_prompt(
                 str(r.get("summary_text") or ""),

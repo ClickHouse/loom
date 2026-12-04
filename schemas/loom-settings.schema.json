@@ -6627,6 +6627,12 @@
           "type": "integer",
           "description": "Sessions one pass sends to the outcome labeller."
         },
+        "reflection_distill_max_pages_per_pass": {
+          "default": 5,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads at most; a session waiting on its run is read but takes no judged slot."
+        },
         "reflection_distill_min_confidence": {
           "default": 0.7,
           "type": "number",
