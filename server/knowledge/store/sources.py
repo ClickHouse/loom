@@ -32,7 +32,11 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
 from server.knowledge.domain.restore import RestoreRefused
-from server.knowledge.domain.source_bindings import NATIVE_ACCOUNT_BINDING, WORKER_HISTORY
+from server.knowledge.domain.source_bindings import (
+    NATIVE_ACCOUNT_BINDING,
+    WORKER_HISTORY,
+    worker_owner_rows,
+)
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -424,6 +428,36 @@ async def erase_connected_owner(
     )
 
 
+async def worker_owner_namespaces(
+    org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces holding a raw worker row `worker_owner_rows(before)` matches,
+    read with sequential consistency so a row written on another replica is found."""
+    maximum = settings.knowledge_connected_registry_scan_limit
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace FROM {TABLE} WHERE {worker_owner_rows(before)} "
+            "ORDER BY namespace LIMIT {limit:UInt64}",
+            params={"org": org, "owner": subject, "before": before, "limit": maximum + 1},
+        )
+    if len(rows) > maximum:
+        raise RuntimeError("worker_source_owner_bound")
+    return [str(row["namespace"]) for row in rows]
+
+
+async def erase_worker_owner(
+    org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> None:
+    """Delete every raw version of the owner's worker rows in the namespace that
+    `worker_owner_rows(before)` matches. The caller holds this namespace's source lease,
+    after the owner's Postgres worker rows are gone."""
+    await (ch or _default_client()).execute(
+        f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)}",
+        params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        settings={"lightweight_deletes_sync": 2},
+    )
+
+
 def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
     """The columns whose bytes another build may own. A worker row is written only
     inactive, with its history unchanged except a crawl row's selected addresses, which
@@ -712,20 +746,12 @@ __all__ = [
 ]
 
 
-async def worker_history_exists(
-    *, owner: tuple[str, str] | None = None, ch: _CHClient | None = None
-) -> bool:
+async def worker_history_exists(*, ch: _CHClient | None = None) -> bool:
     """Whether any raw registry row carries a worker marker, read without FINAL so an
-    older version a merge has not yet replaced counts too; with `owner`, only that
-    (org, owner_subject)'s rows in any namespace."""
-    where = WORKER_HISTORY
-    params: dict[str, Any] = {}
-    if owner is not None:
-        where += " AND (org, owner_subject) = {owner:Tuple(String, String)}"
-        params["owner"] = owner
+    older version a merge has not yet replaced counts too."""
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
-            f"SELECT 1 AS present FROM {TABLE} WHERE {where} LIMIT 1", params=params
+            f"SELECT 1 AS present FROM {TABLE} WHERE {WORKER_HISTORY} LIMIT 1"
         )
     return row is not None
 

@@ -37,9 +37,11 @@ _CONNECTIONS_MIGRATION = 111
 
 
 async def require_operator(source: KnowledgeSource) -> None:
-    """Local sync/retirement controls admit the owner or the namespace administrator."""
+    """Local sync/retirement controls admit the owner or the namespace administrator,
+    for a connected source and, for removal, a worker source."""
     auth = current_auth()
-    if source.credential_mode != "connected" or not request_work.mark_mirrored():
+    owned = source.credential_mode == "connected" or domain.is_worker_source(source)
+    if not owned or not request_work.mark_mirrored():
         raise accounts.unavailable()
     if await authz.row_in_scope(source.org, source.namespace, Role.ADMIN):
         if current_auth() is not auth:

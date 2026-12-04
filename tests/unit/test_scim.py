@@ -177,7 +177,7 @@ class _Table:
         self.token_inserts = 0
         self.claimed: set[tuple[str, str]] = set()  # token names a claim holds
         self.shuffle: random.Random | None = None  # the store's rows come in no set order
-        self.worker_owners: list[dict[str, str]] = []  # owners holding worker source history
+        self.worker_owners: list[dict[str, str]] = []  # owners of worker source rows
 
     def token(self, org: str, name: str) -> dict[str, Any] | None:
         rows = [r for r in self.tokens if (r["org"], r["name"]) == (org, name)]
@@ -1376,14 +1376,26 @@ def test_a_provider_creates_finds_and_deactivates_a_person(client: TestClient, w
     assert client.get("/scim/v2/Users").json()["totalResults"] == 0
 
 
-def test_a_delete_held_for_worker_history_answers_409_each_time(
-    client: TestClient, world: _World
+def test_a_delete_erases_the_users_worker_sources(
+    client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.knowledge.app import connected_accounts
+
+    erased: list[tuple[str, str]] = []
+
+    async def erase_worker_sources(org: str, owner: str, before: int | None) -> None:
+        erased.append((org, owner))
+
+    async def own_spelling(_org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(connected_accounts, "_erase_worker_sources", erase_worker_sources)
+    monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", own_spelling)
     world.accounts["lee@example.com"] = ["lee"]
     world.table.worker_owners = [{"org": "acme", "owner_subject": "lee"}]
     uid = client.post("/scim/v2/Users", json={"userName": "lee@example.com"}).json()["id"]
-    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 409
-    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 409
+    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 204
+    assert erased == [("acme", "lee")]
 
 
 def test_bad_requests_answer_scim_errors(client: TestClient) -> None:

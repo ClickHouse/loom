@@ -9,6 +9,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -146,26 +147,66 @@ def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
     assert not worker.active and not worker.approval_enc and not worker.registrant_subject
 
 
-@pytest.mark.parametrize("legacy_only", [False, True])
-def test_remove_refuses_a_worker_row_before_authorization(
-    fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool
-) -> None:
+def _remove_worker(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, *, admin: bool, caller: str
+) -> tuple[Any, dict[Any, Any]]:
+    from server.knowledge.app import connected_accounts, connected_sources
+    from server.operations.base import Role
+
     _, worker_key = _seed_worker_row(fake, legacy_only)
+    fake.rows[worker_key] = dataclasses.replace(
+        fake.rows[worker_key], owner_subject="owner", credential_enc="sealed", active=True
+    )
     before = fake.rows.copy()
 
-    async def not_admin(*args: Any) -> bool:
-        return False
+    async def role(_org: str, _namespace: str, wanted: Role) -> bool:
+        return admin or wanted == Role.WRITER
 
-    # The worker refusal comes before authorization, so a non-admin learns nothing more.
-    monkeypatch.setattr(sources.authz, "row_in_scope", not_admin)
-    remove = sources.handle_knowledge_source_remove(
-        KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=worker_key[2], confirm=worker_key[2])
+    async def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a worker source queues no cleanup and counts no documents")
+
+    caller_auth = object()
+    monkeypatch.setattr(sources.authz, "row_in_scope", role)
+    monkeypatch.setattr(connected_sources.authz, "row_in_scope", role)
+    monkeypatch.setattr(connected_sources, "current_auth", lambda: caller_auth)
+    monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(connected_accounts, "own_subject", AsyncMock(return_value=(ORG, caller)))
+    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    monkeypatch.setattr(store, "count_documents", forbidden)
+    return worker_key, before
+
+
+@pytest.mark.parametrize("legacy_only", [False, True])
+@pytest.mark.parametrize(("admin", "caller"), [(True, "someone"), (False, "owner")])
+def test_remove_retires_a_worker_row_in_place(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, admin: bool, caller: str
+) -> None:
+    worker_key, before = _remove_worker(fake, monkeypatch, legacy_only, admin=admin, caller=caller)
+    name = worker_key[2]
+    out = asyncio.run(
+        sources.handle_knowledge_source_remove(
+            KnowledgeSourceRemoveInput(
+                org=ORG, namespace=NS, name=name, confirm=name, delete_documents=True
+            )
+        )
     )
-    with pytest.raises(
-        ValidationError, match="worker source, which this build does not manage"
-    ) as refused:
+    assert out.documents_pending == 0
+    worker = fake.rows[worker_key]
+    assert not worker.active and not worker.pending_delete
+    assert not worker.credential_enc and not worker.secret_enc
+    assert worker.worker_history == before[worker_key].worker_history
+
+
+def test_remove_of_a_worker_row_refuses_a_writer_who_is_not_its_owner(
+    fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker_key, before = _remove_worker(fake, monkeypatch, False, admin=False, caller="someone")
+    name = worker_key[2]
+    remove = sources.handle_knowledge_source_remove(
+        KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=name, confirm=name)
+    )
+    with pytest.raises(ValidationError, match="connected account is unavailable"):
         asyncio.run(remove)
-    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
 
 

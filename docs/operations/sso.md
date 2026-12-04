@@ -652,13 +652,13 @@ What Loom does with each request:
   still refuses the new session until its next revocation refresh, then takes
   it.
 - **Deleting** deactivates and the user answers 404 from then on
-  (`auth.scim_deleted` is audited). While the user owns source worker history,
-  which this build cannot erase, the delete stops and revokes their connected
-  accounts and service accounts and then answers 409, and so does each retry.
-  Every delete reads the owners of all source worker history in the deployment
-  to find the user's; past `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` such
-  owners, or when that read outlasts `LOOM_KNOWLEDGE_CONNECTED_STOP_TIMEOUT_S`,
-  a delete answers 503. The provider creating them again reactivates them,
+  (`auth.scim_deleted` is audited). It stops and revokes their connected accounts
+  and service accounts, then erases their connected accounts, their source worker
+  accounts and the worker sources they registered, in every namespace. Every
+  delete reads the owners of all worker sources in the deployment to find the
+  user's; past `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` such owners, or when
+  that read or the erasure outlasts `LOOM_KNOWLEDGE_CONNECTED_STOP_TIMEOUT_S`, a
+  delete answers 503, and a retry finishes it. The provider creating them again reactivates them,
   answering after the same wait; a retry of that create waits out the rest,
   then answers 409.
 
