@@ -666,7 +666,9 @@ export function pointerOf(unit) {
  * Render at most `cap` distinct pointers from this response.
  * Later prompts may need fresh evidence at the same indexed span.
  * The pointers are candidates: the text never tells the model to stop looking.
- * `cause`, when there is one, is printed under them as a last line, `Cause: <sentence>`.
+ * `cause`, when there is one, is printed under them as a last line. A model wrote it from
+ * indexed code and the prompt, and nothing checked it: the line says so, so the session
+ * reads it as a candidate, as it reads the pointers.
  */
 export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   const seenSet = new Set();
@@ -688,7 +690,7 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   // these pointers are it.
   const lead =
     header || "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
-  if (cause) lines.push(`Cause: ${cause}`);
+  if (cause) lines.push(`Cause (a candidate a model wrote from the indexed code, not checked): ${cause}`);
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
@@ -713,7 +715,8 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * Beside `high` the server may answer one sentence that states the cause
  * (`pick_cause`): its pick model wrote it from the request and the code of
  * the first picks, without sight of a fix. It is the last line of the block,
- * on one line, and only of a block built from a `high` answer: no sentence, a
+ * on one line under a label that calls it an unchecked candidate (`renderPack`),
+ * and only of a block built from a `high` answer: no sentence, a
  * server that sends none, one longer than `CAUSE_MAX_CHARS` and any other
  * word leave the block as it is.
  */

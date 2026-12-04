@@ -211,7 +211,9 @@ What the plugins do and the SDKs do not:
   The SDK method never asks for it.
 - **Print the cause sentence.** After a pick the model is confident of, the server's
   answer can carry one sentence that states the cause (`pick_cause`), and a plugin
-  prints it as the last line of the block: `Cause: <sentence>`. An SDK's answer has no
+  prints it as the last line of the block, under a label that calls it unchecked:
+  `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
+  An SDK's answer has no
   pick and so no sentence: its block ends with its last pointer.
 - **The install's options.** The test line under the pointers reads the checkout, and
   `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and

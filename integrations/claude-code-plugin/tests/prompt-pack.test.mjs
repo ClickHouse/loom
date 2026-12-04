@@ -1016,21 +1016,23 @@ test("the cause sentence is the last line of a block built from a high pick, and
   });
   const text = (res) => pointerBlock(body, res, report, { topK: 4 }).text;
   const sure = text(answer("high"));
+  // the line says what the sentence is: a model wrote it and nothing checked it
+  const LABEL = "Cause (a candidate a model wrote from the indexed code, not checked):";
   // under the three pointers, and the lines above it are the block without it, byte for byte
-  assert.equal(text(answer("high", cause)), `${sure}\nCause: ${cause}`);
+  assert.equal(text(answer("high", cause)), `${sure}\n${LABEL} ${cause}`);
   assert.equal(sure.split("\n").length, 4);
   // one line, whatever the reply's field holds
-  assert.equal(text(answer("high", `  ${cause.replace(", so", ",\n so")} \n`)), `${sure}\nCause: ${cause}`);
+  assert.equal(text(answer("high", `  ${cause.replace(", so", ",\n so")} \n`)), `${sure}\n${LABEL} ${cause}`);
   // the server's cap is the hook's: a sentence at it is printed, a longer one is dropped, never cut
   assert.equal(CAUSE_MAX_CHARS, INTENT.cause_max_chars);
   const long = `${cause} ${"x".repeat(CAUSE_MAX_CHARS)}`.slice(0, CAUSE_MAX_CHARS);
-  assert.equal(text(answer("high", long)), `${sure}\nCause: ${long}`);
+  assert.equal(text(answer("high", long)), `${sure}\n${LABEL} ${long}`);
   assert.equal(text(answer("high", `${long}x`)), sure);
-  assert.equal(text(answer("high", `  ${long} \n`)), `${sure}\nCause: ${long}`);
+  assert.equal(text(answer("high", `  ${long} \n`)), `${sure}\n${LABEL} ${long}`);
   // counted in characters as the server counts them: one outside the Basic Multilingual Plane is one
   const astral = `${long.slice(0, -1)}\u{1F512}`;
   assert.equal(astral.length, CAUSE_MAX_CHARS + 1);
-  assert.equal(text(answer("high", astral)), `${sure}\nCause: ${astral}`);
+  assert.equal(text(answer("high", astral)), `${sure}\n${LABEL} ${astral}`);
   assert.equal(text(answer("high", `${astral}x`)), sure);
   // no sentence (the model could not tell, the call was skipped, cut or lost, a server that sends none)
   for (const none of ["", " \n", undefined, null, 7]) assert.equal(text(answer("high", none)), sure, String(none));
@@ -1047,6 +1049,6 @@ test("the cause sentence is the last line of a block built from a high pick, and
   const tested = [results[0], { ...results[1], path: "tests/test_upload2.py" }, ...results.slice(2)];
   const block = pointerBlock(body, answer("high", cause, tested), report, { topK: 4 });
   assert.deepEqual(block.pointers, [results[0], results[2]]);
-  assert.equal(block.text, `${text(answer("high", undefined, tested))}\nCause: ${cause}`);
+  assert.equal(block.text, `${text(answer("high", undefined, tested))}\n${LABEL} ${cause}`);
   assert.doesNotMatch(block.text, /test_upload2/);
 });

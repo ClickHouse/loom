@@ -1333,15 +1333,18 @@ made no pick, when its inference gateway refused the pick's call for the caller,
 when the page's first unit is not the pick's first, which keeps the picked order. Any
 other prompt is searched with no pick.
 
-Under the pointers of a `high` answer the hook prints one more line, `Cause: <sentence>`,
-when the reply carries one (`pick_cause`). After a pick it is confident of, the server's
+Under the pointers of a `high` answer the hook prints one more line when the reply
+carries a sentence (`pick_cause`):
+`Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
+After a pick it is confident of, the server's
 pick model reads the request and the code of the first three picks its reply carries
 and states in one sentence which definition is at fault and why
 ([the cause sentence](../../architecture/code-index-architecture.md#query-patterns)). It
-reads no fix, so the sentence is a candidate to check, as the pointers are. It can name
+reads no fix, so the sentence is a candidate to check, as the pointers are, and the
+line's label tells the session so: a model wrote the sentence and nothing checked it. It can name
 a definition with no pointer above it: the call reads the reply's picks, and the block
-lists only those that pass the place test, one for a range and the ranges inside it. No
-sentence leaves the block as it is: a `medium` answer, a model that could not tell from the code,
+lists only those that pass the place test, one for a range and the ranges inside it. A reply
+with no sentence leaves the block as it is: a `medium` answer, a model that could not tell from the code,
 a call the server skipped, cut or lost, and a server that sends none. The hook prints a
 sentence of at most 600 characters, the most the server serves, and drops a longer one.
 

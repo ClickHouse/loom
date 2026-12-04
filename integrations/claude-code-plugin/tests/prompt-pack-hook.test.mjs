@@ -1081,7 +1081,9 @@ test("a sure pick's cause sentence goes under its pointers, above the test line"
     if (word) replies["code.search"].pick_confidence = word;
     const { ask, dir } = await contractFixture(t, replies);
     parserCheckout(dir);
-    const block = printed ? `${POINTERS}\nCause: ${cause}` : POINTERS;
+    const block = printed
+      ? `${POINTERS}\nCause (a candidate a model wrote from the indexed code, not checked): ${cause}`
+      : POINTERS;
     assert.equal(context(await ask(report)), `${block}\n${testLine(dir)}`, word);
   }
 });

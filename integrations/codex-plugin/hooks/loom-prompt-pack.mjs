@@ -53,7 +53,8 @@
 // pick model, a pick skipped, cut or failed, a pick call the server's inference
 // gateway refused for the caller): the answer as any other prompt's. Under the
 // picks of a `high` answer goes the server's one sentence on the cause, when it
-// wrote one (`Cause: …`): a second call of the pick model, inside the same bound.
+// wrote one, labelled as a candidate a model wrote and nothing checked: a second
+// call of the pick model, inside the same bound.
 //
 //   LOOM_PROMPT_PACK=auto|on|off    as above; unset, auto
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip

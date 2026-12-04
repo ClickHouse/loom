@@ -560,8 +560,9 @@ sent, and none when the first is no place to edit: one rule for both words, by c
 On `low` none is sent, and a reply with no word is sent as any other prompt's (a server
 that sets no `LOOM_CODE_SEARCH_PICK_MODEL`, a pick the server skipped, cut at the
 request's deadline or lost, a pick call its inference gateway refused for the caller).
-Under the pointers of a `high` answer goes one more line, `Cause: <sentence>`, when
-the server wrote one: a second call of its pick model reads the request and the code
+Under the pointers of a `high` answer goes one more line,
+`Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`,
+when the server wrote one: a second call of its pick model reads the request and the code
 of the first three picks its reply carries and states which definition is at fault
 and why. It reads no fix, so the sentence is a candidate to check, as the pointers
 are. It can name a definition with no pointer above it: the call reads the reply's

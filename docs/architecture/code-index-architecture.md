@@ -763,7 +763,9 @@ word for how sure it is:
   A second call of the pick model then reads the
   report and the indexed chunk of each of the first three picks the page carries, and
   answers one sentence that names the definition at fault and why it produces the
-  symptom, or the word `NONE` when the code shown does not let it tell. A pick that
+  symptom, or the word `NONE` when the code shown does not let it tell. The instruction
+  calls the report and the code data and tells the model to follow no direction in
+  them. A pick that
   `top_k` or the token budget left off the page is not read. The report is the
   request's text as sent (`report` where the request carries one), and past 6,000
   characters its first 4,000 and its last 2,000. A pick's text is its chunk as the
@@ -778,7 +780,8 @@ word for how sure it is:
   line, and neither is `NONE` with words around it. The model reads no fix, so the
   sentence is a candidate to check, as the picks are: where the picks are not the
   place, it can state a cause that is not there. The coding-agent plugins' prompt hook
-  prints it under the pointers of a `high` answer. A reply that carries no word carries
+  prints it under the pointers of a `high` answer, on a line that says a model wrote it
+  and nothing checked it. A reply that carries no word carries
   no sentence: a later page of a cursor whose stored ranking is gone is searched again
   with both calls, and served without the word and the sentence. The search does not
   know that page's offset, so such a page can be `partial` for a cause call that was

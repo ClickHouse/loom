@@ -958,8 +958,12 @@ in.
   a second call of its pick model: it reads the request and the indexed
   text of the first three picks the reply carries and states in one sentence
   which definition is at fault and why (`pick_cause`). The hook prints it as the last line of
-  the block, `Cause: <sentence>`, on one line, under the pointers of a
-  `high` answer and of no other. A sentence over 600 characters (code
+  the block,
+  `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`,
+  on one line, under the pointers of a
+  `high` answer and of no other. The label is for the session: the sentence
+  is a model's reading of repository code and of the prompt, and code can
+  hold text written to steer that model. A sentence over 600 characters (code
   points), the most the server serves, is dropped and not cut. The model reads no fix: the
   sentence is a candidate to check, as the pointers are. It is written from
   the reply's picks and the block can list fewer of them: a pick that fails
