@@ -61,6 +61,9 @@ class _Flow:
         self.statement_generation: int | None = None
         self.issued: list[enrollment.Challenge] = []
         self.consumed: list[tuple[enrollment.Challenge, str | None]] = []
+        # What the conflicting-account case's consume answers, and each committed write.
+        self.accepts = True
+        self.committed: list[str] = []
         # The approval generation each authority check reads, the last one repeating.
         self.generations = list(generations)
         route = EnrollmentRoute(
@@ -84,15 +87,19 @@ class _Flow:
 
         @asynccontextmanager
         async def owner_transaction(account):
-            yield Mock()
+            conn = Mock(writes=[])
+            yield conn
+            self.committed.extend(conn.writes)  # reached only when the block raised nothing
 
         async def issue(conn, challenge, origin):
             self.issued.append(challenge)
+            conn.writes.append("issue")
             return True
 
         async def consume(conn, challenge, *, resource_space):
             self.consumed.append((challenge, resource_space))
-            return True
+            conn.writes.append("consume")
+            return self.accepts
 
         monkeypatch.setattr(enrollment, "owner_transaction", owner_transaction)
         monkeypatch.setattr(enrollment, "issue_challenge", issue)
@@ -139,6 +146,7 @@ async def test_a_verified_statement_links_the_owners_account_once(monkeypatch) -
     assert linked.binding == ReaderConnection("alice", UUID(int=2), UUID(int=4), 7, "a" * 64)
     assert linked.resource_space == "c" * 64
     assert flow.consumed == [(flow.issued[0], "c" * 64)]
+    assert flow.committed == ["issue", "consume"]
     assert flow.issued[0].account.namespace == "team" and flow.issued[0].generation == 7
 
 
@@ -158,3 +166,13 @@ async def test_a_statement_for_another_generation_links_nothing(monkeypatch) -> 
     with pytest.raises(EnrollmentRefused):
         await flow.link()
     assert len(flow.issued) == 1 and flow.consumed == []
+
+
+@pytest.mark.asyncio
+async def test_a_conflicting_account_refuses_and_spends_nothing(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+    flow.accepts = False
+    with pytest.raises(EnrollmentRefused):
+        await flow.link()
+    assert len(flow.consumed) == 1
+    assert flow.committed == ["issue"]

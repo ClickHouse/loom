@@ -48,6 +48,19 @@ class ReaderConnection:
     profile_digest: str
 
 
+def known_identity(value: str | None) -> bool:
+    """A named principal or scope: not empty, not the `-` default, not padded."""
+    return isinstance(value, str) and value not in ("", "-") and value == value.strip()
+
+
+def known_uuid(value: UUID) -> bool:
+    return isinstance(value, UUID) and value.int != 0
+
+
+def positive_int(value: int) -> bool:
+    return type(value) is int and value > 0
+
+
 class WorkerSourceRefused(ValueError):
     """A source is not a supported current worker registration."""
 

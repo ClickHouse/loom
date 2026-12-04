@@ -69,19 +69,6 @@ WHERE org = $1 AND connection_id = $2
   AND (consumed OR expires_at <= extract(epoch FROM statement_timestamp()))
 """
 
-# One org's expired challenges, a bounded batch at a time; account rows are never touched.
-_PRUNE_EXPIRED = """
-WITH expired AS (
-    SELECT nonce FROM loom.mcp_worker_enrollment_challenges
-    WHERE org = $1 AND expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint
-    ORDER BY expires_at, nonce LIMIT 1000 FOR UPDATE SKIP LOCKED
-), removed AS (
-    DELETE FROM loom.mcp_worker_enrollment_challenges AS challenge USING expired
-    WHERE challenge.org = $1 AND challenge.nonce = expired.nonce RETURNING 1
-)
-SELECT count(*) FROM removed
-"""
-
 _ISSUE = """
 INSERT INTO loom.mcp_worker_enrollment_challenges
     (org, namespace, subject, worker_id, profile_digest, connection_id,
@@ -246,14 +233,6 @@ async def consume_challenge(
     """
     await lock_account(conn, challenge.account)
     return (await conn.fetchval(_CONSUME, *_challenge_args(challenge), resource_space)) is True
-
-
-async def prune_expired_challenges(conn: Connection, org: str) -> int:
-    """Remove at most one batch of `org`'s expired challenges, never an account fence.
-    An issue removes only its own connection's stale challenges; this removes those of
-    connections that issue no more."""
-    require_authority_transaction(conn)
-    return int(await conn.fetchval(_PRUNE_EXPIRED, org))
 
 
 async def current_reader_account(

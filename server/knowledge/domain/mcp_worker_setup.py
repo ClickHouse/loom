@@ -1,5 +1,6 @@
 """Plan external worker setup from current core authority, without I/O."""
 
+import math
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
@@ -13,15 +14,30 @@ from server.knowledge.domain.mcp_worker_source import (
     ReaderConnection,
     WorkerMode,
     WorkerSourceConfig,
+    known_identity,
+    known_uuid,
+    positive_int,
 )
 
-MAX_SETUP_RESOURCES = 1000  # not a setting: bounds one source selection across modes
+# not a setting: the verifier never accepts selection evidence older than this
+MAX_SELECTION_GRANT_AGE_SECONDS = 300
+# The selection proof checks every identity, this many at once, each within its own
+# bound; the largest selection and the proof's deadline derive from both, so every
+# selection a plan accepts can be proved with time left to confirm it.
+SELECTION_PARALLELISM = 2  # not a setting: MAX_SETUP_RESOURCES is sized from it
+SELECTION_CHECK_SECONDS = 2  # not a setting: MAX_SETUP_RESOURCES is sized from it
+# Its proof's deadline (`proof_seconds`) must stay well under the evidence age bound.
+MAX_SETUP_RESOURCES = 240  # not a setting: the proof's deadline derives from it
 _MAX_SETUP_ID_BYTES = 1024  # not a setting: bounds the encoded identity in a selection
 MAX_SETUP_SELECTION_BYTES = 128 * 1024  # not a setting: bounds the stored selection payload
-# not a setting: the verifier never accepts a setup proof older than this
-MAX_SELECTION_GRANT_AGE_SECONDS = 300
 
 type ReaderPolicy = Literal["owner_only", "current_team_access"]
+
+
+def proof_seconds(selected: int) -> int:
+    """The selection proof's deadline for `selected` identities: one check slot per round
+    and one for the final authority check."""
+    return (math.ceil(selected / SELECTION_PARALLELISM) + 1) * SELECTION_CHECK_SECONDS
 
 
 class WorkerSetupRejected(ValueError):
@@ -140,30 +156,18 @@ class WorkerSetupPlan:
     fingerprint: str
 
 
-def _known(value: str | None) -> bool:
-    return isinstance(value, str) and value not in ("", "-") and value == value.strip()
-
-
-def _positive(value: int) -> bool:
-    return type(value) is int and value > 0
-
-
-def _nonzero(value: UUID) -> bool:
-    return isinstance(value, UUID) and value.int != 0
-
-
 def _require_authority(state: SetupState) -> None:
     caller, destination, account = state.caller, state.destination, state.account
     if not (
-        _known(caller.org)
-        and _known(caller.subject)
-        and _known(caller.agent)
+        known_identity(caller.org)
+        and known_identity(caller.subject)
+        and known_identity(caller.agent)
         and caller.org == destination.org == account.org
         and caller.subject == account.connection.owner
         and destination.grantee == caller
-        and _known(destination.namespace)
-        and _nonzero(destination.destination_id)
-        and _nonzero(state.source_id)
+        and known_identity(destination.namespace)
+        and known_uuid(destination.destination_id)
+        and known_uuid(state.source_id)
         and destination.ordinary is True
         and destination.can_write is True
         and destination.kind in ("automatic_personal", "private", "team")
@@ -171,10 +175,10 @@ def _require_authority(state: SetupState) -> None:
             destination.kind != "automatic_personal" or destination.personal_owner == caller.subject
         )
         and account.active is True
-        and _positive(destination.generation)
-        and _positive(destination.grant_generation)
-        and _positive(account.approval_generation)
-        and _positive(state.policy_generation)
+        and positive_int(destination.generation)
+        and positive_int(destination.grant_generation)
+        and positive_int(account.approval_generation)
+        and positive_int(state.policy_generation)
     ):
         raise WorkerSetupRejected("authority_unavailable")
 
@@ -213,9 +217,9 @@ def _require_selection_grant(state: SetupState, resources_digest: str) -> Verifi
         and grant.destination_id == state.destination.destination_id
         and grant.source_id == state.source_id
         and grant.selection_generation == state.selection_generation
-        and _positive(state.now)
-        and _positive(grant.confirmed_at)
-        and _positive(grant.expires_at)
+        and positive_int(state.now)
+        and positive_int(grant.confirmed_at)
+        and positive_int(grant.expires_at)
         and grant.confirmed_at <= state.now < grant.expires_at
         and grant.expires_at - grant.confirmed_at <= MAX_SELECTION_GRANT_AGE_SECONDS
     ):
@@ -232,7 +236,7 @@ def _reader_policy(state: SetupState, intent: SetupIntent) -> ReaderPolicy:
         state.destination.kind == "team"
         and state.destination.team_approved is True
         and state.account.exact_reader_checks is True
-        and _known(state.account.verified_resource_space)
+        and known_identity(state.account.verified_resource_space)
     ):
         raise WorkerSetupRejected("team_unavailable")
     return "current_team_access"

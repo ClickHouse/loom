@@ -15,7 +15,6 @@ from server.knowledge.app.mcp_worker_enrollment import (
     EnrollmentRefused,
     enroll_worker_connection,
 )
-from server.knowledge.domain.mcp_worker_source import ReaderConnection
 from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 
 if TYPE_CHECKING:
@@ -85,9 +84,6 @@ def _challenge(
         or not route.approval_namespace
         or not authority.owner
         or authority.owner == "-"
-        or type(route.approval_generation) is not int
-        or route.approval_generation <= 0
-        or route.worker_id.int == 0
         or connection_id.int == 0
         or type(generation) is not int
         or not 0 < generation < 2**63
@@ -133,26 +129,17 @@ async def _link(
         ):
             raise EnrollmentRefused()
 
-    async def current() -> EnrollmentChallenge | None:
-        return wire if await authority.is_current(None) else None
+    async def current() -> bool:
+        return await authority.is_current(None)
 
-    async def consume(expected: EnrollmentChallenge, proposed: CurrentConnection) -> None:
-        if expected != wire or proposed.binding != ReaderConnection(
-            account.requester,
-            account.worker_id,
-            account.connection_id,
-            generation,
-            account.profile_digest,
-        ):
-            raise EnrollmentRefused()
+    async def consume(proposed: CurrentConnection) -> None:
+        # `verify_enrollment` matched the statement to `wire`. A refusal raises inside the
+        # transaction, so it rolls back and never spends the challenge.
         async with enrollment.owner_transaction(account) as conn:
-            if not await authority.is_current(conn):
-                raise EnrollmentRefused()
-            accepted = await enrollment.consume_challenge(
+            if not await authority.is_current(conn) or not await enrollment.consume_challenge(
                 conn, challenge, resource_space=proposed.resource_space
-            )
-        if not accepted:
-            raise EnrollmentRefused()
+            ):
+                raise EnrollmentRefused()
 
     return await enroll_worker_connection(
         wire,

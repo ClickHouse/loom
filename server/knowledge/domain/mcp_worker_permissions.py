@@ -4,7 +4,12 @@ import re
 from dataclasses import dataclass
 from uuid import UUID
 
-from server.knowledge.domain.mcp_worker_source import ReaderConnection
+from server.knowledge.domain.mcp_worker_source import (
+    ReaderConnection,
+    known_identity,
+    known_uuid,
+    positive_int,
+)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -36,18 +41,6 @@ class VerifiedWorkerReadEvidence:
     expires_at: int
 
 
-def _known_identity(value: str) -> bool:
-    return isinstance(value, str) and value not in ("", "-") and value == value.strip()
-
-
-def _known_uuid(value: UUID) -> bool:
-    return isinstance(value, UUID) and value.int != 0
-
-
-def _positive_int(value: int) -> bool:
-    return type(value) is int and value > 0
-
-
 def _known_digest(value: str) -> bool:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
@@ -72,7 +65,7 @@ def can_read_stored_copy(
     if (
         collection_granted is not True
         or requester is None
-        or not _known_identity(requester)
+        or not known_identity(requester)
         or current_revision is None
         or active_connection is None
         or not isinstance(evidence, VerifiedWorkerReadEvidence)
@@ -83,26 +76,26 @@ def can_read_stored_copy(
         return False
 
     if not (
-        _known_identity(current_revision.org)
-        and _known_identity(current_revision.namespace)
-        and _known_uuid(current_revision.source_id)
-        and _positive_int(current_revision.selection_generation)
+        known_identity(current_revision.org)
+        and known_identity(current_revision.namespace)
+        and known_uuid(current_revision.source_id)
+        and positive_int(current_revision.selection_generation)
         and _known_digest(current_revision.resource_id_sha256)
-        and _known_uuid(current_revision.revision_id)
+        and known_uuid(current_revision.revision_id)
         and _known_digest(current_revision.content_sha256)
-        and _known_uuid(active_connection.worker_id)
-        and _known_uuid(active_connection.connection_id)
-        and _positive_int(active_connection.connection_generation)
+        and known_uuid(active_connection.worker_id)
+        and known_uuid(active_connection.connection_id)
+        and positive_int(active_connection.connection_generation)
         and _known_digest(active_connection.profile_digest)
     ):
         return False
 
     return (
-        _positive_int(max_evidence_age_seconds)
-        and _positive_int(now)
-        and _positive_int(evidence.issued_at)
-        and _positive_int(evidence.confirmed_at)
-        and _positive_int(evidence.expires_at)
+        positive_int(max_evidence_age_seconds)
+        and positive_int(now)
+        and positive_int(evidence.issued_at)
+        and positive_int(evidence.confirmed_at)
+        and positive_int(evidence.expires_at)
         and evidence.issued_at <= evidence.confirmed_at <= now < evidence.expires_at
         and evidence.expires_at - evidence.issued_at <= max_evidence_age_seconds
     )

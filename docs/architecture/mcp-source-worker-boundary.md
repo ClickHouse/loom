@@ -29,8 +29,13 @@ withholds that frame.
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never
 the content. Loom checks the owner's authority before each request and after each reply,
-runs at most `LOOM_KNOWLEDGE_SOURCE_WORKER_SELECTION_PARALLELISM` checks at once, and
-issues a setup grant only when every identity passed within its short window.
+runs two checks at once, gives each 2 seconds, and stamps each with its own clock when
+it completes. A selection holds at most 240 identities, so a proof's deadline, one
+2-second slot per round of two and one for the final authority check, is at most 242
+seconds. The resulting setup grant is as old as its oldest check and expires when that
+check is 300 seconds old, the age setup accepts, which leaves at least 58 seconds to
+preview and confirm the largest selection. A worker that needs longer for one identity
+makes the proof answer `timeout`.
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by
@@ -187,8 +192,7 @@ The Postgres tables hold collection approvals, worker accounts, their enrollment
 challenges and team reader links. Each row holds scoped identity, provenance, opaque
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
 upstream endpoint. Issuing a challenge removes its connection's consumed and expired
-ones, and the expired challenges of an org can be removed in bounded batches. Account
-revocation keeps its generation fence until erasure.
+ones. Account revocation keeps its generation fence until erasure.
 
 An account, its challenges and a reader link belong to an authenticated person, like a
 connected account: their `subject` column holds the canonical sign-in subject, which

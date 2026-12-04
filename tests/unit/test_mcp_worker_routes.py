@@ -91,3 +91,11 @@ async def test_enrollment_keys_require_the_exact_provision_and_a_current_generat
         assert binding.channel is routes.get(route.worker_id)
     async with open_worker_routes((replace(route, enrollment_verifier=None),)) as routes:
         assert routes.enrollment_route(route.worker_id, "org", "docs", _PROFILE, 17) is None
+
+
+def test_a_route_bounds_its_grant_issuer() -> None:
+    route = _route()
+    assert replace(route, issuer="i" * 255).issuer == "i" * 255
+    for issuer in ("", "i" * 256, "é"):
+        with pytest.raises(ValueError, match="invalid source worker route"):
+            replace(route, issuer=issuer)

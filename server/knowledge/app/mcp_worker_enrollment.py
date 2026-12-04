@@ -62,8 +62,9 @@ def issue_enrollment_grant(
 ) -> str:
     """The caller holds current approval for the challenge's authenticated owner."""
     now = int(time.time())
-    # The challenge's fields are fixed where it is issued; only its window can pass.
-    if not (challenge.issued_at <= now < challenge.expires_at and 1 <= len(issuer) <= 255):
+    # The challenge's fields are fixed where it is issued, and the route bounds `issuer`;
+    # only the challenge's window can pass.
+    if not challenge.issued_at <= now < challenge.expires_at:
         raise EnrollmentRefused()
     with private_work():
         try:
@@ -160,9 +161,9 @@ async def enroll_worker_connection(
     issuer: str,
     key: Ed25519PrivateKey,
     verifier: Ed25519PublicKey,
-    require_current: Callable[[], Awaitable[EnrollmentChallenge | None]],
+    require_current: Callable[[], Awaitable[bool]],
     request_statement: Callable[[UUID, str], Awaitable[bytearray]],
-    consume: Callable[[EnrollmentChallenge, CurrentConnection], Awaitable[None]],
+    consume: Callable[[CurrentConnection], Awaitable[None]],
     deadline: float,
 ) -> CurrentConnection:
     """Consume a verified challenge under durable approval and account locks. The route
@@ -170,16 +171,16 @@ async def enroll_worker_connection(
     with private_work():
         try:
             async with asyncio.timeout_at(deadline):
-                if await require_current() != challenge:
+                if not await require_current():
                     raise EnrollmentRefused()
                 grant = issue_enrollment_grant(challenge, issuer=issuer, key=key)
                 response = await request_statement(challenge.worker_id, grant)
                 # The channel bounds the response (`_MAX_ENROLLMENT_BODY`).
-                if await require_current() != challenge:
+                if not await require_current():
                     raise EnrollmentRefused()
                 statement = _EnrollmentResponse.model_validate_json(response).statement
                 connection = verify_enrollment(challenge, statement, verifier=verifier)
-                await consume(challenge, connection)
+                await consume(connection)
                 return connection
         except (ValidationError, WorkerReadRefused, TimeoutError):
             raise EnrollmentRefused() from None

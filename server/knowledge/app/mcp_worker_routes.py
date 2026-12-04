@@ -56,6 +56,7 @@ class WorkerRoute:
         if not (
             self.worker_id.int
             and self.issuer.isascii()
+            and 1 <= len(self.issuer) <= 255
             and 0 < len(self.profiles) <= _MAX_PROFILES_PER_WORKER
             and len({(profile.org, profile.digest) for profile in self.profiles})
             == len(self.profiles)

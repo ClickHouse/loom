@@ -85,11 +85,12 @@ async def apply_worker_approval(
         auth = current_auth()
         if auth is None:
             raise WorkerApprovalRefused()
+        # The admin checks read stores the scope lock does not fence, and some borrow a
+        # pooled connection, so they run once before it. The erasure fence, which the
+        # lock does fence, runs on the transaction's own connection.
         subject = await _admin(auth, change.key)
         async with approvals.scope_transaction(change.key) as conn:
-            if await _admin(auth, change.key) != subject or not await not_erasing(
-                change.key.org, change.key.namespace, subject, conn
-            ):
+            if not await not_erasing(change.key.org, change.key.namespace, subject, conn):
                 raise WorkerApprovalRefused()
             if not _can_approve(change, routes):
                 raise WorkerApprovalRefused()

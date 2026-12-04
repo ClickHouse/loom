@@ -9,6 +9,9 @@ from server.knowledge.domain.mcp_worker_source import (
     WorkerSourceRefused,
     decode_worker_source,
     encode_worker_source,
+    known_identity,
+    known_uuid,
+    positive_int,
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -192,3 +195,14 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(fields=tuple(fields)), self.assertRaises(WorkerSourceRefused):
                 self._encode(**fields)
+
+
+def test_authority_values_are_known_only_when_named_and_nonzero() -> None:
+    assert known_identity("alice")
+    for value in ("", "-", " alice", "alice ", None):
+        assert not known_identity(value)  # type: ignore[arg-type]
+    assert known_uuid(uuid4())
+    assert not known_uuid(UUID(int=0)) and not known_uuid("00000000")  # type: ignore[arg-type]
+    assert positive_int(1)
+    for value in (0, -1, True, 1.0):
+        assert not positive_int(value)  # type: ignore[arg-type]

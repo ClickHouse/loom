@@ -16,17 +16,12 @@ from server.knowledge.domain.mcp_worker_permissions import (
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
 
-def _epoch_seconds() -> int:
-    return int(time.time())
-
-
 async def confirm_stored_read(
     *,
     channel: WorkerReadChannel,
     current: CurrentRead,
     revision: Callable[[], Awaitable[StoredCopyRevision | None]],
     max_age_seconds: int,
-    now: Callable[[], int] = _epoch_seconds,
 ) -> VerifiedWorkerReadEvidence:
     if type(max_age_seconds) is not int or not 1 <= max_age_seconds <= 300:
         raise ValueError("invalid upstream access evidence lifetime")
@@ -43,12 +38,12 @@ async def confirm_stored_read(
         or accepted.resource_id_sha256 != resource_digest
     ):
         raise WorkerReadRefused("denied")
-    started = now()
+    started = int(time.time())
     reading = await channel.check_access(scope, require_current=current.resolve)
     if reading.content_sha256 != accepted.content_sha256 or await revision() != accepted:
         raise WorkerReadRefused("denied")
     # Loom's clock, not the worker's `fetched_at`, which may be a second off.
-    confirmed = now()
+    confirmed = int(time.time())
     reader = ReaderConnection(
         scope.requester,
         scope.worker_id,
@@ -69,7 +64,7 @@ async def confirm_stored_read(
         current_revision=accepted,
         active_connection=reader,
         evidence=proof,
-        now=now(),
+        now=int(time.time()),
         max_evidence_age_seconds=max_age_seconds,
     ):
         raise WorkerReadRefused("denied")

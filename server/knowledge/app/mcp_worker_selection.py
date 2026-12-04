@@ -11,6 +11,7 @@ from uuid import UUID
 
 from server.core.diagnostics import private_work
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
+from server.knowledge.domain import mcp_worker_setup as setup
 from server.knowledge.domain.mcp_identity import ResourceIdentity, selection_sha256
 from server.knowledge.domain.mcp_worker_setup import (
     VerifiedSelectionGrant,
@@ -18,13 +19,9 @@ from server.knowledge.domain.mcp_worker_setup import (
     checked_worker_selection,
 )
 from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerMode
-from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.mcp_worker_read import WorkerReadChannel
-
-# not a setting: a selection proof can authorize setup only in its issuance window
-_EVIDENCE_SECONDS = 30
 
 
 @dataclass(frozen=True, repr=False)
@@ -63,28 +60,26 @@ async def verify_worker_selection(
     mode: WorkerMode,
     channel: WorkerReadChannel,
     current: Callable[[], Awaitable[SelectionAuthority | None]],
-    deadline: float,
 ) -> VerifiedSelectionGrant:
+    """Check every identity within the proof's deadline; the grant is as old as its
+    oldest check and expires when that check's evidence leaves the age bound."""
     try:
         items = checked_worker_selection(items, mode)
     except WorkerSetupRejected:
         raise WorkerReadRefused("denied") from None
-    started = int(time.time())
     with private_work():
         try:
-            async with asyncio.timeout_at(deadline):
-                confirmed = await _check_all(authority, items, channel, current)
+            async with asyncio.timeout(setup.proof_seconds(len(items))):
+                oldest = await _check_all(authority, items, channel, current)
         except TimeoutError:
             raise WorkerReadRefused("timeout") from None
-    if confirmed >= started + _EVIDENCE_SECONDS:
-        raise WorkerReadRefused("timeout")
     return VerifiedSelectionGrant(
         authority.org,
         authority.connection,
         authority.approval_generation,
         selection_sha256(items),
-        confirmed,
-        started + _EVIDENCE_SECONDS,
+        oldest,
+        oldest + setup.MAX_SELECTION_GRANT_AGE_SECONDS,
         authority.namespace,
         authority.destination_id,
         authority.source_id,
@@ -98,6 +93,10 @@ async def _check_all(
     channel: WorkerReadChannel,
     current: Callable[[], Awaitable[SelectionAuthority | None]],
 ) -> int:
+    """Each check rechecks authority before its request and after its reply, and is
+    stamped with Loom's clock when it completes; the oldest stamp is returned."""
+    stamps: list[int] = []
+
     async def verify(item: ResourceIdentity) -> None:
         scope = expected.scope(item)
 
@@ -106,9 +105,11 @@ async def _check_all(
                 raise WorkerReadRefused("denied")
             return scope
 
-        await channel.check_access(scope, require_current=require_current)
+        async with asyncio.timeout(setup.SELECTION_CHECK_SECONDS):
+            await channel.check_access(scope, require_current=require_current)
+        stamps.append(int(time.time()))
 
-    parallelism = settings.knowledge_source_worker_selection_parallelism
+    parallelism = setup.SELECTION_PARALLELISM
     for start in range(0, len(items), parallelism):
         pending = [asyncio.create_task(verify(item)) for item in items[start : start + parallelism]]
         try:
@@ -120,4 +121,4 @@ async def _check_all(
             await asyncio.gather(*pending, return_exceptions=True)
     if await current() != expected:
         raise WorkerReadRefused("denied")
-    return int(time.time())
+    return min(stamps)

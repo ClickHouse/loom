@@ -170,7 +170,6 @@ def test_route_file_refuses_profiles_of_the_wrong_shape(tmp_path, profiles) -> N
         ("knowledge_source_worker_frame_timeout_s", 0.25, 1.01),
         ("knowledge_source_worker_live_timeout_s", 4.0, 8.01),
         ("knowledge_source_worker_publication_timeout_s", 1.0, 2.01),
-        ("knowledge_source_worker_selection_parallelism", 1, 3),
     ],
 )
 def test_worker_limits_accept_lower_values_and_reject_out_of_range_values(
