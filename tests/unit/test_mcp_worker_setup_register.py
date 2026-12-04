@@ -107,6 +107,8 @@ class _Channel:
     def __init__(self) -> None:
         self.checked: list[Any] = []
         self.refusal: str | None = None
+        # A refusal the worker answers for a check after the first, partway through.
+        self.later_refusal: str | None = None
 
     @asynccontextmanager
     async def selection_proof(self):
@@ -118,6 +120,8 @@ class _Channel:
                 raise WorkerReadRefused("denied")
             if self.refusal is not None:
                 raise WorkerReadRefused(self.refusal)
+            if self.later_refusal is not None and self.checked:
+                raise WorkerReadRefused(self.later_refusal)
             self.checked.append(scope)
 
         yield check
@@ -443,6 +447,14 @@ async def test_a_refused_proof_answers_its_status(setup, reason) -> None:
     setup.channel.refusal = reason
     expected = {"reconnect": "denied", "unsupported": "denied"}.get(reason, reason)
     assert await setup.preview() == WorkerPreviewOutput(status=expected)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_at_capacity_partway_through_answers_overloaded(setup) -> None:
+    # The worker's own read limit (its 429) can refuse a check after earlier ones passed.
+    setup.channel.later_refusal = "overloaded"
+    assert await setup.preview() == WorkerPreviewOutput(status="overloaded")
+    assert len(setup.channel.checked) == 1
 
 
 @pytest.mark.asyncio
