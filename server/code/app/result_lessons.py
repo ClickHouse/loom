@@ -30,6 +30,7 @@ from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain import deadline as code_deadline
 from server.code.domain.anchor import local_name
+from server.code.domain.index.repos import derived_once
 from server.core.ch import caller_shaped
 from server.identity.app import request_scope
 from server.memory.app import code_plane_reads, path_lessons
@@ -140,7 +141,9 @@ async def lessons_for(
     fixed = narrowed is None
     if bound <= 0:
         return path_lessons.Lessons([])
-    with code_span("enrich.lessons"):
+    # the namespace searched, each lesson namespace and each linked memory are asked for
+    # their trunk, and the gate for each namespace
+    with code_span("enrich.lessons"), derived_once():
         read_started = time.monotonic()
         resolved = await enrich.bounded(scope(), None, seconds=narrowed)
         remaining = bound - (time.monotonic() - read_started)
