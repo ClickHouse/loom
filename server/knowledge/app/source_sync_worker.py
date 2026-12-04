@@ -345,6 +345,7 @@ class _Turn:
                 copy.entry["retry_at"] = (asked + self._wait()).isoformat()
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
+            copy.entry.pop("ended_at", None)
         return True
 
     async def _authority_holds(self) -> bool:
@@ -412,6 +413,13 @@ class _Turn:
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):
                 self.lapsing.append(copy)
             return True
+        # Any other refusal ends the turn. It may be this resource's alone (an upstream that
+        # keeps failing one document), so the resource goes last next time: one without a
+        # copy waits, and a stored copy sorts after the others while the mark is fresh.
+        if copy.stored:
+            copy.entry["ended_at"] = asked.isoformat()
+        else:
+            copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
         result.fail(reason, reason)
         return False
 
@@ -489,8 +497,13 @@ async def _sync_copies(
 
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
     # Every resource without a copy first, then the stored copies by oldest confirmation,
-    # so a turn the bound cuts leaves the newest confirmations for later.
-    due.sort(key=lambda c: (c.stored, str(c.entry.get("verified_at") or "")))
+    # so a turn the bound cuts leaves the newest confirmations for later; a copy whose
+    # refusal ended a turn in the last half stale window goes after the rest.
+    def ended_lately(c: _Copy) -> bool:
+        ended = _at(c.entry.get("ended_at"))
+        return ended is not None and now - ended < _stale() / 2
+
+    due.sort(key=lambda c: (c.stored, ended_lately(c), str(c.entry.get("verified_at") or "")))
     result = work.result
     for copy in due:
         if work.run.budget.exhausted():

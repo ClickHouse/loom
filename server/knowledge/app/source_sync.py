@@ -418,8 +418,12 @@ async def _sync_mirrored(
         return str(detail.get("last_synced_at") or "")
 
     for src in sorted(mirrored, key=synced_at):
-        if run.spent():
+        if run.budget.exhausted():
             return
+        # A worker copy's access checks spend only time, so its turn starts past the
+        # document bound; its copies wait for a pass with room.
+        if run.left <= 0 and not worker_copied(src):
+            continue
         await _sync_one(src, states.get(_cursor_of(src), {}), run, result)
 
 

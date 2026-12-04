@@ -915,6 +915,49 @@ async def test_a_lapsing_copy_is_kept_when_a_later_refusal_ends_the_turn(world) 
 
 
 @pytest.mark.asyncio
+async def test_a_copy_whose_refusal_ended_a_turn_goes_last_next_time(world) -> None:
+    # doc:one always fails upstream; the next turn reaches doc:two first and vouches.
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals["doc:one"] = "unavailable"
+    old = datetime.now(UTC) - timedelta(seconds=3000)
+    detail = _detail(old)
+    detail[source_sync_worker._COPIES][resource_digest("doc:one")]["verified_at"] = (
+        old - timedelta(seconds=100)
+    ).isoformat()
+    first, _ = await world.turn(detail)
+    assert first.status == "unavailable" and world.worker.calls == [("check", "doc:one")]
+    again = {source_sync_worker._COPIES: first.kind_state[source_sync_worker._COPIES]}
+    await world.turn(again)
+    assert world.worker.calls[1:] == [("check", "doc:two"), ("check", "doc:one")]
+
+
+@pytest.mark.asyncio
+async def test_a_resource_without_a_copy_that_ends_the_turn_waits(world) -> None:
+    world.worker.refusals["doc:one"] = "overloaded"
+    result, _ = await world.turn()
+    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    assert result.status == "overloaded" and "retry_at" in entry
+
+
+@pytest.mark.asyncio
+async def test_worker_copies_take_their_turn_past_the_document_bound(monkeypatch) -> None:
+    native = _source()
+    copied = dataclasses.replace(native, source_id=str(uuid4()))
+    turned: list[str] = []
+
+    async def one(src, state, run, result):
+        turned.append(src.source_id)
+
+    monkeypatch.setattr(source_sync, "_sync_one", one)
+    monkeypatch.setattr(source_sync, "worker_copied", lambda src: src is copied)
+    monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 0)
+    started = time.monotonic()
+    whole = PassBudget(started, started + 60)
+    await source_sync._sync_mirrored([native, copied], {}, whole, source_sync.PassResult())
+    assert turned == [copied.source_id]
+
+
+@pytest.mark.asyncio
 async def test_a_lapsed_copy_is_kept_when_the_owners_authority_is_gone(world) -> None:
     world.stored = {_uri(i) for i in _IDS}
     world.worker.refusals["doc:one"] = "unsupported"

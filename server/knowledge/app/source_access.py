@@ -88,8 +88,8 @@ class ReadPlan:
 
     _crawl_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
     _worker_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
-    # The reader's own sign-in subject, read once per plan for its worker rows; "" when the
-    # reader has none, so it owns no worker source.
+    # The reader's own sign-in subject for its worker rows, read once by `prepare` and once
+    # by each `check` batch's plan; "" when the reader has none, so it owns no worker source.
     _own_subject: str | None = field(default=None, repr=False)
 
     @property
@@ -399,7 +399,7 @@ async def _eligible_sources(
 
 
 async def _reader_own_subject(plan: ReadPlan, auth: AuthInfo) -> str:
-    """The reader's own sign-in subject in the plan's org, read once per plan."""
+    """The reader's own sign-in subject in the plan's org, read once for this plan."""
     from server.knowledge.app import connected_accounts
 
     if plan._own_subject is None:
@@ -442,6 +442,8 @@ async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
         ):
             return False
         await check_authorized(auth, Role.VIEWER, plan.org, row["namespace"])
+        # The pre-filter read the listed row; the registration read since must name the
+        # same owner, so a listed row that disagrees with it admits nothing.
         if (plan.org, subject) != (source.org, source.owner_subject):
             return False
         if not await source_sync_worker.account_current(source, directory):
