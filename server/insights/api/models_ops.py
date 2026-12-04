@@ -218,7 +218,8 @@ class OpsIncidentSources(BaseModel):
     `sync.status` in `knowledge.source.list`), so it never makes `status` `degraded` by
     itself: a revoked credential is its org's to fix, not a Loom outage. The sync worker
     becomes an incident after 3 failed passes in a row: a pass that fails outright, or
-    one in which most orgs' sources fail (an outage, or a deployment with one org)."""
+    one in which most orgs' sources fail (an outage, or a deployment where one org holds
+    every synced source)."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0
@@ -248,6 +249,6 @@ class OpsIncidentsOutput(BaseModel):
     # hidden from it); `unread` when the counts, the restricted set or a restricted
     # namespace's grant could not be read.
     requests: OrgRead
-    # The org's document sources whose last sync failed, for its admin to fix; a server
-    # of an earlier build leaves it out.
+    # The org's document sources whose last sync failed, for its admin to fix; by
+    # default none, unread (`{failing: 0, sample: [], read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)

@@ -165,9 +165,11 @@ are deployment state, the same for every org: a readiness or provider incident n
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
 `/v1/health?include=workers` shows only the answering process's workers. Each of its
-ClickHouse reads (the worker streaks, the request counts, the failing sources) runs at
-most once every 5 seconds per process, however many clients poll during an outage, and is
-cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A read that failed is named in the response's
+ClickHouse reads runs at most once every 5 seconds per process (the worker streaks), per
+org (the request counts) or per org and collection reach (the failing sources), however
+many clients poll during an outage, and is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A
+person's reach holds their own personal collection, so each person who polls as an admin
+has a read of the failing sources of their own. A read that failed is named in the response's
 `degraded` while its failure is cached, and the other reads still answer. The caller's
 collection reach, which the failing sources need, comes from the grant cache every call
 uses and is cut at the same bound.
@@ -191,8 +193,9 @@ health. The `knowledge_source_sync` worker becomes a `worker` incident after 3 f
 passes in a row, like any worker. A pass that runs fails when it fails outright (its
 source list or registry unread, or past its deadline), or when one of its legs (the sync
 turns, the mining, the retirement of removed sources) failed for most of the sources, or
-of the documents mined, of most orgs: an outage of what every source relies on, such as
-the store, a source's provider or the model, or a deployment with one org. A refused
+of the documents mined, of most orgs with a source it syncs: an outage of what every
+source relies on, such as the store, a source's provider or the model, or a deployment
+where one org holds every source the pass syncs. A refused
 credential never counts toward it, and neither does a pass that runs a mirrored source's
 turn, which leaves the streak as it was (see
 [document sources](../features/knowledge.md#syncing-a-source)).

@@ -550,14 +550,15 @@ async def failing_sources(
     org: str,
     *,
     sample: int,
-    scope: str = "",
-    scope_params: dict[str, Any] | None = None,
+    scope: str,
+    scope_params: dict[str, Any],
     ch: _CHClient | None = None,
 ) -> tuple[int, list[dict[str, str]]]:
     """How many of the org's sources shown to their namespace's readers ended their last
     turn failing, and `sample` of them ({namespace, name, status}), the latest first.
     `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
-    the caller cannot read (`collection_clause`)."""
+    the caller cannot read (`collection_clause`), `""` only for a caller that reads
+    every one."""
     rows = await (ch or _default_client()).query_all(
         _failing_sources_sql(scope),
         params={

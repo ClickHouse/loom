@@ -30,8 +30,8 @@ def _sources(world: _World, *names: str) -> None:
 
 def _noted(leg: str, kind: str, orgs: str = "1 of 1") -> list[tuple[str, str, str]]:
     unit = "documents" if leg == "mining" else "sources"
-    msg = f"{leg} failed for most {unit} in {orgs} orgs (most often {kind})"
-    return [(source_sync.WORKER, "SourcesFailed", msg)]
+    msg = f"failed for most {unit} in {orgs} orgs (most often {kind})"
+    return [(leg, "SourcesFailed", msg)]
 
 
 _KIND = {"status": "failed", "raises": "ConnectionError"}
@@ -103,7 +103,8 @@ def test_two_failing_sources_of_three_note_one_pass_failure(
 def test_the_only_source_failing_notes_one_pass_failure(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A deployment with one source still builds the worker's streak."""
+    """A deployment with one source still builds the worker's streak, however many orgs
+    it has besides: an org with no source the pass syncs is not one it serves."""
     _sources(world, "a")
     _turns(monkeypatch, {"a"})
 

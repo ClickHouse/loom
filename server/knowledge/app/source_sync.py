@@ -220,30 +220,31 @@ class SourceTally:
         failure: str = "",
         *,
         ran: int = 1,
-        failed: int = 0,
+        failed: int | None = None,
         whole: bool = False,
     ) -> None:
-        """Count `ran` units of a source the leg handled, `failed` of them failing (all,
-        when `failure` names a kind and `failed` is 0). `failure` is the kind (an
-        exception's class, a turn's status, `SYNC_FAILED` for a mirrored source), never
-        its text; `whole` when the source failed whole (its mining's read, write or
-        raise), not unit by unit."""
+        """Count `ran` units of a source the leg handled and, when `failure` names the
+        kind of a failure, `failed` of them failing (all of them when not given). The
+        kind is an exception's class, a turn's status or `SYNC_FAILED` for a mirrored
+        source, never its text; `whole` when the source failed whole (its mining's read,
+        write or raise), not unit by unit."""
         self.ran[src.org] += ran
         if whole:
             self.whole.add(src.org)
         if failure:
-            self.failed[src.org] += failed or ran
+            self.failed[src.org] += ran if failed is None else failed
             self.kinds[src.org][failure] += 1
 
     def note(self, leg: str, orgs: set[str], *, unit: str = "sources", least: int = 1) -> None:
-        """One failure for the pass when most of the orgs it serves (`orgs`, with those
-        the leg ran for) had most of their units in the leg fail, from at least `least`
-        units or a source that failed whole; an org the leg had nothing to do for has not
-        failed. That is an outage of
-        what every source relies on (the store, a source's provider, the model), or a
-        deployment with one org. One org's failures, however many of the sources are its
-        own, are its own (a source's sync state, and for a state write that failed the
-        server's log), and no failure of the worker every org shares."""
+        """One failure for the pass, under the leg's name, when most of the orgs it
+        serves (`orgs`, with those the leg ran for) had most of their units in the leg
+        fail, from at least `least` units or a source that failed whole. An org the leg
+        had nothing to do for has not failed. Most orgs failing is an outage of what
+        every source relies on (the store, a source's provider, the model), or a
+        deployment where one org holds every source the pass syncs. Otherwise one org's
+        failures, however many of the sources are its own, are its own (a source's sync
+        state, and for a state write that failed the server's log), and no failure of
+        the worker every org shares."""
         serving = orgs | set(self.ran)
         failing = [
             o
@@ -253,8 +254,8 @@ class SourceTally:
         if len(failing) * 2 > len(serving):
             # The kind most common in the orgs that failed, not in those that did not.
             kind = sum((self.kinds[o] for o in failing), Counter[str]()).most_common(1)[0][0]
-            msg = f"{leg} failed for most {unit} in {len(failing)} of {len(serving)} orgs"
-            pass_context.note_failure(SourcesFailed(f"{msg} (most often {kind})"), WORKER)
+            msg = f"failed for most {unit} in {len(failing)} of {len(serving)} orgs"
+            pass_context.note_failure(SourcesFailed(f"{msg} (most often {kind})"), leg)
 
 
 # Why a turn stopped short: they lead its error text, and the dashboard reads a note that
@@ -1691,7 +1692,7 @@ class _Mined:
     waits: dict[str, list[Any]]
     # Documents settled at a revision: mined, or given up on.
     settled: dict[str, str] = field(default_factory=dict)
-    # A document's extraction was tried and came back (mined or failed), not held.
+    # Documents whose extraction was tried and came back (mined or failed), not held.
     tries: int = 0
     extracted: int = 0
     flagged: int = 0

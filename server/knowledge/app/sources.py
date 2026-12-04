@@ -524,7 +524,7 @@ async def handle_knowledge_source_list(
 
 
 async def failing_sources(
-    org: str, *, sample: int, scope: str = "", scope_params: dict[str, Any] | None = None
+    org: str, *, sample: int, scope: str, scope_params: dict[str, Any]
 ) -> tuple[int, list[dict[str, str]]]:
     """How many of the org's sources that every reader of their namespace sees ended their
     last sync turn failing, and `sample` of them ({namespace, name, status}), the latest

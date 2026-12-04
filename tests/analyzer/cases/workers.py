@@ -135,7 +135,17 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.failing_streaks(["embedding_worker"], "deploy:web:blue", 3, 6, ch=ch)
     await ops_store.request_errors_by_class(ORG, 15, ch=ch)
-    await source_store.failing_sources(ORG, sample=5, ch=ch)
+    # A platform admin's read of every collection, and an org admin's, which leaves out
+    # the collections it cannot read (`collection_clause`).
+    await source_store.failing_sources(ORG, sample=5, scope="", scope_params={}, ch=ch)
+    await source_store.failing_sources(
+        ORG,
+        sample=5,
+        scope=" AND (NOT startsWith(namespace, {col_prefix:String})"
+        " OR namespace IN {col_readable:Array(String)})",
+        scope_params={"col_prefix": "col-", "col_readable": ["col-board"]},
+        ch=ch,
+    )
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 

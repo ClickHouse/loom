@@ -193,7 +193,9 @@ async def test_the_sources_read_counts_and_samples_the_orgs_own_failing_sources(
     ch: Any = LocalCH(*_source_rows())
 
     # No collection clause: a platform admin, or auth off, reads every collection.
-    failing, sample = await sources.failing_sources("o1", sample=5, ch=ch)
+    failing, sample = await sources.failing_sources(
+        "o1", sample=5, scope="", scope_params={}, ch=ch
+    )
 
     assert failing == 4
     assert sample == [
@@ -202,13 +204,18 @@ async def test_the_sources_read_counts_and_samples_the_orgs_own_failing_sources(
         {"namespace": "team", "name": "decks", "status": "credential_invalid"},
         {"namespace": "team", "name": "broke", "status": "failed"},
     ]
-    failing, sample = await sources.failing_sources("o1", sample=2, ch=ch)
+    failing, sample = await sources.failing_sources(
+        "o1", sample=2, scope="", scope_params={}, ch=ch
+    )
     assert failing == 4 and [s["name"] for s in sample] == ["minutes", "runbooks"]
-    assert await sources.failing_sources("o2", sample=5, ch=ch) == (
+    assert await sources.failing_sources("o2", sample=5, scope="", scope_params={}, ch=ch) == (
         1,
         [{"namespace": "team", "name": "decks", "status": "failed"}],
     )
-    assert await sources.failing_sources("o3", sample=5, ch=ch) == (0, [])
+    assert await sources.failing_sources("o3", sample=5, scope="", scope_params={}, ch=ch) == (
+        0,
+        [],
+    )
 
 
 @pytest.mark.parametrize("readable", [[], ["col-board"]], ids=["no-grant", "granted"])
