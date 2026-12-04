@@ -46,6 +46,7 @@ from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_setup import (
     MAX_SELECTION_GRANT_AGE_SECONDS,
     MAX_SETUP_RESOURCES,
+    proof_seconds,
 )
 from server.knowledge.domain.mcp_worker_source import (
     ReaderConnection,
@@ -548,9 +549,7 @@ async def test_another_writer_cannot_register_the_callers_preview(setup) -> None
 
 
 @pytest.mark.asyncio
-async def test_evidence_from_one_collection_does_not_register_in_another(
-    setup, monkeypatch
-) -> None:
+async def test_evidence_from_one_collection_does_not_register_in_another(setup) -> None:
     previewed = await setup.preview()
     result = await setup.register(previewed, namespace="other")
     assert result.status == "stale"
@@ -1029,8 +1028,5 @@ def test_an_unanswered_insert_under_a_real_claim_holds_past_its_timeout(monkeypa
 
 def test_the_preview_client_timeout_outlasts_the_largest_proof() -> None:
     # A full selection's proof runs inline, so an SDK must wait for all of it.
-    from server.knowledge.domain.mcp_worker_setup import MAX_SETUP_RESOURCES, proof_seconds
-    from server.operations.registry import OPERATIONS_BY_NAME
-
-    preview = OPERATIONS_BY_NAME["knowledge.source.worker_preview"]
-    assert preview.client_timeout_s >= proof_seconds(MAX_SETUP_RESOURCES)
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_preview"]
+    assert op.client_timeout_s >= proof_seconds(MAX_SETUP_RESOURCES)
