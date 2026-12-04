@@ -393,6 +393,24 @@ upgrade does not make older writers participate in those fences
     WHERE org = '<org>' AND actor IN ('<person>', '<end user>', '<service account>')
     ```
 
+20. Moving to a build whose SCIM user delete erases the user's worker sources: once the
+    newer build serves every replica, send again each delete an older replica answered
+    409 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 73). The older
+    build answers it for a user who owns worker sources and finishes none of the user's
+    source erasure, and the 409 is not retryable, so a provider does not send it again.
+    Send `DELETE /scim/v2/Users/<id>` again with the SCIM token for every delete the
+    older build answered 409. The query below lists the deleted users whose recorded
+    subject itself owns a worker source; an owner a verified alias ties to a deleted
+    user is found only from those refused deletes. A delete sent again for a deleted user
+    finishes the erasure and answers 404.
+
+    ```sql
+    SELECT DISTINCT u.id FROM loom.scim_users AS u FINAL ARRAY JOIN u.subjects AS subject
+    WHERE u.deleted = 1 AND subject IN (
+        SELECT owner_subject FROM loom.knowledge_sources
+        WHERE source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')
+    ```
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).

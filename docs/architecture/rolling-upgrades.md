@@ -1102,6 +1102,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
+73. **Owner erasure covers worker sources** (`connected_accounts._erase_worker_owners`):
+    N's SCIM user delete erases the user's worker source rows, which N-1 only preserves.
+    N-1 still answers such a delete 409 `PRECONDITION_FAILED` for an owner with worker
+    rows, after it has stopped and revoked their accounts and erased their Postgres
+    worker rows, and erases none of the owner's registry rows, native or worker. The
+    errors reference marks that 409 not retryable, so a provider need not send the
+    delete again: once N serves every replica, the operator sends each such delete
+    again, which N completes (step 20 of the [upgrade
+    procedure](../operations/upgrades.md#upgrade-procedure)). Each build erases only rows
+    of the deleted owner, so neither undoes the other. N-1 refuses
+    `knowledge.source.remove` of a worker source with `SOURCE_WORKER_OWNED`, which N
+    serves. No gate holds the rollout, and the mixed-version gate does not check this
+    rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

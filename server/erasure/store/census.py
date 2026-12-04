@@ -56,7 +56,11 @@ from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import pg_census, pg_residue
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
-from server.knowledge.domain.source_bindings import NATIVE_ACCOUNT_BINDING, WORKER_HISTORY
+from server.knowledge.domain.source_bindings import (
+    NATIVE_ACCOUNT_BINDING,
+    WORKER_HISTORY,
+    worker_owner_rows,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -884,6 +888,23 @@ async def connected_source_residue(
     )
     if row is None or "n" not in row:
         raise RuntimeError("connected_source_census_unavailable")
+    return int(row["n"])
+
+
+async def worker_source_residue(
+    org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> int:
+    """An owner's worker rows in every namespace, counted raw with sequential
+    consistency, so a namespace the erasure's listing missed still counts."""
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM loom.knowledge_sources WHERE {worker_owner_rows(before)}",
+            params={"org": org, "owner": subject, "before": before},
+        )
+    if row is None or "n" not in row:
+        raise RuntimeError("worker_source_census_unavailable")
     return int(row["n"])
 
 

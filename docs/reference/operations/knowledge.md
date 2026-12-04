@@ -846,7 +846,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source because its counts are withheld, or without `delete_documents` for a namespace source. |
+| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source because its counts are withheld, without `delete_documents` for a namespace source, or for a worker source. |
 
 ## `knowledge.source.rotate`
 
@@ -935,6 +935,27 @@ Set or revoke the collection's approval of one provisioned worker profile.
 | --- | --- | --- |
 | `status` | `Literal['ok', 'denied', 'stale', 'unavailable']` | `ok` carries the new generation; `stale`: the approval changed since it was read, so read it again and retry; `denied`: the caller cannot make this change; `unavailable`: no source workers are provisioned. |
 | `approval_generation` | `str \| None` | The approval's new generation when `status` is `ok`. |
+
+## `knowledge.source.worker_enroll`
+
+Link the caller's own operator-provisioned worker account to an approved profile.
+
+`POST /v1/knowledge.source.worker_enroll` · MCP `loom_knowledge_source_worker_enroll` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection whose approval the account serves. |
+| `worker_id` | `UUID` | required | Worker of the approved profile, as the operator names it. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account, as the operator gave it. |
+| `connection_generation` | `str` | required | Exact decimal generation of that account, as the operator gave it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'timeout', 'unavailable']` | `ok`: the account is linked; `denied`: it cannot be linked here; `overloaded` (enrollment busy) and `timeout` may be retried; `unavailable`: this collection's profile cannot enroll accounts now. |
+| `connection_id` | `UUID \| None` | The linked account's opaque ID when `status` is `ok`. |
+| `connection_generation` | `str \| None` | Its exact decimal generation when `status` is `ok`. |
 
 ## `knowledge.source.worker_profiles`
 

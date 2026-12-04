@@ -14,7 +14,7 @@ from typing import Any, cast
 
 from server.code.app import memory_links as code
 from server.code.domain.index.remote import repo_tag
-from server.code.domain.index.repos import configured_repos
+from server.code.domain.index.repos import configured_repos, derived_once
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
@@ -100,9 +100,10 @@ async def stale_links(
     (those under `keys` when given) as they are now, one per memory, newest check first;
     each with its memory_key, memory_id, code_namespace, path, qualified_name, state,
     changed_since, checked_at and `total`, the number of memories they are of."""
-    trunk = code.trunk_namespace(org, namespace)
-    tagged = [] if trunk else _tag_namespaces(org)
-    seen = await readable_namespaces(org, {trunk, *(cns for _, cns in tagged)} - {""})
+    with derived_once():  # each entry is asked for its trunk, and the gate for each trunk
+        trunk = code.trunk_namespace(org, namespace)
+        tagged = [] if trunk else _tag_namespaces(org)
+        seen = await readable_namespaces(org, {trunk, *(cns for _, cns in tagged)} - {""})
     if not seen:
         return []
     return await store.stale_of_served(
