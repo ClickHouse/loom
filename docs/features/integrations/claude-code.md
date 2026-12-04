@@ -730,9 +730,9 @@ that reads as a bug report has `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) instead,
 the first variable says, and a repository lookup that is not cached can end up to
 1.5 s past either bound on a slow server
 ([the pick](#model-picked-pointers-for-a-bug-report)). A search with no semantic leg
+(a server with no embedding model, or a vector leg that failed or missed its deadline)
 reads `medium` (confidence 0.5), so it sends no search pointer but the first pick of an
-answer the pick worded `high` or `medium`: a server with no embedding model, or a vector leg
-that failed or missed its deadline. `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends search pointers for
+answer the pick worded `high` or `medium`. `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends search pointers for
 every indexed-code answer whose confidence is 0.5 or more, such a search's included, but not
 for one the pick worded `low`. A code namespace an
 administrator has not calibrated can read answerable prompts `medium` or `high` risk,
