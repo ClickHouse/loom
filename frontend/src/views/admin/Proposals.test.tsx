@@ -56,6 +56,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
   vi.mocked(api.decideProposals).mockImplementation(async () => ({ decided: 1, results: [] }));
 });
@@ -102,6 +103,28 @@ function showLinked(key: string, rows: MemoryProposal[], keyed: Listed | Error) 
   render(<ProposalsPanel />);
 }
 
+/** Renders the panel at an address that names `key` over `rows`, with the read by key held.
+ *  The function returned settles that read, with its answer or the error it fails with, and
+ *  resolves once the panel has taken it. */
+function showLinkedHeld(key: string, rows: MemoryProposal[]): (late: Listed | Error) => Promise<void> {
+  let settle: (late: Listed | Error) => void = () => {};
+  const keyed = new Promise<Listed>((resolve, reject) => {
+    settle = (late) => (late instanceof Error ? reject(late) : resolve(late));
+  });
+  listed = rows;
+  window.history.replaceState(null, "", `${HOME}&key=${key}`);
+  vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+    opts?.keys ? keyed : Promise.resolve({ proposals: rows, total: rows.length }),
+  );
+  render(<ProposalsPanel />);
+  return (late) =>
+    act(async () => {
+      settle(late);
+      // The panel's handlers are first in line on this promise.
+      await keyed.catch(() => {});
+    });
+}
+
 /** The notice that says `words`, by its live region. */
 async function notice(words: string): Promise<HTMLElement> {
   const region = (await screen.findByText(words)).closest<HTMLElement>("[role='status']");
@@ -134,9 +157,13 @@ describe("ProposalsPanel", () => {
     expect(api.decideProposals).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
     await waitFor(() =>
-      expect(api.decideProposals).toHaveBeenCalledWith(SCOPE, ["deploy_window"], "accept", {
-        deploy_window: P.content_sha256,
-      }),
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "accept",
+        { deploy_window: P.content_sha256 },
+        "",
+      ),
     );
     expect(await screen.findByText("No proposals")).toBeInTheDocument();
   });
@@ -172,9 +199,13 @@ describe("ProposalsPanel", () => {
     await open(P.memory_key, "Updated complete proposal text");
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
     await waitFor(() =>
-      expect(api.decideProposals).toHaveBeenCalledWith(SCOPE, [P.memory_key], "accept", {
-        [P.memory_key]: currentHash,
-      }),
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        [P.memory_key],
+        "accept",
+        { [P.memory_key]: currentHash },
+        "",
+      ),
     );
   });
 
@@ -276,6 +307,7 @@ describe("ProposalsPanel", () => {
   it("the dialog shows the proposer, the agent, when it was first proposed and its graded runs above the text", async () => {
     await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
     const dialog = await open();
+    expect(fact(dialog, "Key")).toHaveTextContent(P.memory_key);
     expect(fact(dialog, "Proposed by")).toHaveTextContent("Release Bot bot");
     expect(fact(dialog, "Proposed by")).toHaveTextContent("an agent");
     expect(fact(dialog, "Agent")).toHaveTextContent("claude-code");
@@ -341,18 +373,26 @@ describe("ProposalsPanel", () => {
   });
 
   it("Accept sends no reason", async () => {
+    // The client drops the reason of an acceptance, so this case runs it and reads the request.
+    const actual = await vi.importActual<typeof import("../../api")>("../../api");
+    vi.mocked(api.decideProposals).mockImplementationOnce(actual.decideProposals);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ decided: 1, results: [] }));
+    vi.stubGlobal("fetch", fetchMock);
     await show([P]);
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
     await open();
     await userEvent.type(screen.getByRole("textbox", { name: "Reason for rejecting" }), "typed, then accepted");
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
-    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(api.decideProposals).mock.calls[0]).toEqual([
-      SCOPE,
-      ["deploy_window"],
-      "accept",
-      { deploy_window: P.content_sha256 },
-    ]);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted", "ok"));
+    const sent = fetchMock.mock.calls.filter(([url]) => url.endsWith("/v1/memory.proposal_decide"));
+    expect(sent).toHaveLength(1);
+    const { consumer: _every, ...body } = JSON.parse(String(sent[0][1]?.body));
+    expect(body).toEqual({
+      ...SCOPE,
+      memory_keys: ["deploy_window"],
+      decision: "accept",
+      approved_sha256: { deploy_window: P.content_sha256 },
+    });
   });
 
   it("a key two proposals hold opens with neither decision available", async () => {
@@ -401,6 +441,8 @@ describe("ProposalsPanel", () => {
     showLinked("deploy_window", [P], { proposals: [P], total: 1 });
     const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
     await within(dialog).findByText("The complete proposal text");
+    // No row has to be on screen behind it, so the review names the key itself.
+    expect(fact(dialog, "Key")).toHaveTextContent(P.memory_key);
     expect(api.listProposals).toHaveBeenCalledWith(SCOPE, expect.objectContaining({ keys: ["deploy_window"] }));
     // One read beside the list's.
     expect(api.listProposals).toHaveBeenCalledTimes(2);
@@ -465,6 +507,27 @@ describe("ProposalsPanel", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't open the proposal", failed, { read: true }));
     expect(address()).toBe(`${HOME}&key=deploy_window`);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // The address names key_a, and its read is still out when a click opens key_b.
+  it.each<[string, Listed | Error]>([
+    ["with a match", { proposals: [{ ...P, memory_id: "ma", memory_key: "key_a" }], total: 1 }],
+    ["with no match", { proposals: [], total: 0 }],
+    ["with a failure", new Error("unreachable")],
+  ])("a read of the address's key that answers late %s leaves the review opened meanwhile", async (_how, late) => {
+    const a = { ...P, memory_id: "ma", memory_key: "key_a" };
+    const b = { ...P, memory_id: "mb", memory_key: "key_b" };
+    const answer = showLinkedHeld("key_a", [a, b]);
+    await screen.findAllByText("key_b");
+    const dialog = await open("key_b");
+    await answer(late);
+    expect(screen.getByRole("dialog", { name: "Review proposal" })).toBe(dialog);
+    expect(fact(dialog, "Key")).toHaveTextContent("key_b");
+    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+    expect(address()).toBe(`${HOME}&key=key_b`);
+    expect(api.getMemoryById).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("No pending proposal has this key.")).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("the table is one tab stop and Enter opens the current row", async () => {

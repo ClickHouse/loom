@@ -74,9 +74,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     if input.count_only and input.only:
         raise ValidationError("count_only counts every pending proposal; leave `only` empty")
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
-    keys = _asked_keys(input)
-    if len(ch_params.fitting(keys)) < len(keys):
-        raise ValidationError("memory_keys is too long for one read; send fewer keys")
+    if not ch_params.fits(_asked_keys(input)):
+        raise ValidationError("memory_keys is too long for one read; send fewer or shorter keys")
     ch = get_client()
     if input.count_only:
         return MemoryProposalsOutput(

@@ -74,8 +74,8 @@ export function ProposalsPanel() {
   // decision, or with no row behind it (the address opened it), the panel takes it.
   const focusPanel = useRef(false);
 
-  const openReview = async (proposal: MemoryProposal, linked = false) => {
-    focusPanel.current = linked;
+  const openReview = async (proposal: MemoryProposal, fromAddress = false) => {
+    focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
     setReview({ proposal });
@@ -144,24 +144,27 @@ export function ProposalsPanel() {
         setReview(null);
         return;
       }
+      // A row opened or closed while this read is out rewrites the address, and the answer
+      // for a key the address does not name changes nothing.
+      const named = () => live() && urlParam("key") === key;
       // One read beside the list's: the proposal may wait past the rows the list shows.
       listProposals(scope, { keys: [key], signal })
         .then((r) => {
-          if (!live()) return;
+          if (!named()) return;
           // Matched by key here: a server a release behind answers its whole list.
-          const held = r.proposals.filter((p) => p.memory_key === key);
-          if (held.length === 1) return void openReview(held[0], true);
+          const matches = r.proposals.filter((p) => p.memory_key === key);
+          if (matches.length === 1) return void openReview(matches[0], true);
           setReview(null);
           setNotice(
-            held.length > 1
-              ? `${held.length} pending proposals hold this key, so this link opens none of them.`
+            matches.length > 1
+              ? `${matches.length} pending proposals hold this key, so this link opens none of them.`
               : r.ignored_args?.includes("memory_keys") && r.total > r.proposals.length
                 ? `This proposal is not among the newest ${r.proposals.length} listed.`
                 : "No pending proposal has this key.",
           );
         })
         // The address keeps the key, so a reload asks again.
-        .catch((e) => live() && toastError("Couldn't open the proposal", e, { read: true }));
+        .catch((e) => named() && toastError("Couldn't open the proposal", e, { read: true }));
     },
     [identity.org, identity.namespace, linked],
   );
@@ -169,14 +172,11 @@ export function ProposalsPanel() {
   const decide = async (decision: "accept" | "reject") => {
     if (!review?.row?.content_sha256) return;
     const key = review.proposal.memory_key;
-    // The hash served with the text on screen binds either decision to it.
+    // The hash served with the text on screen goes with either decision.
     const read = { [key]: review.row.content_sha256 };
     setBusy(true);
     try {
-      const r =
-        decision === "accept"
-          ? await decideProposals(scope, [key], decision, read)
-          : await decideProposals(scope, [key], decision, read, reason.trim());
+      const r = await decideProposals(scope, [key], decision, read, reason.trim());
       const result = r.results[0];
       // The sidebar reads its counts again now, not at its next minute.
       useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
@@ -350,8 +350,8 @@ export function ProposalsPanel() {
   );
 }
 
-/** What the reviewer weighs before the text: who proposed it, through which agent, since
- *  when, and how the graded runs that used its key went. */
+/** What the reviewer weighs before the text: the key a decision names, who proposed it,
+ *  through which agent, since when, and how the graded runs that used its key went. */
 function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader: string }) {
   const actor = proposal.actor ?? "";
   // A hint only: the server knows the reviewer's linked identities and decides.
@@ -359,6 +359,9 @@ function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader:
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
   return (
     <MetaList className="mb-4">
+      <MetaRow label="Key" mono>
+        {proposal.memory_key}
+      </MetaRow>
       {actor && (
         <MetaRow label="Proposed by">
           <span className="inline-flex flex-wrap items-center gap-1.5">

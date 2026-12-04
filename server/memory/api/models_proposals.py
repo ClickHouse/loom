@@ -36,8 +36,9 @@ class MemoryProposalsInput(BaseModel):
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
-    # Answer `total`, the exact number of pending proposals that match prefix and tags,
-    # and the namespace's `policy`, with no proposal or graded count read; default off.
+    # Answer `total`, the exact number of pending proposals that match prefix, tags and
+    # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
+    # default off.
     count_only: bool = False
 
 
@@ -48,8 +49,10 @@ class MemoryProposal(BaseModel):
     # (memory.get_by_id).
     content_sha256: str = ""
     agent: str = ""
-    # Who proposed it, as the server recorded it from the token: `human:<subject>` or
-    # `process:<subject>`. `agent` is the label the writing client sent.
+    # Who proposed it, as the server stamped the row: `human:<subject>` or
+    # `process:<subject>` from the writer's token, or a pipeline's own actor
+    # (`process:session_contrast`) for a proposal the server wrote. `agent` is the label
+    # the writing client sent.
     actor: str = ""
     memory_type: str = ""
     # The first 400 characters of the value; "" for a high row, read by key (memory.get).

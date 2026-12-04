@@ -95,11 +95,16 @@ async def test_memory_keys_lists_only_those_pending_keys(listing: Any) -> None:
         _row(_B, "asked_and_decided", status="active"),
         _row(_C, "not_asked"),
     ]
-    # A repeated key is asked once: it lists its row once.
+    # A key named twice lists its row once.
     out = await listing(rows, memory_keys=["asked", "asked_and_decided", "asked", "absent"])
     assert [(p.memory_key, p.memory_id) for p in out.proposals] == [("asked", _A)]
     assert out.total == 1
-    assert [p.memory_key for p in (await listing(rows)).proposals] == ["asked", "not_asked"]
+    assert {p.memory_key for p in (await listing(rows)).proposals} == {"asked", "not_asked"}
+    # A repeated key is asked once: 500 copies of this one are longer than one parameter.
+    long = "k" * 400
+    assert not ch_params.fits([long] * 500)
+    repeated = await listing([_row(_D, long)], memory_keys=[long] * 500)
+    assert [p.memory_key for p in repeated.proposals] == [long]
 
 
 @needs_clickhouse
@@ -139,14 +144,17 @@ async def test_keys_too_long_for_one_read_are_refused_before_any_read(
         raise AssertionError("the refusal reads nothing")
 
     monkeypatch.setattr(proposals_ops, "get_client", no_client)
-    keys = [f"{i:03d}" + "k" * 400 for i in range(500)]
-    assert len(ch_params.fitting(keys)) < len(keys)
-    for count_only in (False, True):
-        asked = MemoryProposalsInput(
-            org="o", namespace="n", memory_keys=keys, count_only=count_only
-        )
-        with pytest.raises(errors.ValidationError, match="memory_keys is too long"):
-            await proposals_ops.handle_memory_proposals(asked)
+    many = [f"{i:03d}" + "k" * 400 for i in range(500)]
+    # One key is measured too: alone, or named twice, it is the whole parameter.
+    one = ["k" * (ch_params.FIELD_BYTES + 1)]
+    for keys in (many, one, one * 2):
+        assert not ch_params.fits(sorted(set(keys)))
+        for count_only in (False, True):
+            asked = MemoryProposalsInput(
+                org="o", namespace="n", memory_keys=keys, count_only=count_only
+            )
+            with pytest.raises(errors.ValidationError, match="memory_keys is too long"):
+                await proposals_ops.handle_memory_proposals(asked)
 
 
 def test_an_empty_key_is_refused_by_the_model() -> None:

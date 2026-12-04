@@ -152,7 +152,7 @@ export function ReviewQueue() {
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {
     const sync = () => {
-      // Settings owns `tab` too, and a navigation carries the key between the two pages.
+      // Settings owns `tab` too, and a navigation carries it between the two pages.
       if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
       const next = readTab();
       if (!next) return;

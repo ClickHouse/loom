@@ -162,8 +162,8 @@ export interface MemoryProposal {
   memory_key: string;
   memory_id: string;
   agent: string;
-  /** Who proposed it (`human:<subject>`, `process:<subject>`); absent from a server a
-   *  release behind. */
+  /** Who proposed it (`human:<subject>`, `process:<subject>` or a pipeline's actor); absent
+   *  from a server a release behind. */
   actor?: string;
   /** "" for a high row: its value is read by key. */
   value_preview: string;

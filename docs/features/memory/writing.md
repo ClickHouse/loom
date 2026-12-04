@@ -343,11 +343,13 @@ proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fai
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 
 Each listed proposal names who proposed it: `actor` is the identity the server recorded
-from the token (`human:<subject>` or `process:<subject>`), beside `agent`, the label the
-writing client sent. `memory_keys` (at most 500 keys) lists only the pending proposals
-under those keys; `limit` still applies, and `total` and `count_only` count the matching
-rows. A key outside the caller's reach answers as a key with no proposal. A `high` row
-lists no `content_sha256`: its hash comes with its value from `memory.get_by_id`.
+for the write, `human:<subject>` or `process:<subject>` from the writer's token, or a
+pipeline's own actor (such as `process:session_contrast`) for a proposal the server wrote,
+beside `agent`, the label the writing client sent. `memory_keys` (at most 500 keys) lists
+only the pending proposals under those keys; `limit` still applies, and `total` and
+`count_only` count the matching rows. A key outside the caller's reach answers as a key
+with no proposal. A `high` row lists no `content_sha256`: its hash comes with its value
+from `memory.get_by_id`.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -358,11 +360,12 @@ records the reviewer's identity and content hash. Pending review survives reject
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
 at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it. A
-proposal's key opens its review, and `&key=<key>` in the address opens the pending proposal
-under that key. The review shows the proposer, the agent, when the fact was first proposed
-and its graded runs above the complete text, and holds both decisions: the tab supplies the
-displayed hash when an administrator accepts, and a rejection can carry a reason. A
-rejection cannot be undone: the fact has to be proposed again.
+proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
+opens the pending proposal under that key. The review shows the key, the proposer, the
+agent, when the fact was first proposed and its graded runs above the complete text, and
+holds both decisions: the tab supplies the displayed hash when an administrator accepts,
+and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
+proposed again.
 A decision names a key and decides its newest row, so the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
