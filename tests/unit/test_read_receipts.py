@@ -1197,6 +1197,49 @@ def test_search_query_receipts_the_row_a_whole_body_came_from(
     assert "_memory_hits" not in out.model_dump()
 
 
+def test_a_whole_body_is_receipted_at_the_row_or_the_shared_copy_it_was_read_from(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that serves whole bodies reads each after its legs: a row of loom.memory
+    under the hit's identity, a shared row from its copy in loom.shared. The receipt names
+    the revision that read returned; a hit the budget cut keeps its leg's."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import payload
+    from server.memory.domain.trust import live_sha256
+    from server.memory.store import shared as shared_repo
+
+    copy, long_copy = '"the promoted text"', '"' + "s" * 40_000 + '"'
+
+    async def rows(identity: Any, keys: list[str], **_kw: Any) -> list[Any]:
+        return [_row(memory_key=key, value="the row's text", version=9) for key in keys]
+
+    async def copies(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[str, int]]:
+        return {"shared": (copy, 4), "cut": (long_copy, 6)}
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", rows)
+    monkeypatch.setattr(shared_repo, "shared_values", copies)
+    own, shared, cut = _hit("own", version=8), _hit("shared"), _hit("cut", version=5)
+    own._row_identity = ("a", "-", "-")
+    shared._row_identity = cut._row_identity = ("_shared", "-", "-")
+    input = MemorySearchInput(org="o", namespace="n", query="q", bodies="unit")
+
+    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
+        for key, version in (("own", 8), ("cut", 5)):  # the legs: each search document
+            rr.note_memory("n", key, version=version, sha256=OTHER_SHA)
+        await payload._expand_unit_bodies([own, shared, cut], input)
+        return MemorySearchOutput(results=[own, shared, cut], embedding_model="e")
+
+    _run(rr.records_receipts(rr.search_items)(handler), input)
+    assert (own.content_excerpt, shared.content_excerpt) == ("the row's text", "the promoted text")
+    assert cut.body_truncated is True
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "own", 9, SHA),
+        _receipt(MEMORY, "n", "shared", 4, live_sha256(None, copy)),
+        _receipt(MEMORY, "n", "cut", 5, OTHER_SHA),
+    ]
+
+
 def test_a_document_search_receipts_each_chunk_at_its_revision(
     written: list[list[dict[str, Any]]],
 ) -> None:

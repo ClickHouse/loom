@@ -45,7 +45,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert strong is False
         return [names(r) for r in state.get("listed", state["rows"])[:limit]]
 
-    async def definition_values(
+    async def shared_values(
         org: str, namespace: str, keys: list[str]
     ) -> dict[str, tuple[str, int]]:
         state["values_read"].append(sorted(keys))
@@ -63,7 +63,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {d.memory_key: state["lapsed"].get(d.memory_key) for d in defs}
 
     monkeypatch.setattr(term_leg.shared_repo, "shared_definitions", shared_definitions)
-    monkeypatch.setattr(term_leg.shared_repo, "definition_values", definition_values)
+    monkeypatch.setattr(term_leg.shared_repo, "shared_values", shared_values)
     monkeypatch.setattr(term_leg, "source_reasons", source_reasons)
     return state
 

@@ -83,27 +83,27 @@ session, and one op can read a row through more than one table.
   passage, not the row, so its receipt has version 0 and no hash, and it is left out when
   the answer also carries the row itself.
 - **A hit whose text another stored row gave** records that row's revision: a hit
-  expanded to its whole body (`bodies`) records the body row read for it, and a governed
-  definition records the namespace's shared copy that the term leg served, never another
-  row under the same key.
+  expanded to its whole body (`bodies`) records the body row read for it, which for a
+  shared row is its copy in `loom.shared`, and a governed definition records the
+  namespace's shared copy that the term leg served, never another row under the same key.
 
 ### The version and the hash
 
 The hash identifies the content. Two receipts with the same non-empty hash name one
 revision of the content, whichever op and table read it. It is the row's content hash as
 stored (`row_content_sha256` in `server/memory/domain/trust.py`), the hash an attestation
-binds to. A shared copy stores no hash, so a governed definition's receipt carries the
-hash of the copy's stored text, which equals its source row's unless the value is one of
-those listed below.
+binds to. A shared copy stores no hash, so the receipt of a governed definition, and of a
+shared row served its whole body, carries the hash of the copy's stored text, which
+equals its source row's unless the value is one of those listed below.
 
 The version names the stored row the read held. Which table that is depends on the read:
 
-| The read                                                             | `version` is                      |
-| -------------------------------------------------------------------- | --------------------------------- |
-| A key lookup, a pinned or recent row, a whole body                   | the `loom.memory` row's           |
-| A search hit                                                         | the row's search document's       |
-| A shared-scope hit, a governed definition (`kind` is still `memory`) | the shared copy's (`loom.shared`) |
-| An item named without a version                                      | the one row noted, else 0         |
+| The read                                                  | `version` is                      |
+| --------------------------------------------------------- | --------------------------------- |
+| A key lookup, a pinned or recent row, a whole body        | the `loom.memory` row's           |
+| A search hit                                              | the row's search document's       |
+| A shared-scope hit, its whole body, a governed definition | the shared copy's (`loom.shared`) |
+| An item named without a version                           | the one row noted, else 0         |
 
 A search document is written at its row's version. A later write that copies the row and
 leaves its content alone (a change of expiry, a verification, tags, extracted entities, a
