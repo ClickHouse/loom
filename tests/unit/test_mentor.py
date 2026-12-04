@@ -1298,6 +1298,24 @@ def test_mentor_brief_when_the_mentor_is_off_is_an_honest_empty_brief(
     assert degradations.current() == []
 
 
+@pytest.mark.parametrize(("org", "namespace"), [("o", ""), ("", "ns")])
+def test_a_brief_for_an_empty_scope_names_no_failed_profile_read(
+    monkeypatch: pytest.MonkeyPatch, org: str, namespace: str
+) -> None:
+    """`mentor_profile` reads nothing for an empty org or namespace: no fallback."""
+    from server.insights.api.models_mentor import MentorBriefInput
+
+    monkeypatch.setattr(settings, "mentor_ttl_seconds", 60, raising=False)
+    ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    degradations.begin()
+    out = asyncio.run(
+        handler.handle_mentor_brief(MentorBriefInput(org=org, namespace=namespace, agent="a"))
+    )
+    assert out.skipped == ["profile: unavailable"]
+    assert degradations.current() == []
+
+
 def test_a_profile_whose_read_failed_is_named_in_degraded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

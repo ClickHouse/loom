@@ -247,6 +247,42 @@ async def test_expired_extra_can_remove_widen_need_without_losing_the_first_base
     first_renderer.render.assert_not_awaited()
 
 
+async def test_a_wider_pass_the_renewed_first_pass_does_not_use_takes_its_notes_with_it(
+    monkeypatch,
+):
+    """The first ranking built the wider search; the renewed first pass, its expired extra
+    dropped, fills the page alone, so only the first pass's notes are named."""
+    from dataclasses import replace
+
+    degradations.begin()
+    first, _ = result("first", noted=["knowledge: first_noted"])
+    first.base.output.results = [hit("private-a"), hit("private-b")]
+    extra, _ = result("extra")
+    other = hit("extra-other", other=True)
+    other.namespace, other.score = "repo", 0.99
+    extra.base.output.results = [other]
+    first.extra = extra.base
+    extra_request = SearchRequest(
+        first.request.base.input.model_copy(
+            update={"namespace": "repo", "namespace_scope": "this", "rerank": "none"}
+        ),
+        ("repo",),
+        (),
+    )
+    first.request = replace(first.request, extra=extra_request, repo_namespace="repo")
+    wider, _ = result("wider", noted=["knowledge: wider_noted"])
+
+    async def run(request, plan):
+        first.request = replace(first.request, extra_deadline=asyncio.get_running_loop().time() - 1)
+        return wider
+
+    monkeypatch.setattr(repo_docs, "run_repo_search", run)
+    with private_work():
+        know = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+    assert [h["source_uri"] for h in know["results"]] == ["private-a", "private-b"]
+    assert degradations.current() == ["knowledge: first_noted"]
+
+
 @pytest.mark.parametrize("wider_case", ["unused", "failed"])
 async def test_a_wider_pass_the_ordinary_section_does_not_serve_takes_its_notes_with_it(
     wider_case,

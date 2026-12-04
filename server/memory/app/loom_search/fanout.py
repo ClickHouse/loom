@@ -317,6 +317,8 @@ async def _knowledge_section(
         for result in (first, wider) if used_wider and wider is not None else (first,):
             for proof in result.publication_proofs:
                 source_publication.retain(proof)
+        if wider is not None and not used_wider:
+            wider.discard()  # built for the first ranking, unused by the renewed one
         return final
     except BaseException:
         # the section is an error, which the caller names: nothing of either search is served
