@@ -34,6 +34,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.auth.sharing import PERSONAL_ALIAS, is_collection
@@ -225,6 +226,19 @@ def is_account(row: Mapping[str, Any]) -> bool:
     )
 
 
+def landed_row(row: Mapping[str, Any], source_row: Mapping[str, Any]) -> bool:
+    """Whether a target namespace row is the one an import wrote from `source_row`: it
+    keeps the source's `created_at`, which a name registered since cannot have."""
+
+    def at(v: Any) -> Any:  # the bundle's ISO text or the target's naive UTC
+        t = datetime.fromisoformat(v) if isinstance(v, str) else v
+        return t.replace(tzinfo=UTC) if isinstance(t, datetime) and t.tzinfo is None else t
+
+    return row.get("created_at") is not None and at(row["created_at"]) == at(
+        source_row.get("created_at")
+    )
+
+
 def _name_problem(name: str) -> str | None:
     try:
         validate_namespace_name(name)
@@ -263,11 +277,13 @@ class _Org:
         self.plan.subjects.append(d)
 
     def occupied(self, target: str, source: str) -> bool:
-        """Whether the target holds `target` other than as this source's earlier landing."""
-        return (
-            target in self.target.namespaces
-            and (target, f"{self.source}/{self.org}/{source}") not in self.target.landed
-        )
+        """Whether the target holds `target` other than as this source's landing: one an
+        earlier run finished, or one it started whose row is still the one it wrote."""
+        row = self.target.namespaces.get(target)
+        key = (target, f"{self.source}/{self.org}/{source}")
+        if row is None or key in self.target.done:
+            return False
+        return key not in self.target.landed or not landed_row(row, self.rows[source])
 
     def claim_name(self, name: str, source: str) -> bool:
         """Reserve `name` in the target org for `source`; False (and a problem) when it
@@ -491,8 +507,9 @@ def _plan_subject(o: _Org, subject: str) -> None:
 
 
 def _check_users(o: _Org) -> None:
-    """Two end users landing as one would share each other's rows: a memory's sort key
-    holds its user, so one's row replaces the other's."""
+    """Two end users of one source org landing as one would share each other's rows: a
+    memory's sort key holds its user, so one's row replaces the other's. Across source orgs
+    one person may hold an id in each, so the map decides."""
     seen: dict[str, str] = {}
     for s in o.plan.subjects:
         if s.source_org != o.org or s.action == "drop" or not s.subject.startswith("user:"):

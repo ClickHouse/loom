@@ -2,8 +2,9 @@
 moves into another that already has an account, a grant subject and a namespace with the
 source's names. The dry run refuses until the map settles each; the apply lands them under
 the mapped names with every field of the source rows, merges a namespace into the
-target's without touching a key the target holds, and leaves the target's own rows alone.
-Running it again, finished or resumed part way, writes nothing."""
+target's without touching a key the target holds or storing the source's refusals there,
+and leaves the target's own rows alone. An account the source revoked lands with no way to
+sign in to it. Running it again, finished or resumed part way, writes nothing."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ import httpx
 import pytest
 import yaml
 
+from server.auth.login import resolve_identity_for_email
 from server.core.ch import get_client
 from tests.integration._resources import unique_org
 
@@ -33,6 +35,10 @@ ORIGINAL = b"# Runbook\nRestart with make restart.\n"
 # What a restore owns on a row it writes: everything else is the source's.
 RESTORED = {"version", "version_text", "actor", "source_class"}
 SEQ = " SETTINGS select_sequential_consistency = 1"
+# Org-wide regex refusals, 289 RE2 instructions each: together past half of a scope's 3000,
+# so a rerun that counted the stored ones twice would refuse.
+TOKENS = [rf"tok{i}-\d{{280}}" for i in range(6)]
+TOKEN = "the deploy token is tok3-" + "7" * 280
 
 
 @pytest.fixture(autouse=True)
@@ -136,6 +142,16 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         sensitivity="low",
     )
     src.set("notes", KEYS[0], "the notes' own deploy rule")  # a key the target's team holds
+    src.set("notes", "token", TOKEN)  # written before the source refused it
+    for pattern in TOKENS:
+        src.op(
+            "blacklist.add",
+            namespace="notes",
+            pattern=pattern,
+            pattern_type="regex",
+            scope="org",
+            reason="no deploy tokens",
+        )
 
 
 async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
@@ -172,7 +188,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     ch: Any, control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
     src_org, dst_org = unique_org("isrc"), unique_org("idst")
-    src = _Api(control_plane_url, mint_test_token(org=src_org, roles=["admin"]), src_org)
+    src = _Api(control_plane_url, mint_test_token(org=src_org, roles=["org_admin"]), src_org)
     dst = _Api(control_plane_url, mint_test_token(org=dst_org, roles=["admin"]), dst_org)
     await _seed_source(ch, src)
     # The target's alice and team are someone else's, and its bob holds a grant.
@@ -229,6 +245,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert (merged["source_class"], merged["actor"]) == ("imported", "process:cli:instance")
     assert dst.get("team", KEYS[0])["value"] == "the target's own rule"
     assert not dst.get("team", KEYS[1])["found"]
+    assert not dst.get("team", "token")["found"]  # the source's refusal, applied in process
 
     doc = dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")
     assert (doc["found"], doc["content"], doc["title"]) == (
@@ -252,7 +269,7 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ("alice", "alice", "alice@dst.test", HASH, "inherit"),
         ("alice-legacy", "alice-legacy", "alice@src.test", HASH, "inherit"),
         ("bob-legacy", "bob-legacy", "bob@src.test", HASH, "inherit"),
-        ("carol", "carol", "carol@src.test", "", "inherit"),  # revoked: nobody claims it
+        ("carol", "carol", "", "", "inherit"),  # revoked: no password, email or link
         ("team", "alice", "", "", "inherit"),
         # Public on the source: in an org that serves others a self-join waits for approval.
         ("team-legacy", "alice-legacy", "", "", "approval"),
@@ -265,11 +282,17 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert [tuple(r.values()) for r in grants if r["namespace"] == "team-legacy"] == [
         ("team-legacy", "alice-legacy", "writer"),
         ("team-legacy", "bob-legacy", "viewer"),
-        ("team-legacy", "carol", "viewer"),
     ]
     assert {r["subject"] for r in grants if r["namespace"] == "team"} == {"bob", "test-suite"}
+    assert await resolve_identity_for_email("carol@src.test") is None
     state = await _state(ch, dst)
-    assert [b[:3] for b in state["blacklist"]] == [("team-legacy", "SECRET-", "namespace")]
+    created = ("alice-legacy", "bob-legacy", "carol", "team-legacy")
+    # Each on the namespaces the import created that it reaches: the merged team is the
+    # target's own.
+    assert [b[:3] for b in state["blacklist"]] == sorted(
+        [("team-legacy", "SECRET-", "namespace")]
+        + [(n, pattern, "namespace") for n in created for pattern in TOKENS]
+    )
 
     audit = (
         "SELECT event_type, namespace, JSONExtractString(subject, 'name') AS name, "
@@ -278,7 +301,6 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         "ORDER BY event_type, name" + SEQ
     )
     landed = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
-    created = ("alice-legacy", "bob-legacy", "carol", "team-legacy")
     assert landed == [
         *[("instance.import", n, n, digest[1]) for n in created],
         *[("instance.import.done", n, n, digest[1]) for n in sorted((*created, "team"))],
@@ -298,3 +320,4 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert again.returncode == 0, again.stdout + again.stderr
     assert await _state(ch, dst) == state
     assert [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})] == landed
+    dst.set("team", "token", TOKEN)  # the target's owners are not refused by the source

@@ -13,7 +13,7 @@ run, with their settings. To move a whole deployment onto new hosts, see
 | Memory namespaces, with their settings, per-type settings, policies and guide               | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                    |
 | Password accounts, with their argon2id hash, so the person signs in with their old password | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again |
 | Live grants, under the mapped subjects, with the import as `granted_by`                     | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                           |
-| Blacklist entries, before any content, each on the moved namespaces it reaches              | Conversations, session briefs, tasks, promoted shared memories and records: the manifest counts them                                            |
+| Blacklist entries, before any content, each on the created namespaces it reaches            | Conversations, session briefs, tasks, promoted shared memories and records: the manifest counts them                                            |
 | Memories: every live head, with its `created_at`, validity and attestation                  | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                               |
 | Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote: the manifest lists them to register again                                                                      |
 |                                                                                             | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                      |
@@ -92,7 +92,9 @@ subjects: # "<org>/<subject>": rule
   `merge` writes into an existing namespace through `memory.bulk_set`, so the blacklist,
   conflict surfacing, pinned peers and the skip of an unchanged restatement hold there.
   It only adds: a key the target namespace holds or has held under the same agent, user
-  and session is left as the target has it. It writes live facts only: a row in another
+  and session is left as the target has it. The source's refusals that reach the
+  source namespace refuse the rows it brings, and none is stored on the target's
+  namespace. It writes live facts only: a row in another
   state, or past its expiry, is left out, and locks are not carried. A merged row's
   `created_at` is the import's; its validity, expiry, sensitivity and evidence are the
   source's. A document whose `source_uri` the target namespace already serves is left as
@@ -106,13 +108,14 @@ subjects: # "<org>/<subject>": rule
   account has no password to prove the person, so it needs a mapping, or
   `sso_same_issuer: true` when both deployments use the same identity provider, which
   also carries its links. An account the source revoked, by an operator or by SCIM,
-  lands with no password and no links.
+  lands with no password, email or links, and its grants stay behind: nobody signs in
+  to it.
 - **Subjects.** A grant to an email stays a grant to that email: it admits whoever proves
   the address at sign-in on the target. A `user:` subject is kept in a target org only
   the import lands in. In one that serves others, or that two source orgs land in, it may
   name another person, so it needs `keep`, a mapping to another `user:` subject, or
-  `drop`. Its decision moves that end user's memories too; two source users may not land
-  as one. `group:`, `agent:` and `everyone` hold grants on collections only, so the plan
+  `drop`. Its decision moves that end user's memories too; two end users of one source org
+  may not land as one. `group:`, `agent:` and `everyone` hold grants on collections only, so the plan
   refuses one on a moved namespace until the map drops it or maps it to a target
   subject. `sa:` subjects are dropped. Any other subject needs a mapping or `drop`.
 
@@ -121,7 +124,9 @@ subjects: # "<org>/<subject>": rule
 An import that stops part way runs again with the same command, and plans the same
 digest. Before it creates a namespace it writes an `instance.import` audit row naming its
 source (`instance.import.merge` for a merge), and a later plan reads that row as this
-source's landing, not as a collision. Once a namespace's content is written, an
+source's landing, not as a collision, while the namespace row it finds is the one the
+import wrote, with the source's `created_at`: a name someone took since is a
+collision. Once a namespace's content is written, an
 `instance.import.done` row marks it, and later runs leave that namespace alone, so what
 its owners deleted or revoked on the target since stays so. Within an unfinished
 namespace, a run writes nothing the target holds already: no memory id the namespace has

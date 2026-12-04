@@ -4,6 +4,8 @@ lands a source name or subject on someone else's."""
 from __future__ import annotations
 
 import gzip
+import stat
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +13,14 @@ import pytest
 
 from server.cli.instance_bundle import Bundle, BundleError, BundleWriter
 from server.cli.instance_export import select_namespaces
-from server.cli.instance_plan import MapError, TargetOrg, parse_map, plan
+from server.cli.instance_import import _refusals, _refused
+from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
 
 SOURCE = "dep-1"
 EMPTY = TargetOrg({}, frozenset())
+# A source row's created_at as the bundle holds it; its landed row reads back naive UTC.
+AT = "2025-03-04T05:06:07Z"
+LANDED = {"kind": "memory", "created_at": datetime(2025, 3, 4, 5, 6, 7)}
 
 
 def _account(org: str, name: str, email: str) -> dict[str, Any]:
@@ -24,11 +30,12 @@ def _account(org: str, name: str, email: str) -> dict[str, Any]:
         "owner_email": name,
         "contact_email": email,
         "password_hash": "$argon2id$x",
+        "created_at": AT,
     }
 
 
 def _ns(org: str, name: str, owner: str) -> dict[str, Any]:
-    return {"org": org, "namespace": name, "owner_email": owner}
+    return {"org": org, "namespace": name, "owner_email": owner, "created_at": AT}
 
 
 def _plan(
@@ -68,8 +75,13 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     assert list(b.records("memories")) == [{"memory_id": "m1", "value": "ü"}]
     assert list(b.records("absent")) == []
     assert b.rows("memories") == 1 and b.original(digest) == b"bytes"
-    with pytest.raises(BundleError, match="not empty"):
+    # It holds password hashes: owner-only whatever the umask.
+    for f in [out, *out.rglob("*")]:
+        assert stat.S_IMODE(f.stat().st_mode) == (0o700 if f.is_dir() else 0o600), f
+    with pytest.raises(BundleError, match="not an empty directory"):
         BundleWriter(out)
+    with pytest.raises(BundleError, match="not an empty directory"):
+        BundleWriter(out / "manifest.json")
 
     (out / "originals" / digest).write_bytes(b"other")
     with pytest.raises(BundleError, match="differs from its name"):
@@ -100,7 +112,7 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
         ("team", "team", ""),
     }
     landed = TargetOrg(
-        {**target.namespaces, "alice-legacy": {}, "team": {}},
+        {**target.namespaces, "alice-legacy": LANDED, "team": LANDED},
         target.subjects | {"alice-legacy"},
         landed=frozenset(
             {("alice-legacy", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")}
@@ -217,15 +229,25 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     subjects = {"alice", "user:7"}
     first = _plan(rows, subjects=subjects)
     assert first.problems == []
-    landed = TargetOrg(
-        {"alice": {"kind": "memory"}, "team": {"kind": "memory"}},
-        frozenset({"alice"}),
-        landed=frozenset({("alice", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")}),
-    )
+    marks = frozenset({("alice", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")})
+    names = {"alice": LANDED, "team": LANDED}
+    landed = TargetOrg(names, frozenset({"alice"}), landed=marks)
     again = _plan(rows, subjects=subjects, target=landed, signs_in={"alice@x": ["acme/alice"]})
     assert again.problems == [] and again.digest == first.digest
     other = _plan(rows, subjects=subjects, target=TargetOrg(landed.namespaces, landed.subjects))
     assert other.problems  # the same names, not landed by this source
+    # A run stopped between its audit row and the namespace row; someone took the name since.
+    taken = TargetOrg(
+        {**names, "team": {"kind": "memory", "created_at": datetime(2026, 1, 1)}},
+        landed.subjects,
+        landed=marks,
+    )
+    p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": ["acme/alice"]})
+    assert p.proposals == {"namespaces": {"acme/team": {"rename": "team-legacy"}}}
+    # A finished landing is the target's now, whatever its owners did to the row.
+    done = TargetOrg(taken.namespaces, landed.subjects, landed=marks, done=marks)
+    p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
+    assert p.problems == []
     assert _plan(rows, subjects=subjects, bundle="b2").digest != first.digest
 
 
@@ -261,3 +283,17 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     grants = [{"org": "acme", "namespace": "team", "subject": "bob"}]
     assert select_namespaces(rows, grants, ["team"]) == {"acme": ["alice", "bob", "team"]}
     assert select_namespaces(rows, grants, None) == {"acme": ["alice", "bob", "carol", "team"]}
+
+
+def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
+    d = NsDecision("acme", "notes", "acme", "team", "merge")
+    patterns = [
+        {"org": "acme", "namespace": "*", "pattern": r"tok-\d{4}", "pattern_type": "regex"},
+        {"org": "*", "namespace": "*", "pattern": "SECRET", "pattern_type": "substring"},
+        {"org": "acme", "namespace": "vault", "pattern": "deploys", "pattern_type": "substring"},
+        {"org": "other", "namespace": "*", "pattern": "x", "pattern_type": "substring"},
+    ]
+    refusals = _refusals(patterns, d)
+    assert len(refusals) == 2  # its org's and the deployment's; not another namespace's
+    assert _refused(refusals, '"the tok-1234 key"') and _refused(refusals, '"a SECRET"')
+    assert not _refused(refusals, '"a secret on deploys, tok-12"')

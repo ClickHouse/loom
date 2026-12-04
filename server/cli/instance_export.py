@@ -14,7 +14,6 @@ the accounts table: it is written with owner-only permissions.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import AsyncIterator, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -327,33 +326,39 @@ async def _documents(
             )
 
 
-async def _left_behind(ch: Any, orgs: list[str]) -> dict[str, Any]:
-    """What the target rebuilds or its owners redo, named in the manifest for the plan."""
-    p = {"orgs": orgs}
+async def _left_behind(
+    ch: Any, orgs: list[str], only: dict[str, list[str]] | None
+) -> dict[str, Any]:
+    """What the target rebuilds or its owners redo, named in the manifest for the plan: of
+    the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
+    keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in names]
+    p = {"orgs": orgs, "keys": keys}
+    scope = "org IN {orgs:Array(String)}" + (
+        " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
+    )
     repos = await ch.query_all(
-        "SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL "
-        "WHERE org IN {orgs:Array(String)} AND active",
+        f"SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE {scope} "
+        "AND active",
         params=p,
     )
     sources = await ch.query_all(
         "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
-        "WHERE org IN {orgs:Array(String)} AND active AND NOT pending_delete",
+        f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
     )
     rows = await ch.query_all(
         "SELECT 'conversations' AS kind, org, count() AS n FROM loom.conversations "
-        "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
         "UNION ALL SELECT 'session_briefs', org, count() FROM loom.session_briefs FINAL "
-        "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
         "UNION ALL SELECT 'tasks', org, count() FROM loom.tasks FINAL "
-        "WHERE org IN {orgs:Array(String)} AND is_deleted = 0 GROUP BY org "
+        f"WHERE {scope} AND is_deleted = 0 GROUP BY org "
         "UNION ALL SELECT 'shared', org, count() FROM loom.shared FINAL "
-        "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
         "UNION ALL SELECT 'memory_records', org, count() FROM loom.memory_records FINAL "
-        "WHERE org IN {orgs:Array(String)} AND tombstoned_at IS NULL GROUP BY org "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
         "UNION ALL SELECT 'documents_of_end_users', org, count() FROM loom.documents FINAL "
-        "WHERE org IN {orgs:Array(String)} AND superseded_at IS NULL AND user_id != '-' "
-        "GROUP BY org",
+        f"WHERE {scope} AND superseded_at IS NULL AND user_id != '-' GROUP BY org",
         params=p,
     )
     return {"code_repos": repos, "knowledge_sources": sources, "rows": rows}
@@ -390,7 +395,6 @@ async def export(
     if missing:
         raise SystemExit(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_unpublished_documents(content)
-    os.umask(0o077)
     w = BundleWriter(out)
     _write(w, "namespaces", (r for r in rows if r["namespace"] in selected.get(r["org"], ())))
     _write(w, "grants", (g for g in grants if g["namespace"] in content.get(g["org"], ())))
@@ -408,6 +412,6 @@ async def export(
             "orgs": orgs,
             "namespaces": selected,
             "counts": counts,
-            "left_behind": await _left_behind(ch, orgs),
+            "left_behind": await _left_behind(ch, orgs, None if namespaces is None else content),
         }
     )

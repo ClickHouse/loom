@@ -88,13 +88,22 @@ def _print_plan(bundle: Any, p: Any) -> None:
         note = f"  [{s.note}]" if s.note else ""
         print(f"  subject {s.source_org}/{s.subject}: {s.action}{to}{note}")
     if n := bundle.rows("blacklist"):
-        print(f"  refusals: {n} source pattern(s), each on the namespaces above that it reaches")
+        print(
+            f"  refusals: {n} source pattern(s), each on the created namespaces above that it "
+            "reaches; a merge refuses the rows it brings by them"
+        )
     for section in ("service_accounts", "bots", "connected_accounts"):
         if n := bundle.rows(section):
             print(f"  {section}: {n} to set up again on the target (listed by --apply)")
-    for kind, rows in (bundle.manifest.get("left_behind") or {}).items():
-        if rows:
-            print(f"  left behind: {kind}: {len(rows)} row(s)")
+    left = bundle.manifest.get("left_behind") or {}
+    counted: dict[str, int] = {}
+    for r in left.get("rows") or []:
+        counted[r["kind"]] = counted.get(r["kind"], 0) + int(r["n"])
+    for kind in ("code_repos", "knowledge_sources"):
+        if n := len(left.get(kind) or []):
+            print(f"  left behind: {kind}: {n} to register again")
+    for kind, n in sorted(counted.items()):
+        print(f"  left behind: {kind}: {n} row(s)")
     if p.problems:
         print(f"{len(p.problems)} problem(s): the plan is refused")
         for problem in p.problems:

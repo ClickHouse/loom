@@ -5,6 +5,7 @@ document originals as raw files named by their SHA-256 under `originals/`, and
 `manifest.json`, written last. Each section file is written under a `.part` name and
 renamed when it is closed, and the manifest records every section's row count, byte size
 and SHA-256, so a reader refuses a bundle whose export was cut off or whose files changed.
+The bundle holds password hashes: its directories are 0700 and its files 0600.
 A checksum proves the files are the ones the export wrote, not that their content may be
 trusted: the importer authorizes and admits every row as it would any other write.
 """
@@ -23,6 +24,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+
+from server.cli._paths import write_private
 
 FORMAT = "loom-instance-bundle"
 VERSION = 1
@@ -46,6 +49,10 @@ def _default(v: Any) -> Any:
     if isinstance(v, set | frozenset | tuple):
         return list(v)
     raise TypeError(f"cannot write {type(v).__name__} to a bundle")
+
+
+def _private(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
 
 
 def encode(record: Mapping[str, Any]) -> bytes:
@@ -79,9 +86,13 @@ class BundleWriter:
     _originals: int = 0
 
     def __post_init__(self) -> None:
-        if self.out.exists() and any(self.out.iterdir()):
-            raise BundleError(f"{self.out} is not empty: write each bundle into a new directory")
-        (self.out / ORIGINALS).mkdir(parents=True, exist_ok=True)
+        if self.out.exists() and (not self.out.is_dir() or any(self.out.iterdir())):
+            raise BundleError(
+                f"{self.out} is not an empty directory: write each bundle into a new one"
+            )
+        self.out.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.out.chmod(0o700)
+        (self.out / ORIGINALS).mkdir(mode=0o700)
 
     @contextmanager
     def section(self, name: str) -> Iterator[_SectionSink]:
@@ -91,7 +102,7 @@ class BundleWriter:
             raise BundleError(f"section {name!r} written twice")
         final = self.out / f"{name}.jsonl.gz"
         part = final.with_name(final.name + ".part")
-        with gzip.open(part, "wb", compresslevel=6) as fh:
+        with open(part, "wb", opener=_private) as raw, gzip.open(raw, "wb", compresslevel=6) as fh:
             sink = _SectionSink(fh)
             yield sink
         part.rename(final)
@@ -103,7 +114,8 @@ class BundleWriter:
         path = self.out / ORIGINALS / digest
         if not path.exists():
             part = path.with_name(digest + ".part")
-            part.write_bytes(data)
+            with open(part, "wb", opener=_private) as fh:
+                fh.write(data)
             part.rename(path)
             self._originals += 1
         return digest
@@ -121,9 +133,7 @@ class BundleWriter:
             "sections": sections,
             "originals": self._originals,
         }
-        part = self.out / (MANIFEST + ".part")
-        part.write_text(json.dumps(manifest, indent=2, default=_default) + "\n")
-        os.replace(part, self.out / MANIFEST)
+        write_private(self.out / MANIFEST, json.dumps(manifest, indent=2, default=_default) + "\n")
         return manifest
 
 
