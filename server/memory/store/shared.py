@@ -396,9 +396,7 @@ async def shared_definitions(
 async def shared_values(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """The stored `value` (JSON text) of each live shared row under `keys`: the term leg's
-    definitions, and the shared rows a search serves whole under `bodies` "unit" and
-    "source", which runs the unit step first."""
+    """The stored `value` (JSON text) of each live shared row under `keys`."""
     if not keys:
         return {}
     ch = ch or _default_client()
