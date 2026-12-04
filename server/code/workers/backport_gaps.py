@@ -284,10 +284,10 @@ async def compute_fix(
     read, its tracker record did not answer, or a read it fell back on left a
     smaller answer (a night of unknowns must not overwrite verdicts), counted on
     the result either way. One branch's own stage outcome does not count: its row
-    carries it and replaces that branch's previous verdict. A read that fell back is retried once while the pass is
-    before `deadline` (on the monotonic clock; None: no bound); one that falls back again
-    is a failure of the pass (`note_failure`), so a fix that falls back every night
-    builds the worker's failure streak."""
+    carries it and replaces that branch's previous verdict. A read that fell back is
+    retried once while the pass is before `deadline` (on the monotonic clock; None: no
+    bound); one that falls back again is a failure of the pass (`note_failure`), so a
+    fix that falls back every night builds the worker's failure streak."""
     try:
         out, noted = await _read_fix(cfg, pr, runner)
         if noted and (deadline is None or time.monotonic() < deadline):
