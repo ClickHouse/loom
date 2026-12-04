@@ -2,7 +2,9 @@
 paths:
   - "server/**/store/**"
   - "server/core/ch.py"
+  - "server/core/ch_writes.py"
   - "server/core/schema/**"
+  - "server/observability/**"
   - "schemas/**"
   - "scripts/ops/**"
 ---
