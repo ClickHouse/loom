@@ -23,8 +23,8 @@ This build serves the live read and the collection approval operations described
 selection proof, links a team reader or registers a worker source. The Postgres tables a
 live read checks ship with their store writers, and the checks the remaining setup
 operations will use ship uncalled; this page describes what they require. A write to an
-approval, account or team link row locks that row, which the frame fence locks shared, so
-a revocation that commits before a frame's handoff withholds that frame.
+approval, account or team link row locks that row, which the frame fence locks shared,
+so a revocation that commits before a frame's handoff withholds that frame.
 
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never
@@ -114,10 +114,10 @@ the answer does not show whether another collection or approval exists. Both run
 administrator check in [Worker provisioning](#worker-provisioning) first; only then does
 `unavailable` say that the deployment has no routes file or no Postgres authority, and
 the list then reads no approvals, so it never makes up a generation `0`. After its read
-the list runs the administrator check again. Both refuse tokens restricted to one user
-or session. An approval is written in the namespace's scope transaction, which a
-namespace erasure's delete waits for, once Postgres's erasure ledger shows no unfinished
-erasure that may reach the namespace.
+the list runs the administrator check again, and answers `denied` if the runtime stopped
+meanwhile. Both refuse tokens restricted to one user or session. An approval is written
+in the namespace's scope transaction, which a namespace erasure's delete waits for, once
+Postgres's erasure ledger shows no unfinished erasure that may reach the namespace.
 
 ## Binding a live read
 
