@@ -342,7 +342,9 @@ async def verify(repo: CodeRepo, entries: list[dict[str, str]]) -> None:
         cfg = next(c for c in registry_repos() if c.namespace == ns)
         checkout = Path(cfg.scip_checkout_dir)
         assert await asyncio.to_thread(checkout.is_dir), f"{ns}: checkout is not persistent"
-        assert not (checkout / "lifecycle-ran").exists(), f"{ns}: lifecycle scripts or yarnPath ran"
+        assert not (checkout / "lifecycle-ran").exists(), (
+            f"{ns}: lifecycle scripts, yarnPath or an rc plugin ran"
+        )
         row = await get_client().query_one(
             "SELECT count() AS n FROM loom.code_symbols FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "

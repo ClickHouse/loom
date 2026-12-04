@@ -196,7 +196,7 @@ JSONEOF
     export YARN_IGNORE_PATH=1
     if grep -qF '__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
       modern_yarn=$(command -v yarn-modern) || {
-        echo ">> yarn-modern is not on PATH; install it with sh scripts/install-code-toolchains.sh and put its bin directory on PATH" >&2
+        echo ">> yarn-modern is not on PATH; install it with sh scripts/install-code-toolchains.sh and put \$LOOM_CODE_TOOLCHAIN_PREFIX/bin (default var/code-toolchains/bin) on PATH" >&2
         exit 1
       }
       mkdir -p "$WORK/modern-yarn"
