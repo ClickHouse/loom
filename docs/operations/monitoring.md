@@ -165,10 +165,9 @@ are deployment state, the same for every org: a readiness or provider incident n
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
 `/v1/health?include=workers` shows only the answering process's workers. Each ClickHouse
-source is read at most once every 5 seconds per process, however many clients poll during
-an outage, and each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A source that failed
-is named in the response's `degraded` while its failure is cached, and the other sources
-still answer.
+read runs at most once every 5 seconds per process, however many clients poll during an
+outage, and is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A read that failed is named in the
+response's `degraded` while its failure is cached, and the other reads still answer.
 
 Every answer says in `requests` whether the org's call counts were read, since `ok`
 covers the org's calls only when they were: `read`; `not_permitted` when the call names
@@ -184,8 +183,9 @@ It is read under the same rule as the request counts, and `sources.read` answers
 same words. A failing document source is never an incident and never makes `status`
 `degraded`: a revoked credential is its org's to rotate, and `status` stays Loom's own
 health. The `knowledge_source_sync` worker becomes a `worker` incident only after 3
-passes in a row in which most of the sources failed or a leg every source relies on (the
-store, the model) failed.
+passes in a row in which one of its legs (the sync turns, the mining, the retirement of
+removed sources) failed for most of the sources of most orgs: an outage of what every
+source relies on, such as the store or the model, or a deployment with one org.
 
 ### Smoke test
 

@@ -528,7 +528,7 @@ FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND {not_reserved_sql()}
-  AND status NOT IN ('', 'ok', 'provider_removed')
+  AND JSONExtractString(detail, 'status') NOT IN ('', 'ok', 'provider_removed')
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL

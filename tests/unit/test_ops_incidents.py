@@ -356,17 +356,20 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     monkeypatch.setattr("server.auth.context.restricted_hidden", hidden)
 
     out = await _incidents()
-    assert (out.incidents, out.requests) == ([], "not_permitted")
+    assert (out.incidents, out.requests, out.sources.read) == ([], "not_permitted", "not_permitted")
     assert degradations.current() == []
     hidden.return_value = (["*"], False)
     out = await _incidents()
-    assert (out.incidents, out.requests) == ([], "unread")
-    assert degradations.current() == ["ops.incidents: requests_unread (ClassificationUnavailable)"]
+    assert (out.incidents, out.requests, out.sources.read) == ([], "unread", "unread")
+    assert degradations.current() == [
+        "ops.incidents: requests_unread (ClassificationUnavailable)",
+        "ops.incidents: sources_unread (ClassificationUnavailable)",
+    ]
 
     degradations.begin()
     hidden.return_value = (["code-secret"], True)  # its grant could not be read
     out = await _incidents()
-    assert (out.incidents, out.requests) == ([], "unread")
+    assert (out.incidents, out.requests, out.sources.read) == ([], "unread", "unread")
 
     # A platform administrator's repository read checks the org's tenancy: a cell that
     # cannot tell, or another cell's org, reads no counts and the other sources answer.
@@ -377,8 +380,11 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
         degradations.begin()
         hidden.side_effect = refused
         out = await _incidents()
-        assert (out.incidents, out.requests) == ([], "unread")
-        assert degradations.current() == [f"ops.incidents: requests_unread ({kind})"]
+        assert (out.incidents, out.requests, out.sources.read) == ([], "unread", "unread")
+        assert degradations.current() == [
+            f"ops.incidents: requests_unread ({kind})",
+            f"ops.incidents: sources_unread ({kind})",
+        ]
     hidden.side_effect = None
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
 

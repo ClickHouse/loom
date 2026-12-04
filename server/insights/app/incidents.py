@@ -9,12 +9,12 @@ whose last sync failed (their sync states), which are the org's to fix and never
 the answer `degraded`. Nothing names another org: a provider or worker incident carries
 an error's kind, never its text, and the request counts and the sources are those of the
 org the call acts in, read only by a token over every namespace of it (the rollup keeps
-no namespace or user; a source names its namespace). Each ClickHouse source is read at
-most once per `_SOURCE_TTL_S` per process (per org for the org's), so clients polling
-during an outage do not add load. A source that cannot be
-read within a readiness check's bound (`readiness_check_timeout_s`) is named in the
-answer's `degraded`, as long as that failure is cached; the others still answer, so the
-op answers during a ClickHouse outage too.
+no namespace or user; a source names its namespace). Each ClickHouse read runs at most
+once per `_SOURCE_TTL_S` per process (per org for the org's), so clients polling during
+an outage do not add load. A read that does not answer within a readiness check's bound
+(`readiness_check_timeout_s`) is named in the answer's `degraded`, as long as that
+failure is cached; the others still answer, so the op answers during a ClickHouse outage
+too.
 """
 
 from __future__ import annotations
@@ -48,7 +48,8 @@ MAX_SOURCE_SAMPLE = 5
 _WORKER_WINDOW_HOURS = 6
 # not a setting: polls within it share one read of each ClickHouse source
 _SOURCE_TTL_S = 5.0
-# The request-count entries are one per org polling; past this the cache starts over.
+# Each org polling holds two entries (its request counts, its sources); past this the
+# cache starts over.
 # not a setting: a memory bound, not a behaviour
 _CACHE_MAX = 1024
 
@@ -187,14 +188,19 @@ async def _reads_org_whole(org: str) -> OrgRead:
     try:
         hidden, unverified = await restricted_hidden(org)
     except LoomServerError as e:
-        degradations.partial("ops.incidents", "requests_unread", error_kind(e))
-        return "unread"
+        return _org_unread(error_kind(e))
     if hidden == ["*"]:  # the restricted set is unread
-        degradations.partial("ops.incidents", "requests_unread", "ClassificationUnavailable")
-        return "unread"
+        return _org_unread("ClassificationUnavailable")
     if unverified:
         return "unread"
     return "not_permitted" if hidden else "read"
+
+
+def _org_unread(kind: str) -> OrgRead:
+    """Neither org read is served: both are named in `degraded`."""
+    for read in ("requests", "sources"):
+        degradations.partial("ops.incidents", f"{read}_unread", kind)
+    return "unread"
 
 
 async def _requests(org: str, minutes: int) -> list[OpsIncident]:

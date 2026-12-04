@@ -2822,7 +2822,8 @@ def test_a_failed_read_of_a_source_s_documents_is_that_source_s_error(
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": failures.append(what))
     result = asyncio.run(source_sync.run_sync())
     assert result.errors == [f"{ORG}/{NS}/decks: extraction ConnectionError"]
-    assert result.failed == 1 and failures == [f"{ORG}/{NS}/decks"]
+    # One source of two: its own failure, in the leg's tally, and no failure of the pass.
+    assert result.failed == 1 and failures == []
     # The leg goes on: the other source's document is mined.
     assert [uri for uri, _, _ in world.mined] == [DOC2]
 
@@ -3437,8 +3438,8 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     run = source_sync.Pass(source_sync._budget(), left=5)
     turn = asyncio.run(source_sync._sync_turn(src, world.states[src.name], run, result))
     assert turn is not None and turn.status == status and not turn.complete
-    assert result.failed == len(result.errors) == result.failed_turns == expected_failures
-    assert result.turns == 1 and failures == []  # the pass notes its tally, not the turn
+    assert result.failed == len(result.errors) == result.turns.failed[ORG] == expected_failures
+    assert result.turns.ran == {ORG: 1} and failures == []  # the pass notes its tally, not the turn
     assert (result.changed, result.removed, result.unconverted, result.skipped) == (0, 0, 0, 0)
     assert world.states[src.name]["state_value"] == "old-stamp"
     detail = _detail(world, src.name)

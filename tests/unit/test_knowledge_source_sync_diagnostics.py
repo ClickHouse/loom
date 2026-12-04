@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -65,7 +66,8 @@ def test_document_figures_stay_in_private_turn(
         answers.append(outcome(result))
         if mirrored:
             # The pass's tally of turns is all a mirrored turn adds: no document figure.
-            assert result == sync.PassResult(sources=1, private_work=True, turns=1)
+            turns = sync.SourceTally(ran=Counter(acme=1), failed=Counter(acme=0))
+            assert result == sync.PassResult(sources=1, private_work=True, turns=turns)
         else:
             assert result.changed == count and result.cut
     assert (answers[0] == answers[1]) is mirrored
@@ -103,7 +105,7 @@ def test_mirrored_failures_have_one_boundary_code(
         assert result.errors == ["acme/code-acme-app/decks: SYNC_FAILED"]
         assert result.failed == 0
         # Counted toward the pass's tally, never noted on its own.
-        assert (result.turns, result.failed_turns) == (1, 1)
+        assert (result.turns.ran, result.turns.failed) == ({"acme": 1}, {"acme": 1})
         assert boundary["failures"] == []
         answers.append((dataclasses.asdict(result), caplog.messages[:]))
     assert answers[0] == answers[1]
@@ -122,7 +124,7 @@ def test_namespace_failure_keeps_its_existing_diagnostics(
     assert result.errors == ["acme/code-acme-app/decks: failed ValueError"]
     assert "namespace diagnostic" in caplog.text
     # The source's failure is its own; the pass notes the tally once (run_sync).
-    assert (result.turns, result.failed_turns) == (1, 1)
+    assert (result.turns.ran, result.turns.failed) == ({"acme": 1}, {"acme": 1})
     assert boundary["failures"] == []
 
 

@@ -678,13 +678,14 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 
 A failed turn belongs to its source: its `status` and `error` here, and for an org admin
 the org's failing sources in [`ops.incidents`](../operations/monitoring.md#opsincidents)'
-`sources`. The worker's pass counts as failed toward its failure streak only when most of
-the sources whose turn ran in it failed (`knowledge_source_sync: 7 of 9 sources failed`),
-mirrored ones included: an outage of what every source relies on, or a deployment's only
-source. One org's refused credential therefore never makes the worker, or `ops.incidents`,
-degraded for the other orgs. A turn another copy holds counts neither way. A failure in
-the mining leg (a store read or write, a model call) or in retiring a removed source's
-documents still counts the pass as failed.
+`sources`. Each leg of the worker's pass (the sync turns, mirrored ones included, the
+mining and the retirement of removed sources) counts the pass as failed toward the
+worker's failure streak only when most of the orgs it ran for had most of their sources
+fail (`knowledge_source_sync: sync failed for most sources in 3 of 4 orgs`): an outage of
+what every source relies on, such as the store or the model, or a deployment with one
+org. One org's failing sources, however many of the deployment's sources are its own,
+therefore make neither the worker nor `ops.incidents` degraded for the other orgs. A
+source another copy holds counts neither way.
 
 ### A recording source
 
