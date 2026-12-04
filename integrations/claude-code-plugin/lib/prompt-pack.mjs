@@ -722,10 +722,13 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * the confidence the caller names, admits the answer (`accept`), that is at
  * most its first `PICK_CAP` results. Where the label holds it back, the
  * model's word alone admits it, and it sends its first result only: the
- * server serves the picks first and the rest of its ranking after them, the
- * reply does not say how many picks there are, and the first result is the
- * one it proves a pick (the server clears the word on a page that opens with
- * another unit). `low` (probably none of its picks is the place): none is
+ * server serves the picks first and the rest of its ranking after them, no
+ * field of the reply names their count and no unit is marked as a pick, and
+ * the first result is the one the reply proves a pick (the server clears the
+ * word on a page that opens with another unit). The count in the
+ * `score_explanation` text is taken before the server's per-symbol pass and
+ * its `top_k` cut, so it does not say which units of the page are picks.
+ * `low` (probably none of its picks is the place): none is
  * sent. No word, which is any other value: the answer as served, under the
  * plain rules. That is an answer no pick was asked for, a deployment with no
  * pick model, a call the server skipped, cut at the request's deadline or

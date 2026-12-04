@@ -977,15 +977,18 @@ in.
   alone: the risk bands the scores of the search, which ran before any model
   read the candidates, and the pick model read them against the request, so
   its word is the later reading. The reply holds the picks first and the rest
-  of the search's ranking after them and does not say how many picks there
-  are: its first unit is the one it proves a pick, and the units after it are
-  sent only where the low-risk label, or a set `LOOM_PROMPT_PACK_MIN_CONF`
-  the answer meets, admits them. An answer that
+  of the search's ranking after them. No field of it names how many picks
+  there are and no unit is marked as one: the count in its
+  `score_explanation` text is taken before the server gives each definition one
+  slot and cuts the page at `top_k`, so it does not say which units of
+  the page are picks. The first unit is the one the reply proves a pick, and
+  the units after it are sent only where the low-risk label, or a set
+  `LOOM_PROMPT_PACK_MIN_CONF` the answer meets, admits them. An answer that
   abstains is not sent, and with `LOOM_PROMPT_PACK_MIN_CONF` set that
   confidence is a floor under a picked answer as under any other. `low`
   (probably none is): none is sent, the ranking the pick replaced included.
   No word, which is any other value of the field: the answer is sent as any
-  other request's, where the index labels it low-risk. A server with no pick
+  other request's. A server with no pick
   model says none and answers with its ranking in the search's own time; so
   does one whose call failed, one whose inference gateway refused the call
   for the caller, and one that skipped the call or cut it at the request's

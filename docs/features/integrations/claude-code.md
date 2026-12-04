@@ -1360,12 +1360,14 @@ A `high` or `medium` answer is sent at a `medium` or `high` `retrieval_risk` too
 first pick alone. The risk bands the scores
 of the search, which ran before any model read the candidates; the pick model read them
 against the prompt, so its word is the later reading. The reply holds the picks first
-and the rest of the search's ranking after them, and does not say how many picks there
-are: its first unit is the one it proves a pick, and the units after it are sent only
-where the low-risk label, or a set `LOOM_PROMPT_PACK_MIN_CONF` the answer meets, admits
-them. An answer that abstains is not
+and the rest of the search's ranking after them. No field of it names how many picks
+there are and no unit is marked as one: the count in its `score_explanation` text is
+taken before the server gives each definition one slot and cuts the page at `top_k`, so it
+does not say which units of the page are picks. The first unit is the one the reply
+proves a pick, and the units after it are sent only where the low-risk label, or a set
+`LOOM_PROMPT_PACK_MIN_CONF` the answer meets, admits them. An answer that abstains is not
 sent, and a `LOOM_PROMPT_PACK_MIN_CONF` that is set is a floor under a picked answer as
-under any other. A reply with no word is sent where the index labels it low-risk.
+under any other.
 
 A reply carries no word when the server
 made no pick, when its inference gateway refused the pick's call for the caller, and

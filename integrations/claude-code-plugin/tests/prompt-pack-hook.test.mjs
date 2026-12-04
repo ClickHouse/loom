@@ -767,7 +767,7 @@ test("a bug report's first pick is sent at a medium or high risk label when the 
     // not sure: nothing at any label; no word (no pick model, a pick skipped, cut or failed): the label gates the answer
     for (const word of ["low", ""]) assert.deepEqual(await asked(risk, word), SILENT, `${word} ${risk}`);
   }
-  // at a low label the answer is sent as before, the units after the first included
+  // at a low label the label admits the answer: the units after the first are sent too
   assert.match(context(await asked("low", "high")), /src\/parser2\.py:10-14 combine2/);
   // A confidence the caller names is a floor under every answer, a picked one included.
   assert.deepEqual(await asked("medium", "high", { LOOM_PROMPT_PACK_MIN_CONF: "0.6" }), SILENT);

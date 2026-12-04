@@ -1047,8 +1047,9 @@ test("a picked page can hold units the model did not pick: past the label none o
   const report = "why does the upload crash on an empty bucket name";
   const body = searchBody({ org: "o", namespace: "code-x" }, report, { topK: 4, token: "" });
   const unit = (name) => ({ path: `src/${name}.py`, start_line: 10, end_line: 14, symbol: name, kind: "function" });
-  // The server serves the picks first and the rest of its ranking after them, and the reply
-  // does not say how many picks there are. Here the model chose one unit.
+  // The server serves the picks first and the rest of its ranking after them, and no field
+  // of the reply names how many picks there are or marks a unit as one. Here the model chose
+  // one unit.
   const pick = unit("chosen");
   const ranking = ["ranked2", "ranked3", "ranked4"].map(unit);
   const answer = (word, risk) => ({
