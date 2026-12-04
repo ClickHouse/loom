@@ -106,8 +106,8 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
     # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
-    # store's recordings; `mcp`: a source worker's registration, which this build does
-    # not manage).
+    # store's recordings; `mcp`: a source worker's registration, which this build serves
+    # only for removal and owner erasure).
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
@@ -552,8 +552,10 @@ class KnowledgeSourceRemoveInput(BaseModel):
     them over its next passes. With `delete_documents` true it also takes a source
     already retired (removed keeping its documents, or retired with its namespace), so
     those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may, a connected source's owner with writer, and for a crawl source
-    only an admin who also holds the org-wide role; `confirm` must equal the name. A
+    namespace admin may, a connected or worker source's owner with writer, and for a crawl
+    source only an admin who also holds the org-wide role; `confirm` must equal the name.
+    A worker source keeps its stored registration and queues nothing, answering
+    `documents_pending` 0 even with `delete_documents`. A
     mirrored source always queues retirement of its own copies, regardless of
     `delete_documents`, and answers no document count. A crawl source an offline restore
     retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""

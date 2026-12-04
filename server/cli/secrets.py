@@ -223,13 +223,15 @@ async def _reseal_sources(
     column: str, purpose: str, *, dry_run: bool, ch: Any
 ) -> tuple[int, list[str]]:
     """Owner erasure deletes registry rows physically, so each row is resealed under its
-    namespace's source lease from a re-read: a row erased or rewritten since the scan
-    is left as it is. How many were resealed, and the keys of those neither root opens."""
+    namespace's source lease from a re-read: a row erased since the scan is left, and any
+    other is resealed from its newest version. A lease held past its wait answers
+    `OVERLOADED` and stops the reseal; run it again. How many were resealed, and the keys
+    of those neither root opens."""
     from server.core.ch import sequential_reads
     from server.knowledge.app.sources import sources_lease
 
     scanned = await ch.query_all(
-        "SELECT org, namespace, name, version FROM loom.knowledge_sources FINAL "
+        "SELECT org, namespace, name FROM loom.knowledge_sources FINAL "
         f"WHERE {column} != '' ORDER BY org, namespace, name"
     )
     count = 0
@@ -243,7 +245,8 @@ async def _reseal_sources(
                     "AND namespace = {ns:String} AND name = {name:String} LIMIT 1",
                     params=key,
                 )
-            # The lease returns the newest row, so it is resealed whatever wrote it since.
+            # Under the lease this read is the newest row, so it is resealed whatever wrote
+            # it since.
             if row is None or not row[column]:
                 continue
             new, opens = _resealed_value(str(row[column]), (), purpose)
