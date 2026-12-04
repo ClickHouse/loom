@@ -345,6 +345,7 @@ async def test_a_copy_holding_a_high_shape_past_the_clip_is_not_served(monkeypat
         {"api_key": "a1B2" * 750},  # a keyed secret longer than a raw-text pair is read
         'config: {"password": "hunter2xyz"}',  # a string holding a JSON fragment
     ],
+    ids=["keyed_secret", "json_fragment"],
 )
 @pytest.mark.asyncio
 async def test_a_copy_is_read_both_as_text_and_as_a_stored_value(monkeypatch, copy):

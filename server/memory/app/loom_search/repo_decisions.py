@@ -147,7 +147,9 @@ async def memory_with_repo_decisions(
     """`loom_search`'s memory leg: the memory search, and — when the code
     scope names a repository the caller may read (`repo_namespace`) — its
     decisions, merged into the one section. Base failures and typed input
-    refusals from either read propagate."""
+    refusals from either read propagate. It marks `mem_input` as taking no
+    `body_budget_tokens` (`_no_larger_budget`): the leg is what every page of
+    loom_search runs, and loom_search takes none."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.request import apply_explain_default
     from server.memory.app.search.telemetry import credit_merged_hits
