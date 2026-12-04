@@ -5,6 +5,7 @@ hash of a symbol.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -24,7 +25,7 @@ from server.code.store.index.symbol_rank import (
     demote_noise_paths,
     return_type_from_signature,
 )
-from server.core.ch_params import FIELD_BYTES, chunks
+from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 
@@ -51,6 +52,21 @@ def _marks_in_force(keys: str) -> str:
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND {keys} AND state_value != ''
     """
+
+
+def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
+    """`paths` grouped so one statement's two list parameters each render within
+    `FIELD_BYTES`: the paths, and every path's mark under each tier. The marks list is
+    the larger — four marks a path, each prefixed — and it is the one a round of long
+    paths pushes past the field's bound. Both are cut together because a mark answers
+    for its own path: a mark bound in another statement reads that path fresh here."""
+    return chunks_multi(
+        paths,
+        widths=lambda p: (
+            rendered_width(p),
+            sum(rendered_width(f"{SCIP_STALE_PREFIX}{t.producer}:{p}") for t in TIERS),
+        ),
+    )
 
 
 def _concat_key_parts(refs: list[str]) -> str:
@@ -566,20 +582,25 @@ class SymbolsMixin(CodeRepoBase):
         keyed by batch with no path column and a seven-day TTL, so they
         cannot say which files the tier covers now. `tier` leads the sort key
         after the identity and the path
-        bloom filter prunes the rest; plain WHERE."""
+        bloom filter prunes the rest; plain WHERE. The paths travel in lists that each
+        fit one HTTP form field (`chunks`), so a round of long paths is read in parts
+        rather than refused whole."""
         if not paths:
             return set()
-        rows = await self._ch.query_all(
-            """
-            SELECT DISTINCT path
-            FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tier = 'scip' AND path IN {paths:Array(String)}
-              AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns, "paths": paths[:200]},
-        )
-        return {str(r["path"]) for r in rows}
+        covered: set[str] = set()
+        for part in chunks(list(dict.fromkeys(paths))):
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path
+                FROM loom.code_symbols FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tier = 'scip' AND path IN {paths:Array(String)}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            covered |= {str(r["path"]) for r in rows}
+        return covered
 
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
@@ -592,34 +613,39 @@ class SymbolsMixin(CodeRepoBase):
         is a tree the compiler tier's rows no longer describe; a skipped document left
         the rows of its earlier state, until this build applies the file again or, for an
         entry whose tier its worker runs, that worker's pass finds a later apply of it
-        published (`_marks_in_force`)."""
+        published (`_marks_in_force`). Both lists travel in statements that each fit one
+        HTTP form field, `paths` and its four marks a path cut together
+        (`_stale_read_groups`)."""
         if not paths:
             return set()
-        asked = list(dict.fromkeys(paths))[:200]
-        # the asked paths' marks under every tier: point keys, never the whole prefix
-        marks = [f"{SCIP_STALE_PREFIX}{t.producer}:{p}" for t in TIERS for p in asked]
-        rows = await self._ch.query_all(
-            """
-            WITH
-                (SELECT maxIf(updated_at, state_key = 'scip_commit')
-                 FROM loom.code_index_state FINAL
-                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
-                (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
-                 FROM loom.code_index_state FINAL
-                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
-            SELECT path
-            FROM loom.code_files FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-              AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
-              AND path NOT IN ("""
-            + _marks_in_force("state_key IN {marks:Array(String)}")
-            + """)
-            """,
-            {"org": org, "ns": ns, "paths": asked, "marks": marks},
-        )
+        asked = list(dict.fromkeys(paths))
+        fresh: set[str] = set()
+        for group in _stale_read_groups(asked):
+            # the group's marks under every tier: point keys, never the whole prefix
+            marks = [f"{SCIP_STALE_PREFIX}{t.producer}:{p}" for t in TIERS for p in group]
+            rows = await self._ch.query_all(
+                """
+                WITH
+                    (SELECT maxIf(updated_at, state_key = 'scip_commit')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
+                    (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
+                SELECT path
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                  AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
+                  AND path NOT IN ("""
+                + _marks_in_force("state_key IN {marks:Array(String)}")
+                + """)
+                """,
+                {"org": org, "ns": ns, "paths": group, "marks": marks},
+            )
+            fresh |= {str(r["path"]) for r in rows}
         # the query names the FRESH paths; every other asked path is stale
-        return set(asked) - {str(r["path"]) for r in rows}
+        return set(asked) - fresh
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str | None = None) -> set[str]:
         """The paths `tier` (every tier when None) holds marked stale
