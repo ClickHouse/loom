@@ -141,6 +141,7 @@ still gets file-level impact.
 | Go (`.go`)                                                                             | yes                   | calls, inherits (interface embedding, structural implementation); SQL islands | `scip-go`         |
 | Rust (`.rs`)                                                                           | yes                   | calls, `use` imports, inherits (trait impls)                                  | —                 |
 | Java (`.java`)                                                                         | yes                   | calls (imports bind names, no import edges); SQL islands                      | —                 |
+| Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
 | Shell (`.sh`, `.bash`, `.bats`, shebang, rc files)                                     | yes                   | calls (commands), `source` includes                                           | —                 |
 | Prisma (`.prisma`)                                                                     | yes                   | model relations                                                               | —                 |
 | Protocol Buffers (`.proto`), FlatBuffers (`.fbs`)                                      | yes                   | imports, type uses                                                            | —                 |
