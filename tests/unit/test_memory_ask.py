@@ -146,11 +146,14 @@ async def test_a_shared_row_cut_by_the_body_budget_keeps_its_larger_budget_hint(
     search's hits as served, so a shared row the budget cut keeps its larger-budget `next`,
     and the call to repeat is the ask with a larger budget."""
     from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+    from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 
     cut = _hit("runbook", excerpt="the clip")
+    cut._row_identity = (SHARED_AGENT, "-", "-")  # a shared row, as the search builds one
     cut.body_truncated, cut.next = True, LARGER_BUDGET_NEXT
     ask_env.search_output = _search_output([cut])
     out = await _run(allow_synthesis=False, bodies="unit", body_budget_tokens=500)
+    assert is_shared_row(out.results[0])
     assert (out.results[0].body_truncated, out.results[0].next) == (True, LARGER_BUDGET_NEXT)
     searched = ask_env.search_inputs[-1]
     assert (searched.bodies, searched.body_budget_tokens) == ("unit", 500)
