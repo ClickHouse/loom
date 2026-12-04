@@ -27,7 +27,13 @@ CONFIG_ENTRY_READERS = {
     "insights/app/sql_access.py",
 }
 # The snapshot's internals and the raw configuration: only repos.py reads them.
-INTERNALS = {"_configured_from_env", "_with_registry", "_registry_repos", "_page_namespaces"}
+INTERNALS = {
+    "_configured_from_env",
+    "_configured_entries",
+    "_with_registry",
+    "_registry_repos",
+    "_page_namespaces",
+}
 
 
 def _modules() -> list[tuple[str, ast.Module]]:

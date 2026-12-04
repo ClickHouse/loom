@@ -422,7 +422,7 @@ async def test_a_block_reads_a_registry_snapshot_that_replaces_the_one_it_read(
     assert derivations == [1]
 
 
-async def test_nothing_is_held_once_the_block_ends(
+async def test_what_a_block_held_is_not_read_once_it_ends(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The operator's configuration is read once per block: a change to it is in the

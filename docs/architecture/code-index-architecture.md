@@ -86,9 +86,11 @@ it on the host that served the call; every other host's sweep removes its own co
 `configured_repos()` and `config_entries()` derive the operator's entries on every call:
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A call that asks about every entry in turn (`code.repos`, whose gate reads
-each entry's classification) runs inside `repos.derived_once()`. Within the block the
-task derives them once, reads a registry snapshot that replaces the one it read at the
-next call, and holds nothing once the block ends.
+each entry's classification), or about every memory of a namespace (the reads behind
+`namespace.validate`'s code checks, which ask each memory for its repository's trunk),
+runs inside `repos.derived_once()`. Within the block the task derives them once and
+reads a registry snapshot that replaces the one it read at the next call. No task reads
+what a block held once it has ended.
 
 ### A repository's branches
 
