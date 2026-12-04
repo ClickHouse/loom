@@ -1538,7 +1538,7 @@ def test_a_returned_string_refuses_control_characters_as_schema_and_size_as_limi
 
 
 @pytest.mark.asyncio
-async def test_a_listed_title_loom_cannot_show_reads_under_the_identity(
+async def test_a_listed_title_loom_cannot_show_is_replaced_by_the_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with synthetic_server(monkeypatch) as state, client() as remote:
@@ -1621,7 +1621,7 @@ def test_a_cursor_a_closed_object_leaves_out_is_refused_at_setup() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_search_hit_title_loom_cannot_show_reads_under_the_identity(
+async def test_a_search_hit_title_loom_cannot_show_is_replaced_by_the_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with (
@@ -1643,7 +1643,7 @@ def test_a_selected_id_the_read_input_schema_refuses_is_refused_at_setup() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_title_the_schema_pins_elsewhere_reads_under_the_identity(
+async def test_a_title_the_schema_pins_elsewhere_is_replaced_by_the_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conf = config(tools=True)
