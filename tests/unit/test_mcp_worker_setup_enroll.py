@@ -5,10 +5,10 @@ from types import MappingProxyType
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
+import pydantic
 import pytest
 
 from server.auth.jwt import AuthInfo
-from server.core.errors import ValidationError
 from server.knowledge.api.models_worker_setup import WorkerEnrollInput, WorkerEnrollOutput
 from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app import mcp_worker_setup_enroll as enroll
@@ -212,12 +212,10 @@ async def test_a_refused_enrollment_answers_its_reason_only(monkeypatch, reason)
     assert (await member.enroll()) == WorkerEnrollOutput(status=reason)
 
 
-@pytest.mark.asyncio
-async def test_a_generation_past_the_bigint_range_is_invalid(monkeypatch) -> None:
-    member = _Member(monkeypatch)
-    with pytest.raises(ValidationError):
-        await member.enroll(connection_generation=str(2**63))
-    member.member.assert_not_awaited()
+def test_a_generation_past_the_bigint_range_is_invalid() -> None:
+    assert _input(connection_generation=str(2**63 - 1)).connection_generation == str(2**63 - 1)
+    with pytest.raises(pydantic.ValidationError):
+        _input(connection_generation=str(2**63))
 
 
 @pytest.mark.parametrize("generation", ["0", "-1", "01", "1.0", " 1", "1" * 20, 5])
@@ -250,7 +248,7 @@ async def test_a_transaction_check_is_fenced_on_its_own_connection(monkeypatch) 
     conn = object()
     erasing = AsyncMock(return_value=False)
     locked = AsyncMock(return_value=_APPROVAL)
-    monkeypatch.setattr(enroll, "_namespace_erasing", erasing)
+    monkeypatch.setattr(enroll, "namespace_erasing", erasing)
     monkeypatch.setattr(enroll.approvals, "current_on", locked)
     calls = member.member.await_count
     assert await check(conn) == _APPROVAL.generation
@@ -275,7 +273,7 @@ async def test_the_erasure_fence_reads_the_namespace_ledger(monkeypatch) -> None
     scopes = AsyncMock(return_value=[{"scope_type": "namespace", "scope_value": "team"}])
     monkeypatch.setattr(ledger_reads.pg_ledger, "open_namespace_scopes_on", scopes)
     conn = object()
-    assert await enroll._namespace_erasing(conn, "org", "team")
+    assert await enroll.namespace_erasing(conn, "org", "team")
     scopes.assert_awaited_once_with(conn, "org", "team", 100)
 
 

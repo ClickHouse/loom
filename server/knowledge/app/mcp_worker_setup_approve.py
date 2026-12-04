@@ -2,7 +2,6 @@
 
 from typing import Any
 
-from server.core.errors import ValidationError
 from server.knowledge.api.models_worker_setup import WorkerApproveInput, WorkerApproveOutput
 from server.knowledge.app.mcp_worker_approval import (
     ApprovalChange,
@@ -10,17 +9,14 @@ from server.knowledge.app.mcp_worker_approval import (
     WorkerSetupRefused,
     WorkerSetupUnavailable,
     apply_worker_approval,
+    namespace_erasing,
 )
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 
-_MAX_GENERATION = 2**63 - 1  # the approval table's bigint
-
 
 async def handle_worker_approve(input: WorkerApproveInput) -> WorkerApproveOutput:
     expected = int(input.expected_generation)
-    if expected > _MAX_GENERATION:
-        raise ValidationError("expected_generation is beyond any approval generation")
     modes = 0
     for mode in input.modes:
         modes |= approvals.MODE_BITS[mode]
@@ -42,7 +38,4 @@ async def handle_worker_approve(input: WorkerApproveInput) -> WorkerApproveOutpu
 async def _not_erasing(org: str, namespace: str, subject: str, conn: Any) -> bool:
     """Namespace erasure deletes a collection's approvals; an owner's or a user's erasure
     holds none of them, so the approving subject does not narrow the check."""
-    # Imported here: the erasure saga imports the knowledge plane.
-    from server.erasure.app import ledger_reads
-
-    return not await ledger_reads.namespace_erasure_open_on(conn, org, namespace)
+    return not await namespace_erasing(conn, org, namespace)

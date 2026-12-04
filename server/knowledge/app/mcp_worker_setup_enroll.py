@@ -12,10 +12,10 @@ from typing import TYPE_CHECKING
 
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
-from server.core.errors import ValidationError
 from server.knowledge.api.models_worker_setup import WorkerEnrollInput, WorkerEnrollOutput
 from server.knowledge.app.mcp_worker_approval import (
     WorkerSetupRefused,
+    namespace_erasing,
     require_worker_member,
     write_origin,
 )
@@ -35,13 +35,9 @@ if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 
-_MAX_GENERATION = 2**63 - 1  # the account table's bigint
-
 
 async def handle_worker_enroll(input: WorkerEnrollInput) -> WorkerEnrollOutput:
     generation = int(input.connection_generation)
-    if generation > _MAX_GENERATION:
-        raise ValidationError("connection_generation is beyond any connection generation")
     with private_work():
         auth = current_auth()
         if auth is None:
@@ -105,7 +101,7 @@ async def _authority(
             if current_routes() is not routes:
                 return None
             return _enrollable(await approvals.current(key), key, routes)
-        if await _namespace_erasing(conn, input.org, input.namespace):
+        if await namespace_erasing(conn, input.org, input.namespace):
             return None
         try:
             approval = await approvals.current_on(conn, key, lock=True)
@@ -129,10 +125,3 @@ def _enrollable(
         for mode, bit in approvals.MODE_BITS.items()
     )
     return approval.generation if provisioned else None
-
-
-async def _namespace_erasing(conn: Connection, org: str, namespace: str) -> bool:
-    # Imported here: the erasure saga imports the knowledge plane.
-    from server.erasure.app import ledger_reads
-
-    return await ledger_reads.namespace_erasure_open_on(conn, org, namespace)

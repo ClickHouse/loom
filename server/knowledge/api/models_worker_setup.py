@@ -5,7 +5,7 @@ own worker account."""
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
 from server.knowledge.domain.mcp_worker_source import WorkerMode
@@ -13,8 +13,21 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 # A Postgres bigint as exact decimal text, which a JSON number cannot carry past 2**53.
-_Generation = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,18})$")]
-_PositiveGeneration = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$")]
+_MAX_GENERATION = 2**63 - 1  # the approval and account tables' bigint
+
+
+def _bigint(value: str) -> str:
+    if int(value) > _MAX_GENERATION:
+        raise ValueError("beyond any generation")
+    return value
+
+
+_Generation = Annotated[
+    str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,18})$"), AfterValidator(_bigint)
+]
+_PositiveGeneration = Annotated[
+    str, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$"), AfterValidator(_bigint)
+]
 
 
 class WorkerProfileCursor(BaseModel):

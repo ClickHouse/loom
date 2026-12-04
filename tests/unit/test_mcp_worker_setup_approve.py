@@ -2,9 +2,9 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
+import pydantic
 import pytest
 
-from server.core.errors import ValidationError
 from server.erasure.app import ledger_reads
 from server.knowledge.api.models_worker_setup import WorkerApproveInput
 from server.knowledge.app import mcp_worker_setup_approve as approve
@@ -79,12 +79,10 @@ async def test_an_empty_mode_list_revokes(monkeypatch) -> None:
     assert change.modes == 0 and change.expected_generation == 8
 
 
-@pytest.mark.asyncio
-async def test_a_generation_past_the_bigint_range_is_invalid(monkeypatch) -> None:
-    apply = _apply(monkeypatch)
-    with pytest.raises(ValidationError):
-        await approve.handle_worker_approve(_input(expected_generation=str(2**63)))
-    apply.assert_not_awaited()
+def test_a_generation_past_the_bigint_range_is_invalid() -> None:
+    assert _input(expected_generation=str(2**63 - 1)).expected_generation == str(2**63 - 1)
+    with pytest.raises(pydantic.ValidationError):
+        _input(expected_generation=str(2**63))
 
 
 @pytest.mark.parametrize(
