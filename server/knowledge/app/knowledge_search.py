@@ -122,7 +122,7 @@ class CheckedSearch:
     ordinary_rerank_possible: bool = False
     # The served render's notes; the ordinary fallback swaps in its own.
     held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.hold([]))
-    _noted: list[str] = dataclasses.field(init=False)
+    _noted: list[degradations.Entry] = dataclasses.field(init=False)
     _failed: bool = dataclasses.field(default=False, init=False)
     _checking: asyncio.Lock = dataclasses.field(
         default_factory=asyncio.Lock, init=False, repr=False
@@ -284,13 +284,14 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
 
 async def _attempt(
     render: Awaitable[KnowledgeSearchOutput],
-) -> tuple[KnowledgeSearchOutput, list[str]]:
-    """A render's answer and the notes it took. A render that raises, one that lost a
-    mirrored document among them, takes its notes with it: a rerank or span fallback of
-    an answer not served must not be named."""
-    with degradations.scoped():
+) -> tuple[KnowledgeSearchOutput, list[degradations.Entry]]:
+    """A render's answer and the notes it took, as its scoped list stands (with its held
+    groups and `unkeepable` mark). A render that raises, one that lost a mirrored
+    document among them, takes its notes with it: a rerank or span fallback of an answer
+    not served must not be named."""
+    with degradations.scoped() as noted:
         output = await render
-        return output, degradations.current()
+    return output, noted
 
 
 # The fields that narrow a knowledge.search to part of the namespace's documents.

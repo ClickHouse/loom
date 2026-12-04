@@ -348,7 +348,7 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
     input = input.model_copy(deep=True)
     with private_work() if plan.marked else nullcontext():
         # a build that raises serves nothing, and takes its notes with it
-        with degradations.scoped():
+        with degradations.scoped() as noted:
             ch = get_client()
             fill = _StackFill(budget=input.token_budget)
             await _stack_profile(input, fill)
@@ -373,7 +373,7 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
                 except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
                     degradations.partial("memory.stack", "knowledge_dropped", e)
                     log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
-            noted = degradations.current()
+        # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 
 

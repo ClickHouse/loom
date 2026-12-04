@@ -108,6 +108,23 @@ def test_an_unkeepable_unit_names_nothing_and_keeps_its_callers_answer_out():
     assert not D.keepable() and D.on_response({}) == {}
 
 
+def test_a_scoped_list_held_as_it_stands_keeps_its_groups_and_mark():
+    """A step that holds its scoped list (the memory stack, a knowledge render) keeps a
+    group set inside it, which a later swap still changes, and its `unkeepable` mark;
+    swapping the step's own group empty takes all of them back."""
+    D.begin()
+    with D.unit():
+        with D.scoped() as noted:
+            inner = D.hold([])
+            D.unkeepable()
+        step = D.hold(noted)
+        assert D.current() == [] and not D.keepable()  # the mark alone
+        inner.swap(["knowledge: ordinary (y)"])
+        assert D.current() == ["knowledge: ordinary (y)"]
+        step.swap([])
+        assert D.current() == [] and D.keepable()
+
+
 def test_a_held_group_at_the_cap_keeps_no_note_out():
     D.begin()
     full = [f"x: {i}" for i in range(D._MAX_NOTES)]

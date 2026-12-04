@@ -134,7 +134,7 @@ def test_verdict_needs_the_control_before_a_negative() -> None:
 class _Repo:
     def __init__(self, *, history_fails: bool = False, fails: frozenset[str] = frozenset()) -> None:
         self.history_fails = history_fails
-        # `declaration` (the subject's), `control` (the control's), `randomizer`
+        # `declaration` (the subject's), `control` (the control's), `randomizer`, `tests`
         self.fails = fails
         self.calls: list[tuple[str, Any]] = []
 
@@ -192,6 +192,8 @@ class _Repo:
         scope=None,
     ):
         self.calls.append(("grep_files", pattern))
+        if "tests" in self.fails:
+            raise TimeoutError("files down")
         return [], 21 if "use_skip" in pattern else 0
 
 
@@ -292,6 +294,21 @@ async def test_a_failed_declaration_or_randomizer_read_is_named(wired) -> None:
         ]
     assert (out.verdict, out.causes) == ("known", ["randomizer_unread"])
     assert not out.randomized_in_ci["randomized"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_test_count_is_named_in_degraded_only(wired) -> None:
+    """An unread test count is no count of zero: `degraded` names the read, and `causes`
+    and the verdict, which it does not decide, are as with the count read."""
+    wired(_Repo(fails=frozenset({"tests"})))
+    with degradations.unit():
+        out = await h.handle_code_setting_facts(
+            CodeSettingFactsInput(org=ORG, namespace=NS, name="use_skip_indexes_if_final")
+        )
+        assert degradations.current() == [
+            f"code_index: setting_tests_unread ({caller_text(TimeoutError('files down'))})"
+        ]
+    assert (out.verdict, out.causes, out.tests_total) == ("known", [], 0)
 
 
 @pytest.mark.asyncio

@@ -180,6 +180,23 @@ async def test_a_later_fallback_replaces_the_served_renders_notes(monkeypatch):
     assert degradations.current() == []
 
 
+async def test_a_served_render_carries_its_unkeepable_mark_to_the_callers_unit(monkeypatch):
+    """A render's scoped list is held as it stands: a mark set in it keeps the caller's
+    unit out of its caches, though it names nothing."""
+    from server.observability import degradations
+
+    async def marks(_endpoint, _query, hits, _top):
+        degradations.unkeepable()
+        return hits, True
+
+    pending = _rerank_fails_then(monkeypatch, None, None, None, None)
+    monkeypatch.setattr(app, "_rerank", marks)
+    with degradations.unit():
+        result = await pending
+        assert not result.lost
+        assert degradations.current() == [] and not degradations.keepable()
+
+
 async def test_a_fallback_whose_render_fails_names_nothing_of_the_discarded_render(monkeypatch):
     """The ordinary render raised: nothing of the search is served, so the mixed render's
     rerank note goes; the caller names the failure."""

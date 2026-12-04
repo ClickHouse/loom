@@ -48,14 +48,16 @@ _MAX_REASON = 160
 class Held:
     """The notes of an answer a later step may replace (a checked document search that
     falls back to its ordinary render): listed in the request while held, and replaced
-    whole by `swap`. Another holder of the same note keeps its own copy."""
+    whole by `swap`. Another holder of the same note keeps its own copy. A scoped list
+    held as it stands keeps its groups, which a later swap still changes, and its
+    `unkeepable` mark, which the swap takes back with its notes."""
 
     __slots__ = ("entries",)
 
-    def __init__(self, entries: list[str]) -> None:
+    def __init__(self, entries: list[Entry]) -> None:
         self.entries = list(entries)
 
-    def swap(self, entries: list[str]) -> None:
+    def swap(self, entries: list[Entry]) -> None:
         self.entries = list(entries)
 
 
@@ -68,24 +70,37 @@ class _Unkept:
 
 _UNKEPT = _Unkept()
 
-_notes: contextvars.ContextVar[list[str | Held | _Unkept] | None] = contextvars.ContextVar(
+# What a note list holds: a note, a held group, or the `unkeepable` mark
+Entry = str | Held | _Unkept
+
+_notes: contextvars.ContextVar[list[Entry] | None] = contextvars.ContextVar(
     "loom_degradations", default=None
 )
 
 
-def _flat(lst: list[str | Held | _Unkept] | None) -> list[str]:
+def _flat(lst: list[Entry] | None) -> list[str]:
     """The distinct notes of a list, a held group's in its place, at most `_MAX_NOTES`."""
     out: list[str] = []
-    for item in lst or ():
-        if isinstance(item, _Unkept):
-            continue
-        for entry in item.entries if isinstance(item, Held) else (item,):
-            if entry not in out and len(out) < _MAX_NOTES:
-                out.append(entry)
+
+    def walk(items: list[Entry]) -> None:
+        for item in items:
+            if isinstance(item, Held):
+                walk(item.entries)
+            elif isinstance(item, str) and item not in out and len(out) < _MAX_NOTES:
+                out.append(item)
+
+    walk(lst or [])
     return out
 
 
-def _bound() -> list[str | Held | _Unkept]:
+def _marked(lst: list[Entry]) -> bool:
+    """Whether a list, or a group it holds, carries the `unkeepable` mark."""
+    return any(
+        item is _UNKEPT or (isinstance(item, Held) and _marked(item.entries)) for item in lst
+    )
+
+
+def _bound() -> list[Entry]:
     lst = _notes.get()
     if lst is None:
         lst = []
@@ -93,7 +108,7 @@ def _bound() -> list[str | Held | _Unkept]:
     return lst
 
 
-def _add(lst: list[str | Held | _Unkept], entry: str) -> None:
+def _add(lst: list[Entry], entry: str) -> None:
     """List a note once, at most `_MAX_NOTES` of them, counting only the request's own
     notes: a held group a later swap may empty does not stand in for one."""
     own = [item for item in lst if isinstance(item, str)]
@@ -107,12 +122,12 @@ def begin() -> None:
 
 
 @contextmanager
-def scoped() -> Iterator[list[str | Held | _Unkept]]:
+def scoped() -> Iterator[list[Entry]]:
     """A fresh note list inside the block, and the caller's back after it: a unit of a
     worker's pass (one review brief) reads only its own notes, and a request that runs
     the pass inline keeps its own. It yields the block's own list, which `restore` lists
     in the caller's with its held groups and `unkeepable` mark."""
-    own: list[str | Held | _Unkept] = []
+    own: list[Entry] = []
     token = _notes.set(own)
     try:
         yield own
@@ -209,12 +224,12 @@ def keepable() -> bool:
     """Whether a cache may keep what this unit built: it noted nothing and called no
     `unkeepable()`."""
     lst = _notes.get() or []
-    return not _flat(lst) and _UNKEPT not in lst
+    return not _flat(lst) and not _marked(lst)
 
 
-def hold(entries: list[str]) -> Held:
+def hold(entries: list[Entry]) -> Held:
     """List `entries` in this request as one `Held` group, which the answer's replacement
-    swaps."""
+    swaps: notes, or a `scoped()` list as it stands."""
     held = Held(entries)
     _bound().append(held)
     return held
@@ -238,6 +253,7 @@ def on_response(body: Any) -> Any:
 
 
 __all__ = [
+    "Entry",
     "Held",
     "begin",
     "current",

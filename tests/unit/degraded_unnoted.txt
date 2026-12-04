@@ -1,7 +1,9 @@
-# Broad and timeout handlers in the code, memory, knowledge and tracker apps and the LLM
-# clients that name nothing in `degraded`, each with why it need not
-# (tests/unit/test_degraded_unnoted.py lists the dirs and the categories). The list only
-# shrinks: a handler that serves a smaller answer notes it.
+# The sites tests/unit/test_degraded_unnoted.py scans in the code, memory, knowledge and
+# tracker apps and the LLM clients that name nothing in `degraded`, each with why it need
+# not: broad handlers (`path::function::ordinal`), timeout handlers
+# (`path::function::timeout::ordinal`), refusal handlers (`path::function::refused::ordinal`)
+# and gather branches (`path::function::gather::ordinal`). The test lists the dirs and
+# the categories. The list only shrinks: a site that serves a smaller answer notes it.
 
 server/code/app/answers.py::_memory_context_cacheable::1                               cache_fallback
 server/code/app/answers_cache.py::_check_stored::1                                     write

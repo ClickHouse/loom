@@ -389,3 +389,36 @@ async def test_a_stack_holds_its_build_notes_for_a_caller_that_drops_it(monkeypa
     assert degradations.current() == ["memory.stack: profile_dropped (x)"]
     checked.discard()
     assert degradations.current() == []
+
+
+async def test_a_stack_holds_a_mark_and_a_group_its_build_set(monkeypatch):
+    """The build's scoped list is held as it stands: an `unkeepable` mark set inside the
+    stack keeps the caller's unit out of its caches, a group held inside it is still the
+    one a later swap changes, and dropping the stack takes both back."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.observability import degradations
+
+    inner: list[degradations.Held] = []
+
+    async def profile(input, fill):
+        inner.append(degradations.hold([]))
+        degradations.unkeepable()
+
+    async def nothing(*_a):
+        return ""
+
+    monkeypatch.setattr(stack, "get_client", lambda: None)
+    monkeypatch.setattr(stack, "_stack_profile", profile)
+    monkeypatch.setattr(stack, "_stack_pinned", nothing)
+    monkeypatch.setattr(stack, "_stack_recent", nothing)
+    degradations.begin()
+    with degradations.unit():
+        checked = await stack.run_checked_stack(
+            MemoryStackInput(org="acme", namespace="docs", agent="reader"),
+            source_access.ReadPlan("acme"),
+        )
+        assert degradations.current() == [] and not degradations.keepable()  # the mark alone
+        inner[0].swap(["knowledge: ordinary (y)"])
+        assert degradations.current() == ["knowledge: ordinary (y)"]
+        checked.discard()
+        assert degradations.current() == [] and degradations.keepable()

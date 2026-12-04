@@ -1236,7 +1236,14 @@ async def build_for_merge(
         ):
             # A stored brief is served as it is: a read that raised would never be retried,
             # and the stored copy would be served later without its `degraded`
-            logger.info("review_brief: PR %s served unstored, reads failed: %s", pr_number, failed)
+            logger.info(
+                "review_brief: PR %s served unstored (failed reads %s, a read fell back %s,"
+                " tracker failed %s)",
+                pr_number,
+                failed,
+                not degradations.keepable(),
+                (provenance or {}).get("tracker") == FAILED,
+            )
             payload["stored"] = False
         elif store:
             try:
