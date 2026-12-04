@@ -303,7 +303,9 @@ What a client gets with and without a plugin is in
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
   told of (`did_you_mean`). A token whose claim covers every namespace is not
   refused on the name it gives, so its call runs on that name and nothing is
-  resolved. Over HTTP a namespace is taken as given.
+  resolved. Over HTTP a namespace is taken as given, but for a branch spelled
+  `<repository or namespace>@<branch>`, which a code call resolves on both transports
+  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
@@ -462,9 +464,11 @@ paging and abstain fields. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
-`explain: true` on the call returns the full shape. HTTP, the SDKs and the
-`assistant` toolset always get the full result (on `assistant`, a `memory.search` without
-its per-hit score breakdown).
+`explain: true` on the call returns the full shape. A result served from a fallback or
+a partial read keeps `degraded` at the top
+([degraded answers](./http-api.md#degraded-answers)). HTTP, the SDKs and the `assistant`
+toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
+score breakdown).
 
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified

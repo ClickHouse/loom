@@ -2301,6 +2301,12 @@ pub(crate) fn default_code_repo_set_source_output_not_covering() -> Vec<String> 
 pub(crate) fn default_code_repo_set_source_output_warning() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+pub(crate) fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+pub(crate) fn default_code_review_brief_output_verdict_causes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 pub(crate) fn default_code_review_brief_output_pr_number() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -3955,6 +3961,10 @@ pub(crate) fn default_knowledge_source_list_output_accepts_sources() -> bool {
 }
 pub(crate) fn default_knowledge_source_list_output_self_service() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+pub(crate) fn default_knowledge_source_live_output_document() -> Option<KnowledgeSourceLiveDocument>
+{
+    serde_json::from_str("null").expect("schema default")
 }
 pub(crate) fn default_knowledge_source_parsed_link_kind() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -6823,6 +6833,12 @@ pub(crate) fn default_observe_record_output_narrative_chars() -> Integer {
 }
 pub(crate) fn default_observe_record_output_skipped_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+pub(crate) fn default_ops_incident_age_s() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_ops_incidents_output_incidents() -> Vec<OpsIncident> {
+    serde_json::from_str("[]").expect("schema default")
 }
 pub(crate) fn default_projection_failure_row_agent() -> String {
     serde_json::from_str("\"\"").expect("schema default")

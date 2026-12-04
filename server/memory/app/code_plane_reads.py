@@ -19,6 +19,7 @@ from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
 from server.memory.store.code_links import LinkRow
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -310,7 +311,9 @@ async def _definitions_at(
             files = await _parse_link_source(
                 code.parsed_link_paths(org, code_namespace, head, unique, named=named)
             )
-    except (gitrepo.GitError, code.ParseFailed, TimeoutError):
+    except (gitrepo.GitError, code.ParseFailed, TimeoutError) as e:
+        # served as trunk has it: a read or parse that failed, or ran past its fixed bound
+        degradations.partial("code_lessons", "branch_code_state_unread", e)
         return None
     if files is None:
         return None

@@ -25,6 +25,7 @@ from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.index.verdicts import is_abstain, outline_verdict
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,8 @@ async def _container_skeleton(
             repo.class_skeleton_chunk(org, ns, path, qn),
             repo.outline_for_path(org, ns, path),
         )
-    except Exception:  # noqa: BLE001 — additive: the joined body still ships
+    except Exception as exc:  # noqa: BLE001 — additive: the joined body still ships
+        degradations.partial("code_index", "class_outline_dropped", exc)
         logger.warning("code.symbol skeleton read failed for %s", qn)
         return await symbol_body(repo, org, ns, sym), [], ""
     body = str(skel["content"]) if skel else await symbol_body(repo, org, ns, sym)
@@ -230,7 +232,8 @@ async def _reference_head(repo: CodeRepo, org: str, ns: str, path: str) -> tuple
     fails or the row is not there, and the verdict then stands."""
     try:
         rows = await repo.chunks_of_path(org, ns, path, limit=1)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — the verdict stands without the head
+        degradations.partial("code_index", "reference_head_unread", e)
         logger.debug("reference head read skipped: %s", e)
         return "", False
     if not rows:

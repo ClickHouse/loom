@@ -72,11 +72,13 @@ import {
   promptRecallMode,
   readStdinText,
   resolveScope,
+  resolveServerUrl,
   resolveToken,
   runHooksTogether,
 } from "../lib/loom-client.mjs";
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
+import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
 import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
@@ -224,6 +226,8 @@ function keepBegin(payload) {
 }
 
 async function hook(script, event, client) {
+  // An invalid endpoint throws here, before a job file is written or a copy started.
+  resolveServerUrl();
   const raw = await readStdinText();
   // The session's test report goes with the session, whatever else is recorded.
   if (event === "SessionEnd") endReport(parsePayload(raw).session_id);
@@ -254,6 +258,8 @@ async function hook(script, event, client) {
 }
 
 async function replay(event, jobPath) {
+  // A replay from the agent's shell goes to the hooks' server.
+  useHooksServer();
   let raw = null;
   try {
     raw = readPrivateFile(jobPath);

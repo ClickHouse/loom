@@ -20,6 +20,7 @@ from server.memory.api.models_loom_search import (
 )
 from server.memory.app.loom_search.fanout import search_sections
 from server.memory.app.loom_search.tracker_leg import prepare_tracker_search
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     try:
         read, _ = await namespaces_to_search(input.org, input.namespace, namespace_scope)
     except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
+        degradations.partial("loom_search", "namespaces_unresolved", e)
         log.warning("search namespace resolution failed (non-fatal): %s", e)
         # Consent is narrowed below over the addressed namespace (plus the code
         # scope's repository namespace), so no leg reads wider than its consent.

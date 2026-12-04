@@ -92,7 +92,7 @@ preserves all three states. `Get` reads a concrete value and `IsNull` tests
 for explicit null. Open values and unions with different JSON types use
 `json.RawMessage`. The server validates enum values and applies request
 defaults. Top-level responses include the HTTP fields `ignored_args`,
-`did_you_mean` and `mirrored` when the server sends them. Go skips other
+`did_you_mean`, `degraded` and `mirrored` when the server sends them. Go skips other
 unknown keys when decoding into a struct.
 
 The schema hash tracks literal defaults and static factory defaults. Factories

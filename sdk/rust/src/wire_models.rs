@@ -752,6 +752,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.source.live",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
     ("connection.list", true, true, &["org"], &[]),
     ("connection.disconnect", true, false, &["org"], &[]),
     (
@@ -1127,6 +1134,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
     ("ops.health", true, false, &["org"], &[]),
+    ("ops.incidents", true, true, &["org"], &[]),
     ("ops.projection_failures.list", true, false, &["org"], &[]),
     (
         "ops.projection_failures.resolve",
@@ -11059,6 +11067,12 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub new_side_sha: Option<String>,
 }
 impl Default for CodeImpactInput {
     fn default() -> Self {
@@ -11089,6 +11103,7 @@ impl CodeImpactInput {
             per_hop_limit: None,
             offset: None,
             pr_number: None,
+            new_side_sha: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -11179,6 +11194,10 @@ impl CodeImpactInput {
     }
     pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
         self.pr_number = Some(pr_number.into());
+        self
+    }
+    pub fn new_side_sha(mut self, new_side_sha: impl Into<String>) -> Self {
+        self.new_side_sha = Some(new_side_sha.into());
         self
     }
     pub async fn send(
@@ -13808,6 +13827,23 @@ impl CodeReposInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CodeReviewBriefOutputVerdict {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "gaps")]
+    Gaps,
+    #[serde(rename = "no_source_change")]
+    NoSourceChange,
+    #[serde(rename = "nothing_to_check")]
+    NothingToCheck,
+    #[serde(rename = "covered_no_gaps")]
+    CoveredNoGaps,
+    #[serde(rename = "unsettled")]
+    Unsettled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeReviewBriefOutputSource {
     #[serde(rename = "precomputed")]
     Precomputed,
@@ -13833,6 +13869,10 @@ pub enum CodeReviewBriefOutputLedger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeReviewBriefOutput {
+    #[serde(default = "default_code_review_brief_output_verdict")]
+    pub verdict: CodeReviewBriefOutputVerdict,
+    #[serde(default = "default_code_review_brief_output_verdict_causes")]
+    pub verdict_causes: Vec<String>,
     #[serde(default = "default_code_review_brief_output_pr_number")]
     pub pr_number: Integer,
     #[serde(default = "default_code_review_brief_output_merge_sha")]
@@ -27534,6 +27574,116 @@ impl KnowledgeSourceListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeSourceListOutput>, crate::CallFailure> {
         client.call("knowledge.source.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceLiveOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "reconnect")]
+    Reconnect,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLiveDocument {
+    pub source_id: String,
+    pub resource_id: String,
+    pub uri: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub source_link: Option<String>,
+    pub fetched_at: Integer,
+    pub title: String,
+    pub text: String,
+    pub mime_type: String,
+}
+impl std::fmt::Debug for KnowledgeSourceLiveDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KnowledgeSourceLiveDocument")
+            .field("source_id", &self.source_id)
+            .field("fetched_at", &self.fetched_at)
+            .field("mime_type", &self.mime_type)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLiveOutput {
+    pub status: KnowledgeSourceLiveOutputStatus,
+    #[serde(default = "default_knowledge_source_live_output_document")]
+    pub document: Option<KnowledgeSourceLiveDocument>,
+}
+impl std::fmt::Debug for KnowledgeSourceLiveOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KnowledgeSourceLiveOutput")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLiveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub resource_id: String,
+}
+impl std::fmt::Debug for KnowledgeSourceLiveInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KnowledgeSourceLiveInput")
+            .field("org", &self.org)
+            .field("namespace", &self.namespace)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+impl KnowledgeSourceLiveInput {
+    pub fn new(name: impl Into<String>, resource_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            resource_id: resource_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceLiveOutput>, crate::CallFailure> {
+        client.call("knowledge.source.live", &self, options).await
     }
 }
 
@@ -49805,6 +49955,101 @@ impl ObserveRecordInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<ObserveRecordOutput>, crate::CallFailure> {
         client.call("observe.record", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsIncidentsOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "degraded")]
+    Degraded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsIncidentKind {
+    #[serde(rename = "readiness")]
+    Readiness,
+    #[serde(rename = "provider")]
+    Provider,
+    #[serde(rename = "worker")]
+    Worker,
+    #[serde(rename = "requests")]
+    Requests,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsIncidentSeverity {
+    #[serde(rename = "warn")]
+    Warn,
+    #[serde(rename = "error")]
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpsIncident {
+    pub kind: OpsIncidentKind,
+    pub subject: String,
+    pub severity: OpsIncidentSeverity,
+    pub detail: String,
+    #[serde(default = "default_ops_incident_age_s")]
+    pub age_s: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsIncidentsOutputRequests {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "not_permitted")]
+    NotPermitted,
+    #[serde(rename = "unread")]
+    Unread,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpsIncidentsOutput {
+    pub status: OpsIncidentsOutputStatus,
+    #[serde(default = "default_ops_incidents_output_incidents")]
+    pub incidents: Vec<OpsIncident>,
+    pub window_minutes: Integer,
+    pub requests: OpsIncidentsOutputRequests,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpsIncidentsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OpsIncidentsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OpsIncidentsInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OpsIncidentsOutput>, crate::CallFailure> {
+        client.call("ops.incidents", &self, options).await
     }
 }
 

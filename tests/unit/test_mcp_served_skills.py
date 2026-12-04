@@ -279,9 +279,14 @@ def _post(client: TestClient, query: str, method: str, params: dict[str, Any]) -
 def test_the_url_the_claude_code_plugin_ships_is_served_no_skill(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    entry = json.loads((ROOT / "integrations/claude-code-plugin/.mcp.json").read_text())
-    query = urlsplit(entry["mcpServers"]["loom"]["url"]).query.replace("${user_config.mode}", mode)
-    assert parse_qs(query)["schema_profile"] == ["plugin"]
+    plugin = ROOT / "integrations/claude-code-plugin"
+    entry = json.loads((plugin / ".mcp.json").read_text())
+    manifest = json.loads((plugin / ".claude-plugin/plugin.json").read_text())
+    assert entry["mcpServers"]["loom"]["url"] == "${user_config.server_url}"
+    query = urlsplit(manifest["userConfig"]["server_url"]["default"]).query
+    assert parse_qs(query) == {"toolset": ["coding"], "schema_profile": ["plugin"]}
+    if mode != "both":
+        query = f"{query}&mode={mode}"
     client = _client(monkeypatch)
     declared = _post(client, query, "initialize", DECLARES).json()["result"]
     # The entry lists no resource, and in code mode no prompt, and declares neither.

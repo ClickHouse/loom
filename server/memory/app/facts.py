@@ -31,6 +31,7 @@ from server.memory.store.fact_graph import (
     _edge_set_sql,
     _traverse_hop_sql,
 )
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -370,6 +371,7 @@ class _WalkMemo:
             # A write in the walk's own millisecond retires it (`>` below).
             wrote, started = await _after_own_projections(org, ns)
         except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
+            degradations.partial("facts.traverse", "graph_marks_unread", e)
             log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
             return await _handle_facts_traverse_uncached(input)
         key = _traverse_key(input)
@@ -378,12 +380,14 @@ class _WalkMemo:
             return hit[2].model_copy(deep=True)
         window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
         settling = wrote is not None and started - wrote < window
-        if settling and read_your_writes_enabled() and not sequential_reads_active():
-            with sequential_reads():
+        with degradations.unit():
+            if settling and read_your_writes_enabled() and not sequential_reads_active():
+                with sequential_reads():
+                    out = await _handle_facts_traverse_uncached(input)
+            else:
                 out = await _handle_facts_traverse_uncached(input)
-        else:
-            out = await _handle_facts_traverse_uncached(input)
-        if settling:
+            whole = degradations.keepable()  # a walk a read left smaller is not kept
+        if settling or not whole:
             return out
         if len(self.cache) > 512:
             self.cache.clear()
@@ -582,6 +586,7 @@ def _hub_lookup(ch: Any, org: str, namespace: str, hub_degree: int, hub_share: f
                     _HUB_DEGREE_SQL, params={"org": org, "ns": namespace, "ents": missing}
                 )
             except Exception as e:  # noqa: BLE001 — the policy is additive
+                degradations.partial("facts.traverse", "hub_policy_off", e)
                 log.warning("facts.traverse: hub degree lookup failed (open): %s", e)
                 rows = []
             degree_of.update({str(r["entity"]): int(r["d"] or 0) for r in rows})
@@ -735,6 +740,7 @@ async def _colour_by_community(
             n.community_id = assignment.get(n.entity)
         return assignment.get(seed)
     except Exception as e:  # noqa: BLE001 — communities are additive
+        degradations.partial("facts.traverse", "communities_dropped", e)
         log.debug("facts.traverse: community lookup skipped: %s", e)
         return None
 
@@ -774,6 +780,7 @@ async def handle_facts_path(input: FactsPathInput) -> FactsPathOutput:
     try:
         await _after_own_projections(input.org, input.namespace)
     except Exception as e:  # noqa: BLE001 — a path never fails on the graph marks
+        degradations.partial("facts.path", "graph_marks_unread", e)
         log.warning("facts.path: graph marks unread (%s); walking now", e)
     ch = get_client()
     params: dict[str, Any] = {

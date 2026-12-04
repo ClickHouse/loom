@@ -300,6 +300,22 @@ def test_page_two_is_a_point_read_with_zero_embedding_calls(
     assert nxt["o"] == 5 and nxt["r"] == _fixture_pool_id(inp, "run1")
 
 
+def test_a_pool_row_without_notes_serves_its_page_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pool row a previous build parked has no `degraded` key: its page is served and
+    names no note."""
+    from server.observability import degradations
+
+    inp = _inp(top_k=2)
+    cursor = _fixture_search_cursor(inp, offset=2)
+    payload = _payload(6)
+    assert "degraded" not in payload
+    _drive(monkeypatch, inp, {"payload": payload, "indexed_commit": "", "created_at": None})
+    degradations.begin()
+    out = asyncio.run(h.handle_code_search(inp.model_copy(update={"cursor": cursor})))
+    assert [u.unit_id for u in out.results] == ["c2", "c3"]
+    assert degradations.current() == []
+
+
 def test_last_page_has_no_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     inp = _inp(top_k=5)
     cursor = _fixture_search_cursor(inp, offset=4)

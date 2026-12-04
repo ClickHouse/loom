@@ -766,7 +766,8 @@ async def retirement_settled(
 async def dedicated(*, statement_timeout_ms: int = 0, marked: bool = True) -> AsyncIterator[Any]:
     """A connection of its own, outside the pool, with no client timeout and no server
     statement timeout unless `statement_timeout_ms` asks for one: for work that runs as
-    long as it takes (migrations, an erasure's deletes).
+    long as it takes (migrations, an erasure's deletes), and for a session the pool must
+    not hold (a source write's advisory lock).
     A CLI process's first one checks the deployment (`expect_deployment`).
     `statement_timeout_ms` bounds its statements as a startup value (a RESET ALL keeps
     it); `marked` False leaves the tenancy marker out (`loom doctor` reads a session
@@ -985,6 +986,11 @@ async def fence_lock(conn: Any, org: str) -> None:
 # namespace): a document commit holds it shared, and an erasure of the namespace's
 # documents alone, so no commit lands between the erasure's read and its delete.
 KNOWLEDGE_LOCK_KEY = "hashtextextended('loom.knowledge/' || $1::text || '/' || $2::text, 0)"
+
+# The advisory lock of a namespace's source registry (`$1` the org, `$2` the namespace):
+# a source write holds it for the length of `sources_lease`, and a live source frame
+# holds it shared, so no source change commits while a frame is handed off.
+SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::text, 0)"
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"
