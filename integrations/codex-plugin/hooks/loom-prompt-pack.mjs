@@ -48,10 +48,11 @@
 // what a whole run of a slow test file costs in this repository
 // (lib/test-cost.mjs): the file, its case count and seconds, the seconds of a
 // run filtered with -k, and to check a change with -k selections. The row is
-// read by its key once a session and checkout, beside the search and inside
-// the prompt's bound, and the line is sent only when that read has answered
-// by the time the search has: under the launcher the read never holds the
-// pointers back. The git calls that resolve the checkout's scope for it can.
+// read by its key, beside the search and inside the prompt's bound, unless
+// the session keeps it: it keeps the row it read last, with the checkout it
+// was read in. The line is sent only when that read has answered by the
+// time the search has: under the launcher the read never holds the pointers
+// back. The git calls that resolve the checkout's scope for it can.
 // Where no script of the prompt has resolved the scope in the process, they
 // run in this thread before the read is sent, each bounded at 1,500 ms (one
 // `git config` where the index's match is cached), and the search's answer is

@@ -7,8 +7,9 @@
 //
 // The same hand-off carries what the session's test runs cost, whether or
 // not its turns are sent: one memory.set of the repository's test cost row,
-// where the session's runs of a test file say something the row one of its
-// prompts read does not (lib/test-cost.mjs; LOOM_TEST_REPORT=off stops it).
+// where the session's runs of a test file say something the row its prompts
+// read last does not, in that row's checkout (lib/test-cost.mjs;
+// LOOM_TEST_REPORT=off stops it).
 // The session's cost state is removed here, whatever is handed off.
 //
 // Off-switch: LOOM_SESSION_MEMORY=off. Needs a writer token; fire-and-forget

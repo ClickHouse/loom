@@ -148,7 +148,7 @@ receives on stdout.
 | ------------------------------------------------------------- | --------------------- | ---------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | SessionStart                                                  | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file                                                                                                                                                       | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                              | loom-record           | the payload                        | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                                                                                                                                                                                                                                                                        | each script's own                  |
-| UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state; under a bug report's pointers, in a session that has the test report, one memory.get of the repository's test cost row, once a session | `LOOM_PROMPT_PACK=off`             |
+| UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state; under a bug report's pointers, in a session that has the test report, one memory.get of the test cost row, unless the session keeps it | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                              | loom-prompt-recall    | prompt, cwd, session_id            | its context                                         | context.pack                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_PROMPT_RECALL=off`           |
 | UserPromptSubmit, detached                                    | loom-run              | prompt, session_id                 | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_RUN_LEDGER=off`              |
 | UserPromptSubmit, detached                                    | loom-namespace-health | cwd, session_id                    | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_NAMESPACE_HEALTH=off`        |
@@ -981,13 +981,15 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   pointers and stays until the read has settled or its exit grace has
   passed. The row as it was read, a miss too, is kept in the session's
   state with its hash, the agent that wrote it, the key and scope the read
-  named and the checkout it was read in, so a session asks once in a
-  checkout and its end writes to that key; a read that failed or came late
-  is asked again at the next bug report. The line is made of the row's path
-  and numbers and never of its text: a value that is not the stored
-  sentence prints nothing. Nor does a row whose whole run is under 60 s, or
-  whose file the checkout does not hold. It needs the memory plane and a
-  session that has the test report.
+  named and the checkout it was read in. The state keeps one row, the one
+  read last: a later bug report in that checkout asks nothing, one in
+  another checkout reads that repository's row in its place, and the
+  session's end writes to the key of the row kept; a read that failed or
+  came late is asked again at the next bug report. The line is made of the
+  row's path and numbers and never of its text: a value that is not the
+  stored sentence prints nothing. Nor does a row whose whole run is under
+  60 s, or whose file the checkout does not hold. It needs the memory plane
+  and a session that has the test report.
   **The listwise pick.** For a request that reads as a bug report (twelve
   words or more, or the vocabulary of a failure, as the search reads it) the
   search carries `rerank: "builtin:pick"`. On a server that names a pick
@@ -1502,9 +1504,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     with its report not yet read, is not counted either.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
     flusher, beside the session's turns or alone where they are not sent,
-    where a prompt of the session read the row, a miss included, and its
-    runs say something the row does not (`revised`). With no row, the
-    costliest whole run is stored when it took 60 s or more. The row's own
+    where the session ends in the checkout of the row a prompt read last,
+    a miss included, and its runs say something the row does not
+    (`revised`). With no row, the costliest whole run is stored when it
+    took 60 s or more. The row's own
     file is revised by the session's whole run of it when that is more than
     a quarter away from the stored seconds, down as well as up, and by the
     middle of its filtered runs that ran fewer cases than the whole file,
@@ -1527,7 +1530,9 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     the repository id of that read, kept in the session's state: the
     checkout's scope is not resolved again at the session's end, where it
     may name another remote, whose key no prompt of the checkout reads. A
-    session none of whose prompts read the row stores nothing.
+    session none of whose prompts read the row stores nothing, and
+    neither does one that ends in another checkout than the one whose row
+    it read last.
     What leaves the machine is the file's path in the checkout, the case
     count and the seconds. A path that holds a character outside letters,
     digits and `._/-`, is over 160 characters or is changed by the secret

@@ -511,7 +511,12 @@ test("an earlier short run's report is not that of a later short run that wrote 
     // The report's cases, and a failure the report does not hold.
     note("1 error in 0.52s", report({ tests: 1, time: "0.6" }));
     note("1 failed, 11 passed in 1.10s", earlier);
+    // The two clocks are compared as written, not to the whole second: 1.49 s apart.
+    note("12 passed in 2.00s", report({ tests: 12, time: "0.51" }));
     assert.deepEqual(runs(), {});
+    // 0.96 s apart: the report is the run's.
+    note("12 passed in 1.45s", report({ tests: 12, time: "0.49" }));
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 12, seconds: 0 } } } });
     // The summary of the run that wrote the report counts its cases and failures.
     note("12 passed in 1.38s", earlier);
     assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 12, seconds: 1 } } } });
@@ -1283,6 +1288,22 @@ test("a session whose folder moves to another checkout reads and writes that rep
   await endSession(second);
   await settled(first);
   assert.deepEqual(none.sent("memory.set"), []);
+
+  // The session keeps one row, the one read last: a bug report back in the first checkout
+  // reads its row again, and a session that ends there after a bug report in the second
+  // stores nothing.
+  const both = await loom(t);
+  const one = sandbox(t, both);
+  const two = checkout(one, path.join(one.dir, "lib"), origin, both);
+  for (const at of [one, two, one, two]) await ask(at);
+  assert.deepEqual(
+    both.sent("memory.get").map((r) => r.body.memory_key),
+    [KEY, `repo:${repo}/test-cost/pytest`, KEY, `repo:${repo}/test-cost/pytest`],
+  );
+  await afterCommand(one, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
+  await endSession(one);
+  await settled(one);
+  assert.deepEqual(both.sent("memory.set"), []);
 });
 
 test("a session's end writes to the key its prompt read, whatever remote the checkout's scope names by then", {

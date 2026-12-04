@@ -20,9 +20,10 @@
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
 // (`costLine`). At the session's end hooks/loom-session-memory.mjs hands the
-// row to the flusher (`costPost`), where the session's runs say something
-// the row it read does not (`revised`), under the key that read named, and
-// removes the session's cost state whatever it stores (`endCost`).
+// row to the flusher (`costPost`), where the session ends in the checkout of
+// the row it read last and its runs say something that row does not
+// (`revised`), under the key that read named, and removes the session's cost
+// state whatever it stores (`endCost`).
 //
 // What leaves the machine is the file's path in the checkout, a case count
 // and seconds, under the repository's id. A path that holds a character
@@ -50,9 +51,10 @@ const MAX_SAMPLES = 15;
 
 // The session's runs: `{ pending, files }`, by each file's absolute path.
 const RUNS = "test-cost";
-// The repository's row as the session read it in the checkout at `root`:
-// `{ read, root, repo, asked, row }`, with the repository's id and the
-// identity the read named (`identity`), which the session's end writes to.
+// The repository's row as the session read it last, in the checkout at
+// `root`: `{ read, root, repo, asked, row }`, with the repository's id and
+// the identity the read named (`identity`), which the session's end writes
+// to. It is one row: a read in another checkout takes its place.
 const ROW = "test-cost-row";
 
 /** `file`, a path in the checkout, when it may be sent, else "". */
@@ -172,7 +174,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       cost &&
       run.cases === cost.tests &&
       run.failed === cost.failed &&
-      Math.abs(run.seconds - cost.seconds) <= Math.max(1, run.seconds / 20);
+      Math.abs(run.seconds - cost.time) <= Math.max(1, run.seconds / 20);
     // The summary counts the skipped cases apart from the expected failures.
     if (own) add(state, run, { ...cost, skipped: run.skipped });
     const settled = !own && settle(state, report);
@@ -256,11 +258,13 @@ const identity = (scope) => ({
 /**
  * The line for a prompt of a session that has the test report and has not
  * switched it off, in the checkout at `root`, or "": the repository's row,
- * read once a session and checkout (`memory.get` by key, bounded by
- * `options.timeoutMs`) and kept in the session's state, a miss too, with the
- * agent that wrote it, the identity the read named and the checkout it was
- * read in: a session whose folder moved to another checkout reads that
- * one's row. `scopeOf()` is asked only for that read, before it is sent:
+ * read with `memory.get` by key (bounded by `options.timeoutMs`) and kept in
+ * the session's state, a miss too, with the agent that wrote it, the
+ * identity the read named and the checkout it was read in. The state keeps
+ * one row, the one read last, and a prompt in its checkout sends no read: a
+ * session whose folder moved to another checkout reads that one's row in
+ * its place, and one whose folder moved back reads the first one's again.
+ * `scopeOf()` is asked only for that read, before it is sent:
  * where the process has not resolved the checkout's scope yet, its git
  * calls run then, in the caller's thread. An answer that does not come and
  * an error give no line, and a later prompt asks again. A row gives none
@@ -354,15 +358,17 @@ function measured(state, root) {
 
 /**
  * The flusher's post that stores what the session measured, or null. Only a
- * session whose prompt read the row in the checkout of `cwd` stores, a miss
+ * session that keeps the row of the checkout of `cwd` stores, a miss
  * included: it knows what it replaces, and where no prompt can read the row
- * no session writes one. One `memory.set` follows where `revised` has a
- * claim: a revision of the row as read (`if_match_sha256`, under the row's
- * agent), else a first row (`absent`). It names the key and the repository
- * of that read, from the session's state: a scope resolved again here may
- * name another remote of the checkout, whose key no prompt reads. The value
- * names no file to the server (`files: []`), and its class says a tool
- * measured it.
+ * no session writes one. The row kept is the one a prompt read last
+ * (`costLine`): a session that ends in a checkout whose row it read before
+ * the row of another one stores nothing. One `memory.set` follows where
+ * `revised` has a claim: a revision of the row as read (`if_match_sha256`,
+ * under the row's agent), else a first row (`absent`). It names the key and
+ * the repository of that read, from the session's state: a scope resolved
+ * again here may name another remote of the checkout, whose key no prompt
+ * reads. The value names no file to the server (`files: []`), and its class
+ * says a tool measured it.
  */
 export function costPost(sessionId, cwd) {
   try {
