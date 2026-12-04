@@ -16604,6 +16604,10 @@
         "agent",
         "thread_id",
         "file",
+        "discover",
+        "project",
+        "newest",
+        "yes",
         "list",
         "title",
         "since",
@@ -16682,13 +16686,13 @@
        ],
        "dest": "namespace",
        "action": "_StoreAction",
-       "default": null,
+       "default": "",
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to ingest the thread into.",
+       "required": false,
+       "help": "Namespace to ingest the thread into (required unless --discover).",
        "metavar": null
       },
       {
@@ -16732,8 +16736,68 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
+       "required": false,
        "help": "Path to the transcript file: markdown (`# user` / `# assistant`), JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--discover"
+       ],
+       "dest": "discover",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "List local Claude Code and Codex sessions by project (count, date range, size) and exit without writing.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--project"
+       ],
+       "dest": "project",
+       "action": "_AppendAction",
+       "default": [],
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Import local Claude Code / Codex sessions matching this project name or path (repeatable).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--newest"
+       ],
+       "dest": "newest",
+       "action": "_StoreAction",
+       "default": 0,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "builtins:int",
+       "required": false,
+       "help": "For local session imports: import at most the N newest matching sessions.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--yes"
+       ],
+       "dest": "yes",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Skip the interactive confirmation prompt for local session imports.",
        "metavar": null
       },
       {

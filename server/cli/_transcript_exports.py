@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 _PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
+    r"-----BEGIN [A-Z0-9 -]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 -]*PRIVATE KEY-----|$)"
 )
 _TOKEN_SHAPES_RE = re.compile(
     r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}"
@@ -23,8 +23,8 @@ _TOKEN_SHAPES_RE = re.compile(
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
-    r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?[\s\ufeff]*[=:][\s\ufeff]*)"""
-    r"""("[^"]*"|'[^']*'|[^\s\ufeff"'\\,;}]+)""",
+    r"""|access[_-]?key|private[_-]?key)[\w.-]{0,32}(?a:\b)["']?[\s\ufeff]*[=:][\s\ufeff]*)"""
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s\ufeff"'\\,;}]+)""",
     re.IGNORECASE,
 )
 _JWT_RE = re.compile(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}", re.ASCII)
@@ -459,8 +459,15 @@ def sanitize_display_title(title: str) -> str:
     for ch in title:
         if ch in _CONTROL_ESCAPE:
             out.append(_CONTROL_ESCAPE[ch])
-        elif ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F:
-            out.append(f"\\x{ord(ch):02x}")
+        elif (
+            ord(ch) < 0x20
+            or ord(ch) == 0x7F
+            or 0x80 <= ord(ch) <= 0x9F
+            or ord(ch) in (0x200E, 0x200F)
+            or 0x202A <= ord(ch) <= 0x202E
+            or 0x2066 <= ord(ch) <= 0x2069
+        ):
+            out.append(f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}")
         else:
             out.append(ch)
     return "".join(out)
