@@ -636,6 +636,49 @@ test("a report that could be another run's is counted for none", { skip: WINDOWS
   });
 });
 
+test("a run that ended in its call with its summary cut is not pending, and the next open run is counted", {
+  skip: WINDOWS,
+}, (t) => {
+  inTmp(t, (cwd, file) => {
+    const SMALL = "tests/test_small.py";
+    const small = path.join(cwd, SMALL);
+    fs.writeFileSync(small, "");
+    const note = (command, output, xml, after) =>
+      noteCommand(SESSION, { command, output, report: read(xml, after), cwd });
+    const whole = { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } };
+    // A run of another file ended in its call, and the command cut its summary:
+    // the report read with it is its own, so nothing is pending.
+    note(`pytest ${SMALL} -q 2>&1 | head -30`, "....", report({ tests: 40, time: "1.2", file: SMALL }));
+    assert.deepEqual(runs(), {});
+    // The whole run that outlives its call is the session's pending run, and its report is counted.
+    note(`pytest ${FILE} -q`, STARTED, null);
+    assert.deepEqual(runs(), { pending: { file, whole: true } });
+    note("pgrep -f pytest", "", WHOLE);
+    assert.deepEqual(runs(), whole);
+    // The same with a selection of the file itself.
+    note(`pytest ${FILE} -k parse 2>&1 | grep FAILED`, "", FILTERED);
+    assert.deepEqual(runs(), whole);
+    note(`pytest ${FILE} -q`, STARTED, null);
+    assert.deepEqual(runs(), { ...whole, pending: { file, whole: true } });
+    // A cut run of the file's other kind, begun after that command returned,
+    // ended in its call too: the open run stays.
+    note(`pytest ${FILE} -k parse 2>&1 | grep FAILED`, "", FILTERED, 3000);
+    assert.deepEqual(runs(), { ...whole, pending: { file, whole: true } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // A run of another file that wrote no report stays pending: the next open
+    // run takes its place, and a report of the other file leaves it pending.
+    note(`pytest ${SMALL} -q`, STARTED, null);
+    assert.deepEqual(runs(), { pending: { file: small, whole: true } });
+    note(`pytest ${FILE} -q`, STARTED, null);
+    assert.deepEqual(runs(), { pending: { file, whole: true } });
+    note("pgrep -f pytest", "", report({ tests: 40, time: "150.0", file: SMALL }));
+    assert.deepEqual(runs(), { pending: { file, whole: true } });
+    note("pgrep -f pytest", "", WHOLE);
+    assert.deepEqual(runs(), whole);
+  });
+});
+
 // --- the hooks, started as the host starts them ----------------------------------
 
 const SEARCH = {

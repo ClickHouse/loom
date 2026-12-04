@@ -1459,19 +1459,30 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     whose output shows no such line may not have ended: one that outlives
     its shell call writes the file after the hook ran. It is kept as the
     session's pending run, with the time its command returned. Any other
-    report the hook reads is the pending run's when the run that wrote it
-    began by that time, and no run's otherwise: pytest began it at the time
-    the file was written less the seconds of its `testsuite`, and a run that
-    a later command started, by any launcher and whether or not a hook ran
-    for that command, began after it. A run of the file that something else
-    started while the pending run was in its call, such as a script in the
+    report the hook reads is the pending run's when its first case is in
+    the pending run's file and the run that wrote it began by that time,
+    and no run's otherwise: pytest began it at the time the file was
+    written less the seconds of its `testsuite`, and a run that a later
+    command started, by any launcher and whether or not a hook ran for that
+    command, began after it. A run of the file that something else started
+    while the pending run was in its call, such as a script in the
     background, began before that time too: its report, read with a command
     that is not that run, is counted as the pending run's. The launcher
     reads the report once more at SessionEnd, before it removes the file,
-    without reading a token. A run of another kind left open while one is
-    pending drops both, since one would be counted as the other. A run put
-    in the background at once returns before pytest began, and is not
-    counted.
+    without reading a token. A run put in the background at once returns
+    before pytest began, and is not counted.
+    A run with no last line in sight is not kept where the report read
+    with its command is of its file and no pending run's: the run wrote it
+    in its call, and the command cut the line (`| head -30`,
+    `| grep FAILED`). That report is counted for no run. Where an earlier
+    run of the file left the report unread and the run itself outlived its
+    call, the run is not counted. A run that is kept takes the place of a
+    pending run of another file, whose report is then no run's. One of the
+    other kind of the pending run's file, whole after `-k` or `-k` after
+    whole, drops both, since the pending run's report would be counted as
+    the later run's. A run that ended in its call with no last line and no
+    report, such as one whose pytest refused an option of the command, is
+    pending like an open one, and drops a later run in the same way.
     The session has one result file, and no hook runs between two
     commands: where the session's next pytest run ends before a hook has
     read the file, that run's report replaces the pending run's, which is

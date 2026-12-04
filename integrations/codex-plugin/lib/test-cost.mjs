@@ -77,16 +77,21 @@ function located(run, cwd) {
   return { ...run, file: path.resolve(from, run.path) };
 }
 
+/** Whether the report of `cost` (`runCost`) is one a run of `run`'s file
+ *  wrote: its first case is in that file. pytest names the file from its
+ *  root, a folder at or above the file's. */
+const ofFile = (run, cost) => Boolean(cost.file) && run.file.split(path.sep).join("/").endsWith(`/${cost.file}`);
+
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
  *  report it wrote. A report whose first case is in another file is another
- *  run's (pytest names the file from its root, a folder at or above the
- *  file's). A run counts when no more than `MAX_SKIPPED_SHARE` of its cases
- *  were skipped, and a whole run when no case failed either: one that ran
- *  where its cases skip, or stopped at a failure, took less. The file is put
- *  last, and the bound drops the one least recently run that is not the one
- *  with the costliest whole run: that run is what the session's end stores. */
+ *  run's (`ofFile`). A run counts when no more than `MAX_SKIPPED_SHARE` of
+ *  its cases were skipped, and a whole run when no case failed either: one
+ *  that ran where its cases skip, or stopped at a failure, took less. The
+ *  file is put last, and the bound drops the one least recently run that is
+ *  not the one with the costliest whole run: that run is what the session's
+ *  end stores. */
 function add(state, run, cost) {
-  if (!cost.file || !run.file.split(path.sep).join("/").endsWith(`/${cost.file}`)) return;
+  if (!ofFile(run, cost)) return;
   const { [run.file]: seen = {}, ...files } = state.files || {};
   const ran = cost.skipped <= cost.tests * MAX_SKIPPED_SHARE;
   const whole = run.whole && ran && !cost.failed && cost.seconds > (seen.whole?.seconds ?? -1);
@@ -107,19 +112,23 @@ function add(state, run, cost) {
   state.files = Object.fromEntries(held.filter((entry) => entry !== dropped));
 }
 
-/** Count `report` (`newReport`) for the session's pending run when the run
- *  that wrote it began before the pending run's command returned: pytest
- *  began it at the time the file was written less the suite's seconds. A
- *  command that came later, whatever it is and whether or not a hook saw it,
- *  began its run after that. A run of the file that something else started
- *  while the pending run was in its call began before it too: its report,
- *  read with a command that is not that run, is taken for the pending run's.
- *  The pending run is then settled. */
+/** Count `report` (`newReport`) for the session's pending run, and say
+ *  whether it was that run's: its first case is in the run's file (`ofFile`)
+ *  and the run that wrote it began before the pending run's command
+ *  returned. pytest began it at the time the file was written less the
+ *  suite's seconds. A command that came later, whatever it is and whether or
+ *  not a hook saw it, began its run after that. A run of the file that
+ *  something else started while the pending run was in its call began before
+ *  it too: its report, read with a command that is not that run, is taken
+ *  for the pending run's. The pending run is then settled; any other report
+ *  leaves it pending. */
 function settle(state, report) {
   const cost = report ? runCost(report.head) : null;
-  if (!cost || !state.pending || report.mtimeMs - cost.time * 1000 > state.pending.at) return;
-  add(state, state.pending, cost);
+  const pending = state.pending;
+  if (!cost || !pending || !ofFile(pending, cost) || report.mtimeMs - cost.time * 1000 > pending.at) return false;
+  add(state, pending, cost);
   state.pending = undefined;
+  return true;
 }
 
 /**
@@ -131,13 +140,21 @@ function settle(state, report) {
  * file (`fileRun`) and its output shows pytest's summary with the cases, the
  * failures and the seconds the report holds: a run the option did not reach
  * writes no report, and the one read after it is an earlier run's. The
- * seconds alone do not tell two short runs apart. A run whose output shows
- * no summary may not have ended: it is kept as the session's pending run,
- * with the time its command returned. Any other report is the pending run's
- * when its run began by that time (`settle`), and no run's otherwise. So a
- * run that was put in the background before pytest began is not counted. An
- * open run of another kind than the pending one drops both: one of the two
- * would be counted as the other.
+ * seconds alone do not tell two short runs apart. Any other report is the
+ * pending run's when it is of that run's file and its run began by the time
+ * the run's command returned (`settle`), and no run's otherwise. So a run
+ * that was put in the background before pytest began is not counted.
+ *
+ * A run whose output shows no summary may not have ended: it is kept as the
+ * session's pending run, with the time its command returned. It is taken
+ * to have ended where the report read with it is of its file and no pending
+ * run's: the run wrote it in its call, so a command that cut the summary
+ * (`| head -30`, `| grep FAILED`) leaves nothing pending. That report is
+ * counted for no run, and where an earlier run of the file left it unread
+ * the run may still be open, and is then not counted. An open run takes the
+ * place of a pending run of another file, whose report is then no run's. An
+ * open run of the other kind of the pending run's file drops both: the
+ * pending run's report would be counted as the later run's.
  */
 export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
@@ -156,11 +173,12 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       Math.abs(run.seconds - cost.seconds) <= Math.max(1, run.seconds / 20);
     // The summary counts the skipped cases apart from the expected failures.
     if (own) add(state, run, { ...cost, skipped: run.skipped });
-    else settle(state, report);
-    if (open) {
+    const settled = !own && settle(state, report);
+    // A report of the run's file that no pending run took: the run ended in its call.
+    if (open && (!cost || settled || !ofFile(run, cost))) {
       const pending = state.pending;
-      const free = !pending || (pending.file === run.file && pending.whole === run.whole);
-      state.pending = free ? { file: run.file, whole: run.whole, at: Date.now() } : undefined;
+      const other = pending && pending.file === run.file && pending.whole !== run.whole;
+      state.pending = other ? undefined : { file: run.file, whole: run.whole, at: Date.now() };
     }
     writeSessionState(RUNS, sessionId, state);
   } catch {

@@ -1732,11 +1732,18 @@ file an earlier run left.
 
 A run that outlives its shell call writes the file after the hook ran: it is read after
 the next shell command that names a test runner, or when the session ends. That file is
-the run's when pytest began the run that wrote it before the run's own command returned
-(the time the file was written, less the seconds it holds): a run that any later command
-started began after that, and its file counts for no run. The session has one result
-file, so the next pytest run that ends replaces it: where that run ends before a hook
-has read the file, the run that outlived its call is not counted.
+the run's when its first case is in the run's test file and pytest began the run that
+wrote it before the run's own command returned (the time the file was written, less the
+seconds it holds): a run that any later command started began after that, and its file
+counts for no run. The session has one result file, so the next pytest run that ends
+replaces it: where that run ends before a hook has read the file, the run that outlived
+its call is not counted.
+
+A run whose output shows no summary line is taken for one that outlives its call, and
+the session keeps one such run. A run that ended in its call and whose command cut the
+summary (`| head -30`, `| grep FAILED`) is not kept: the hook reads the result file it
+wrote with the command, and that file counts for no run. A later run that outlives its
+call takes the place of a kept run of another test file.
 
 **What is stored.** When the session ends, what it measured goes to the repository's one
 memory row, in the hand-off that carries the session's turns (`memory.set`, key
@@ -1797,8 +1804,17 @@ What it does not do:
   and every session in `memory` mode, with the prompt pointers off or in a repository
   this Loom does not index;
 - a run that outlives its shell call is noted when it began before that call returned: a
-  run put in the background at once, before pytest began, is not, and neither is one
-  that was open together with a run of another kind of the same file;
+  run put in the background at once, before pytest began, is not;
+- the session keeps one run that outlives its call. A later one of another test file
+  takes its place, and the earlier run is not counted. A later one of the same file and
+  the other kind, whole after `-k` or `-k` after whole, drops both, since the earlier
+  run's result file would be counted as the later run's. A run that ended in its call
+  with no summary line and no result file, such as one whose pytest refused an option of
+  the command, is kept as if it were open, and drops a later run in the same way;
+- a run whose output shows no summary line is taken to have ended in its call when the
+  hook reads a result file of its test file with it. Where an earlier run of that file
+  left the result file unread and the run itself went to the background, the run is not
+  counted;
 - a run that outlives its shell call is not counted when the session's next pytest run
   ends before a hook has read the result file: that run writes the same file over it. So
   a whole run that went to the background is counted where it is the session's last
