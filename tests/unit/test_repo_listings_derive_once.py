@@ -4,7 +4,8 @@ Deriving the configured entries parses the operator's configuration and takes a
 `realpath` and a `stat` of every entry's clone directory. A call that walks every entry
 and asks, for each, a helper that takes one namespace (the gate, its classification, its
 trunk) derives them again per entry: the entries squared, on the event loop, and no
-other request is answered until it ends.
+other request is answered until it ends. A read that asks each of a namespace's memories
+for the trunk its tag names derives them per memory.
 
 The entries here go through the real configuration parse and the real gate: two orgs,
 repositories of several branches whose trunk is neither first nor last, a branch added
@@ -28,13 +29,15 @@ from server.code.app import repos as listing
 from server.code.app.index import repo_registry
 from server.code.domain.index import repos
 from server.code.domain.index.remote import repo_tag
+from server.core.hashing import served_content_sha256
 from server.identity.app import namespace_classification
-from server.memory.app import code_link_reads
+from server.memory.app import code_link_reads, code_renames, code_unlinked
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
+from tests.unit.test_memory_code_rename_plan import NEW, PATH, RENAMED, RULES, _d, _head
 
 pytestmark = pytest.mark.asyncio
 
@@ -256,6 +259,146 @@ async def test_repo_names_derive_the_configured_entries_once(derivations: list[i
     """Each entry of the org is asked for its trunk."""
     repo_scope.repo_names("o")
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
+
+
+def _memory(key: str, text: str, *repositories: str) -> dict[str, Any]:
+    """A served memory of the caller's memory namespace, tagged with `repositories`."""
+    return {
+        "namespace": "personal",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "mid": f"id-{key}",
+        "value": text,
+        "tags": [_tag(r) for r in repositories],
+        "files": [],
+        "sha": f"sha-{key}",
+        "version": 1_000_000,  # ns: before the queue time the link pass has read to
+    }
+
+
+async def _unlinked(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str]], list[str]]:
+    """Each cause's memory keys for five memories that name code and hold no link, and
+    the memories whose links were read."""
+    memories = [
+        _memory("widgets-1", "`Reader.read_rows` retries twice.", "acme/widgets"),
+        _memory("gears", "`Reader.read_rows` retries twice.", "acme/gears"),
+        _memory("untagged", "`Reader.read_rows` retries twice."),
+        _memory("vault", "`Reader.read_rows` retries twice.", "acme/vault"),
+        _memory("widgets-2", "`Planner.plan_all` batches.", "acme/widgets"),
+    ]
+    cursors = {"queue": '[5000, 7, "o", "personal", "a", "-", "-", "k"]', "backfill": '{"done": 1}'}
+    asked: list[str] = []
+
+    async def served(org: str, namespace: str, keys: Any = None, *, limit: int) -> list[Any]:
+        return memories
+
+    async def link_states(org: str, namespace: str, ids: list[str]) -> list[Any]:
+        asked.extend(ids)
+        return []
+
+    async def cursor(name: str) -> str:
+        return cursors[name]
+
+    monkeypatch.setattr(code_unlinked.store, "linkable_of_namespace", served)
+    monkeypatch.setattr(code_unlinked.store, "link_states", link_states)
+    monkeypatch.setattr(code_unlinked.link_pass.code, "link_cursor", cursor)
+    with acting_as(_member()):
+        out = await code_unlinked.unlinked("o", "personal")
+    return {c: [m["memory_key"] for m in rows] for c, rows in out.items() if rows}, asked
+
+
+async def test_an_unlinked_memory_is_counted_under_the_repository_its_tag_names(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory tagged with a repository whose trunk the caller may not read counts as
+    naming none, and its links are not read."""
+    causes, asked = await _unlinked(monkeypatch)
+    assert causes == {
+        "no_repository": ["gears", "untagged", "vault"],
+        "name_unresolved": ["widgets-1", "widgets-2"],
+    }
+    assert asked == ["id-widgets-1", "id-widgets-2"]
+
+
+async def test_the_unlinked_read_derives_the_configured_entries_once_for_its_memories(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether the org indexes a repository is one derivation; then each memory is
+    asked for the trunk its tag names, and the gate for each trunk."""
+    await _unlinked(monkeypatch)
+    assert derivations == [2], f"one read derived the operator's entries {derivations[0]} times"
+
+
+async def _planned(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The rename plans of three memories of the caller's memory namespace, each with a
+    `moved` link in a repository's trunk."""
+    widgets, gears = [_tag("acme/widgets")], [_tag("acme/gears")]
+    heads = [
+        _head("m1", "`read_rows` retries twice.", namespace="personal", tags=widgets),
+        _head("m2", "read_rows retries twice.", namespace="personal", tags=widgets),
+        # its link was made when it was tagged with `acme/widgets`: not one of it now
+        _head("m3", "`read_rows` retries twice.", namespace="personal", tags=gears),
+    ]
+    links = [
+        RENAMED
+        | {
+            "memory_id": h["mid"],
+            "code_namespace": "code-widgets",
+            "inputs_hash": code_link_reads.memory_inputs(h, "code-widgets"),
+        }
+        for h in heads
+    ]
+
+    async def stale_of_served(org: str, namespace: str, states: list[str], **kw: Any) -> list[Any]:
+        assert states == ["moved"] and kw["readable"] == ["code-widgets"]
+        return [{"memory_id": a["memory_id"], "code_namespace": "code-widgets"} for a in links]
+
+    async def memory_heads(org: str, ids: list[str]) -> list[Any]:
+        return heads
+
+    async def for_memories(org: str, ids: list[str]) -> list[Any]:
+        return links
+
+    async def candidates(org: str, cns: str, *, names: list[str]) -> list[Any]:
+        return [_d(PATH, NEW)]
+
+    async def live_paths(org: str, cns: str, refs: list[str]) -> dict[str, str]:
+        return {r: r for r in refs}
+
+    monkeypatch.setattr(code_renames, "fingerprint_version", lambda: RULES)
+    monkeypatch.setattr(code_renames.store, "stale_of_served", stale_of_served)
+    monkeypatch.setattr(code_renames.store, "memory_heads", memory_heads)
+    monkeypatch.setattr(code_renames.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_renames.code, "candidates", candidates)
+    monkeypatch.setattr(code_renames.code, "live_paths", live_paths)
+    with acting_as(_member()):
+        return await code_renames.planned("o", "personal")
+
+
+async def test_a_rename_is_planned_for_a_memory_whose_link_is_of_it_as_it_is_now(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "`read_rows` retries twice."
+    assert await _planned(monkeypatch) == [
+        {
+            "memory_key": "k/m1",
+            "memory_id": "m1",
+            "edits": [{"start": 1, "end": 10, "old": "read_rows", "new": "fetch_rows"}],
+            "content_sha256": served_content_sha256(text),
+        },
+        {"memory_key": "k/m2", "memory_id": "m2", "reason": "prose_occurrence"},
+    ]
+
+
+async def test_the_rename_plan_derives_the_configured_entries_once_for_its_memories(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The moved links are listed in one derivation (`stale_links`); then each memory
+    is asked for the trunk its tag names."""
+    await _planned(monkeypatch)
+    assert derivations == [2], f"one plan derived the operator's entries {derivations[0]} times"
 
 
 def _namespaces(org: str = "o") -> list[str]:
