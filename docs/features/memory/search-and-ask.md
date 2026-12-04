@@ -186,10 +186,11 @@ from the tags the search legs already read with each hit:
   a larger `body_budget_tokens`. A shared row whose copy no read returned, such as one
   demoted since, whose copy reads as high (a credential, card number, SSN or stated
   PIN), or that the same search at the largest budget does not serve whole, keeps its
-  clip and has an empty `next`. A copy is judged by its own row, which stays promoted
-  until an admin demotes it, not by its source row: `loom.shared` holds no sensitivity
-  label, so a label the source row is given later does not reach the copy, and a copy
-  whose source row is deleted after the promotion is still served. A copy that reads as
+  clip and has an empty `next`. A copy is judged by its own row, not by its source row.
+  It stays promoted until an admin demotes it or an erasure of its source's user or
+  namespace tombstones it, and `loom.shared` holds no sensitivity label: a label the
+  source row is given later does not reach the copy, and a copy whose source row is
+  deleted with `memory.delete` after the promotion is still served. A copy that reads as
   high still takes its room in the budget.
 - A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not
   read) is keyed by its parent fact or `record:<schema>:<id>`; a read of the parent's key in

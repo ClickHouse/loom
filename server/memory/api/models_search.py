@@ -761,15 +761,17 @@ class MemorySearchOutput(BaseModel):
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.
     reader_instructions: str = ""
-    # Whole values served under bodies "unit" and "source" (its unit step).
+    # Whole values the unit step of bodies "unit" and "source" served, where under "source"
+    # a hit counted here can then be served its passage instead.
     bodies_returned: int = 0
-    # Hits the unit step of bodies "unit" and "source" marked body_truncated: past
-    # `body_budget_tokens`, or with no body read (a shared copy that reads as high
-    # included) and a clip as long as the write-time clip. Under "source" a hit counted
-    # here can still be served a passage whole.
+    # Hits the unit step of bodies "unit" and "source" marked body_truncated, past
+    # `body_budget_tokens` or with no body read and a clip as long as the write-time clip,
+    # where under "source" a hit counted here can still be served a passage whole. A shared
+    # copy that reads as high counts as no body read.
     bodies_elided: int = 0
-    # Estimated tokens (chars / 4) the whole values served under bodies "unit" and
-    # "source" (its unit step) added.
+    # Estimated tokens (chars / 4) the whole values the unit step of bodies "unit" and
+    # "source" served added, where under "source" a value counted here can then be replaced
+    # by its passage.
     tokens_returned: int = 0
     # The namespaces in this search's scope: the addressed one first, then the
     # fan-out under namespace_scope=all_mine. A tiered all_mine search can stop
