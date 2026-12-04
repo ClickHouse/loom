@@ -16,6 +16,7 @@ from server.code.app.symbol.resolve import symbol_body
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, _card_of, budget_units
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,7 @@ async def _fill_symbol_bodies(
         try:
             unit.body = await symbol_body(repo, org, ns, unit.model_dump(), model=model)
         except Exception as error:  # noqa: BLE001 — a source read cannot discard a resolved definition
+            degradations.partial("code_index", "symbol_body_unread", error)
             logger.warning("code.search symbol source unavailable: %s", error)
         if not unit.body:
             unit.elided = True
@@ -280,6 +282,7 @@ async def _fuzzy_symbol_vote(
         try:
             hit = bool(await repo.symbols_fuzzy(org, ns, bare, limit=1))
         except Exception as e:  # noqa: BLE001 — a vote, never a gate
+            degradations.partial("code_index", "symbol_vote_dropped", e)
             logger.warning("code.search fuzzy-symbol vote failed: %s", e)
             hit = False
         span_attrs(sp, results=int(hit))

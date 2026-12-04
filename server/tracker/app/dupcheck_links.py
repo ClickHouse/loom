@@ -18,6 +18,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+from server.observability import degradations
+
 LINKS_PER_ISSUE = 2
 BACKPORTS_SHOWN = 4
 RELATED_PRS_MAX = 3
@@ -290,7 +292,8 @@ async def release_of_merges(
     async def one(pr: int, sha: str) -> tuple[int, str | None]:
         try:
             return pr, await gitrepo.release_containing(git_dir, sha, timeout_s=timeout_s)
-        except Exception:  # noqa: BLE001 — the tracker's estimate stands
+        except Exception as e:  # noqa: BLE001 — the tracker's estimate stands
+            degradations.partial("git_mirror", "fix_release_unread", e)
             return pr, None
 
     for pr, rel in await asyncio.gather(*(one(p, sha) for p, sha in shas.items())):

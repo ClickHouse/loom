@@ -269,8 +269,10 @@ def _note(op: Any, keys: list[str]) -> None:
 
 def response_body(op: Any, args: Any, result: Any) -> Any:
     """The dumped result a transport returns, with `ignored_args` /
-    `did_you_mean` when the call carried keys the op does not read."""
+    `did_you_mean` when the call carried keys the op does not read, and `degraded`
+    when the request served a fallback or a partial read."""
     from server.core.request_work import flag_response
+    from server.observability.degradations import on_response
     from server.transport.epoch_nulls import scrub
 
     body = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
@@ -278,7 +280,7 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     block = ignored_block(op, args)
     if block:
         _note(op, block["ignored_args"])
-    body = attach(body, block)
+    body = on_response(attach(body, block))
     return flag_response(body) if isinstance(body, dict) else body
 
 

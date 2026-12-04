@@ -61,6 +61,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo
 from server.code.store.index.pr_history import PrFacts
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.app import links as lk
 from server.tracker.app import patch_history as ph
@@ -72,6 +73,27 @@ logger = logging.getLogger(__name__)
 MAX_BRANCHES = 8
 _MAX_FIXES = 8
 _HISTORY_GIT_PROCS = 4
+
+
+# A note about one branch's read whose row claims only what the reads that answered show,
+# so the nightly worker writes the fix with it. Left out, so the fix keeps its previous
+# rows: `file_presence_unread`, `backport_ledger_dropped` and `as_of_unread`, each of
+# which can leave a row that states what the failed read did not show (`no_index`, or
+# `gap` where the ledger holds the backport).
+BRANCH_NOTES = frozenset(
+    {
+        "code_index: symbol_presence_timed_out",
+        "code_index: symbol_presence_unread",
+        "code_index: patch_presence_timed_out",
+        "code_index: patch_presence_unread",
+        "git_mirror: branch_history_timed_out",
+        "git_mirror: branch_history_unread",
+        "git_mirror: patch_history_timed_out",  # one git command of a branch's history read
+        "git_mirror: patch_history_unread",  # a branch's tip read raised
+        "git_mirror: patch_history_line_unread",  # a line probe of a branch raised
+        "git_mirror: lag_unknown",  # a branch's lag, which no row stores
+    }
+)
 
 
 async def _settle(tasks: Any, wall_ms: int) -> set[asyncio.Future[Any]]:
@@ -263,11 +285,14 @@ async def _symbol_presence(
     result: dict[str, dict[str, tuple[str, str]]] = {s: {} for s in symbols}
     for ns, t in tasks.items():
         if t in pending or t.cancelled():
+            # the stage's wall is a fixed setting, not a caller's deadline: a slow read
+            degradations.partial("code_index", "symbol_presence_timed_out")
             for s in symbols:
                 result[s][ns] = ("unknown", "deadline")
             continue
         err = t.exception()
         if err is not None:
+            degradations.partial("code_index", "symbol_presence_unread", err)
             logger.debug("backport_gap: presence read failed on %s: %s", ns, err)
             for s in symbols:
                 result[s][ns] = ("unknown", f"error:{type(err).__name__}")
@@ -296,6 +321,7 @@ async def _file_presence(
             index_as_of(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — one branch's read, disclosed as unknown
+        degradations.partial("code_index", "file_presence_unread", e)
         logger.debug("backport_gap: file presence failed on %s: %s", ns, e)
         return [], [], False
     return (
@@ -309,6 +335,7 @@ async def _ledger_backports(repo: CodeRepo, org: str, ns: str, number: int) -> l
     try:
         rows = await repo.backport_prs_titled(org, ns, number)
     except Exception as e:  # noqa: BLE001 — the ledger leg is a second opinion
+        degradations.partial("code_index", "backport_ledger_dropped", e)
         logger.debug("backport_gap: ledger read failed on %s: %s", ns, e)
         return []
     return [
@@ -372,10 +399,13 @@ async def _patch_stage(
     out: dict[str, pp.PatchPresence] = {}
     for ns, t in tasks.items():
         if t in pending or t.cancelled():
+            degradations.partial("code_index", "patch_presence_timed_out")  # a fixed wall
             out[ns] = pp.PatchPresence(reason="deadline")
         elif t.exception() is not None:
-            logger.debug("backport_gap: patch read failed on %s: %s", ns, t.exception())
-            out[ns] = pp.PatchPresence(reason=f"error:{type(t.exception()).__name__}")
+            err = t.exception()
+            degradations.partial("code_index", "patch_presence_unread", err)
+            logger.debug("backport_gap: patch read failed on %s: %s", ns, err)
+            out[ns] = pp.PatchPresence(reason=f"error:{type(err).__name__}")
         else:
             out[ns] = t.result()
     return groups, out
@@ -498,6 +528,7 @@ async def _fix_stage(
         try:
             return await repo.pr_facts(req.org, req.namespace, number)
         except Exception as e:  # noqa: BLE001 — the ledger miss is disclosed on the fix block
+            degradations.partial("code_index", "fix_ledger_unread", e)
             logger.debug("backport_gap: ledger fix read failed: %s", e)
             return None
 
@@ -576,10 +607,13 @@ async def _history_stage(
     out: dict[str, ph.HistoryPresence] = {}
     for ns, t in tasks.items():
         if t in pending or t.cancelled():
+            degradations.partial("git_mirror", "branch_history_timed_out")  # a fixed wall
             out[ns] = ph.HistoryPresence(reason="deadline")
         elif t.exception() is not None:
-            logger.debug("backport_gap: history read failed on %s: %s", ns, t.exception())
-            out[ns] = ph.HistoryPresence(reason=f"error:{type(t.exception()).__name__}")
+            err = t.exception()
+            degradations.partial("git_mirror", "branch_history_unread", err)
+            logger.debug("backport_gap: history read failed on %s: %s", ns, err)
+            out[ns] = ph.HistoryPresence(reason=f"error:{type(err).__name__}")
         else:
             out[ns] = t.result()
     return out

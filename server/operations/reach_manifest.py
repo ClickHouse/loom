@@ -977,6 +977,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "ops.incidents": ("sdk_method",),
     "ops.projection_failures.list": (
         "sdk_method",
         "dashboard",

@@ -1086,9 +1086,7 @@ async def _tombstone_ch_heads(
                 try:
                     await on_page([{c: r[c] for c in _ANNOUNCED} for r in won])
                 except Exception as e:  # noqa: BLE001 — committed tombstones survive a webhook failure
-                    degradations.note(
-                        "memory.webhook", "not_announced", error_summary(e), health=False
-                    )
+                    degradations.partial("memory.webhook", "not_announced", error_summary(e))
             vectors += await reemit_embedding_rows_for_keys(
                 [
                     (identity_key(r), {"tombstoned_at": params["at"], "version": int(r["version"])})
@@ -1219,7 +1217,7 @@ async def _tombstone_heads(
             try:
                 await on_tombstoned([{c: r[c] for c in _ANNOUNCED} for r in committed.rows])
             except Exception as e:  # noqa: BLE001 — the rows are tombstoned; the clear must not fail
-                degradations.note("memory.webhook", "not_announced", error_summary(e), health=False)
+                degradations.partial("memory.webhook", "not_announced", error_summary(e))
         vectors += await retire_vectors_for_keys(
             [(identity_key(r), int(r["version"])) for r in committed.rows], ch=ch
         )

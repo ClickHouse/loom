@@ -16,6 +16,7 @@ from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.memory.domain.rerank_names import BUILTIN_PICK
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,7 @@ async def _rerank_units(
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
+        degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
         return units, False
     # The service fails open by handing back the SAME candidate list (a provider error, or a reply
@@ -244,6 +246,7 @@ def _pick_client(*, issue: bool) -> Any:
     try:
         client = get_llm_client_without_fallback(model)
     except Exception as e:  # noqa: BLE001 — a model no client is built for keeps the ranking
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick model %r has no client (%s); ranking kept", model, e)
         return None
     return None if isinstance(client, FakeLLMClient) else client
@@ -318,11 +321,14 @@ async def _pick_units(
     except ModelCallRefused as e:
         # The gateway's answer for the caller at the pick's model, which it logged and no
         # one retries: it refused no other call of the search, so the search goes on.
+        # `partial`: provider health does not count a refusal for the caller.
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick refused (%s); ranking kept", e)
         return units, 0, ""
     except customer.HOLDS:
         raise  # held before anything is sent, as the search's embedding is
     except Exception as e:  # noqa: BLE001 — fail-open keeps the ranking
+        degradations.partial("llm", "pick_skipped", e)
         logger.warning("code.search pick failed (%s); ranking kept", e)
         return units, 0, ""
     picked = [candidates[i] for i in picks]

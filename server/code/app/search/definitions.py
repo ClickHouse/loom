@@ -33,6 +33,7 @@ from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo, is_noise_path
 from server.core.ch import statement_timeout
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +356,7 @@ async def _literal_leg(
     literals: list[str],
     *,
     seconds: float,
+    work: dict[str, int],
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
@@ -364,7 +366,9 @@ async def _literal_leg(
     paths whatever the query asks for: a test that asserts on a message id is not where
     it is emitted. One read through the n-gram index that no key bounds, so the leg
     waits `seconds` for it and ClickHouse stops it after as long: the literals of a
-    read that runs longer name nothing. That is an answer, not a fault of the store."""
+    read that runs longer name nothing. That is an answer, not a fault of the store, so it
+    is not noted; a slow store can cut a rare literal's read too, so the run counts it
+    (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)."""
     if not literals:
         return []
     try:
@@ -385,6 +389,8 @@ async def _literal_leg(
         if not bound.expired():
             raise
         logger.info("code.search literal lookup stopped at its bound of %g s", seconds)
+        work["literal_read_cut"] = 1
+        degradations.unkeepable()
         return []
     return literal_definitions(literals, rows)
 
@@ -397,12 +403,17 @@ def _literal_seconds(leg_ms: int | None) -> float:
     return min(_LITERAL_SECONDS, leg_ms * _LITERAL_WINDOW_SHARE / 1000.0)
 
 
-async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+async def _or_nothing(
+    lookup: str, read: Awaitable[list[dict[str, Any]]], work: dict[str, int]
+) -> list[dict[str, Any]]:
     """The rows of one of the leg's lookups, none when it fails: each adds to an
-    answer and none gates another."""
+    answer and none gates another. A failure counts `definition_leg_failed`, which
+    makes the answer partial, as a failed content leg does."""
     try:
         return await read
     except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
+        work["definition_leg_failed"] = 1
+        degradations.partial("code_index", "definition_leg_dropped", e)
         logger.warning("code.search definition leg failed (%s lookup): %s", lookup, e)
         return []
 
@@ -454,6 +465,7 @@ async def _definition_leg(
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
+                work,
             ),
             _or_nothing(
                 "name",
@@ -468,6 +480,7 @@ async def _definition_leg(
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
+                work,
             ),
             _or_nothing(
                 "literal",
@@ -478,9 +491,11 @@ async def _definition_leg(
                     model,
                     literals,
                     seconds=_literal_seconds(leg_ms),
+                    work=work,
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
+                work,
             ),
         )
         rows: list[dict[str, Any]] = []

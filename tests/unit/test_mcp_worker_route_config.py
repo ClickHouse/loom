@@ -5,8 +5,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 from cryptography.x509.oid import NameOID
 from pydantic import ValidationError
 
@@ -32,14 +38,8 @@ def _write_private_key(path, key) -> None:
     path.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("pg_authority", [True, False])
-async def test_provision_operator_pins_trust_and_loads_only_loom_keys(
-    tmp_path, monkeypatch, pg_authority
-) -> None:
-    monkeypatch.setattr(pg, "enabled", lambda: pg_authority)
+def _provision(tmp_path, grant: Ed25519PrivateKey, route: dict) -> None:
     client = Ed25519PrivateKey.generate()
-    grant = Ed25519PrivateKey.generate()
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fixture")])
     now = datetime.now(UTC)
     cert = (
@@ -56,9 +56,20 @@ async def test_provision_operator_pins_trust_and_loads_only_loom_keys(
     (tmp_path / "trust.pem").write_bytes(cert.public_bytes(Encoding.PEM))
     _write_private_key(tmp_path / "client.pem", client)
     _write_private_key(tmp_path / "grant.pem", grant)
+    (tmp_path / "routes.json").write_text(json.dumps({"version": 1, "workers": [route]}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pg_authority", [True, False])
+async def test_provision_operator_pins_trust_and_loads_only_loom_keys(
+    tmp_path, monkeypatch, pg_authority
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: pg_authority)
+    grant = Ed25519PrivateKey.generate()
+    _provision(tmp_path, grant, _ROUTE)
     path = tmp_path / "routes.json"
-    path.write_text(json.dumps({"version": 1, "workers": [_ROUTE]}))
     (route,) = load_worker_routes(path)
+    assert route.enrollment_verifier is None
     assert route.tls.cert_store_stats()["x509_ca"] == 1
     assert route.grant_key.public_key().public_bytes_raw() == grant.public_key().public_bytes_raw()
     async with open_worker_routes((route,)) as routes:
@@ -73,6 +84,32 @@ async def test_provision_operator_pins_trust_and_loads_only_loom_keys(
         else:
             assert directory is None
     assert current_directory() is None
+
+
+def test_an_enrollment_verifier_is_the_workers_own_public_key(tmp_path) -> None:
+    verifier = Ed25519PrivateKey.generate()
+    (tmp_path / "verifier.pem").write_bytes(
+        verifier.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    grant = Ed25519PrivateKey.generate()
+    _provision(tmp_path, grant, {**_ROUTE, "enrollment_verifier_file": "verifier.pem"})
+    (route,) = load_worker_routes(tmp_path / "routes.json")
+    assert route.enrollment_verifier is not None
+    assert route.enrollment_verifier.public_bytes_raw() == verifier.public_key().public_bytes_raw()
+    # A private key file or another key type is no verifier, and Loom's own grant key
+    # cannot verify statements.
+    (tmp_path / "loom.pem").write_bytes(
+        grant.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    (tmp_path / "ec.pem").write_bytes(
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    for file in ("grant.pem", "loom.pem", "ec.pem"):
+        _provision(tmp_path, grant, {**_ROUTE, "enrollment_verifier_file": file})
+        with pytest.raises(ValueError, match="^invalid source worker route configuration in "):
+            load_worker_routes(tmp_path / "routes.json")
 
 
 @pytest.mark.asyncio

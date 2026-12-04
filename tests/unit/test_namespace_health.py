@@ -17,6 +17,7 @@ import pytest
 
 from server.identity.app import namespace_audit as na
 from server.memory.app import namespace_health as nh
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -180,8 +181,13 @@ def test_lookup_failure_returns_none_never_raises_and_is_held_briefly(
     assert asyncio.run(nh.namespace_health("o", "ns", clock=clock)) is None
     n = len(ch.sqls)
     t[0] += settings.memory_namespace_health_failure_ttl_s - 1
+    degradations.begin()
     assert asyncio.run(nh.namespace_health("o", "ns", clock=clock)) is None
     assert len(ch.sqls) == n  # the failure is remembered, not retried on every pack
+    # and every pack it answers says so
+    assert [d.split(" (")[0] for d in degradations.current()] == [
+        "context.pack: namespace_health_dropped"
+    ]
     t[0] += 2
     asyncio.run(nh.namespace_health("o", "ns", clock=clock))
     assert len(ch.sqls) > n

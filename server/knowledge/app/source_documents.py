@@ -15,6 +15,7 @@ from server.knowledge.app.source_search import Hydrated, _chunk_key
 from server.knowledge.store import source_access as evidence
 from server.knowledge.store import source_documents as store
 from server.knowledge.store.documents import DocumentRow
+from server.observability import degradations
 
 
 @dataclass(frozen=True)
@@ -42,8 +43,9 @@ async def _discover(plan: ReadPlan, pairs: list[tuple[str, str]]) -> list[dict[s
                 wanted.remove(key)
                 out.append({"namespace": key[0], "source_uri": key[1]})
         except Exception:  # noqa: BLE001 — every selected discovery read must fail closed uniformly
+            degradations.partial("knowledge", "mirror_unread")
             plan.failed = plan.unread = True
-            request_work.mark_mirrored(unread=True)
+            request_work.mark_mirrored()
     return out
 
 

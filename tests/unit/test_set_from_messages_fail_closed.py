@@ -110,6 +110,30 @@ async def test_pipeline_errors_surface_on_output(
 
 
 @pytest.mark.asyncio
+async def test_a_fallback_of_a_plain_call_is_in_its_degraded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off schema mode the response names the request's fallbacks in `degraded` too."""
+    import server.memory.app.extract.handler as mx
+    import server.memory.app.pipeline as pipe
+    from server.observability import degradations
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    _stub_projections(monkeypatch)
+
+    async def _pipeline(steps, state):
+        degradations.partial("memory.set_from_messages", "existing_unread", "TimeoutError")
+        return state
+
+    monkeypatch.setattr(pipe, "run_pipeline", _pipeline)
+    degradations.begin()
+    out = await mx.handle_memory_set_from_messages(_input())
+    body = response_body(OPERATIONS_BY_NAME["memory.set_from_messages"], {}, out)
+    assert body["degraded"] == ["memory.set_from_messages: existing_unread (TimeoutError)"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("projected", [True, False])
 async def test_schema_mode_surfaces_stubbed_fields(
     monkeypatch: pytest.MonkeyPatch, projected: bool
