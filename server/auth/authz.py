@@ -13,7 +13,9 @@ A namespace classified `restricted` is the one exception to
 creator's grant — is switched off there, and a read needs BOTH a token that
 names the namespace AND a live direct grant. A platform administrator using
 its own unscoped authority may also read a configured repository, subject to
-the restricted serving kill switch and classification availability.
+the restricted serving kill switch and classification availability, and covers
+every standard namespace of every tenant org but a repository, with no grant
+capping it (`_platform_covers`).
 """
 
 from __future__ import annotations
@@ -370,8 +372,11 @@ async def _check_authorized_claims(
             live = rank_role(cap)
             covered = covered and live is not None and live >= required_role
         # Platform authority covers what the claim does not: no grant caps it, as none
-        # caps `*`.
-        covered = covered or await _platform_covers(auth, required_role, org, namespace)
+        # caps `*`. A known grant that admits the call below leaves it unasked.
+        covered = covered or (
+            not (cap is None and isinstance(known_grant, Role) and known_grant >= required_role)
+            and await _platform_covers(auth, required_role, org, namespace)
+        )
     else:
         covered = False
 
@@ -640,15 +645,15 @@ async def _platform_covers(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
     """Whether own platform authority covers (org, namespace), as a `*` claim covers its
-    own org's: any namespace of any org but a repository, which keeps the read-only
-    authority of `_platform_repository_read`. The gate asks after it has sent mirrors
-    and code stores, collections, delegated tokens and restricted namespaces to their
-    own checks. A read leaves out the configured entries alone, so the read check of a
-    member write (`member_writes`) stays the grant's; a repository outside them is one
-    platform authority reads anyway. A write also leaves out an active registry row read
-    now, and an `ns_write` claim still bounds it. A registry that cannot be read covers
-    no write: the grant check decides, and a refusal is unverified. A blank, `-` or `*`
-    org names no tenant, so platform authority covers nothing there."""
+    own org's: any namespace of a tenant org but a repository, which keeps the read-only
+    authority of `_platform_repository_read`. The gate asks it after mirrors, code stores,
+    collections, delegated tokens and restricted namespaces have gone to their own checks.
+
+    For a read, a repository is a configured or snapshot entry (`code_entry`), so the
+    read check of a member write (`member_writes`) stays the grant's. A write
+    also reads the registry row now, and is not covered when that read fails (the
+    refusal is unverified) or the token carries `ns_write`. A blank, `-` or `*` org is
+    no tenant."""
     if org in ORG_FREE or not is_own_platform_admin(auth):
         return False
     if required_role.value < Role.WRITER.value:

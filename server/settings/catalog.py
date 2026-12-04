@@ -4376,7 +4376,8 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use),
+    # inserts one: owner = token subject (none on a name already in use or from
+    # a token of another org),
     # `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a
     # TTL). No ALTER.
     namespace_autoregister_enabled: bool = True

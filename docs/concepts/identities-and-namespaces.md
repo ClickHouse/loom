@@ -156,7 +156,8 @@ A call on `(org, namespace)` is allowed when the namespace is not restricted (or
 the restricted checks) and either the token's own role for that namespace reaches the
 operation's role, or a live grant does. A platform administrator's own unscoped
 authority reaches every namespace of every org but a restricted one or a repository,
-whatever its token names ([the gate](../architecture/security.md#the-gate), step 8).
+whatever its token names, though an `ns_write` claim still bounds its writes
+([the gate](../architecture/security.md#the-gate), step 8).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A

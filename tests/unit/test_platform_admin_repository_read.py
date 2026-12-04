@@ -167,6 +167,17 @@ async def test_a_write_the_claim_covers_reads_no_registry(repository, monkeypatc
     row.assert_not_awaited()
 
 
+async def test_a_write_a_known_grant_admits_reads_no_registry(repository, monkeypatch):
+    """A listing or default (`CachedGate`) hands the grant in: one that admits the write
+    leaves platform authority unasked, and one that does not still asks it."""
+    row = AsyncMock(return_value=False)
+    monkeypatch.setattr(repo_registry, "registered", row)
+    await authz.check_authorized(_admin(), Role.WRITER, ORG, STANDARD, known_grant=Role.WRITER)
+    row.assert_not_awaited()
+    await authz.check_authorized(_admin(), Role.WRITER, ORG, STANDARD, known_grant=Role.VIEWER)
+    row.assert_awaited_once_with(ORG, STANDARD)
+
+
 @pytest.mark.registry_rows
 @pytest.mark.parametrize(
     ("row", "registered"),
@@ -255,10 +266,12 @@ async def test_platform_authority_does_not_open_restricted_namespaces(
 
 @pytest.mark.parametrize("role", [Role.WRITER, Role.ADMIN])
 @pytest.mark.parametrize("level", ["standard", "restricted"])
-async def test_repository_writes_still_require_access(repository, role, level):
+@pytest.mark.parametrize("cross_org", [False, True])
+async def test_repository_writes_still_require_access(repository, role, level, cross_org):
     repository[(ORG, NS)] = replace(repository[(ORG, NS)], classification=level)
+    auth = replace(_admin(), org="other") if cross_org else _admin()
     with pytest.raises(PermissionError):
-        await authz.check_authorized(_admin(), role, ORG, NS)
+        await authz.check_authorized(auth, role, ORG, NS)
 
 
 async def test_registered_repository_does_not_need_a_code_prefix(repository):
@@ -494,7 +507,7 @@ def test_http_platform_authority_writes_another_orgs_standard_namespace(transpor
         assert response.status_code == 200, response.text
         assert transports.written == [("other", STANDARD)]
     else:
-        assert response.status_code in (401, 403), response.text
+        assert response.status_code == 403, response.text
         assert transports.written == []
 
 
