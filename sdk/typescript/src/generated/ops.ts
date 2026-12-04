@@ -6276,6 +6276,7 @@ export interface MemoryHistoryInput {
   session_id?: string;
   run_id?: string;
   memory_key: string;
+  memory_id?: string;
   limit?: number;
 }
 

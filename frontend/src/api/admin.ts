@@ -1019,8 +1019,14 @@ export async function memoryHistory(
   id: Identity,
   memoryKey: string,
   limit: number = 10,
+  memoryId: string = "",
 ): Promise<{ rows: MemoryHistoryEntry[] }> {
-  return post("/v1/memory.history", { ...id, memory_key: memoryKey, limit });
+  return post("/v1/memory.history", {
+    ...id,
+    memory_key: memoryKey,
+    limit,
+    ...(memoryId ? { memory_id: memoryId } : {}),
+  });
 }
 
 export interface RelatedMemoryRow {

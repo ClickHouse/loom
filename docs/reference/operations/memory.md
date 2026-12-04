@@ -1041,6 +1041,7 @@ Enumerate the version history of one memory_key.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The key whose versions are listed. |
+| `memory_id` | `str` | `''` | Limit the key's history to this memory UUID; empty lists every matching identity. |
 | `limit` | `int` | `50` | At most this many versions, newest first. |
 
 | Output field | Type | Meaning |

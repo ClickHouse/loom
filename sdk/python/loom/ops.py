@@ -14540,6 +14540,7 @@ class MemoryHistoryInput(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     memory_key: Required[str]
+    memory_id: NotRequired[str]
     limit: NotRequired[int]
 
 
@@ -14553,6 +14554,7 @@ class MemoryHistoryBody(TypedDict, total=False):
     session_id: NotRequired[str]
     run_id: NotRequired[str]
     memory_key: Required[str]
+    memory_id: NotRequired[str]
     limit: NotRequired[int]
 
 

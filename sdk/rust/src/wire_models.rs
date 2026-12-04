@@ -35370,6 +35370,12 @@ pub struct MemoryHistoryInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub memory_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
 }
 impl MemoryHistoryInput {
@@ -35382,6 +35388,7 @@ impl MemoryHistoryInput {
             session_id: None,
             run_id: None,
             memory_key: memory_key.into(),
+            memory_id: None,
             limit: None,
         }
     }
@@ -35407,6 +35414,10 @@ impl MemoryHistoryInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn memory_id(mut self, memory_id: impl Into<String>) -> Self {
+        self.memory_id = Some(memory_id.into());
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {

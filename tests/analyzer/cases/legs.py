@@ -325,6 +325,27 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
 
 
+async def _history(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory import store as M
+    from server.memory.store import Identity
+
+    scope = ReadFilters(scope=c["scope"], user_id="alice", session_id="s1")
+    await M.list_history(
+        Identity(org=ORG, namespace=NS, agent=c["agent"], user_id="alice", session_id="s1"),
+        "k1",
+        memory_id="00000000-0000-0000-0000-000000000001" if c["target"] else "",
+        scope=scope,
+        ch=ch,
+    )
+
+
+def _history_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    row = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
+    if "version IN {vs:" in sql:
+        return [{**row, "value": '{"keep":1,"first":null}'}]
+    return [{**row, "confidence": 1.0, "created_at": _AS_OF}]
+
+
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
 
@@ -738,6 +759,17 @@ def cases() -> list[Case]:
             MR,
             _memory_finders,
             {"scope": ("private", "shared"), "user_id": (False, True), "vector": (False, True)},
+        ),
+        Case(
+            "memory_repo.history",
+            MR,
+            _history,
+            {
+                "agent": ("*", "bot"),
+                "scope": ("namespace", "own_user", "own_session"),
+                "target": (False, True),
+            },
+            rows=_history_rows,
         ),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),
         Case("memory_repo.entity_write", MR, _entity_write, {}, rows=_entity_rows()),

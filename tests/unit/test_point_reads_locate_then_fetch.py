@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
 from server.memory.store import Identity
 
@@ -184,6 +184,30 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
         and ch.params[1]["vs"] == [7, 5]
     )
     assert "FINAL" not in values
+
+
+@pytest.mark.parametrize("agent", ["*", "a"])
+async def test_history_id_filter_keeps_scope_on_both_reads(agent: str) -> None:
+    ch = _CH([_located(mid=_MA)], [_full(mid=_MA)])
+    scope = ReadFilters(scope="own_session", user_id="u", session_id="s")
+    await memory_repo.list_history(
+        Identity(org="o", namespace="n", agent=agent, user_id="u", session_id="s"),
+        "k",
+        memory_id=_MA,
+        limit=1,
+        scope=scope,
+        ch=ch,
+    )
+    assert len(ch.sqls) == 2
+    for sql, params in zip(ch.sqls, ch.params, strict=True):
+        assert sql.count("memory_id = {mid:UUID}") == 2
+        assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2
+        assert sql.count("memory_key = {k:String}") == 2
+        assert sql.count("user_id = {scope_uid:String}") == 2
+        assert sql.count("session_id = {scope_sid:String}") == 2
+        assert ("agent = {a:String}" in sql) == (agent != "*")
+        assert params is not None
+        assert (params["mid"], params["scope_uid"], params["scope_sid"]) == (_MA, "u", "s")
 
 
 @pytest.mark.asyncio

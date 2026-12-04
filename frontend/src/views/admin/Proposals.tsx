@@ -55,7 +55,7 @@ export function ProposalsPanel() {
   const openReview = async (proposal: MemoryProposal) => {
     setReview({ proposal });
     try {
-      const { rows } = await memoryHistory({ ...scope, agent: "*" }, proposal.memory_key, 1);
+      const { rows } = await memoryHistory({ ...scope, agent: "*" }, proposal.memory_key, 1, proposal.memory_id);
       const row = rows[0];
       setReview((current) =>
         current?.proposal === proposal

@@ -412,6 +412,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
             ),
             input.memory_key,
             limit=input.limit,
+            memory_id=input.memory_id,
             scope=request_scope(),
         )
     out_rows = [

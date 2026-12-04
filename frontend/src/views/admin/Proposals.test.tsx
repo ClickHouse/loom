@@ -72,6 +72,34 @@ async function show(rows: MemoryProposal[], total = rows.length) {
 }
 
 describe("ProposalsPanel", () => {
+  it("reads the selected proposal when another identity has a newer deleted revision", async () => {
+    const target = {
+      memory_id: P.memory_id,
+      content_sha256: P.content_sha256,
+      value: "The complete proposal text",
+      version: 1,
+      status: "proposed",
+      tombstoned_at: null,
+      redacted_at: null,
+      source_trace: "",
+      created_at: "2000-01-01 00:00:00",
+    };
+    const other = { ...target, memory_id: "other", version: 2, tombstoned_at: "2000-01-02 00:00:00" };
+    vi.mocked(api.memoryHistory).mockImplementation(async (_id, _key, limit, memoryId) => ({
+      rows: (memoryId === P.memory_id ? [target] : [other, target]).slice(0, limit),
+    }));
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: "Accept deploy_window" }));
+    expect(await screen.findByText("The complete proposal text")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
+    expect(api.memoryHistory).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team", agent: "*" },
+      P.memory_key,
+      1,
+      P.memory_id,
+    );
+  });
+
   it("reads the proposals when it opens, and accepts one", async () => {
     await show([P]);
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
@@ -81,7 +109,12 @@ describe("ProposalsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Accept deploy_window" }));
     expect(api.decideProposals).not.toHaveBeenCalled();
     await screen.findByText("The complete proposal text");
-    expect(api.memoryHistory).toHaveBeenCalledWith({ org: "acme", namespace: "team", agent: "*" }, P.memory_key, 1);
+    expect(api.memoryHistory).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team", agent: "*" },
+      P.memory_key,
+      1,
+      P.memory_id,
+    );
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
     await waitFor(() =>
       expect(api.decideProposals).toHaveBeenCalledWith(
@@ -162,6 +195,15 @@ describe("ProposalsPanel", () => {
         },
       ],
     });
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: "Accept deploy_window" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This proposal is no longer available");
+    expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeDisabled();
+    expect(api.decideProposals).not.toHaveBeenCalled();
+  });
+
+  it("refuses review when the proposal has no matching history", async () => {
+    vi.mocked(api.memoryHistory).mockResolvedValueOnce({ rows: [] });
     await show([P]);
     await userEvent.click(screen.getByRole("button", { name: "Accept deploy_window" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This proposal is no longer available");

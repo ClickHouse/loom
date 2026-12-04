@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.memory.api.models_common import MemoryType, _Identity
 from server.operations.payloads import Payload
@@ -159,8 +160,15 @@ class MemoryHistoryInput(_Identity):
 
     # The key whose versions are listed.
     memory_key: str
+    # Limit the key's history to this memory UUID; empty lists every matching identity.
+    memory_id: str = ""
     # At most this many versions, newest first.
     limit: int = Field(default=50, ge=1, le=500)
+
+    @field_validator("memory_id")
+    @classmethod
+    def _memory_id_is_uuid_or_empty(cls, value: str) -> str:
+        return str(UUID(value)) if value else ""
 
 
 class _MemoryHistoryRow(BaseModel):
