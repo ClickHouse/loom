@@ -230,6 +230,9 @@ builds and retries. Self-hosted reports measure activity after installation.
 passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is built on
 this table.
 
+A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
+encoded.
+
 Successful `code.*` answers also carry numeric content counts in `args`:
 
 | Ledger key                                                                                                  | Meaning                                                                                            |

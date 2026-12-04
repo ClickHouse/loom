@@ -1,0 +1,125 @@
+"""A ledger row stores a string UTF-8 cannot encode with `?` in its place, and the
+insert that carries the row is written."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.core.ch_writes import encodable_row
+from server.memory.app import drops
+from server.memory.store import usage
+from server.observability import events
+from server.observability import events_stream as es
+from server.observability.events import AgentEvent, EventEmitter
+from server.settings import settings
+from tests.unit.insert_encoding import EncodingClient, encode_insert
+
+TEXT = "x-\ud800"
+
+
+def _empty_buffers() -> None:
+    usage._reset_for_tests()
+    drops._reset_for_tests()
+    es._queue.clear()
+    es._dropped.clear()
+    if es._drain_task is not None:
+        es._drain_task.cancel()
+        es._drain_task = None
+
+
+@pytest.fixture(autouse=True)
+def _buffers_left_empty(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(settings, "events_stream_flush_interval_s", 60.0)
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    _empty_buffers()
+    yield
+    _empty_buffers()
+
+
+def _event(**over: Any) -> AgentEvent:
+    fields: dict[str, Any] = {
+        "ts": datetime.now(UTC),
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "operation": "memory.search",
+        "request_id": "r",
+        "latency_ms": 1,
+        "success": True,
+        "kind": "request",
+    }
+    return AgentEvent(**{**fields, **over})
+
+
+def test_encodable_row_puts_a_question_mark_where_utf8_has_no_encoding() -> None:
+    row = {
+        "cell": TEXT,
+        "map": {TEXT: TEXT},
+        "array": [TEXT, 1],
+        "pair": (TEXT, 1),
+        "none": None,
+        "valid": "café",
+        "number": 3,
+    }
+    given = copy.deepcopy(row)
+
+    out = encodable_row(row)
+
+    assert out == {
+        "cell": "x-?",
+        "map": {"x-?": "x-?"},
+        "array": ["x-?", 1],
+        "pair": ("x-?", 1),
+        "none": None,
+        "valid": "café",
+        "number": 3,
+    }
+    assert row == given
+    assert out["map"] is not row["map"]
+    assert out["array"] is not row["array"]
+
+
+def test_every_string_column_of_an_op_ledger_row_encodes() -> None:
+    # The dataclass's annotations are strings.
+    fields = [f.name for f in dataclasses.fields(AgentEvent) if f.type == "str"]
+    assert {"agent", "memory_key", "run_id"} <= set(fields)
+    cases = {name: _event(**{name: TEXT}) for name in fields}
+    cases["args value"] = _event(args={"name": TEXT})
+    cases["args key"] = _event(args={TEXT: "v"})
+
+    refused = []
+    for name, event in cases.items():
+        try:
+            encode_insert("loom.agent_events", [_event().to_row(), event.to_row()])
+        except UnicodeEncodeError:
+            refused.append(name)
+
+    assert refused == []
+
+
+async def test_an_op_ledger_flush_is_written_when_a_row_holds_a_string_utf8_cannot_encode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = EncodingClient()
+    monkeypatch.setattr(events, "get_client", lambda: client)
+    emitter = EventEmitter()
+    emitter.emit(_event(agent="planner"))
+    emitter.emit(_event(agent=TEXT, memory_key=TEXT, args={"name": TEXT}))
+
+    await emitter._flush_once()
+
+    assert [(table, len(rows)) for table, rows in client.inserts] == [("loom.agent_events", 2)]
+    assert emitter.dropped_flush_failed == 0
+    ordinary, row = client.inserts[0][1]
+    assert ordinary["agent"] == "planner"
+    assert row["agent"] == "x-?"
+    assert row["memory_key"] == "x-?"
+    assert row["args"] == {"name": "x-?"}
