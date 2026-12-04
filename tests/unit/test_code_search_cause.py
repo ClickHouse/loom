@@ -24,10 +24,11 @@ from server.code.app.search import rerank as cs_rerank
 from server.code.app.search.state import _SearchState
 from server.code.domain import deadline
 from server.code.domain.units import CodeUnit
-from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.core.errors import ModelCallDeferred, ModelCallRefused, caller_text
 from server.llm import customer
 from server.llm.client import LLMResult
 from server.llm.identity import IdentityUnread
+from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_code_search_pick import _ISSUE, _handle, _Model, _page, _picks, _search
 
@@ -326,7 +327,10 @@ def test_a_cause_call_that_fails_or_is_refused_keeps_the_picks_and_is_not_replay
     picked, puts = _handle(monkeypatch, _high(_SENTENCE), rerank="builtin:pick")
     assert picked["pick_cause"] == _SENTENCE and len(puts) == 1
     model = _Raises(error)
+    degradations.begin()
     lost, puts = _handle(monkeypatch, model, rerank="builtin:pick")
+    # the reply says what it did not do
+    assert degradations.current() == [f"llm: cause_skipped ({caller_text(error)})"]
     # asked once, and its failure is not the search's: the picks and the word are served
     assert len(model.cause_calls) == 1
     assert lost["results"] == picked["results"] and lost["pick_confidence"] == "high"

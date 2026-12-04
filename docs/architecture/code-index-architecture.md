@@ -803,7 +803,8 @@ word for how sure it is:
   the search, as it fails the search's embedding: an org whose model calls are switched
   off, a switch or an identity that cannot be read, a call that names no customer.
 - **A failed cause call keeps the picks.** The reply carries the picks and the word
-  with no sentence, and `retrieval_work.cause_failed` is `1`, when the call failed, the
+  with no sentence, `retrieval_work.cause_failed` is `1` and `degraded` names
+  `llm: cause_skipped`, when the call failed, the
   inference gateway refused it for the caller or asked it to wait, or its answer was
   empty, more than one line, longer than 600 characters, `NONE` with words around it
   (as a line's first word, or in capitals as its last) or cut by the provider (at the

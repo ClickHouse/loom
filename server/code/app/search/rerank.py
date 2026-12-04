@@ -531,10 +531,12 @@ async def _cause_sentence(client: Any, report: str, places: list[CodeUnit]) -> s
     except ModelCallRefused as e:
         # As for the pick: the gateway's answer for the caller at this model, which it
         # logged and no one retries. The search goes on with its picks.
+        degradations.partial("llm", "cause_skipped", e)
         logger.warning("code.search cause refused (%s); no sentence", e)
         return None
     except customer.HOLDS:
         raise  # held before anything is sent, as the pick is
     except Exception as e:  # noqa: BLE001 — fail-open: the picks are served without it
+        degradations.partial("llm", "cause_skipped", e)
         logger.warning("code.search cause failed (%s); no sentence", e)
         return None
