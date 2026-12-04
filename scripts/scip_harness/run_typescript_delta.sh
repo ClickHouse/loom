@@ -194,7 +194,7 @@ JSONEOF
   # workspaces (named projects clear WORKSPACES), so only it gets these settings.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
     yarn_env+=(YARN_IGNORE_PATH=1)
-    # A regular yarn.lock that holds `__metadata:` (the installer refuses a link outright).
+    # A regular yarn.lock that holds `__metadata:`; a link is listed as classic.
     lock="$CHECKOUT/yarn.lock"
     if [[ -f "$lock" && ! -L "$lock" ]] && grep -qF '__metadata:' "$lock"; then
       # Absolute: the link lives in WORK, and a relative entry resolves in the checkout.
