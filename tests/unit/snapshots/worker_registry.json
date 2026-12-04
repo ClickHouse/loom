@@ -515,10 +515,10 @@
    }
   },
   {
-   "deadline_seconds()": 27000.0,
+   "deadline_seconds()": 48600.0,
    "due_scope": null,
    "first_pass_due": null,
-   "git_fetch_budgets": 6,
+   "git_fetch_budgets": 12,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
@@ -1284,10 +1284,10 @@
    }
   },
   {
-   "deadline_seconds()": 27000.0,
+   "deadline_seconds()": 48600.0,
    "due_scope": null,
    "first_pass_due": null,
-   "git_fetch_budgets": 6,
+   "git_fetch_budgets": 12,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,
@@ -1976,10 +1976,10 @@
    }
   },
   {
-   "deadline_seconds()": 27000.0,
+   "deadline_seconds()": 48600.0,
    "due_scope": null,
    "first_pass_due": null,
-   "git_fetch_budgets": 6,
+   "git_fetch_budgets": 12,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
    "interval_seconds": 300,

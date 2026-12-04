@@ -18,7 +18,7 @@ import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
@@ -659,33 +659,76 @@ class GitBudget(TypedDict, total=False):
     retries: int
 
 
+class GitStep(NamedTuple):
+    """One `git` call of a checkout move: its words after `git`, the bare clone a
+    fetch reads, and whether the step reaches the network."""
+
+    args: tuple[str, ...]
+    local_remote: Path | None = None
+    network: bool = False
+
+
+# The submodule half of a checkout move. `update` fetches from the URL a submodule
+# was first initialized with, so the URLs are synced from the checked-out
+# .gitmodules: the top level's first, then, once it is at its pins, the nested ones'
+# from their parents' new trees. A submodule three levels down that moved syncs a
+# pass later.
+SUBMODULE_STEPS: tuple[GitStep, ...] = (
+    GitStep(("submodule", "sync", "--quiet")),
+    GitStep(("submodule", "update", "--init", "--quiet"), network=True),
+    GitStep(("submodule", "sync", "--recursive", "--quiet")),
+    GitStep(("submodule", "update", "--init", "--recursive", "--quiet"), network=True),
+)
+
+# How many times `git` runs a timed-out step again, so one step is up to
+# `1 + CHECKOUT_MOVE_RETRIES` attempts.
+CHECKOUT_MOVE_RETRIES = 1
+
+
+def checkout_lead_steps(bare: Path, target: str) -> tuple[GitStep, ...]:
+    """The move's steps ahead of the submodules: the fetch of `target` from the bare
+    clone and the forced checkout of it. The fetch never recurses: one submodule pin
+    rewritten away upstream fatals the whole fetch."""
+    return (
+        GitStep(tuple(checkout_fetch_args(bare, target)), local_remote=bare),
+        GitStep(("checkout", "--force", target)),
+    )
+
+
+def checkout_move_attempts() -> int:
+    """The most `git` runs one checkout move can make: the lead steps, then the
+    submodule steps (`update_submodules`), each run once more after a timeout. A tier
+    whose pass moves a checkout adds this many `code_git_fetch_timeout_s` budgets to
+    its deadline (`WorkerSpec.git_fetch_budgets`), read from here so the count cannot
+    fall behind the sequence. The empty arguments only size the list: the builders
+    take their paths and read no repository."""
+    return (len(checkout_lead_steps(Path(), "")) + len(SUBMODULE_STEPS)) * (
+        1 + CHECKOUT_MOVE_RETRIES
+    )
+
+
+async def run_checkout_steps(
+    checkout: Path, steps: Sequence[GitStep], cfg: RepoConfig, **budget: Unpack[GitBudget]
+) -> None:
+    """Run `steps` in order as `git` jobs of `checkout`: the fetch reads its bare
+    clone and no network, the submodule updates reach the network with the entry's
+    token and proxy identity."""
+    for step in steps:
+        kwargs: dict[str, Any] = {"local_remote": step.local_remote, **budget}
+        if step.network:
+            kwargs.update(
+                network=True,
+                token=cfg.github_token,
+                remote=cfg.git_remote,
+                proxy_identity=cfg.git_proxy_identity,
+            )
+        await git(checkout, *step.args, **kwargs)
+
+
 async def update_submodules(checkout: Path, cfg: RepoConfig, **budget: Unpack[GitBudget]) -> None:
-    """Check the submodules out at their pins. `update` fetches from the URL a submodule
-    was first initialized with, so the URLs are synced from the checked-out .gitmodules:
-    the top level's first, then, once it is at its pins, the nested ones' from their
-    parents' new trees. A submodule three levels down that moved syncs a pass later."""
-    for recursive in ((), ("--recursive",)):
-        await git(
-            checkout,
-            "submodule",
-            "sync",
-            *recursive,
-            "--quiet",
-            **budget,
-        )
-        await git(
-            checkout,
-            "submodule",
-            "update",
-            "--init",
-            *recursive,
-            "--quiet",
-            network=True,
-            token=cfg.github_token,
-            remote=cfg.git_remote,
-            proxy_identity=cfg.git_proxy_identity,
-            **budget,
-        )
+    """Check the submodules out at their pins, through `SUBMODULE_STEPS` (the steps a
+    checkout move's submodule half is budgeted for)."""
+    await run_checkout_steps(checkout, SUBMODULE_STEPS, cfg, **budget)
 
 
 async def git(

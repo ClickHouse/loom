@@ -4,6 +4,7 @@ is a partial failure the supervisor counts, and first passes are staggered."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -84,6 +85,42 @@ def test_a_runtime_fetch_timeout_update_moves_a_started_specs_deadline(
         settings, "code_git_fetch_timeout_s", settings.code_git_fetch_timeout_s + 1000
     )
     assert spec.deadline_seconds() == before + 2000.0
+
+
+async def test_the_clang_tier_deadline_covers_every_checkout_move_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`move_checkout` runs six git commands and retries each one once, so a move
+    whose commands all time out consumes twelve `code_git_fetch_timeout_s` — the
+    registry budgeted six, and the supervisor reached the deadline in the middle of
+    the fourth command's retry, cancelling a move the git steps were still entitled
+    to finish. The commands are counted from the move itself, not restated here."""
+    from server.code.app.index import compiler_tier, scip_full
+    from server.settings import settings
+    from server.workers import registry
+    from tests.unit.code_fixtures import repo_config
+
+    attempts: list[float] = []
+
+    async def _git(
+        cwd: Path, *args: str, timeout_s: float = 600.0, retries: int = 0, **_: object
+    ) -> None:
+        # every attempt of every command times out: the worst case a budget covers
+        attempts.extend([timeout_s] * (1 + retries))
+
+    monkeypatch.setattr(compiler_tier, "git", _git)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 600.0)
+    monkeypatch.setattr(settings, "code_scip_delta_enabled", True)
+    await scip_full.move_checkout(
+        tmp_path / "checkout", tmp_path / "bare.git", "a" * 40, repo_config()
+    )
+
+    spec = {w.name: w for w in registry.enabled_workers()}["code_scip_delta"]
+    # six commands, each retried once, all budgeted
+    assert len(attempts) == 12
+    assert spec.git_fetch_budgets == len(attempts)
+    assert compiler_tier.checkout_move_attempts() == len(attempts)
+    assert spec.deadline_seconds() - float(spec.max_pass_seconds or 0.0) >= sum(attempts)
 
 
 async def test_the_next_pass_runs_under_the_deadline_read_at_its_admission(

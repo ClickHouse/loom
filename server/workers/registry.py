@@ -122,9 +122,13 @@ class _Worker:
     # Seconds added to `max_pass_setting`: a harness timeout leaves the steps
     # around the harness (fetch, submodules, apply) no time of their own.
     max_pass_headroom: float = 0.0
-    # Git steps of a checkout move, each of which may run for
+    # Git attempts of a checkout move, each of which may run for
     # `code_git_fetch_timeout_s` (a retry doubles a step); added on top of the headroom.
     max_pass_fetch_budgets: int = 0
+    # The same count, read from a module attribute of the worker's own module, for a
+    # pass whose git sequence is a list there: the budget is derived from the list it
+    # runs (`compiler_tier.checkout_move_attempts`), never counted by hand.
+    max_pass_fetch_budgets_attr: str | None = None
     # WorkerSpec.max_pass_seconds from this module attribute.
     max_pass_attr: str | None = None
     # WorkerSpec.first_pass_due from this module attribute.
@@ -149,12 +153,15 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         max_pass = float(getattr(settings, row.max_pass_setting)) + row.max_pass_headroom
     if row.max_pass_attr is not None:
         max_pass = float(getattr(mod, row.max_pass_attr))
+    fetch_budgets = row.max_pass_fetch_budgets
+    if row.max_pass_fetch_budgets_attr is not None:
+        fetch_budgets = int(getattr(mod, row.max_pass_fetch_budgets_attr))
     return WorkerSpec(
         row.name,
         row.cadence_seconds(),
         pass_callable,
         max_pass_seconds=max_pass,
-        git_fetch_budgets=row.max_pass_fetch_budgets if row.max_pass_attr is None else 0,
+        git_fetch_budgets=fetch_budgets if row.max_pass_attr is None else 0,
         first_pass_due=getattr(mod, row.first_pass_due) if row.first_pass_due else None,
         owned_tables=mod.OWNED_TABLES if row.owned_tables else (),
         due_scope=mod.due_scope if row.owned_tables else None,
@@ -417,8 +424,11 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_delta_interval_seconds",
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
-        # fetch, forced checkout and submodule update, one retry each
-        max_pass_fetch_budgets=6,
+        # The checkout move's whole sequence: the fetch, the forced checkout and the
+        # two submodule sync-update pairs, each run once more after a timeout. The
+        # count is that list's (`compiler_tier.checkout_move_attempts`, via the
+        # worker module), so a longer sequence cannot outgrow the budget again.
+        max_pass_fetch_budgets_attr="CHECKOUT_MOVE_ATTEMPTS",
     ),
     _Worker(
         "code_scip_ts_delta",

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index.compiler_tier import (
+    checkout_move_attempts,
     compiler_target,
     harness_failure,
     open_tier_delta,
@@ -57,6 +58,10 @@ logger = logging.getLogger("loom.workers.code_scip_delta")
 _HARNESS = SCIP_HARNESS_DIR / "run_delta.sh"
 PRODUCER = "clang"
 WATERMARK = "scip_commit"
+# The checkout move's worst case: every git attempt `move_checkout` can make (its
+# steps, retried once each). The registry reads this for the pass deadline's git
+# budget, so the deadline covers the sequence the pass actually runs.
+CHECKOUT_MOVE_ATTEMPTS = checkout_move_attempts()
 
 
 @dataclass
