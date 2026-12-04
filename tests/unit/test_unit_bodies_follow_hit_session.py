@@ -366,29 +366,29 @@ async def test_a_copy_is_read_both_as_text_and_as_a_stored_value(monkeypatch, co
 
 def _scanned_copies(monkeypatch, copies: dict[str, str]) -> list[int]:
     """Serve `copies` (key -> JSON text) from loom.shared and record the length of each
-    text the high-shape scan reads. Its second reader runs at most once per scan, on the
-    very text its first one just read, so the record bounds both."""
+    text the high-shape scan reads, once per text, whichever of its two readers reads it.
+    Neither reader may read a text twice, so the record bounds both."""
     import server.memory.app.search.payload as payload
     from server.memory.store import shared as shared_repo
 
     scanned: list[int] = []
-    just_read: list[str] = []  # the text the first reader read last, until the second takes it
-    first, second = payload.reads_high, payload.value_reads_high
+    read: dict[str, list[str]] = {"raw": [], "decoded": []}  # each reader's texts, by reference
 
-    def spy(text):
-        scanned.append(len(text))
-        just_read[:] = [text]
-        return first(text)
+    def spying(name, reader):
+        def spy(text):
+            assert all(t is not text for t in read[name])
+            if all(t is not text for texts in read.values() for t in texts):
+                scanned.append(len(text))
+            read[name].append(text)
+            return reader(text)
 
-    def spy_decoded(text):
-        assert just_read and just_read.pop() is text
-        return second(text)
+        return spy
 
     async def fake_shared_values(org, namespace, keys):
         return {k: copies[k] for k in keys}
 
-    monkeypatch.setattr(payload, "reads_high", spy)
-    monkeypatch.setattr(payload, "value_reads_high", spy_decoded)
+    monkeypatch.setattr(payload, "reads_high", spying("raw", payload.reads_high))
+    monkeypatch.setattr(payload, "value_reads_high", spying("decoded", payload.value_reads_high))
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     return scanned
 
