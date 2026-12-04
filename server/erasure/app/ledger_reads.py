@@ -3,7 +3,8 @@ rows live in, which the in-use check of a new name reads; the erasures still ope
 org, which the knowledge plane's move of originals to the bucket is fenced by; those
 that may reach one namespace's rows, which a document restore checks; the namespace
 erasures that will still run, which a document source's add waits for; and the
-unfinished namespace erasures a source worker approval is fenced by."""
+unfinished namespace erasures that source worker setup writes (an approval, an account
+enrollment) are fenced by."""
 
 from __future__ import annotations
 
