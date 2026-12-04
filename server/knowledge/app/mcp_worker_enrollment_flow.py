@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from server.knowledge.app.mcp_worker_enrollment import (
     enroll_worker_connection,
 )
 from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from asyncpg import Connection
@@ -139,12 +142,26 @@ async def _link(
             ):
                 raise EnrollmentRefused()
 
-    return await enroll_worker_connection(
-        wire,
-        issuer=route.issuer,
-        key=route.grant_key,
-        verifier=route.worker_key,
-        require_current=current,
-        request_statement=route.channel.request_enrollment,
-        consume=consume,
-    )
+    try:
+        return await enroll_worker_connection(
+            wire,
+            issuer=route.issuer,
+            key=route.grant_key,
+            verifier=route.worker_key,
+            require_current=current,
+            request_statement=route.channel.request_enrollment,
+            consume=consume,
+        )
+    except BaseException:
+        # A refusal, timeout or cancellation left the issued challenge live, which would
+        # refuse the owner's retry until it expired.
+        await _spend(challenge)
+        raise
+
+
+async def _spend(challenge: enrollment.Challenge) -> None:
+    try:
+        async with enrollment.owner_transaction(challenge.account) as conn:
+            await enrollment.spend_challenge(conn, challenge)
+    except Exception as e:  # noqa: BLE001 — a failed spend must not replace the refusal
+        log.warning("source worker enrollment challenge not spent: %s", type(e).__name__)

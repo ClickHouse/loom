@@ -69,6 +69,14 @@ WHERE org = $1 AND connection_id = $2
   AND (consumed OR expires_at <= extract(epoch FROM statement_timestamp()))
 """
 
+# A challenge whose enrollment failed after it was issued: spent, so it can never be
+# consumed and no longer blocks the connection's next issue.
+_SPEND = """
+UPDATE loom.mcp_worker_enrollment_challenges SET consumed = true
+WHERE org = $1 AND connection_id = $2 AND nonce = $3 AND NOT consumed
+RETURNING true
+"""
+
 _ISSUE = """
 INSERT INTO loom.mcp_worker_enrollment_challenges
     (org, namespace, subject, worker_id, profile_digest, connection_id,
@@ -233,6 +241,14 @@ async def consume_challenge(
     """
     await lock_account(conn, challenge.account)
     return (await conn.fetchval(_CONSUME, *_challenge_args(challenge), resource_space)) is True
+
+
+async def spend_challenge(conn: Connection, challenge: Challenge) -> bool:
+    """Spend an issued challenge whose enrollment failed, so its owner can retry at once
+    rather than wait for it to expire; false when it was already spent."""
+    await lock_account(conn, challenge.account)
+    args = (challenge.account.org, challenge.account.connection_id, challenge.nonce)
+    return (await conn.fetchval(_SPEND, *args)) is True
 
 
 async def current_reader_account(

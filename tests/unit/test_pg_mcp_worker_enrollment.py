@@ -77,6 +77,8 @@ async def test_writes_require_callers_transaction(conn: Mock) -> None:
         await enrollment.consume_challenge(conn, _CHALLENGE, resource_space=None)
     with pytest.raises(RuntimeError, match="requires an authority transaction"):
         await enrollment.revoke_account(conn, _ACCOUNT, generation=_GENERATION, origin=_ORIGIN)
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.spend_challenge(conn, _CHALLENGE)
     conn.fetchval.assert_not_awaited()
     conn.execute.assert_not_awaited()
 
@@ -153,6 +155,23 @@ async def test_owner_transaction_takes_the_scope_lock_shared_first(
     with pytest.raises(RuntimeError, match="requires Postgres authority"):
         async with enrollment.owner_transaction(_ACCOUNT):
             pytest.fail("an enrollment transaction opened without Postgres")
+
+
+@pytest.mark.asyncio
+async def test_spending_marks_only_that_unspent_challenge_under_the_account_lock(
+    conn: Mock,
+) -> None:
+    assert await enrollment.spend_challenge(conn, _CHALLENGE)
+    assert _statements(conn) == [
+        call.execute(enrollment._LOCK, _ORG, _CONNECTION),
+        call.fetchval(enrollment._SPEND, _ORG, _CONNECTION, _NONCE),
+    ]
+    sql = enrollment._SPEND
+    assert "SET consumed = true" in sql
+    assert "org = $1 AND connection_id = $2 AND nonce = $3 AND NOT consumed" in sql
+    assert "mcp_worker_accounts" not in sql
+    conn.fetchval.return_value = None
+    assert not await enrollment.spend_challenge(conn, _CHALLENGE)
 
 
 def test_migration_is_additive_and_stores_metadata_only() -> None:

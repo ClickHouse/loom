@@ -409,3 +409,38 @@ async def test_a_worker_account_serves_only_its_own_collection(pg_conn: Connecti
             await _assert_accounts_stay_in_their_collection(await _seed_source(org))
     finally:
         await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+async def test_a_spent_challenge_frees_its_connection_and_cannot_be_consumed(
+    pg_conn: Connection,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    org = unique_org("worker-pg-spend")
+    account = accounts.AccountKey(org, "team", "owner", uuid4(), "a" * 64, uuid4())
+    origin = accounts.WriteOrigin("pg-spend", "-", "pg-spend", "asserted")
+    try:
+        async with asyncio.timeout(15):
+            issued_at = await pg_conn.fetchval(
+                "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+            )
+            first = accounts.Challenge(account, 1, uuid4(), issued_at, issued_at + 60)
+            retry = replace(first, nonce=uuid4())
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.issue_challenge(conn, first, origin)
+            async with accounts.owner_transaction(account) as conn:
+                # A live challenge refuses the next issue until it is spent.
+                assert not await accounts.issue_challenge(conn, retry, origin)
+                assert await accounts.spend_challenge(conn, first)
+                assert not await accounts.spend_challenge(conn, first)
+                assert not await accounts.consume_challenge(conn, first, resource_space=None)
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.issue_challenge(conn, retry, origin)
+                assert await accounts.consume_challenge(conn, retry, resource_space=None)
+                assert await _account(conn, account) == (
+                    account.profile_digest,
+                    accounts.AccountState(1, True, None),
+                )
+    finally:
+        await _cleanup(pg_conn, org)

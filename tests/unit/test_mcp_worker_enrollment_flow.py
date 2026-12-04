@@ -17,6 +17,7 @@ from server.knowledge.app.mcp_worker_enrollment_flow import (
     _challenge,
     link_worker_account,
 )
+from server.knowledge.app.mcp_worker_read import WorkerReadRefused
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
 from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
@@ -64,6 +65,10 @@ class _Flow:
         # What the conflicting-account case's consume answers, and each committed write.
         self.accepts = True
         self.committed: list[str] = []
+        # Like `_ISSUE`, an unspent committed challenge refuses the connection's next issue.
+        self.live: set[UUID] = set()
+        self.spent: list[UUID] = []
+        self.spend_fails = False
         # The approval generation each authority check reads, the last one repeating.
         self.generations = list(generations)
         route = EnrollmentRoute(
@@ -89,21 +94,38 @@ class _Flow:
         async def owner_transaction(account):
             conn = Mock(writes=[])
             yield conn
-            self.committed.extend(conn.writes)  # reached only when the block raised nothing
+            # Reached only when the block raised nothing.
+            for write, nonce in conn.writes:
+                self.committed.append(write)
+                if write == "issue":
+                    self.live.add(nonce)
+                else:
+                    self.live.discard(nonce)
+                if write == "spend":
+                    self.spent.append(nonce)
 
         async def issue(conn, challenge, origin):
+            if self.live:
+                return False
             self.issued.append(challenge)
-            conn.writes.append("issue")
+            conn.writes.append(("issue", challenge.nonce))
             return True
 
         async def consume(conn, challenge, *, resource_space):
             self.consumed.append((challenge, resource_space))
-            conn.writes.append("consume")
+            conn.writes.append(("consume", challenge.nonce))
             return self.accepts
+
+        async def spend(conn, challenge):
+            if self.spend_fails:
+                raise RuntimeError("synthetic spend failure")
+            conn.writes.append(("spend", challenge.nonce))
+            return True
 
         monkeypatch.setattr(enrollment, "owner_transaction", owner_transaction)
         monkeypatch.setattr(enrollment, "issue_challenge", issue)
         monkeypatch.setattr(enrollment, "consume_challenge", consume)
+        monkeypatch.setattr(enrollment, "spend_challenge", spend)
 
     async def _generation(self, conn) -> int:
         return self.generations.pop(0) if len(self.generations) > 1 else self.generations[0]
@@ -146,7 +168,7 @@ async def test_a_verified_statement_links_the_owners_account_once(monkeypatch) -
     assert linked.binding == ReaderConnection("alice", UUID(int=2), UUID(int=4), 7, "a" * 64)
     assert linked.resource_space == "c" * 64
     assert flow.consumed == [(flow.issued[0], "c" * 64)]
-    assert flow.committed == ["issue", "consume"]
+    assert flow.committed == ["issue", "consume"] and flow.spent == []
     assert flow.issued[0].account.namespace == "team" and flow.issued[0].generation == 7
 
 
@@ -169,13 +191,14 @@ async def test_a_statement_for_another_generation_links_nothing(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_conflicting_account_refuses_and_spends_nothing(monkeypatch) -> None:
+async def test_a_conflicting_account_refuses_and_commits_no_consumption(monkeypatch) -> None:
     flow = _Flow(monkeypatch)
     flow.accepts = False
     with pytest.raises(EnrollmentRefused):
         await flow.link()
     assert len(flow.consumed) == 1
-    assert flow.committed == ["issue"]
+    # The refused consumption rolled back; only the failed link's spend followed the issue.
+    assert flow.committed == ["issue", "spend"]
 
 
 @pytest.mark.asyncio
@@ -191,3 +214,31 @@ async def test_a_worker_that_never_answers_is_refused_at_the_deadline(monkeypatc
         with pytest.raises(EnrollmentRefused):
             await flow.link(seconds=0.05)
     assert len(flow.issued) == 1 and flow.consumed == []
+    assert flow.spent == [flow.issued[0].nonce]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_link_spends_its_challenge_so_the_owner_can_retry(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+    answer = flow._worker
+
+    async def failing(worker_id: UUID, grant: str) -> bytearray:
+        raise WorkerReadRefused("unavailable")
+
+    flow.authority.route.channel.request_enrollment = failing
+    with pytest.raises(EnrollmentRefused):
+        await flow.link()
+    assert flow.spent == [flow.issued[0].nonce] and not flow.live
+    flow.authority.route.channel.request_enrollment = answer
+    await flow.link()
+    assert len(flow.issued) == 2 and flow.committed[-1] == "consume"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_spend_keeps_the_original_refusal(monkeypatch) -> None:
+    flow = _Flow(monkeypatch)
+    flow.statement_generation = 8
+    flow.spend_fails = True
+    with pytest.raises(EnrollmentRefused):
+        await flow.link()
+    assert flow.spent == [] and flow.live == {flow.issued[0].nonce}

@@ -140,7 +140,8 @@ class CurrentRead:
             requested.namespace,
             config.worker_id,
             config.profile_digest,
-            "live" if self.purpose == "live" else config.mode,
+            # `_registration` matched the mode to the purpose.
+            config.mode,
             team,
         )
         if approval != config.approval_generation:

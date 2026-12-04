@@ -186,12 +186,13 @@ worker signs its statement about the current account with its enrollment key. Ne
 the challenge nor the statement includes the token or endpoint, and the statement
 carries opaque connection metadata only. Loom verifies the statement, checks the
 approval again under the same store locks as it consumes the challenge, and never uses
-an enrollment statement to authorize a read. A newer connection generation replaces
-older authority without erasing a copy or moving it to another account, and a retired
-generation cannot be restored by replaying a statement. Team readers enroll their own
-accounts separately for the selected source. A statement may attest the account's
-resource realm, which team access requires; the bundled source worker attests none,
-so no team source can be set up with it yet.
+an enrollment statement to authorize a read. An enrollment that fails after its
+challenge was issued spends that challenge, so the owner can retry at once. A newer
+connection generation replaces older authority without erasing a copy or moving it to
+another account, and a retired generation cannot be restored by replaying a statement.
+Team readers enroll their own accounts separately for the selected source. A statement
+may attest the account's resource realm, which team access requires; the bundled source
+worker attests none, so no team source can be set up with it yet.
 
 ## Worker account stores
 

@@ -59,8 +59,7 @@ def _can_approve(change: ApprovalChange, routes: WorkerRoutes) -> bool:
 
 async def _admin(auth: AuthInfo, key: approvals.ApprovalKey) -> str:
     if (
-        current_auth() is not auth
-        or auth.org != key.org
+        auth.org != key.org
         or auth.impersonated_by
         or is_answer_token(auth)
         or not auth.can_write(key.org, key.namespace)
