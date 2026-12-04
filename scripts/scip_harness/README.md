@@ -212,3 +212,6 @@ resolves to nothing. Run `scip_ts_paths.py <checkout>` first — it derives
 into each consumer's `tsconfig.json` (backups beside them; `--restore`
 puts them back) — or build the packages. Measured on langfuse: 4,603 files,
 ~4 min, a 384 MB index.
+
+The harness takes `yarn-modern` only from an absolute PATH directory: it runs
+inside the checkout, where a relative entry would resolve.

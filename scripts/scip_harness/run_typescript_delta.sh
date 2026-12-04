@@ -184,15 +184,15 @@ JSONEOF
       paths_rewrite "${configs[@]}"
     fi
   fi
-  local ws=() modern_yarn
+  local ws=() yarn_env=() modern_yarn
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
   # scip-typescript lists a yarn workspace by running `yarn`, and neither Yarn may run the
   # repository's own Yarn binary. Yarn classic refuses a tree pinning a modern Yarn, so a
   # modern lockfile is listed with the shipped `yarn-modern`, under an rc name taken from
   # WORK's random suffix, which the repository cannot commit. Only the root pass lists
-  # workspaces (named projects clear WORKSPACES), and no later step runs Yarn.
+  # workspaces (named projects clear WORKSPACES), so only it gets these settings.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
-    export YARN_IGNORE_PATH=1
+    yarn_env+=(YARN_IGNORE_PATH=1)
     if grep -qF '__metadata:' "$CHECKOUT/yarn.lock" 2>/dev/null; then
       # Absolute: the link lives in WORK, and a relative entry resolves in the checkout.
       if ! modern_yarn=$(command -v yarn-modern) || [[ "$modern_yarn" != /* ]]; then
@@ -204,8 +204,7 @@ JSONEOF
       fi
       mkdir -p "$WORK/modern-yarn"
       ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
-      export PATH="$WORK/modern-yarn:$PATH"
-      export YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml"
+      yarn_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
     fi
   fi
   if [[ ${#targets[@]} -eq 0 ]]; then
@@ -215,7 +214,7 @@ JSONEOF
     # delta that selected none (only TypeScript files no member owns changed), still
     # writes an empty index: the root pass is what the list exists to avoid.
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
-      NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+      env "${yarn_env[@]}" NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
         "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
     else
       : >"$WORK/index.scip"
