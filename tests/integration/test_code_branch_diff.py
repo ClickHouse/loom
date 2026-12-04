@@ -476,6 +476,62 @@ async def test_rows_of_a_commit_the_head_does_not_name_make_the_pair_unstable(
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
+async def test_the_definition_capture_is_the_digest_of_the_rows_the_reads_use(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """The digests the pair is fenced by, read off the store: two reads of unchanged rows
+    are equal; a definition row the next commit writes (no file row, no cursor) changes it;
+    and that same row rewritten at a newer version with the same text — a heal — leaves it
+    equal, because the fence is over what the rows hold and not over when they were written.
+    """
+    from server.code.app.branch_diff import _chunk_model
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import build_row, version_now
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "capture", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "capture", commits)
+    repo, model = CodeRepo(), _chunk_model()
+    paths = ["src/lib.py"]
+
+    def later(version: int) -> dict[str, Any]:
+        return build_row(
+            "code_symbols",
+            org=ORG,
+            namespace=ns["main"],
+            path="src/lib.py",
+            qualified_name="later",
+            symbol_id="src/lib.py:later",
+            name="later",
+            kind="function",
+            indexed_commit="e" * 40,
+            version=version,
+        )
+
+    first, commits = await repo.definition_capture(ORG, ns["main"], paths, model, "treesitter")
+    assert set(first) == {"src/lib.py"}
+    assert "e" * 40 not in commits
+    assert await repo.definition_capture(ORG, ns["main"], paths, model, "treesitter") == (
+        first,
+        commits,
+    )
+
+    await repo.insert_rows("code_symbols", [later(version_now())])
+    grown, grown_commits = await repo.definition_capture(
+        ORG, ns["main"], paths, model, "treesitter"
+    )
+    assert grown != first
+    assert "e" * 40 in grown_commits
+
+    # the same row at a newer version is a heal: the digest and the commits do not move
+    await repo.insert_rows("code_symbols", [later(version_now() + 10**9)])
+    assert await repo.definition_capture(ORG, ns["main"], paths, model, "treesitter") == (
+        grown,
+        grown_commits,
+    )
+
+
 async def test_a_previous_build_single_round_apply_on_a_slower_clock_is_not_stable(
     ch_client, tmp_path, monkeypatch
 ) -> None:

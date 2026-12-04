@@ -828,32 +828,46 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
-async def tree_blobs(
-    git_dir: str, rev: str, prefix: str = "", *, timeout_s: float | None = None
+def _scope_dir(paths: set[str]) -> str:
+    """The narrowest directory that holds every path asked about: a listing scoped to it
+    holds every path of `paths` and nothing the caller did not ask for. One directory is
+    that directory; several narrow to the part of the tree they share, cut back to a whole
+    name so that a partial one (`src/pkg1` beside `src/pkg10`) never excludes a path. ''
+    is the repository root, where nothing is shared."""
+    dirs = {p.rpartition("/")[0] for p in paths}
+    if len(dirs) == 1:
+        return dirs.pop()
+    shared = os.path.commonprefix(sorted(dirs))
+    return shared.rsplit("/", 1)[0] if "/" in shared else ""
+
+
+async def tree_blobs_at(
+    git_dir: str, rev: str, paths: Sequence[str], *, timeout_s: float | None = None
 ) -> dict[str, str]:
-    """Path -> blob id for every file at `rev`: one `git ls-tree -r -z --end-of-options`,
-    metadata only, the same object ids `ls_tree_blobs` reads. `prefix` keeps the paths
-    that start with it (the store's `file_manifest` prefix is a string prefix, not a
-    directory). A rev the mirror does not hold is a GitError, never an empty tree."""
+    """Path -> blob id at `rev` for exactly `paths`: one `git ls-tree -r -z` scoped to the
+    directory they share, so a comparison of a handful of paths reads a subtree and not the
+    repository's tree, and the records of paths not asked about are dropped as they are
+    read, so what is held is one entry per path asked. A rev the mirror does not hold is a
+    GitError, never an empty map. A path the rev does not hold is absent."""
     if not _is_rev(rev):
         raise GitError(f"not a revision: {rev[:12]!r}")
-    out = await _git(
-        git_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--end-of-options",
-        _rev(rev),
-        timeout_s=timeout_s,
-    )
+    wanted = {p for p in paths if p}
+    if not wanted:
+        return {}
+    scope = _scope_dir(wanted)
+    listing = ["ls-tree", "-r", "-z", "--end-of-options", _rev(rev)]
+    if scope:
+        # `:(literal)` so a directory named with a glob character is that directory
+        listing += ["--", f":(literal){scope}"]
+    out = await _git(git_dir, *listing, timeout_s=timeout_s)
     blobs: dict[str, str] = {}
     for record in nul_fields(out):
         meta, _, path = record.partition("\t")
+        if path not in wanted:
+            continue
         fields = meta.split()
-        if path and len(fields) == 3:
+        if len(fields) == 3:
             blobs[path] = fields[2]
-    if prefix:
-        blobs = {p: b for p, b in blobs.items() if p.startswith(prefix)}
     return blobs
 
 
@@ -926,6 +940,39 @@ async def missing_commits(
     out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
+
+
+async def commits_outside(
+    git_dir: str, head: str, commits: Sequence[str], *, timeout_s: float | None = None
+) -> set[str]:
+    """The `commits` the mirror holds that `head` does not contain: rows of a commit the
+    head does not name yet. One `rev-list --count` over all of them against `head` answers
+    the common case (no prune of `head`'s own history is walked, so a settled namespace
+    costs a few ms), and the per-commit `merge-base --is-ancestor` runs only when it says
+    one of them is outside. A commit the mirror does not hold is left out: the fence has no
+    evidence either way there, and a clone that pruned history is not a publish."""
+    wanted = sorted({c for c in commits if _SHA40.fullmatch(c)})
+    if not wanted or not _is_rev(head):
+        return set()
+    missing = set(await missing_commits(git_dir, wanted, timeout_s=timeout_s))
+    present = [c for c in wanted if c not in missing]
+    if not present:
+        return set()
+    outside: list[str] = []
+    try:
+        counted = await _git(
+            git_dir, "rev-list", "--count", *present, "--not", _rev(head), timeout_s=timeout_s
+        )
+    except GitError:
+        counted = "1"
+    if counted.strip() == "0":
+        return set()
+    for c in present:
+        try:
+            await _git(git_dir, "merge-base", "--is-ancestor", c, _rev(head), timeout_s=timeout_s)
+        except GitError:
+            outside.append(c)
+    return set(outside)
 
 
 async def head_sha(git_dir: str, branch: str) -> str:

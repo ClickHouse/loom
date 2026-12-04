@@ -7,6 +7,7 @@ tests/integration/test_code_branch_diff.py.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import pytest
@@ -29,7 +30,15 @@ TRUNK, FEATURE, OTHER, THIRD = "code-w-main", "code-w-feature", "code-w-other", 
 H = {TRUNK: "a" * 40, FEATURE: "b" * 40, OTHER: "c" * 40, THIRD: "d" * 40}
 
 
-def sym(path: str, name: str, start: int, end: int, sig: str = "", kind: str = "function") -> dict:
+def sym(
+    path: str,
+    name: str,
+    start: int,
+    end: int,
+    sig: str = "",
+    kind: str = "function",
+    commit: str = "",
+) -> dict:
     return {
         "path": path,
         "qualified_name": name,
@@ -38,6 +47,7 @@ def sym(path: str, name: str, start: int, end: int, sig: str = "", kind: str = "
         "end_line": end,
         "signature": sig or f"def {name}()",
         "symbol_id": f"{path}:{name}:{sig}",
+        "indexed_commit": commit,
     }
 
 
@@ -112,6 +122,30 @@ class FakeRepo:
                 rows["git_head"] = {"value": self.heads[ns]}
             out[(org, ns)] = rows
         return out
+
+    async def definition_capture(self, org, ns, paths, model="", tier="treesitter"):
+        """What a definition read of `paths` is founded on: the digest of the live rows (each
+        symbol's identity and span, each definition's text hash), and every commit those
+        rows name. The store reads it with the definitions and again after them."""
+        self.reads.append(f"capture:{ns}")
+        out: dict[str, str] = {}
+        commits: set[str] = set()
+        for p in sorted(set(paths)):
+            rows = self.symbols.get(ns, {}).get(p, [])
+            syms = sorted(
+                f"{r['symbol_id']}|{r['qualified_name']}|{r['kind']}|"
+                f"{r['start_line']}-{r['end_line']}|{r['signature']}"
+                for r in rows
+            )
+            fps = sorted(f"{k[1]}={v}" for k, v in self.fps.get(ns, {}).items() if k[0] == p)
+            commits.update(r["indexed_commit"] for r in rows if r["indexed_commit"])
+            if not syms and not fps:
+                continue
+            out[p] = (
+                f"{len(syms)}:{hashlib.sha256(';'.join(syms).encode()).hexdigest()}:"
+                f"{len(fps)}:{hashlib.sha256(';'.join(fps).encode()).hexdigest()}"
+            )
+        return out, tuple(sorted(commits))
 
     async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0):
         self.reads.append(f"files:{ns}")
@@ -575,6 +609,157 @@ async def test_a_read_paused_across_a_previous_build_write_is_flagged(world) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_slower_clock_writer_that_changes_definitions_after_the_manifest_is_fenced(
+    world, monkeypatch
+) -> None:
+    """N-1's one-round apply lands its definition rows after this read captured TRUNK's
+    file manifest and before it reads the definitions: no file row, no cursor, and a clock
+    behind the head's, so the version count cannot see it and the file rows, unchanged,
+    say nothing either. The answer lists a definition the head does not name. The rows the
+    read used are not the rows it captured, which no writer's clock can fake."""
+    fake, _ = world
+    trees = {
+        H[TRUNK]: {p: b for p, (b, _) in fake.files[TRUNK].items()},
+        H[FEATURE]: {p: b for p, (b, _) in fake.files[FEATURE].items()},
+    }
+
+    async def tree(org: str, ns: str, head: str, paths) -> dict[str, str] | None:
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.head_set_at[TRUNK] = fake.clock + 10  # the worker that wrote the head ran ahead
+    original = fake.live_symbols_for_paths
+    wrote = False
+
+    async def paused(org, ns, paths, tier):
+        nonlocal wrote
+        if ns == TRUNK and not wrote:
+            wrote = True
+            # the previous build's first row for its next commit: a definition, no file row
+            fake.symbols[TRUNK]["lib.py"] = [
+                *fake.symbols[TRUNK]["lib.py"],
+                sym("lib.py", "unpublished", 30, 34),
+            ]
+        return await original(org, ns, paths, tier)
+
+    fake.live_symbols_for_paths = paused
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == H[TRUNK] and not fake.state.get(TRUNK)
+    assert any(d.qualified_name.endswith("unpublished") for d in out.definitions)
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_names_a_commit_the_head_does_not_hold_is_fenced(
+    world, monkeypatch
+) -> None:
+    """N-1 wrote TRUNK's symbol row for its next commit before this read captured the file
+    manifest: the file rows never moved, the cursor is clear, and the writer's clock is
+    behind the head's, so the version count sees nothing and a capture taken during the read
+    sees a state that does not move either. The row names a commit the head does not
+    contain, which is the one thing no clock can fake."""
+    fake, _ = world
+    trees = {
+        H[TRUNK]: {p: b for p, (b, _) in fake.files[TRUNK].items()},
+        H[FEATURE]: {p: b for p, (b, _) in fake.files[FEATURE].items()},
+    }
+
+    async def tree(org: str, ns: str, head: str, paths) -> dict[str, str] | None:
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.head_set_at[TRUNK] = fake.clock + 10
+    fake.symbols[TRUNK]["lib.py"] = [
+        *fake.symbols[TRUNK]["lib.py"],
+        sym("lib.py", "unpublished", 30, 34, commit="e" * 40),
+    ]
+
+    async def outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
+        return {"e" * 40} if ns == TRUNK and "e" * 40 in commits else set()
+
+    monkeypatch.setattr(branch_diff, "_commits_outside", outside)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert any(d.qualified_name.endswith("unpublished") for d in out.definitions)
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_names_the_head_itself_leaves_the_pair_stable(world, monkeypatch) -> None:
+    """A heal, or a re-index, writes a row naming the head: it is the head's row, and the
+    commits the read named are all the head's."""
+    fake, _ = world
+    trees = {
+        H[TRUNK]: {p: b for p, (b, _) in fake.files[TRUNK].items()},
+        H[FEATURE]: {p: b for p, (b, _) in fake.files[FEATURE].items()},
+    }
+
+    async def tree(org: str, ns: str, head: str, paths) -> dict[str, str] | None:
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.symbols[TRUNK]["lib.py"] = [
+        *fake.symbols[TRUNK]["lib.py"],
+        sym("lib.py", "healed", 30, 34, commit=H[TRUNK]),
+    ]
+
+    async def outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
+        return {c for c in commits if c != head}
+
+    monkeypatch.setattr(branch_diff, "_commits_outside", outside)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_tracked_file_the_index_declines_leaves_the_pair_stable(world, monkeypatch) -> None:
+    """A binary sits in the head's tree beside the indexed source and no live row holds it:
+    the index declines it on purpose (the denylist, a binary, a path outside the
+    repository's prefixes, a submodule), so its absence is declared, not evidence."""
+    fake, _ = world
+    logo = "f" * 40
+    trees = {
+        H[TRUNK]: {**{p: b for p, (b, _) in fake.files[TRUNK].items()}, "assets/logo.png": logo},
+        H[FEATURE]: {
+            **{p: b for p, (b, _) in fake.files[FEATURE].items()},
+            "assets/logo.png": logo,
+        },
+    }
+
+    async def tree(org: str, ns: str, head: str, paths) -> dict[str, str] | None:
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_row_older_than_its_blob_column_leaves_the_pair_stable(world, monkeypatch) -> None:
+    """A live row written before `blob_sha` existed carries '' there while the head's tree
+    holds a blob for its path: the row cannot be told from the tree at all, which is not
+    evidence that it is another commit's file."""
+    fake, _ = world
+    fake.files[TRUNK]["legacy.py"] = ("", "")
+    trees = {
+        H[TRUNK]: {
+            **{p: b for p, (b, _) in fake.files[TRUNK].items()},
+            "legacy.py": "1" * 40,
+        },
+        H[FEATURE]: {
+            **{p: b for p, (b, _) in fake.files[FEATURE].items()},
+            "legacy.py": "1" * 40,
+        },
+    }
+
+    async def tree(org: str, ns: str, head: str, paths) -> dict[str, str] | None:
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+
+
+@pytest.mark.asyncio
 async def test_rows_written_at_the_head_itself_leave_the_pair_stable(world) -> None:
     """A heal after `git_head` moved rewrites rows at that head (the reconcile); a
     published commit's rows were all written before its head. Neither is unpublished."""
@@ -998,9 +1183,10 @@ async def test_a_merge_base_timeout_is_reported_as_a_timeout(mirror, monkeypatch
     assert (out.divergence.state, out.divergence.reason) == ("unknown", "git_timeout")
 
 
-def test_the_head_tree_is_read_from_the_mirror(tmp_path) -> None:
-    """`tree_blobs` is one `ls-tree -r -z` over the prefix: path -> blob, the same
-    objects `git rev-parse <rev>:<path>` names, and only the prefix's files."""
+def test_the_head_blobs_are_read_for_exactly_the_paths_asked(tmp_path) -> None:
+    """`blobs_at` is one `cat-file --batch-check` over the paths the manifest named: the
+    same objects `git rev-parse <rev>:<path>` names, no path it was not asked about, a path
+    the rev does not hold absent, and a name with a newline in it still one record."""
     import asyncio
     import subprocess
 
@@ -1011,7 +1197,9 @@ def test_the_head_tree_is_read_from_the_mirror(tmp_path) -> None:
 
     def git(*args: str) -> str:
         return subprocess.run(
-            ["git", "-C", str(work), *args], check=True, capture_output=True
+            ["git", *gitrepo.UNQUOTED_PATHS, "-C", str(work), *args],
+            check=True,
+            capture_output=True,
         ).stdout.decode()
 
     git("init", "-q")
@@ -1020,30 +1208,106 @@ def test_the_head_tree_is_read_from_the_mirror(tmp_path) -> None:
     (work / "a.py").write_text("a\n")
     (work / "d").mkdir()
     (work / "d" / "b.py").write_text("b\n")
+    (work / "d" / "odd\nname.py").write_text("c\n")
     git("add", "-A")
     git("commit", "-qm", "one")
     head = git("rev-parse", "HEAD").strip()
-    tree = asyncio.run(gitrepo.tree_blobs(str(work / ".git"), head))
-    assert set(tree) == {"a.py", "d/b.py"}
-    for path, blob in tree.items():
+    asked = ["a.py", "d/b.py", "d/odd\nname.py", "gone.py"]
+    blobs = asyncio.run(gitrepo.tree_blobs_at(str(work / ".git"), head, asked))
+    assert set(blobs) == {"a.py", "d/b.py", "d/odd\nname.py"}
+    for path, blob in blobs.items():
         assert git("rev-parse", f"{head}:{path}").strip() == blob
-    assert asyncio.run(gitrepo.tree_blobs(str(work / ".git"), head, "d")) == {
-        "d/b.py": tree["d/b.py"]
-    }
+    # a path not asked for is not read, whatever the tree holds
+    assert "d" not in blobs and "d/" not in blobs
+    assert asyncio.run(gitrepo.tree_blobs_at(str(work / ".git"), head, [])) == {}
+    with pytest.raises(gitrepo.GitError):
+        asyncio.run(gitrepo.tree_blobs_at(str(work / ".git"), "e" * 40, asked))
+
+
+def test_a_listing_is_scoped_to_the_directory_the_paths_share() -> None:
+    """`_scope_dir` narrows to the narrowest directory holding every path asked about, cut
+    back to a whole name so a partial one never excludes a path, and the root when nothing
+    is shared."""
+    from server.code.app.index.gitrepo import _scope_dir
+
+    assert _scope_dir({"a/b/c.py"}) == "a/b"
+    assert _scope_dir({"a/b/c.py", "a/b/d.py"}) == "a/b"
+    assert _scope_dir({"a/b/c.py", "a/c/d.py"}) == "a"
+    assert _scope_dir({"a1/x.py", "a10/y.py"}) == ""
+    assert _scope_dir({"top.py"}) == ""
+    assert _scope_dir({"a/b/c.py", "top.py"}) == ""
+
+
+def test_the_commits_a_read_named_are_asked_of_the_head(tmp_path) -> None:
+    """`commits_outside` is the fence's other half: the commits a row names that the head
+    does not contain are another commit's rows, an ancestor is the head's own history, a
+    commit the mirror does not hold is no evidence either way, and '' names nothing."""
+    import asyncio
+    import subprocess
+
+    from server.code.app.index import gitrepo
+
+    work = tmp_path / "r"
+    work.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *gitrepo.UNQUOTED_PATHS, "-C", str(work), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (work / "a.py").write_text("a\n")
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    first = git("rev-parse", "HEAD").strip()
+    (work / "a.py").write_text("b\n")
+    git("commit", "-qam", "two")
+    head = git("rev-parse", "HEAD").strip()
+    git("checkout", "-q", "-b", "side", first)
+    (work / "b.py").write_text("c\n")
+    git("add", "-A")
+    git("commit", "-qm", "side")
+    side = git("rev-parse", "HEAD").strip()
+    git("checkout", "-q", "main")
+
+    run = lambda cs: asyncio.run(  # noqa: E731
+        gitrepo.commits_outside(str(work / ".git"), head, cs)
+    )
+    assert run([head]) == set()
+    assert run([first, head]) == set()
+    assert run([side]) == {side}
+    assert run([first, side, head]) == {side}
+    assert run([]) == set()
+    assert run(["", "nope"]) == set()
+    # a commit the mirror does not hold is unverifiable, not evidence
+    assert run(["f" * 40]) == set()
 
 
 def test_the_index_must_hold_the_head_tree() -> None:
-    """A row whose blob is not the head's, a row the head's tree does not have, and a
-    tree path with no live row are each a commit the head does not name yet; rows of
-    unchanged older commits are the head's files."""
+    """Every live row in scope must be a file of the head's tree: its blob is the blob
+    there, and its path is in the tree at all. One direction only — a tree path with no
+    live row is one the index declines to hold, so a manifest that sits under the tree is
+    settled; a row above it is another commit's file. A row older than `blob_sha` is
+    undecidable at a path the tree holds, and a row at a path it does not hold is not."""
     tree = {"a.py": "b" * 40, "d/b.py": "c" * 40}
     assert branch_diff._holds_tree({"a.py": ("b" * 40, "x"), "d/b.py": ("c" * 40, "y")}, tree, None)
+    # a row of an older commit whose file is unchanged at the head is that head's file
+    assert branch_diff._holds_tree({"a.py": ("b" * 40, "x")}, tree, None)
+    # a blob that is not the head's is another commit's file
     assert not branch_diff._holds_tree(
         {"a.py": ("e" * 40, "x"), "d/b.py": ("c" * 40, "y")}, tree, None
     )
-    assert not branch_diff._holds_tree({"a.py": ("b" * 40, "x")}, tree, None)
+    # a row for a path the head's tree does not hold is another commit's file
     assert not branch_diff._holds_tree(
-        {"a.py": ("b" * 40, "x"), "d/b.py": ("c" * 40, "y"), "z.py": ("f" * 40, "z")},
-        tree,
-        None,
+        {"a.py": ("b" * 40, "x"), "z.py": ("f" * 40, "z")}, tree, None
     )
+    # a row older than its blob column cannot be told from a tree id: left to the capture
+    assert branch_diff._holds_tree({"a.py": ("", ""), "d/b.py": ("c" * 40, "y")}, tree, None)
+    assert not branch_diff._holds_tree({"z.py": ("", "")}, tree, None)
+    # `paths` limits the comparison to an overlap's wanted set
+    assert branch_diff._holds_tree({"z.py": ("f" * 40, "z")}, tree, {"a.py"})

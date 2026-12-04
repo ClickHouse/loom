@@ -456,13 +456,14 @@ class FilesMixin(CodeRepoBase):
         Row versions are the writers' clocks and the head's is past its key's newest row
         (`set_state`), so this build's commits are fenced by their slice cursor, not by
         this check. A previous-build row on a clock that trails the head's by more than
-        the gap since that head was written reads as older and is not counted; a worker
-        hand-over leaves at least a third of the supervisor lease between them. Two reads:
-        the head's version, then one count over the three tables. `code_files` and
-        `code_chunks` are ranges of their keys. `code_symbols` is ordered (org,
-        namespace, tier, qualified_name, symbol_id), so the prefix does not narrow it: the
-        count scans the namespace's tree-sitter rows (three columns), once per call and
-        side, and not measured at scale."""
+        the gap since that head was written reads as older and is not counted, so this is a
+        cheap first exclusion and not the fence: `code.branch.diff` fences the same window
+        by reading again the rows it founded the answer on (`definition_capture`,
+        `_holds_tree`), which no clock can fake. Two reads: the head's version, then one
+        count over the three tables. `code_files` and `code_chunks` are ranges of their
+        keys. `code_symbols` is ordered (org, namespace, tier, qualified_name, symbol_id),
+        so the prefix does not narrow it: the count scans the namespace's tree-sitter rows
+        (three columns), once per call and side, and not measured at scale."""
         published = await self._ch.query_one(
             """
             SELECT max(version) AS v FROM loom.code_index_state
@@ -536,6 +537,70 @@ class FilesMixin(CodeRepoBase):
             for r in rows:
                 out[(str(r["path"]), str(r["sid"]))] = str(r["fp"])
         return out
+
+    async def definition_capture(
+        self, org: str, ns: str, paths: list[str], embedding_model: str, tier: str
+    ) -> tuple[dict[str, str], tuple[str, ...]]:
+        """What the definitions of `paths` are read from, captured: per path a digest of the
+        live rows (`code_chunks` under `embedding_model` by chunk id and content hash,
+        `code_symbols` of `tier` by id, name, kind, span and signature), and every commit
+        those rows name. `code.branch.diff` reads it in the same pass as the definitions and
+        again after them: rows that moved in between are another commit's, whatever clock
+        their writer stamped them with, and rows whose commit the head does not contain were
+        another commit's before the read began — the digest closes the window the read
+        spans, the commits the window it does not. Content only (a row rewritten with the
+        same text leaves it equal) and a path no live row stands for is absent. Two reads
+        per 500 paths: a range of the chunks key, and the namespace's tree-sitter scan
+        `rows_after_head` already counts.
+        """
+        digests: dict[str, str] = {}
+        commits: set[str] = set()
+        if not paths:
+            return digests, ()
+        for batch in _batched(sorted(set(paths)), 500):
+            chunk_rows = await self._ch.query_all(
+                """
+                SELECT path,
+                       toString(count()) AS n,
+                       lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(
+                           concat(toString(chunk_id), ':', lower(hex(content_hash)))
+                       )), ',')))) AS d,
+                       groupUniqArray(toString(indexed_commit)) AS commits
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND embedding_model = {model:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                  AND content_hash != '' AND notEmpty(symbol_ids)
+                GROUP BY path
+                """,
+                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
+            )
+            symbol_rows = await self._ch.query_all(
+                """
+                SELECT path,
+                       toString(count()) AS n,
+                       lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(
+                           concat(symbol_id, ':', qualified_name, ':', kind, ':',
+                               toString(start_line), '-', toString(end_line), ':', signature)
+                       )), ',')))) AS d,
+                       groupUniqArray(toString(indexed_commit)) AS commits
+                FROM loom.code_symbols FINAL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = {tier:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                GROUP BY path
+                """,
+                {"org": org, "ns": ns, "tier": tier, "paths": batch},
+            )
+            held: dict[str, list[str]] = {}
+            for r in chunk_rows:
+                held.setdefault(str(r["path"]), ["-", "-"])[0] = f"{r['n']}:{r['d']}"
+                commits.update(c for c in r["commits"] if c)
+            for r in symbol_rows:
+                held.setdefault(str(r["path"]), ["-", "-"])[1] = f"{r['n']}:{r['d']}"
+                commits.update(c for c in r["commits"] if c)
+            for path, (chunks, symbols) in held.items():
+                digests[path] = f"{chunks}:{symbols}"
+        return digests, tuple(sorted(commits))
 
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
