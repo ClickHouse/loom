@@ -396,6 +396,34 @@ async def test_a_session_whose_run_is_still_open_is_judged_after_it_completes() 
     assert [(r["session_id"], r["run_id"]) for r in ch.inserted[1][1]] == [("s1", "r1")]
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_a_gone_run_and_an_open_run_past_the_wait_are_judged_as_they_stand() -> None:
+    ch = RunLedgerCH(
+        [
+            # r9 is another session's run; s2's newest run is still open past the wait
+            _ledger_run("cc", "r9", "Ship the release", "Shipped.", 9, session_id="s9"),
+            _ledger_run(
+                "cc", "r2", "Port the CLI", "", 8, status="active", pending=0, session_id="s2"
+            ),
+        ]
+    )
+    ch.all_returns.append(
+        [{**_unlabelled("s1"), "run_id": "r9"}, {**_unlabelled("s2"), "run_id": "-"}]
+    )
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    result = so.DistillResult()
+    await so.label_sessions(ch, llm, so.DistillConfig(), result)
+    gone, stale = llm.calls[0][1], llm.calls[1][1]
+    assert "## Session goal" not in gone and "Shipped" not in gone
+    assert "## Session goal\nPort the CLI\n" in stale and "## Final response" not in stale
+    assert result.deferred == 0
+    assert [(r["session_id"], r["run_id"]) for r in ch.inserted[0][1]] == [
+        ("s1", "-"),
+        ("s2", "r2"),
+    ]
+
+
 class SummaryLedgerCH(RunLedgerCH):
     """RunLedgerCH that serves the unlabelled summaries newest first, after the `after`
     cursor when one is bound, `lim` at a time."""
