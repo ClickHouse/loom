@@ -258,8 +258,8 @@ export function Users() {
             To make someone a platform admin, an operator adds their login handle, or the email they sign in with over
             SSO, to <code className="code-inline text-xs">LOOM_PLATFORM_ADMINS</code> in the deployment's environment,
             and they sign in again. With SSO, members of the identity provider's group named by{" "}
-            <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins
-            too; Loom does not record who is in that group, so they carry no badge here.
+            <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins too;
+            Loom does not record who is in that group, so they carry no badge here.
           </div>
         </div>
       )}

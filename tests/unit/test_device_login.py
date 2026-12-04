@@ -1123,6 +1123,24 @@ def test_mcp_connect_under_sso_asks_before_it_sends_a_code(sso, _world) -> None:
     assert "auth.connect_approved" in [n for n, _ in _world["events"]]
 
 
+def test_a_group_admins_connect_approval_names_the_role(sso, _world, monkeypatch) -> None:
+    # Loom keeps no copy of the group: the approval row is where the admin shows up.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
+    sso["groups"] = ["loom-admins"]
+    c = _client()
+    ticket = _ticket(_connect_through_sso(c).text)
+    r = c.post(
+        "/oauth/authorize/approve",
+        data={"ticket": ticket, "decision": "approve"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 302 and "code=" in r.headers["location"]
+    approved = [kw for name, kw in _world["events"] if name == "auth.connect_approved"]
+    assert approved[-1]["subject"]["roles"] == ["platform_admin"]
+
+
 def test_a_connect_approved_after_a_minute_still_gives_a_live_code(
     sso, _world, monkeypatch
 ) -> None:

@@ -1546,10 +1546,11 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         await end_session(grant, "account no longer active")
         raise _invalid_grant()
     # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
-    if roles != ["platform_admin"] and await _still_in_admin_group(grant, id_token):
-        roles = ["platform_admin"]
-    elif roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
-        log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
+    if roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
+        if await _still_in_admin_group(grant, id_token):
+            roles = ["platform_admin"]
+        else:
+            log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
     return await issue_tokens(
         {**grant, "roles": roles},
         grant["client_id"],
