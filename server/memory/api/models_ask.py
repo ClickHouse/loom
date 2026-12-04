@@ -13,8 +13,7 @@ from pydantic import (
 )
 
 from server.memory.api.models_common import _Identity
-from server.memory.api.models_search import _MemorySearchHit
-from server.memory.domain.cut_mark import MAX_BODY_BUDGET_TOKENS
+from server.memory.api.models_search import MAX_BODY_BUDGET_TOKENS, _MemorySearchHit
 
 # ============================================================
 # memory.ask — grounded synthesis over recalled memories

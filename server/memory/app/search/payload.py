@@ -12,10 +12,11 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
+from server.memory.api.models_search import MAX_BODY_BUDGET_TOKENS
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
-from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT, MAX_BODY_BUDGET_TOKENS
+from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
@@ -363,11 +364,10 @@ async def _expand_unit_bodies(
             return (_ns(h), *who)
         return (_ns(h), str(getattr(input, "agent", "*") or "*"), _reader_user_id(input), _sid(h))
 
+    rows = [h for h in hits if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory")]
     by_writer: dict[tuple[str, str, str, str], list[Any]] = {}
     copies_by_ns: dict[str, set[str]] = {}
-    for h in hits:
-        if str(getattr(h, "source", "fact") or "fact") not in ("fact", "memory"):
-            continue
+    for h in rows:
         if getattr(h, "governed", None):
             continue  # the term leg read its whole value
         if is_shared_row(h):
@@ -445,16 +445,18 @@ async def _expand_unit_bodies(
                     first.append(h)
                     break
         order = first + [h for h in hits if h not in first]
+    row_ids = {id(h) for h in rows}
     bodied: list[tuple[Any, str | None, int]] = []
     for h in order:
-        if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory"):
+        if id(h) in row_ids:
             text = _whole_text(h)
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4)))
 
     # loom.shared holds no label, and the sweep that labels a source row never reaches its
     # copy, so a copy is judged by its text, as a passage is. The scan reads about a second
-    # a megabyte: a copy is scanned once, when a run below would count it, and past
-    # `scan_left` characters in one search a copy is not served whole (fail closed).
+    # a megabyte: a copy is scanned once, when the spend or the run after it would count
+    # it, and past `scan_left` characters in one search a copy is not served whole (fail
+    # closed). The spend scans first, so the run that only names `next` never costs a body.
     high: dict[int, bool] = {}
     scan_left = 2 * MAX_BODY_BUDGET_TOKENS * 4
 
@@ -467,14 +469,7 @@ async def _expand_unit_bodies(
             scan_left -= min(len(text), scan_left)
         return high[id(h)]
 
-    # The rows the same spend fills at the largest budget: a shared row cut here is named a
-    # larger budget only when that call reaches it.
-    room = MAX_BODY_BUDGET_TOKENS
-    reach: set[int] = set()
-    for h, text, cost in bodied:
-        if text is not None and cost <= room and not _high(h, text):
-            room -= cost
-            reach.add(id(h))
+    pending: list[Any] = []  # shared rows the budget cut: their `next` waits on the run below
     for h, text, cost in bodied:
         if text is not None and spent + cost <= budget and _high(h, text):
             text = None  # served as a copy no read returned
@@ -498,8 +493,21 @@ async def _expand_unit_bodies(
         elided += 1
         if getattr(h, "governed", None):
             h.content_excerpt = build_excerpt(h.content_excerpt)  # it carried its whole value
-        larger = is_shared_row(h) and id(h) in reach
-        h.next = LARGER_BUDGET_NEXT if larger else _get_call(h, input)
+        if is_shared_row(h):
+            pending.append(h)
+        else:
+            h.next = _get_call(h, input)
+    if pending:
+        # The rows the same spend fills at the largest budget: a shared row cut above is
+        # named a larger budget only when that call reaches it.
+        room = MAX_BODY_BUDGET_TOKENS
+        reach: set[int] = set()
+        for h, text, cost in bodied:
+            if text is not None and cost <= room and not _high(h, text):
+                room -= cost
+                reach.add(id(h))
+        for h in pending:
+            h.next = LARGER_BUDGET_NEXT if id(h) in reach else ""
     return (returned, elided, tokens)
 
 

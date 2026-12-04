@@ -181,12 +181,14 @@ from the tags the search legs already read with each hit:
   governed definition carries its whole value already. Over the budget, a shared row's
   `next` is the same `memory.search` with a larger `body_budget_tokens`, when the same
   search at the largest budget, 32,000 tokens, serves it whole; under `search.query`,
-  which takes neither, `next` is empty. A shared row whose copy no read returned, such as
-  one demoted since, whose copy reads as high (a credential, card number, SSN or stated
-  PIN), or that the largest budget does not reach, keeps its clip and has an empty `next`.
-  `loom.shared` holds no sensitivity label, so a copy is judged by its text alone, not by
-  a label its source row is given later. One search reads at most 256,000 characters of
-  copies this way; a copy past that is not served whole either.
+  which takes neither, `next` is empty. `memory.ask` returns its search's hits in `results`
+  with that `next`; there the call to repeat is the ask, with a larger `body_budget_tokens`.
+  A shared row whose copy no read returned, such as one demoted since, whose copy reads as
+  high (a credential, card number, SSN or stated PIN), or that the largest budget does not
+  reach, keeps its clip and has an empty `next`. `loom.shared` holds no sensitivity label,
+  so a copy is judged by its text alone, not by a label its source row is given later. One
+  search reads at most 256,000 characters of copies this way, those the budget serves
+  first; a copy past that is not served whole either.
 - A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not
   read) is keyed by its parent fact or `record:<schema>:<id>`; a read of the parent's key in
   `loom.memory` returns the fact, not the record. Under `unit` a record keeps the text the

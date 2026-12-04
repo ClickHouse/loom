@@ -918,7 +918,9 @@ def test_a_shared_row_is_served_its_copy_in_loom_shared(search_state, monkeypatc
     monkeypatch.setattr(repo, "get_many_by_keys", bodies)
     copy = "The release checklist the team shares. " + "step " * 300 + "Sign off."
     _shared_copies(monkeypatch, copy)
-    clip = copy[:1180] + " (#release/checklist)"
+    from server.memory.domain.excerpt import build_excerpt
+
+    clip = build_excerpt(json.dumps(copy), memory_key="release/checklist")  # as promote clips
     shared = replace(_svc("release/checklist", 0.60, text=clip), identity=(SHARED_AGENT, "-", "-"))
     search_state.hits_by_ns["ns"] = [shared]
     out = _search(top_k=1, bodies="unit", render="reader")

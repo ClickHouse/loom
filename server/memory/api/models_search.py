@@ -17,7 +17,6 @@ from pydantic import (
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
-from server.memory.domain.cut_mark import MAX_BODY_BUDGET_TOKENS
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
 from server.operations.base import MCP_HIDDEN
@@ -28,6 +27,8 @@ from server.operations.base import MCP_HIDDEN
 
 
 SEARCH_TOP_K_MAX = 500  # not a setting: the wire bound of memory.search's top_k
+# not a setting: the wire bound of `body_budget_tokens` (memory.search, memory.ask)
+MAX_BODY_BUDGET_TOKENS = 32000
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
