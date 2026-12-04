@@ -126,8 +126,11 @@ subjects: # "<org>/<subject>": rule
   the source revoked it after an earlier bundle landed it as an account that signs in,
   the plan refuses, whatever the map now does with it, until the target revokes that
   account (`loom revoke-token --subject <handle>`), which also ends the tokens and
-  sessions it has had there since. The revocation reaches the handle in every org of the
-  target deployment, so check first that no other org has an account under it.
+  sessions it has had there since. The plan reads the earlier landings in the target
+  orgs the map names. The revocation reaches the handle in every org of the target
+  deployment; where another org has an account under it, deleting the landed account
+  (`namespace.delete`) settles the plan instead, but ends only its sign-in: a token it
+  already holds keeps its grants until it expires.
 - **Subjects.** A grant to an email admits whoever proves the address at sign-in on the
   target, as on the source; it lands under the account that verified the address there,
   if one did (see Grants). A `user:` subject is kept in a target org only the import

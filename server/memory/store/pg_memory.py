@@ -49,6 +49,7 @@ from server.memory.store.rows import (
     MemoryRow,
     _hydrate,
     identity_key,
+    key_in_namespace,
     memory_head_state,
     parse_memory_value,
 )
@@ -2111,7 +2112,7 @@ async def held_in(
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
         *args,
     )
-    return [(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows]
+    return [key_in_namespace(r) for r in rows]
 
 
 async def unpublished_keepers(

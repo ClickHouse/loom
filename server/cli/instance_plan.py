@@ -351,14 +351,16 @@ def _still_signs_in(o: _Org, name: str) -> str:
     had since."""
     key = f"{o.source}/{o.org}/{name}"
     for handle, landing in sorted(o.target.landed):
+        row = o.target.namespaces.get(handle) or {}
         mine = f"{o.target_org}/{handle}"
         if (
             landing == key
             and o.target.holds(handle, key)
             and handle.lower() not in o.target.revoked
+            # A deleted account signs nobody in (password and single sign-on read `active`).
+            and bool(row.get("active", True))
             and (
-                bool((o.target.namespaces.get(handle) or {}).get("password_hash"))
-                or any(mine in held for held in o.signs_in.values())
+                bool(row.get("password_hash")) or any(mine in held for held in o.signs_in.values())
             )
         ):
             return handle

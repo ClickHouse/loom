@@ -12,11 +12,10 @@ any state.
 A created namespace receives its memories as a restore does (every column,
 `source_class=imported`, the importing command as `actor`); a merged one through
 `memory.bulk_set`, with its admission. Either receives only keys the target namespace
-never held.
-Documents go through `knowledge.upsert` with their originals, so the target's embedder
-embeds them; `memory.bulk_set` embeds a merged namespace's memories as it writes them, and
-the embedding worker's next full pass a created one's. Every model call is made for the
-target org.
+never held. Documents go through `knowledge.upsert` with their originals, so the
+target's embedder embeds them; `memory.bulk_set` embeds a merged namespace's memories as
+it writes them, and the embedding worker's next full pass a created one's. Every model
+call is made for the target org.
 """
 
 from __future__ import annotations
@@ -824,6 +823,8 @@ async def _documents(run: _Run, decisions: list[NsDecision]) -> None:
         if doc["source_uri"] in seen[(d.target_org, d.target)]:
             run.count(d, "documents_present")
             continue
+        # Two source namespaces may merge into one: the first copy of an address stays.
+        seen[(d.target_org, d.target)].add(doc["source_uri"])
         original = None
         if doc.get("blob_path") and not doc.get("blob_erased_at"):
             original = base64.b64encode(run.bundle.original(doc["blob_path"])).decode()

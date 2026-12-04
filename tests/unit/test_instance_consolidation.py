@@ -395,6 +395,13 @@ def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_fi
     for rule in ("drop", {"claim": "carol-2"}):
         p = _plan(rows, target=target, revoked={"carol"}, rules={"subjects": {"acme/carol": rule}})
         assert any("still signs in" in s for s in p.problems), (rule, p.problems)
+    mapped = TargetOrg(claimable, frozenset({"carol", "carla"}), landed=marks)
+    p = _plan(rows, target=mapped, revoked={"carol"}, rules={"subjects": {"acme/carol": "carla"}})
+    assert any("still signs in" in s for s in p.problems), p.problems
+    # A finished landing the target's owners deleted signs nobody in.
+    gone = {"carol": {**LANDED, "password_hash": True, "active": False}}
+    deleted = TargetOrg(gone, frozenset({"carol"}), landed=marks, done=frozenset(marks))
+    assert _plan(rows, target=deleted, revoked={"carol"}).problems == []
     revoked = TargetOrg(claimable, frozenset({"carol"}), landed=marks, revoked=frozenset({"carol"}))
     assert _plan(rows, target=revoked, revoked={"carol"}).problems == []
     # A run resumed on a landing of the revoked account: it signs nobody in.
@@ -630,3 +637,42 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     )
     await imp._memories(run, [NsDecision("acme", "n", "acme", "n", "create")])
     assert written == ["k2"] and counted == ["memories_the_target_holds"]
+
+
+async def test_two_merges_into_one_namespace_land_an_address_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two source namespaces merged into one target both hold an address: the first copy
+    lands and the second is counted as present, as a key both hold would be."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.knowledge.app import writes
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("documents") as sink:
+        for ns in ("notes", "scratch"):
+            sink.write({"org": "acme", "namespace": ns, "source_uri": "runbook.md", "content": ns})
+    w.finish({"source": {"deployment_id": SOURCE}})
+    landed: list[str] = []
+    counted: list[str] = []
+
+    async def nothing(*_: Any) -> set[str]:
+        return set()
+
+    async def upsert(body: Any) -> None:
+        landed.append(body.content)
+
+    monkeypatch.setattr(imp, "_held_uris", nothing)
+    monkeypatch.setattr(imp, "_authority_documents", nothing)
+    monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        ch=None,
+        count=lambda d, what, n=1: counted.append(what),
+    )
+    merges = [NsDecision("acme", ns, "acme", "team", "merge") for ns in ("notes", "scratch")]
+    await imp._documents(run, merges)
+    assert landed == ["notes"] and counted == ["documents", "documents_present"]

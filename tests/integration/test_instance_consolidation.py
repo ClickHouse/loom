@@ -482,6 +482,11 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     await _link(ch, src_org, fay, email, linked=True)
     src.op("namespace.register", namespace="team", owner_email="dana")
     src.op("grants.create", namespace="team", subject="dana", role="writer")
+    # Landed claimable by the first bundle, then revoked on the source. It has no email: on
+    # this one deployment the source's account would sign in with it too.
+    gus = f"gus-{secrets.token_hex(4)}"
+    await _account(ch, src_org, gus, "")
+    src.op("grants.create", namespace="team", subject=gus, role="viewer")
     src.set("team", "deploys", "the team's deploy rule")
     src.set("dana", "standup", "dana's own standup note")
     src.op("conversation.set_logging", namespace="dana", enabled=True)
@@ -536,10 +541,29 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     rows = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
     assert rows == [
         ("instance.import", "dana"),
+        ("instance.import", gus),
         ("instance.import", "team"),
         ("instance.import.done", "team"),
     ]
     team = dst.get("team", "deploys")["version"]
+
+    # The source revokes gus since: a plan refuses until the target revokes gus too. Source
+    # and target share this deployment, so the source's revocation is taken back before
+    # that plan reads the target.
+    later = tmp_path / "revoked-bundle"
+    expires = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=30)
+    await ch.insert("loom.revoked_tokens", [{"jti": gus, "expires_at": expires, "reason": "t"}])
+    done = _cli("export", "--org", src_org, "--out", str(later))
+    assert done.returncode == 0, done.stderr
+    assert {r["subject"] for r in Bundle.open(later).records("revoked")} == {gus}
+    await ch.execute(
+        "ALTER TABLE loom.revoked_tokens DELETE WHERE jti = {jti:String} "
+        "SETTINGS mutations_sync = 2",
+        {"jti": gus},
+    )
+    refused = _cli("import", "--bundle", str(later), "--map", str(mapping))
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert f"{dst_org}/{gus} still signs in" in refused.stdout, refused.stdout
 
     plan = imported(whole)
     assert "(its row only" not in plan
@@ -550,9 +574,11 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     rows = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
     assert rows == [
         ("instance.import", "dana"),
+        ("instance.import", gus),
         ("instance.import", "team"),
         ("instance.import", fay),
         ("instance.import.done", "dana"),
+        ("instance.import.done", gus),
         ("instance.import.done", "team"),
         ("instance.import.done", fay),
     ]
