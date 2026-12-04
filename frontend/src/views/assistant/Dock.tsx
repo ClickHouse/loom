@@ -6,6 +6,7 @@ import { Title } from "@clickhouse/click-ui/Title";
 import { isAuthDisabled, isProxyMode } from "../../api";
 import { getOrgModelCalls } from "../../api/guardrails";
 import { toast } from "../../components/Toast";
+import { ExternalLink } from "../../components/ui/ExternalLink";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListRow } from "../../components/ui/ListRow";
 import { RowMenu } from "../../components/ui/RowMenu";
@@ -18,6 +19,7 @@ import { announceAssistant, closeAssistant } from "../../lib/assistantDockRuntim
 import { CONVERSATION_PREFIX, EPOCH_KEY, INDEX_KEY, type Owner } from "../../lib/assistantStorage";
 import { canReadNamespace, isCollectionName, isMemoryNamespace } from "../../lib/namespace";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../../lib/role";
+import { docsUrl } from "../../lib/docsLinks";
 import { useStore } from "../../lib/state";
 import { AssistantChat, KEPT_HERE } from "./Chat";
 import {
@@ -670,7 +672,7 @@ function ReasonBody({
 }
 
 /** Where the docs say how an operator configures the assistant. */
-export const SETUP_DOCS = { page: "operations/assistant.md", anchor: "configuration" };
+export const SETUP_DOCS_URL = docsUrl("operations/assistant.md", "configuration");
 
 /** Chat not set up (`failing`: its setup failing): the icon, a title and a line, then the
  *  docs on configuring the assistant, or Try again while it fails, with Admin ›
@@ -686,7 +688,6 @@ function SetupState({
   starters: boolean;
   onTryAgain: () => void;
 }) {
-  const openDocsPage = useStore((s) => s.openDocsPage);
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const namespace = useStore((s) => s.identity?.namespace ?? "");
@@ -740,14 +741,9 @@ function SetupState({
           )}
         </div>
       ) : (
-        <Link
-          component="button"
-          type="button"
-          size="sm"
-          onClick={() => openDocsPage(SETUP_DOCS.page, SETUP_DOCS.anchor)}
-        >
+        <ExternalLink href={SETUP_DOCS_URL} size="sm">
           How to configure the assistant
-        </Link>
+        </ExternalLink>
       )}
     </div>
   );

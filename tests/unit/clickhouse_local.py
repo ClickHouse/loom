@@ -29,6 +29,13 @@ def ddl(table: str) -> str:
     return f"CREATE TABLE loom.{table}\n" + body.split(";", 1)[0]
 
 
+def migration(name: str) -> list[str]:
+    """The statements of `schemas/migrations/<name>`, split as the runner splits them."""
+    from server.core.schema.journal import split_statements
+
+    return split_statements((ROOT / "schemas" / "migrations" / name).read_text())
+
+
 def view(name: str) -> str:
     """The `CREATE MATERIALIZED VIEW` for `loom.<name>` as schema.sql has it."""
     schema = (ROOT / "schemas" / "schema.sql").read_text()
@@ -157,7 +164,15 @@ class KeptCH:
         )
         run([sql], "SELECT 1", params, path=self.path)
 
-    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+    async def insert(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: Any = None,
+        *,
+        required_columns: Any = frozenset(),
+    ) -> None:
+        # Every column a row names is inserted: there is no projection to keep them from.
         if table in _UNREAD and table not in self.tables:
             return
         for r in rows:

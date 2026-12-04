@@ -4966,6 +4966,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::RunGradeOutput>, crate::CallFailure> {
         self.call("run.grade", &request, options).await
     }
+    /// Call `run.retract_credit`.
+    pub async fn run_retract_credit(
+        &self,
+        request: crate::RunRetractCreditInput,
+    ) -> Result<crate::RunRetractCreditOutput, crate::Error> {
+        self.run_retract_credit_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.retract_credit` with per-request options and metadata.
+    pub async fn run_retract_credit_with_options(
+        &self,
+        request: crate::RunRetractCreditInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunRetractCreditOutput>, crate::CallFailure> {
+        self.call("run.retract_credit", &request, options).await
+    }
     /// Call `calibration.get`.
     pub async fn calibration_get(
         &self,

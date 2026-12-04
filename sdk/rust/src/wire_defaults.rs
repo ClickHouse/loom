@@ -7145,6 +7145,9 @@ pub(crate) fn default_run_begin_output_next() -> String {
 pub(crate) fn default_run_complete_output_used_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+pub(crate) fn default_run_complete_output_undelivered() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 pub(crate) fn default_run_complete_output_evidence_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -7228,6 +7231,27 @@ pub(crate) fn default_run_grade_output_proposals_decided() -> Vec<RunGradePropos
 }
 pub(crate) fn default_run_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_run_retract_credit_output_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+pub(crate) fn default_run_retract_credit_output_used_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+pub(crate) fn default_run_retract_credit_output_evidence_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+pub(crate) fn default_run_retract_credit_output_harm_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+pub(crate) fn default_run_retract_credit_output_events_written() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+pub(crate) fn default_run_retract_credit_output_more() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+pub(crate) fn default_run_retract_credit_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 pub(crate) fn default_search_output_tracker() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")

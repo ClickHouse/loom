@@ -862,7 +862,7 @@ async def drain_writes() -> None:
     # effects just drained.
     from server.memory.store import usage as _usage
 
-    await _usage.drain()
+    await _usage.drain(wait_s=5.0)
     # Coalesced blacklist hit counts.
     from server.memory.app import blacklist_guard as _blacklist
 

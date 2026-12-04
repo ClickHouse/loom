@@ -78,6 +78,12 @@ Two lists travel on `run.complete`:
   event, plus an `evidence` event on a positive outcome or a `harm` event on a negative
   one. `outcome` defaults from `status`: `completed` is positive, `failed` is negative,
   `cancelled` is none.
+- **`memories_delivered`** — optional: the keys the client put in front of the model.
+  When it is set, a `memories_used` key outside it earns nothing and `undelivered` in
+  the response counts those keys. A client that trims recalled memories to fit a prompt
+  sends the keys it kept; `[]` credits nothing. It holds at most 500 keys, as
+  `memories_used` does, so a client whose prompt showed more sends only the used keys
+  among the delivered ones, as the Python SDK's `RunScope` does.
 - **`recalled_keys`** — the keys Loom's tools served during the run (the Claude Code
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
@@ -98,6 +104,121 @@ A procedure key named in `memories_used` also gets a row in the procedure ledger
 empty, `ok` from the outcome); an agent that calls `procedure.record_run` itself should
 leave that key out of `memories_used` so the run is not counted twice. See
 [procedures and learnings](memory/procedures-and-learnings.md).
+
+## Taking back a run's credit
+
+`run.retract_credit` cancels the `used`, `evidence` and `harm` events that a run's
+labels wrote: `run.complete(memories_used)`, `memory.outcome` and `memory.outcome_run`
+under the run. Use it when a client credited memories the model never read, or when a
+run's verdict was wrong. It never deletes anything. Each label gets a compensating event
+with the negated count, so the usage totals net to zero and the history keeps both events.
+The next `usage_fold` pass writes the memory's reinforcement back from what is left.
+Neither a compensation nor the label it cancels is activity: the memory's clock goes back
+to the later of the last recall, the newest credit that still counts, and the memory's own
+last write, so the decay a boost fades by does not restart.
+
+- `run_id` addresses one run. A writer cancels the labels its own principal posted on
+  it, and needs the run's row in the namespace's run ledger: a run the writer cannot see
+  answers as not found. A namespace admin cancels every principal's labels, and also
+  reaches labels whose run has no ledger row in the namespace, since `X-Loom-Run-Id` and
+  `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
+  ledger row nor a label of the run, the call answers as not found. A user erasure writes
+  `<erased>` as the run of the labels it scrubs that name one, so a run named `<erased>`
+  answers as not found to the run form; the window form still reaches the caller's own
+  labels on a run a client named so. When the server cannot read the caller's grants to
+  tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`, writes nothing, and
+  is safe to resend.
+- `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
+  run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
+  now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,
+  so a `since` 30 days before the caller's now passes when that clock runs behind the
+  server's. A label's credit time is a whole second. An `until` inside a second takes
+  that whole second, so a label credited a moment ago is in the window, and a `since`
+  inside a second takes that whole second too. A window's read runs under the
+  caller-shaped caps (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory
+  peers); one that needs more answers 422, and a later `since` or a shorter window
+  narrows it.
+- The caller's own labels are those posted under any spelling of its principal: the
+  token's subject and each spelling the directory ties to it (the login handle and the
+  verified email), in any case, since a label stamps its principal case-folded. Names
+  equal under Unicode case folding (`straße@example.test` and `strasse@example.test`)
+  are one principal, and their labels are retracted and erased together. The principal
+  keeps the token's kind: a person's own token reaches the labels it posted
+  (`human:<spelling>`), and a service-account token under the person's spelling, such as
+  a trusted caller acting for them (`X-Loom-On-Behalf-Of`) or a
+  `loom mint-token --subject <spelling>` token, reaches every `process:<spelling>` label
+  of that person, whichever such token posted it. A person's own token does not reach
+  the labels a trusted caller whose token is a service account posted for them. The
+  trusted caller acting for them, or a namespace admin through `run_id`, cancels those;
+  the window form keeps to the caller's own labels, an admin's too. A user erasure
+  reaches every kind, an end user's (`human:user:<id>`) among them. When the server
+  cannot read those spellings, the call answers `503 BACKEND_UNAVAILABLE` with "the
+  caller's spellings could not be read; retry", writes nothing, and is safe to resend.
+- A second call over the same labels finds them at zero and writes nothing. A compensating
+  event carries the cancelled label's credit time, so a window that covers a run already
+  retracted finds that run at zero too.
+- A namespace's retractions run one at a time across all server processes, so two over
+  overlapping labels never both cancel them. A call that waits more than 10 seconds for
+  another answers `503 OVERLOADED`, writes nothing, and is safe to resend. An erasure step
+  that rewrites the namespace's usage events holds the same claim for as long as its
+  mutation runs, up to `LOOM_ERASURE_MUTATION_WAIT_S`, so a call meanwhile answers
+  `503 OVERLOADED` too. A call that finds an update or delete of the usage events still
+  running, such as an erasure's in any namespace, answers `503 BACKEND_UNAVAILABLE` with
+  `Retry-After: 5` and "a mutation of the usage events is still running; retry", and
+  writes nothing too: while one rewrites a label's run and principal, a read could see the
+  label without its cancellation. A call that cannot read ClickHouse's mutation queue
+  answers the same way with "could not read the mutation queue; retry". A mutation that
+  keeps failing stays in the queue, so every call that is not a dry run answers `503`
+  until an operator fixes its cause or ends it, as
+  [retention and erasure](memory/retention-and-erasure.md#a-mutation-that-keeps-failing)
+  describes.
+- `dry_run=true` reports the counts and writes nothing, without waiting for another
+  retraction in the namespace. One call cancels at most 5,000 labels; `more=true` says
+  some are left, and the next call continues. A dry run counts at most the first 5,000
+  labels and says so with `more=true`; since it cancels none, repeating it counts the same
+  ones.
+
+```python
+from datetime import UTC, datetime, timedelta
+
+run_id = "..."  # the id agent.run.begin (run.begin) returned
+await agent.run.retract_credit(run_id)  # every label of the run the caller may cancel
+# The caller's own labels credited in the last week, counted but not cancelled:
+week_ago = datetime.now(UTC) - timedelta(days=7)
+preview = await agent.run.retract_credit(since=week_ago, dry_run=True)
+print(preview["used_retracted"], preview["events_written"], preview["more"])
+```
+
+A retraction reaches only labels that carry a principal, never the server's own usage
+events (recalls, an answer's citations); a label with no principal stamped on it is out of
+reach. It leaves:
+
+- the `evidence_count` and `recall_count` kept on the memory row, which only ever grow and
+  which the list score reads. `memory.get` shows the usage totals' evidence count instead
+  while it is above zero, so it drops as labels are retracted, and shows the row's count
+  again (the most it reached, plus one for the write) once a retraction brings the
+  totals to zero;
+- a quarantine that negative outcomes triggered;
+- the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
+- a label still in another server process's write buffer, which lands within a second, and
+  a label posted while the call runs, unless it lands before the call reads; a later call
+  cancels either. The process that serves the retraction lands its own buffer first, so
+  the call covers every label of an op that answered on that process before the call
+  arrived; when a label of that buffer cannot land, or has not landed within what is left
+  of the op's latency budget (never less than
+  `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` plus 0.1 seconds, what an insert already
+  sending takes to answer), the call answers `503 BACKEND_UNAVAILABLE` before it reads or
+  writes, and is safe to resend;
+- the labels posted with a token narrowed to one user, such as an end user's token: such a
+  token is refused `run.retract_credit`. A namespace admin still cancels a run's labels,
+  and a token of the same principal that is not narrowed cancels them in either form. A
+  user erasure takes an end user's principal and run off the labels their token posted;
+- the labels a user erasure scrubbed: their principal is `<erased>`, and their run id
+  too when they have one, so neither form can retract them, and their credit stays in the
+  totals.
+
+The 24-hour agent-label gauge sums the net, so it drops by what a retraction cancels, and
+reads below zero when the cancelled labels were posted before its window.
 
 ## Reflections
 
@@ -184,13 +305,14 @@ so no run dated before the erasure comes back.
 
 ## Operations
 
-| Operation      | Role   | Does                                                                                                                                                                                                                                                                               |
-| -------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`    | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
-| `run.complete` | writer | Close it once: `status`, `memories_used`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                         |
-| `run.get`      | viewer | One run with its live derivations.                                                                                                                                                                                                                                                 |
-| `run.list`     | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                   |
-| `run.grade`    | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                            |
+| Operation            | Role   | Does                                                                                                                                                                                                                                                                               |
+| -------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run.begin`          | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
+| `run.complete`       | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                   |
+| `run.get`            | viewer | One run with its live derivations.                                                                                                                                                                                                                                                 |
+| `run.list`           | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                   |
+| `run.grade`          | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                            |
+| `run.retract_credit` | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                         |
 
 `run.list` pages with `order_by` (start time, duration or memories relied on, each
 ascending or descending; `started_desc`, newest first, by default) and `offset` (at most
@@ -206,8 +328,12 @@ run, for callers that grade in bulk rather than naming keys.
 
 The Python SDK's `run.scope` opens the run on entry and closes it on exit. The keys a
 `memory.ask` answer cited inside the block, plus any passed to `used()`, become
-`memories_used`; an exception closes the run as `failed` (outcome negative) and then
-propagates. Writes inside the block carry the run's id.
+`memories_used`. Once `delivered()` names the keys the client put in front of the model,
+only the used keys among them and the cited ones earn credit: the scope sends just those
+as `memories_used`, so a server that predates `memories_delivered` credits the same
+keys, and `run.completed["undelivered"]` counts the rest. An exception closes the run
+as `failed` (outcome negative) and then propagates. Writes inside the block carry the
+run's id.
 
 ```python
 from loom import Agent
@@ -216,6 +342,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
     async with agent.run.scope(goal="Answer ticket 4411: refund policy for annual plans") as run:
         answer = await agent.memory.ask("what is the refund policy for annual plans?")
         run.used("policy/refunds/annual")  # relied on beyond what the answer cited
+        run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
         run.final_response = answer["answer"]
 
     replay = await agent.run.get(run.run_id)
@@ -266,7 +393,7 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - A key in `memories_used` that does not resolve to a live row earns nothing;
   `used_applied` in the response counts the ones that did.
 - `run.complete` is not idempotent. A retried completion double-counts usage events;
-  complete once.
+  complete once. `run.retract_credit` cancels all of the run's credit, not only the copy.
 - The SDK's `run.scope` writes the ledger best-effort: a failed `run.complete` never
   masks the block's own exception, so a run whose completion failed stays `active`.
 - `turns` and `cost_usd` are 0 when the run has no `session_id` or the client does not

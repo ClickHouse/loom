@@ -438,7 +438,9 @@ def _add_lint_instructions_parser(
     p_lint.add_argument(
         "--all", action="store_true", help="list clean files too (default: stale only)"
     )
-    p_lint.add_argument("--json", action="store_true")
+    p_lint.add_argument(
+        "--json", action="store_true", help="print the report as JSON instead of text"
+    )
     p_lint.add_argument(
         "--fail-on-stale", action="store_true", help="exit 1 when any reference is stale (for CI)"
     )

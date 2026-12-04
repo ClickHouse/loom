@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -101,6 +102,14 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             )
         if name in commands:
             run(source, *commands[name], env=env)
+        if name == "yarn-modern":
+            # Give the lockfile an earlier Yarn 4's metadata version: the tier must
+            # install it anyway.
+            lock = source / "yarn.lock"
+            shipped = lock.read_text()
+            text = re.sub(r"(?m)^  version: \d+$", "  version: 9", shipped, count=1)
+            assert text != shipped, "the yarn-modern fixture lockfile is not skewed"
+            lock.write_text(text)
         assert not (source / "lifecycle-ran").exists(), f"{name} executed lifecycle scripts"
     run(source, "git", "init", "-q", "-b", "main")
     tracked = [p.name for p in source.iterdir() if p.is_file() and not p.name.startswith(".")]
@@ -323,6 +332,10 @@ async def verify(repo: CodeRepo, entries: list[dict[str, str]]) -> None:
             {"org": "dev", "ns": ns},
         )
         assert row and int(row["n"]) >= 2, f"{ns}: no compiler symbols: {row}"
+        if ns == "code-docker-smoke-yarn-modern":
+            lock = checkout / "yarn.lock"
+            text = await asyncio.to_thread(lock.read_text)
+            assert "\n  version: 9\n" not in text, f"{ns}: Yarn did not rewrite the skewed lockfile"
         print(f"PASS {ns}: compiler watermark and symbols persisted", flush=True)
 
 
