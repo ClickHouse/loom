@@ -42,11 +42,10 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             read = await _read(input, routes)
             # The approvals read may outlast a revocation or the source worker runtime
             # stopping: answer only what the caller could still read when it ended.
-            if (
-                await require_worker_setup_admin(auth, input.org, input.namespace) != subject
-                or current_routes() is not routes
-            ):
+            if await require_worker_setup_admin(auth, input.org, input.namespace) != subject:
                 raise WorkerApprovalRefused()
+            if current_routes() is not routes:
+                return WorkerProfilesOutput(status="unavailable")
         except WorkerApprovalRefused:
             return WorkerProfilesOutput(status="denied")
     return _page(*read, limit=input.limit)

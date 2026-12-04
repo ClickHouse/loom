@@ -114,10 +114,11 @@ the answer does not show whether another collection or approval exists. Both run
 administrator check in [Worker provisioning](#worker-provisioning) first; only then does
 `unavailable` say that the deployment has no routes file or no Postgres authority, and
 the list then reads no approvals, so it never makes up a generation `0`. After its read
-the list runs the administrator check again, and answers `denied` if the runtime stopped
-meanwhile. Both refuse tokens restricted to one user or session. An approval is written
-in the namespace's scope transaction, which a namespace erasure's delete waits for, once
-Postgres's erasure ledger shows no unfinished erasure that may reach the namespace.
+the list runs the administrator check again, and answers `unavailable` if the runtime
+stopped meanwhile. Both refuse tokens restricted to one user or session. An approval is
+written in the namespace's scope transaction, which a namespace erasure's delete waits
+for, once Postgres's erasure ledger shows no unfinished erasure that may reach the
+namespace.
 
 ## Binding a live read
 

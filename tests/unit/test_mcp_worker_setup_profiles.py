@@ -149,7 +149,7 @@ async def test_the_store_is_read_even_with_nothing_provisioned(monkeypatch, has_
 
 
 @pytest.mark.asyncio
-async def test_the_runtime_stopping_during_the_read_answers_denied(monkeypatch):
+async def test_the_runtime_stopping_during_the_read_answers_unavailable(monkeypatch):
     _admin(monkeypatch)
     async with open_worker_routes((_route(),)) as before:
         served = iter((before, None))
@@ -158,7 +158,7 @@ async def test_the_runtime_stopping_during_the_read_answers_denied(monkeypatch):
         result = await setup.handle_worker_profiles(
             WorkerProfilesInput(org="org", namespace="docs")
         )
-    assert result.status == "denied" and result.profiles == []
+    assert result.status == "unavailable" and result.profiles == []
 
 
 @pytest.mark.asyncio
