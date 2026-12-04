@@ -7,11 +7,13 @@
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
+ * Its Source workers menu opens the worker setup dialogs (`flows/SourceWorkerDialogs`).
  */
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Link } from "@clickhouse/click-ui/Link";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { useStore } from "../lib/state";
@@ -39,6 +41,8 @@ import { toast } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { MenuTrigger } from "../components/ui/Menu";
+import type { WorkerSeed } from "../flows/SourceWorkerDialogs";
 
 const AddSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AddSourceDialog })),
@@ -60,6 +64,47 @@ const SourcePushDialog = lazy(() => import("../flows/SourcePushDialog").then((m)
 const RetireSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.RetireSourceDialog })),
 );
+
+const WorkerProfilesDialog = lazy(() =>
+  import("../flows/SourceWorkerDialogs").then((m) => ({ default: m.WorkerProfilesDialog })),
+);
+const LinkWorkerAccountDialog = lazy(() =>
+  import("../flows/SourceWorkerDialogs").then((m) => ({ default: m.LinkWorkerAccountDialog })),
+);
+const AddWorkerSourceDialog = lazy(() =>
+  import("../flows/SourceWorkerDialogs").then((m) => ({ default: m.AddWorkerSourceDialog })),
+);
+
+type WorkerStep = "profiles" | "link" | "add";
+
+/** The source worker setup steps, in one menu beside Add a source: an admin's profile
+ *  approvals, a member's account link, and a worker source on that account. */
+function WorkerSetupMenu({
+  admin,
+  adds,
+  disabled,
+  onPick,
+}: {
+  admin: boolean;
+  adds: boolean;
+  disabled: boolean;
+  onPick: (step: WorkerStep) => void;
+}) {
+  return (
+    <Dropdown modal={false}>
+      <MenuTrigger disabled={disabled}>
+        <Button type="empty" htmlType="button" iconRight="chevron-down" disabled={disabled}>
+          Source workers
+        </Button>
+      </MenuTrigger>
+      <Dropdown.Content align="start" aria-label="Source workers">
+        {admin && <Dropdown.Item onSelect={() => onPick("profiles")}>Worker profiles</Dropdown.Item>}
+        <Dropdown.Item onSelect={() => onPick("link")}>Link a worker account</Dropdown.Item>
+        {adds && <Dropdown.Item onSelect={() => onPick("add")}>Add a worker source</Dropdown.Item>}
+      </Dropdown.Content>
+    </Dropdown>
+  );
+}
 
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
 
@@ -197,6 +242,9 @@ function ScopedSourcesList({
   // never opens on items the server may no longer hold.
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [workerStep, setWorkerStep] = useState<WorkerStep | null>(null);
+  // The profile and account a person just linked prefill their next worker source.
+  const [workerSeed, setWorkerSeed] = useState<WorkerSeed>({});
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
@@ -376,10 +424,59 @@ function ScopedSourcesList({
           ))}
         </ul>
       )}
-      {canAdd && state.kind === "ready" && state.accepts && state.selfService && (
-        <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
-          Add a source
-        </Button>
+      {canAdd && state.kind === "ready" && (
+        <div className="flex flex-wrap gap-2">
+          {state.accepts && state.selfService && (
+            <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
+              Add a source
+            </Button>
+          )}
+          <WorkerSetupMenu
+            admin={manageable}
+            adds={state.accepts && state.selfService}
+            disabled={blocked}
+            onPick={setWorkerStep}
+          />
+        </div>
+      )}
+      {workerStep && (
+        <Suspense fallback={null}>
+          {workerStep === "profiles" && (
+            <WorkerProfilesDialog
+              org={org}
+              namespace={namespace}
+              label={place.label}
+              onClose={() => setWorkerStep(null)}
+            />
+          )}
+          {workerStep === "link" && (
+            <LinkWorkerAccountDialog
+              org={org}
+              namespace={namespace}
+              label={place.label}
+              seed={workerSeed}
+              onClose={() => setWorkerStep(null)}
+              onLinked={(seed) => {
+                setWorkerSeed(seed);
+                toast("Linked your worker account: add a worker source to read through it", "ok");
+              }}
+            />
+          )}
+          {workerStep === "add" && (
+            <AddWorkerSourceDialog
+              org={org}
+              namespace={namespace}
+              label={place.label}
+              seed={workerSeed}
+              canListProfiles={manageable}
+              onClose={() => setWorkerStep(null)}
+              onAdded={(name) => {
+                toast(`Added ${name}`, "ok");
+                reload();
+              }}
+            />
+          )}
+        </Suspense>
       )}
       {details && (
         <Suspense fallback={null}>

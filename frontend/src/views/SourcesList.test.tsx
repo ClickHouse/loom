@@ -306,12 +306,35 @@ describe("SourcesList", () => {
     expect(await screen.findByText("worker source")).toBeInTheDocument();
   });
 
+  it("offers a writer the worker account link and worker source, and only an admin the profiles", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Source workers" }));
+    const menu = await screen.findByRole("menu", { name: "Source workers" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Link a worker account", "Add a worker source"]);
+    cleanup();
+
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Source workers" }));
+    const adminMenu = await screen.findByRole("menu", { name: "Source workers" });
+    expect(within(adminMenu).getByRole("menuitem", { name: "Worker profiles" })).toBeInTheDocument();
+  });
+
   it("offers a writer no Add where the deployment turned self-service off", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, self_service: false, sources: [] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
     expect(await screen.findByText("Adding document sources is turned off on this deployment.")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+    // The worker setup menu stays, without its add step.
+    await userEvent.click(screen.getByRole("button", { name: "Source workers" }));
+    const menu = await screen.findByRole("menu", { name: "Source workers" });
+    expect(within(menu).queryByRole("menuitem", { name: "Add a worker source" })).toBeNull();
   });
 
   it("keeps a writer's own connected source manageable while self-service is off", async () => {
