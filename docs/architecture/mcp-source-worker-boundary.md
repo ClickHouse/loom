@@ -281,9 +281,9 @@ equal the preview's. It then writes the source row as a worker registration
 (`mcp_worker_source.encode_worker_source`) with the owner as `owner_subject` and
 `created_by`, through the one store writer that writes an active worker row, and answers
 the source ID and name only. `knowledge.source.live` serves the source to its owner from
-then on. The registration's audit row records the caller. No operation removes a worker
-source: `knowledge.source.remove` refuses it, namespace retirement writes it inactive,
-and its owner's erasure stays held
+then on. The registration's audit row records the caller. Its owner or the namespace's
+administrator removes it with `knowledge.source.remove`, namespace retirement writes it
+inactive, and its owner's erasure deletes it
 ([document sources](document-sources.md#erasure-and-audit)).
 
 Only `live` is registered, with the `owner_only` reader policy: a snapshot or a selected
@@ -328,7 +328,11 @@ follows that ownership:
   credential live, and a retry finds the same owners. As for connected accounts, a row
   written at or after the owner's revocation cutoff is kept, and an owner with no
   revocation keeps every row. It takes each namespace's document lock in sorted order,
-  which a live frame holds shared until its handoff.
+  which a live frame holds shared until its handoff. The same owners' worker sources in
+  the source registry go next, by the same cutoff on when each was registered, each
+  namespace's under its source lease and Postgres source lock, so a frame whose
+  handoff follows the delete finds no source ([owner
+  erasure](document-sources.md#erasure-and-audit)).
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 

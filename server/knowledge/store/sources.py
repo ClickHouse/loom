@@ -6,11 +6,11 @@ Both tables are ReplacingMergeTree(version): every write is a full version row a
 read uses FINAL. A registry row changes only on add, a worker source's registration,
 update, rotate, remove and the retirement when its namespace goes (`code.repo.remove`,
 `namespace.delete`, `collection.delete`, the erasure step `knowledge_sources.retire`),
-all under the namespace's lease, and on `loom secrets reseal`, the one writer outside
-it. The reseal writes the row it read at version + 1, so any later write wins while the
-ClickHouse servers' clocks differ by less than the time between the two writes; a crawl
-approval is resealed in place across its raw versions, under the namespace's lease. The
-sync state is a separate row, so a sync never rewrites the row that holds the credential.
+all under the namespace's lease, and on `loom secrets reseal`. The reseal also takes the
+lease, reads the row again under it, leaves one that was erased since its scan, and
+writes the rest at version + 1; a crawl approval is resealed in place across its raw
+versions, under the namespace's lease. The sync state is a separate row, so a sync never
+rewrites the row that holds the credential.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,
@@ -33,7 +33,11 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
-from server.knowledge.domain.source_bindings import NATIVE_ACCOUNT_BINDING, WORKER_HISTORY
+from server.knowledge.domain.source_bindings import (
+    NATIVE_ACCOUNT_BINDING,
+    WORKER_HISTORY,
+    worker_owner_rows,
+)
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -425,6 +429,36 @@ async def erase_connected_owner(
     )
 
 
+async def worker_owner_namespaces(
+    org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces holding a raw worker row `worker_owner_rows(before)` matches,
+    read with sequential consistency so a row written on another replica is found."""
+    maximum = settings.knowledge_connected_registry_scan_limit
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace FROM {TABLE} WHERE {worker_owner_rows(before)} "
+            "ORDER BY namespace LIMIT {limit:UInt64}",
+            params={"org": org, "owner": subject, "before": before, "limit": maximum + 1},
+        )
+    if len(rows) > maximum:
+        raise RuntimeError("worker_source_owner_bound")
+    return [str(row["namespace"]) for row in rows]
+
+
+async def erase_worker_owner(
+    org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> None:
+    """Delete every raw version of the owner's worker rows in the namespace that
+    `worker_owner_rows(before)` matches. The caller holds this namespace's source lease,
+    after the owner's Postgres worker rows are gone."""
+    await (ch or _default_client()).execute(
+        f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)}",
+        params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        settings={"lightweight_deletes_sync": 2},
+    )
+
+
 def _history_columns(src: KnowledgeSource, history: WorkerSourceHistory) -> dict[str, str]:
     """A worker row's raw columns, its history unchanged except a crawl row's selected
     addresses, which retirement clears as it does a native crawl's."""
@@ -734,20 +768,12 @@ __all__ = [
 ]
 
 
-async def worker_history_exists(
-    *, owner: tuple[str, str] | None = None, ch: _CHClient | None = None
-) -> bool:
+async def worker_history_exists(*, ch: _CHClient | None = None) -> bool:
     """Whether any raw registry row carries a worker marker, read without FINAL so an
-    older version a merge has not yet replaced counts too; with `owner`, only that
-    (org, owner_subject)'s rows in any namespace."""
-    where = WORKER_HISTORY
-    params: dict[str, Any] = {}
-    if owner is not None:
-        where += " AND (org, owner_subject) = {owner:Tuple(String, String)}"
-        params["owner"] = owner
+    older version a merge has not yet replaced counts too."""
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
-            f"SELECT 1 AS present FROM {TABLE} WHERE {where} LIMIT 1", params=params
+            f"SELECT 1 AS present FROM {TABLE} WHERE {WORKER_HISTORY} LIMIT 1"
         )
     return row is not None
 
