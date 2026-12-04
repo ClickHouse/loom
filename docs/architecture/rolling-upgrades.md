@@ -1188,7 +1188,7 @@ separate mirror-content cleanup before serving; this account procedure does not 
 
 ### Memory links written during a recheck
 
-Migration `121_memory_code_link_covered.sql` adds `memory_code_links.covered` with a
+Migration `122_memory_code_link_covered.sql` adds `memory_code_links.covered` with a
 default of 0, and no setting is added. A build that takes the repository's recheck lease
 inserts its links covered. The previous build omits the column, so its links are not
 covered, and it inserts without the lease, so a link can arrive after a pass read the
