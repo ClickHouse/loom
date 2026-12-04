@@ -33,6 +33,7 @@ from server.knowledge.api.models_conversations import (
     ConversationDeleteOutput,
     ConversationGetInput,
     ConversationGetOutput,
+    ConversationImportInput,
     ConversationListInput,
     ConversationListOutput,
     ConversationListSavedMessagesInput,
@@ -142,19 +143,17 @@ async def _conversation_retention_days(org: str, namespace: str) -> int:
     return max(0, int(settings.retention_conversations_days))
 
 
-async def handle_conversation_append(
+async def _append_turn(
     input: ConversationAppendInput,
+    *,
+    ts: datetime | None = None,
+    source_class: str = "",
 ) -> ConversationAppendOutput:
-    """Insert one message row, then its embedding row once the message landed.
-
-    A failed embed still stores the turn; its embedding row records the error. A turn
-    that reads as high is stored with no embedding row, so its text never
-    reaches the embedder and conversation.search never ranks it.
-    """
+    """Shared implementation for `conversation.append` and `conversation.import`."""
     from server.knowledge.store import conversations as conversation_repo
 
     now = naive_utc_now()
-    msg_ts = to_naive_utc(input.ts) if input.ts is not None else now
+    msg_ts = to_naive_utc(ts) if ts is not None else now
     if msg_ts > now:
         msg_ts = now
 
@@ -178,7 +177,7 @@ async def handle_conversation_append(
             msg_id=msg_id, ts=msg_ts, stored=False, reason="logging_disabled"
         )
 
-    if input.ts is not None:
+    if ts is not None:
         retention_days = await _conversation_retention_days(input.org, input.namespace)
         if retention_days > 0 and msg_ts < now - timedelta(days=retention_days):
             return ConversationAppendOutput(
@@ -197,8 +196,8 @@ async def handle_conversation_append(
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
 
     meta = dict(input.metadata)
-    if input.source_class:
-        meta["source_class"] = input.source_class
+    if source_class:
+        meta["source_class"] = source_class
 
     msg_row = conversation_repo.MessageInsert(
         org=input.org,
@@ -275,6 +274,20 @@ async def handle_conversation_append(
                 tables=("loom.conversation_embeddings",),
             )
     return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
+
+
+async def handle_conversation_append(
+    input: ConversationAppendInput,
+) -> ConversationAppendOutput:
+    """Insert one message row, then its embedding row once the message landed."""
+    return await _append_turn(input)
+
+
+async def handle_conversation_import(
+    input: ConversationImportInput,
+) -> ConversationAppendOutput:
+    """Import one historical turn with explicit timestamp, retention check, and provenance."""
+    return await _append_turn(input, ts=input.ts, source_class=input.source_class)
 
 
 class EmbeddedTurn(NamedTuple):

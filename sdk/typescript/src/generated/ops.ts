@@ -2480,8 +2480,6 @@ export interface ConversationAppendInput {
   run_id?: string;
   metadata?: Record<string, unknown>;
   tokens?: number;
-  ts?: string | null;
-  source_class?: "" | "imported";
 }
 
 export interface ConversationAppendOutput {
@@ -2577,6 +2575,23 @@ export interface ConversationGetOutput {
   msg_count?: number;
   messages?: ConversationEntry[];
   next_cursor?: string | null;
+}
+
+export interface ConversationImportInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  thread_id: string;
+  msg_id?: string;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  reasoning?: string;
+  user_id?: string;
+  run_id?: string;
+  metadata?: Record<string, unknown>;
+  tokens?: number;
+  ts?: string | null;
+  source_class?: "" | "imported";
 }
 
 export interface ConversationListInput {
@@ -11026,6 +11041,7 @@ export type OpName =
   | "conversation.create"
   | "conversation.delete"
   | "conversation.get"
+  | "conversation.import"
   | "conversation.list"
   | "conversation.list_saved_messages"
   | "conversation.save_message"
@@ -11413,6 +11429,7 @@ export interface OpMap {
   "conversation.create": { input: ConversationCreateInput; output: ConversationCreateOutput };
   "conversation.delete": { input: ConversationDeleteInput; output: ConversationDeleteOutput };
   "conversation.get": { input: ConversationGetInput; output: ConversationGetOutput };
+  "conversation.import": { input: ConversationImportInput; output: ConversationAppendOutput };
   "conversation.list": { input: ConversationListInput; output: ConversationListOutput };
   "conversation.list_saved_messages": { input: ConversationListSavedMessagesInput; output: ConversationListSavedMessagesOutput };
   "conversation.save_message": { input: ConversationSaveMessageInput; output: ConversationSaveMessageOutput };
@@ -11800,6 +11817,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "conversation.create", group: "conversation", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30, audit: false, readOnly: false },
   { name: "conversation.delete", group: "conversation", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "conversation.get", group: "conversation", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
+  { name: "conversation.import", group: "conversation", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 130, audit: false, readOnly: false },
   { name: "conversation.list", group: "conversation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "conversation.list_saved_messages", group: "conversation", method: "listSavedMessages", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "conversation.save_message", group: "conversation", method: "saveMessage", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
@@ -12106,4 +12124,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 384;
+export const GENERATED_OP_COUNT = 385;

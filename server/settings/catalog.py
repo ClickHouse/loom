@@ -6518,6 +6518,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "context.pack": 600,
     # ~30 ms of writes + message and embedding-row waits.
     "conversation.append": 130,
+    "conversation.import": 130,
     # Dominated by the LLM round-trip.
     "conversation.compact": 3500,
     "conversation.create": 30,

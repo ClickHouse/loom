@@ -13,6 +13,7 @@ from server.knowledge.api.models_conversations import (
     ConversationDeleteOutput,
     ConversationGetInput,
     ConversationGetOutput,
+    ConversationImportInput,
     ConversationListInput,
     ConversationListOutput,
     ConversationListSavedMessagesInput,
@@ -40,6 +41,7 @@ from server.knowledge.app.conversations import (
     handle_conversation_create,
     handle_conversation_delete,
     handle_conversation_get,
+    handle_conversation_import,
     handle_conversation_list,
     handle_conversation_list_saved_messages,
     handle_conversation_save_message,
@@ -71,6 +73,18 @@ conversation_append = Operation(
     input_model=ConversationAppendInput,
     output_model=ConversationAppendOutput,
     handler=handle_conversation_append,
+    idempotent=True,  # dedup on msg_id
+    required_role=Role.WRITER,
+    audit=False,
+)
+
+conversation_import = Operation(
+    name="conversation.import",
+    session_content=True,
+    maturity="experimental",
+    input_model=ConversationImportInput,
+    output_model=ConversationAppendOutput,
+    handler=handle_conversation_import,
     idempotent=True,  # dedup on msg_id
     required_role=Role.WRITER,
     audit=False,
@@ -225,6 +239,7 @@ conversation_compact = Operation(
 OPERATIONS: list[Operation] = [
     conversation_create,
     conversation_append,
+    conversation_import,
     conversation_save_message,
     conversation_unsave_message,
     conversation_set_logging,

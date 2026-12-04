@@ -33,51 +33,34 @@ class _Resp:
 
 
 class _Server:
-    """Fake conversation.append endpoint with idempotency and recording switch."""
+    """Fake conversation.import endpoint with idempotency, capability, and recording switch."""
 
     def __init__(
         self,
         *,
         logging_on: bool = True,
-        append_fields: list[str] | None = None,
-        ignored_args: list[str] | None = None,
+        advertise_import_op: bool = True,
+        has_import_op: bool = True,
     ) -> None:
         self.logging_on = logging_on
-        self.append_fields = (
-            append_fields
-            if append_fields is not None
-            else [
-                "org",
-                "namespace",
-                "agent",
-                "thread_id",
-                "msg_id",
-                "role",
-                "content",
-                "ts",
-                "source_class",
-            ]
-        )
-        self.ignored_args = ignored_args or []
+        self.advertise_import_op = advertise_import_op
+        self.has_import_op = has_import_op
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[dict[str, Any]] = []
 
     def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
-        if getattr(req, "full_url", "").endswith("/v1/ops.capabilities"):
-            return _Resp(
-                {"ops": [{"name": "conversation.append", "request_fields": self.append_fields}]}
-            )
+        url = getattr(req, "full_url", "")
+        if url.endswith("/v1/ops.capabilities"):
+            ops = [{"name": "conversation.append", "request_fields": ["org", "namespace", "agent"]}]
+            if self.advertise_import_op:
+                ops.append(
+                    {"name": "conversation.import", "request_fields": ["ts", "source_class"]}
+                )
+            return _Resp({"ops": ops})
+        if url.endswith("/v1/conversation.import") and not self.has_import_op:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
         body = json.loads(req.data)
         self.calls.append(body)
-        if self.ignored_args:
-            return _Resp(
-                {
-                    "msg_id": body["msg_id"],
-                    "stored": True,
-                    "reason": "",
-                    "ignored_args": self.ignored_args,
-                }
-            )
         if not self.logging_on:
             return _Resp({"msg_id": body["msg_id"], "stored": False, "reason": "logging_disabled"})
         key = (body["thread_id"], body["msg_id"])
@@ -312,10 +295,10 @@ def test_recording_disabled_stops_without_storing(
 
 
 @pytest.mark.asyncio
-async def test_conversation_append_honors_ts_source_class_and_retention(
+async def test_conversation_import_honors_ts_source_class_and_retention(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.knowledge.api.models_conversations import ConversationAppendInput
+    from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
 
@@ -339,8 +322,8 @@ async def test_conversation_append_honors_ts_source_class_and_retention(
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
 
     recent = datetime.now(UTC) - timedelta(days=5)
-    out_ok = await h.handle_conversation_append(
-        ConversationAppendInput(
+    out_ok = await h.handle_conversation_import(
+        ConversationImportInput(
             org="dev",
             namespace="x",
             agent="ingest-cli",
@@ -359,8 +342,8 @@ async def test_conversation_append_honors_ts_source_class_and_retention(
     assert json.loads(written_rows[0].metadata)["source_class"] == "imported"
 
     expired = datetime.now(UTC) - timedelta(days=60)
-    out_old = await h.handle_conversation_append(
-        ConversationAppendInput(
+    out_old = await h.handle_conversation_import(
+        ConversationImportInput(
             org="dev",
             namespace="x",
             agent="ingest-cli",
@@ -443,7 +426,7 @@ def test_export_only_flags_rejected_for_non_zip(
 @pytest.mark.asyncio
 async def test_retention_lookup_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.identity.app import registration
-    from server.knowledge.api.models_conversations import ConversationAppendInput
+    from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
 
@@ -457,8 +440,8 @@ async def test_retention_lookup_failure_fails_closed(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(registration, "namespace_retention_days", broken_retention)
 
     with pytest.raises(RuntimeError, match="ch unavailable"):
-        await h.handle_conversation_append(
-            ConversationAppendInput(
+        await h.handle_conversation_import(
+            ConversationImportInput(
                 org="dev",
                 namespace="x",
                 agent="ingest-cli",
@@ -487,7 +470,7 @@ def test_chatgpt_missing_current_node_picks_latest_single_branch(
 
 @pytest.mark.asyncio
 async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.knowledge.api.models_conversations import ConversationAppendInput
+    from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
 
@@ -511,8 +494,8 @@ async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
 
     future = datetime.now(UTC) + timedelta(days=365)
-    out = await h.handle_conversation_append(
-        ConversationAppendInput(
+    out = await h.handle_conversation_import(
+        ConversationImportInput(
             org="dev",
             namespace="x",
             agent="ingest-cli",
@@ -735,26 +718,26 @@ def test_normalize_timestamps_caps_at_now_without_tying(tmp_path: Path) -> None:
     assert turns[0].ts < turns[1].ts < turns[2].ts  # type: ignore[operator]
 
 
-def test_old_server_without_ts_or_source_class_is_rejected_before_sending(
+def test_old_server_without_conversation_import_refuses_before_writing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     src = tmp_path / "claude.zip"
     _make_zip(src, _claude_export())
 
-    old_server = _Server(
-        append_fields=["org", "namespace", "agent", "thread_id", "msg_id", "role", "content"]
-    )
+    old_server = _Server(advertise_import_op=False, has_import_op=False)
     monkeypatch.setattr(urllib.request, "urlopen", old_server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 4
     assert old_server.calls == []
     assert old_server.rows == {}
-    assert "does not support historical ts/source_class" in capsys.readouterr().err
+    assert "does not support conversation.import" in capsys.readouterr().err
 
-    ignored_server = _Server(ignored_args=["ts", "source_class"])
-    monkeypatch.setattr(urllib.request, "urlopen", ignored_server.urlopen)
-    assert shell._cmd_ingest_transcript(_args(src, select="1")) == 4
-    assert len(ignored_server.calls) == 1
-    assert "ignored ts/source_class" in capsys.readouterr().err
+    # Rolling deployment: new replica answers ops.capabilities, old replica receives the POST.
+    rolling_old_replica = _Server(advertise_import_op=True, has_import_op=False)
+    monkeypatch.setattr(urllib.request, "urlopen", rolling_old_replica.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="1")) == 6
+    assert rolling_old_replica.calls == []
+    assert rolling_old_replica.rows == {}
+    assert "404" in capsys.readouterr().err
 
 
 def test_claude_prefers_content_blocks_over_placeholder_text(tmp_path: Path) -> None:

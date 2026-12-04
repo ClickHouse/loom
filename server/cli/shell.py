@@ -183,15 +183,14 @@ def _check_export_append_support(base: str, headers: dict[str, str]) -> int:
         (
             op
             for op in (ops if isinstance(ops, list) else [])
-            if isinstance(op, dict) and op.get("name") == "conversation.append"
+            if isinstance(op, dict) and op.get("name") == "conversation.import"
         ),
         None,
     )
-    fields = set(append_op.get("request_fields") or []) if append_op else set()
-    if not {"ts", "source_class"} <= fields:
+    if append_op is None:
         print(
-            f"ERROR: server at {base} does not support historical ts/source_class on "
-            "conversation.append; upgrade the server before importing exports",
+            f"ERROR: server at {base} does not support conversation.import; "
+            "upgrade the server before importing exports",
             file=sys.stderr,
         )
         return 4
@@ -204,17 +203,22 @@ def _post_conversation_turn(
     body: dict[str, Any],
     index: int,
     written: int,
+    *,
+    use_import_op: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    """POST one `conversation.append` payload; return `(0, parsed)` or `(exit_code, {})`."""
+    """POST one `conversation.append` or `conversation.import` payload."""
     import json as _json
     import urllib.request
 
     data = _json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base}/v1/conversation.append",
-        data=data,
-        headers=headers,
-        method="POST",
+    req = (
+        urllib.request.Request(
+            f"{base}/v1/conversation.import", data=data, headers=headers, method="POST"
+        )
+        if use_import_op
+        else urllib.request.Request(
+            f"{base}/v1/conversation.append", data=data, headers=headers, method="POST"
+        )
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -370,7 +374,9 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
             }
             if turn.ts is not None:
                 body["ts"] = turn.ts.isoformat()
-            code, resp = _post_conversation_turn(base, headers, body, idx, written)
+            code, resp = _post_conversation_turn(
+                base, headers, body, idx, written, use_import_op=True
+            )
             if code != 0:
                 return code
             ignored = {str(x) for x in (resp.get("ignored_args") or [])}
