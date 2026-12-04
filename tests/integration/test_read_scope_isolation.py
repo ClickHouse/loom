@@ -297,8 +297,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "queue_ids": [uuid.uuid4().hex],
         "conversation_id": seed.conversation_id,
         "message_ids": [_saved_message_id(seed.nonce_v)],
-        # The source worker setup ops: a profile and an account named only by opaque
-        # ids, so the gate refuses before any lookup.
+        # The source worker setup ops: the gate refuses them before any lookup, so the
+        # worker, profile and account need not exist.
         "worker_id": str(uuid.uuid4()),
         "profile_digest": "a" * 64,
         "modes": ["live"],
