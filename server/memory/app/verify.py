@@ -15,6 +15,8 @@ Rules, all enforced here rather than trusted from the body:
     checked before the lookup; by memory_id, the namespace holding the id is the
     one the caller can write (`id_namespace.namespace_for_id`), and a row it
     cannot reach reads as not found.
+  * `if_match_sha256` names the content the caller read: another live hash
+    answers 409 before anything is written, for an attestation and a revoke alike.
   * A new ReplacingMergeTree version row is written through
     `build_memory_version_row`, carrying every column forward; the three
     attestation columns and `content_sha256` are the only deltas. The
@@ -36,6 +38,7 @@ from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.errors import PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
@@ -142,6 +145,14 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         return MemoryVerifyOutput(found=False)
 
     sha = current_content_sha256(row)
+    if input.if_match_sha256 and input.if_match_sha256 != sha:
+        # The caller read other content than the row holds: an attestation or a revoke
+        # would record a verdict on text the caller did not see.
+        raise PreconditionFailedError(
+            "the memory holds other content than if_match_sha256 names; "
+            "read it again before attesting or revoking",
+            current_sha256=sha,
+        )
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
 
     if input.revoke:

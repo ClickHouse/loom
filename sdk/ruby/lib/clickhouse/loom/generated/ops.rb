@@ -271,7 +271,7 @@ module ClickHouse
         "memory.unpin" => OpSpec.new("memory.unpin", "memory", "unpin", true, false, "admin", "experimental", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
         "memory.update" => OpSpec.new("memory.update", "memory", "update", false, false, "writer", "stable", %w[org namespace memory_key value agent user_id session_id run_id tags concepts confidence reason if_match_sha256 char_limit revive relations].freeze, %w[org namespace memory_key].freeze),
         "memory.update_by_id" => OpSpec.new("memory.update_by_id", "memory", "update_by_id", true, false, "writer", "stable", %w[org memory_id value tags concepts if_match_sha256 char_limit revive relations].freeze, %w[org memory_id].freeze),
-        "memory.verify" => OpSpec.new("memory.verify", "memory", "verify", true, false, "writer", "stable", %w[org memory_id namespace agent user_id session_id memory_key revoke actor].freeze, %w[org].freeze),
+        "memory.verify" => OpSpec.new("memory.verify", "memory", "verify", true, false, "writer", "stable", %w[org memory_id namespace agent user_id session_id memory_key revoke if_match_sha256 actor].freeze, %w[org].freeze),
         "memory_schema.approve" => OpSpec.new("memory_schema.approve", "memory_schema", "approve", false, false, "admin", "experimental", %w[org namespace name decision reviewed_by].freeze, %w[org namespace name decision].freeze),
         "memory_schema.list" => OpSpec.new("memory_schema.list", "memory_schema", "list", true, true, "viewer", "experimental", %w[org namespace include_proposed limit].freeze, %w[org namespace].freeze),
         "memory_schema.propose" => OpSpec.new("memory_schema.propose", "memory_schema", "propose", false, false, "writer", "experimental", %w[org namespace name description fields created_by status].freeze, %w[org namespace name fields].freeze),
@@ -2168,7 +2168,7 @@ module ClickHouse
         end
 
         # `memory.verify` (writer, writes, Idempotency-Key).
-        # Attest or revoke, refusing a changed source with retryable 503
+        # Attest or revoke, refusing content other than `if_match_sha256` with 409
         # Required: org.
         def verify(body = nil, request_options: nil, **fields)
           call_op("memory.verify", body, fields, request_options)

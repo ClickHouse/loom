@@ -2491,7 +2491,7 @@ Update a memory by UUID with an optimistic concurrency check.
 
 ## `memory.verify`
 
-Attest or revoke, refusing a changed source with retryable 503 `ADMISSION_CONTENDED` without writing a memory version; review the current row before retrying.
+Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECONDITION_FAILED` and a source that changes during the call with retryable 503 `ADMISSION_CONTENDED`.
 
 `POST /v1/memory.verify` · MCP `loom_memory_verify` · role `writer` · idempotent · audited
 
@@ -2505,6 +2505,7 @@ Attest or revoke, refusing a changed source with retryable 503 `ADMISSION_CONTEN
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `memory_key` | `str` | `''` | With `namespace` and the writer identity, the row to attest when no `memory_id` is sent. |
 | `revoke` | `bool` | `False` | True clears the attestation instead of making one. |
+| `if_match_sha256` | `str` | `''` | The `content_sha256` of the read being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED` and writes nothing; '' checks nothing. |
 | `actor` | `str` | `''` | Attester recorded when the server runs without auth (`human:` / `process:` + subject); under auth the token decides. |
 
 | Output field | Type | Meaning |

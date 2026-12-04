@@ -8051,6 +8051,7 @@ export interface MemoryVerifyInput {
   session_id?: string;
   memory_key?: string;
   revoke?: boolean;
+  if_match_sha256?: string;
   actor?: string;
 }
 

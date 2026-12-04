@@ -1112,6 +1112,7 @@ class MemoryClient:
         actor: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        if_match_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Attest to one memory as the calling identity (or revoke).
 
@@ -1122,6 +1123,9 @@ class MemoryClient:
         by a dev-mode server with no auth context.
 
         Address by `memory_key` (with this Agent's identity) or `memory_id`.
+        Pass `if_match_sha256`, the `content_sha256` of the read being attested
+        or revoked, and the server raises `PreconditionFailed` (409) when the row
+        holds other content.
         Returns the server's `MemoryVerifyOutput` dict: `found`, `changed`,
         `verified_by`, `verified_at`, `verification`
         (human | process | stale | none), `content_sha256`.
@@ -1136,6 +1140,8 @@ class MemoryClient:
             payload["memory_key"] = memory_key
         if actor:
             payload["actor"] = actor
+        if if_match_sha256:
+            payload["if_match_sha256"] = if_match_sha256
         return await self._agent.transport.post("/v1/memory.verify", payload)
 
     async def touch(

@@ -145,8 +145,10 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         ...  # re-read (the error carries current_sha256), decide, retry
 ```
 
-`memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
-precondition. The Python SDK coalesces a burst of `set` calls from one identity into one
+`memory.update`, `memory.update_by_id`, `memory.move` (source row) and
+[`memory.verify`](./history-and-provenance.md#attestation-memoryverify) (the row being
+attested or revoked) accept the same precondition. The Python SDK coalesces a burst of
+`set` calls from one identity into one
 `memory.bulk_set` (from the third set inside 200 ms); a coalesced result carries
 `coalesced: true` and no `content_sha256`. A set with `if_match_sha256` is never
 coalesced.
