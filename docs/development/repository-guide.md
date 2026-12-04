@@ -30,6 +30,10 @@ What every top-level directory holds, where a concern lives inside `server/`, th
 | `AGENTS.md`, `CLAUDE.md`                                                                                                                                     | the instructions every coding agent reads; `CLAUDE.md` imports `AGENTS.md`                                                                                                                                                                                                                                                                                                               |
 | `.claude/`, `.agents/skills/`                                                                                                                                | the agents' skills, path-scoped rules, the read-only reviewer subagent and its hook, and project permission settings; `.agents/skills/` links each skill for Codex                                                                                                                                                                                                                       |
 
+`sdk/rust/` holds the Rust SDK, published as `clickhouse-loom` on crates.io with an
+independent version: async and optional blocking clients, generated contracts and
+examples.
+
 ## Inside server/
 
 `server/` is organised by domain. A request enters through a transport, is dispatched by

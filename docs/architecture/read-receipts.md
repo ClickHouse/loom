@@ -83,27 +83,30 @@ session, and one op can read a row through more than one table.
   passage, not the row, so its receipt has version 0 and no hash, and it is left out when
   the answer also carries the row itself.
 - **A hit whose text another stored row gave** records that row's revision: a hit
-  expanded to its whole body (`bodies`) records the body row read for it, and a governed
-  definition records the namespace's shared copy that the term leg served, never another
-  row under the same key.
+  expanded to its whole body (`bodies`) records the body row read for it, which for a
+  shared row is its copy in `loom.shared`, and a governed definition records the
+  namespace's shared copy that the term leg served, never another row under the same key.
+- **A hit served its source passage** (`bodies="source"`) is still its fact row: the
+  receipt names that row's revision as the search held it. The passage is a row of
+  `loom.memory_evidence`, which has no revision and gets no receipt.
 
 ### The version and the hash
 
 The hash identifies the content. Two receipts with the same non-empty hash name one
 revision of the content, whichever op and table read it. It is the row's content hash as
 stored (`row_content_sha256` in `server/memory/domain/trust.py`), the hash an attestation
-binds to. A shared copy stores no hash, so a governed definition's receipt carries the
-hash of the copy's stored text, which equals its source row's unless the value is one of
-those listed below.
+binds to. A shared copy stores no hash, so the receipt of a governed definition, and of a
+shared row served its whole body, carries the hash of the copy's stored text, which
+equals its source row's unless the value is one of those listed below.
 
 The version names the stored row the read held. Which table that is depends on the read:
 
-| The read                                                             | `version` is                      |
-| -------------------------------------------------------------------- | --------------------------------- |
-| A key lookup, a pinned or recent row, a whole body                   | the `loom.memory` row's           |
-| A search hit                                                         | the row's search document's       |
-| A shared-scope hit, a governed definition (`kind` is still `memory`) | the shared copy's (`loom.shared`) |
-| An item named without a version                                      | the one row noted, else 0         |
+| The read                                                  | `version` is                      |
+| --------------------------------------------------------- | --------------------------------- |
+| A key lookup, a pinned or recent row, a whole body        | the `loom.memory` row's           |
+| A search hit                                              | the row's search document's       |
+| A shared-scope hit, its whole body, a governed definition | the shared copy's (`loom.shared`) |
+| An item named without a version                           | the one row noted, else 0         |
 
 A search document is written at its row's version. A later write that copies the row and
 leaves its content alone (a change of expiry, a verification, tags, extracted entities, a
@@ -127,8 +130,18 @@ The hash is left empty, and the version still recorded, for:
   `anchor_first` and `recent_first` tiers read it; the other legs record the version
   only);
 - a hit of a later page of a paged search: the page was kept with each hit's version and
-  without its hash;
-- a row whose stored hash is unset and whose value the read did not hold whole.
+  without its hash (a governed definition is read again for that page and keeps its
+  hash);
+- a row whose stored hash is unset, where the read selected the row's columns and not
+  the row: a search leg, the stack's reads and a file lookup record the stored column
+  only. A read that holds the row whole (a key lookup, a whole body, a tier row, a
+  pack's recall, a matched procedure) hashes the value it holds, unless that value was
+  cut.
+
+A hash that one read of an op left out for the first two reasons stays out when another
+read of the same version held it. A row redacted between a search's legs and its body
+read keeps its version: the leg read the removed text's hash, and the answer carries the
+redacted row.
 
 Under the Postgres authority a key lookup, a whole body, a matched procedure and
 `knowledge.get` serve the head Postgres holds, and the receipt names that head without
@@ -165,6 +178,12 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
   count, `memory.brief` nothing of them, a context pack cites namespace, URI and
   section, and a stack entry names the URI. The memory rows of the same answer get their
   receipts. `knowledge.search`, `knowledge.get` and `search.query` receipt documents.
+- **A hit that is no stored memory row**: a summary, a record, an observation, a derived
+  or a computed row. It names no row of `loom.memory` at a version; the stored rows of
+  the same answer get their receipts.
+- **A `memory.ask` answer reused from an earlier one** (`memory_ask_precedents`, off by
+  default). It returns the keys the earlier answer cited and no hits, and reads no row,
+  so nothing is noted.
 - **A `memory.get` of a `chunk:` key**, which serves a passage and its neighbours.
 - **Reads that list or inspect rather than recall**: `memory.list`, `memory.keys`,
   `memory.inspect`, exports, version history, `memory.related`, `memory.recall`,
@@ -382,7 +401,8 @@ have no statement:
 
 ## Cost
 
-- **On the request's path**, a note is a dictionary write, and the reads that note a
+- **On the request's path**, a note is a dictionary write (a row whose stored hash is
+  unset is first hashed from the value the read holds), and the reads that note a
   revision select its columns from the rows they already read: `content_sha256` in the
   main fact leg; `version`, `content_sha256` and `redacted_at` in the stack's pinned and
   recent reads; `version` and `redacted_at` in the file read; `version` in the
@@ -478,6 +498,12 @@ flowchart LR
   they do not fail it. They expire with the table, or leave with the user's next
   erasure. A read the user makes later in that second is counted only when its receipt
   lands after the step; the erasure then fails once and completes when run again.
+- A receipt's stamp is the clock of the replica that answered the read, and the recorded
+  second is the clock of the replica that recorded the erasure; the census compares the
+  two with no margin. A read answered before the erasure by a replica whose clock runs
+  ahead of the recorder's can be stamped after that second, and is then treated as later
+  activity: the step deletes its receipt when it has landed, and the census does not
+  count one that lands after the step.
 - A receipt of another reader that names a row the user wrote keeps the key, version and
   hash until the table's TTL, as the exposure ledger keeps the key. The hash still
   matches the erased text, so someone who reads the table and guesses the text can
@@ -502,7 +528,7 @@ flowchart LR
   and resume the erasure
   ([abandoned sagas](../features/memory/retention-and-erasure.md#abandoned-sagas)).
 
-A receipt is written half a second after its answer at the earliest, and later when its
+A receipt is written within about half a second of its answer, and later when its
 process stalls or the store is slow. One stamped up to the second a user's erasure was
 recorded in that lands between the step and the census is counted: the erasure fails
 with `loom.read_receipts` in its `residue` and completes when run again. One that lands

@@ -17,6 +17,11 @@ log = logging.getLogger(__name__)
 _ENTRY_LOCKED = frozenset({"code_scip_full", "code_scip_delta"})
 
 
+def _now() -> datetime:
+    """The current time (a seam: a test sets the instant a deadline is compared at)."""
+    return datetime.now(UTC)
+
+
 async def being_erased(org: str, namespace: str) -> bool:
     """True too when the ledger cannot be read: no work starts that the purge may miss."""
     from server.erasure.app import ledger_reads
@@ -52,7 +57,7 @@ async def _pass_begun_before(recorded: datetime) -> str:
         ) from e
     rows = [r for r in all_rows if r.get("trigger") != "manual"]
     newest = {r["worker"]: r for r in sorted(rows, key=lambda r: r.get("pass_finished") or "")}
-    now, by = datetime.now(UTC), recorded + timedelta(seconds=1)  # recorded before `by`
+    now, by = _now(), recorded + timedelta(seconds=1)  # recorded before `by`
     for name, row in sorted(newest.items()):
         if not name.startswith("code_") or name in _ENTRY_LOCKED or not row["pass_finished"]:
             continue

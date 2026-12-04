@@ -45,7 +45,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert strong is False
         return [names(r) for r in state.get("listed", state["rows"])[:limit]]
 
-    async def definition_values(
+    async def shared_values(
         org: str, namespace: str, keys: list[str]
     ) -> dict[str, tuple[str, int]]:
         state["values_read"].append(sorted(keys))
@@ -63,7 +63,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {d.memory_key: state["lapsed"].get(d.memory_key) for d in defs}
 
     monkeypatch.setattr(term_leg.shared_repo, "shared_definitions", shared_definitions)
-    monkeypatch.setattr(term_leg.shared_repo, "definition_values", definition_values)
+    monkeypatch.setattr(term_leg.shared_repo, "shared_values", shared_values)
     monkeypatch.setattr(term_leg, "source_reasons", source_reasons)
     return state
 
@@ -93,6 +93,29 @@ async def test_a_governed_hit_carries_and_notes_the_shared_copy_it_serves(
     assert (hit.version, hit._row_version) == (0, 41)
     stored = Noted(41, live_sha256(None, row["value"]))
     assert notes == {(MEMORY, "n", "definition/arr"): {41: stored}}
+
+
+async def test_a_later_page_notes_the_copy_its_check_read(store: dict[str, Any]) -> None:
+    """A governed hit parked for a later page is served only while the copy governed now
+    holds its text: that page's receipt names the copy its check read, not the one the
+    first page did."""
+    from server.memory.app import read_receipts
+    from server.memory.domain.read_receipts import MEMORY, Noted, Notes
+    from server.memory.domain.trust import live_sha256
+
+    row = {**_row("definition/arr", "ARR"), "version": 41}
+    store["rows"] = [row]
+    [parked] = (await term_leg._read("o", "n", "what is ARR", set(), None, "m")).hits
+    row["version"] = 43  # promoted again with the same text
+    notes: Notes = {}
+    token = read_receipts._notes.set(notes)
+    try:
+        [served] = await term_leg.refresh_parked("o", "n", "what is ARR", [parked], whole=False)
+    finally:
+        read_receipts._notes.reset(token)
+    assert served is parked and served._row_version == 43
+    stored = Noted(43, live_sha256(None, row["value"]))
+    assert notes == {(MEMORY, "n", "definition/arr"): {43: stored}}
 
 
 async def test_a_query_naming_no_term_reads_no_source(store: dict[str, Any]) -> None:

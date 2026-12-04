@@ -449,7 +449,7 @@ environment) and run
 table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
 first replica of the previous build serves, for the rows written in between: that
 build's erasure has no step for the table
-([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 74). Once the
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
 newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
 Do not roll back past the build that adds the document bucket while any catalog row

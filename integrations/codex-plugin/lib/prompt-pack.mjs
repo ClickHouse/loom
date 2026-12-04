@@ -238,7 +238,9 @@ export const REPORT_MAX_CHARS = 20000;
  *  (one line that stops at 2,000 characters). The index reads the definitions a
  *  text names from it: a pasted traceback is read by its lines and prints its
  *  innermost frame last, so the query alone gives the index no frame, or the
- *  outermost ones. The search itself reads the query. */
+ *  outermost ones. The search itself reads the query. After a pick that said
+ *  `high`, the call that writes the cause sentence reads it as sent, and sends
+ *  up to 6,000 characters of it to the pick model. */
 function requestReport(prompt, token) {
   const text = requestText(prompt);
   const query = oneLine(text);
@@ -286,9 +288,10 @@ const promptQuery = (prompt, token) => redactHead(searchQuery(prompt), 2000, tok
  *  keeps it in loom.code_search_trace. The request names no model-backed leg,
  *  and no reranker but the listwise pick for a query that reads as a bug
  *  report (`issueShaped`). So a prompt starts no model call but the query's
- *  embedding and that pick, whatever the deployment's defaults name
+ *  embedding, that pick and, after a pick that said `high`, the pick model's
+ *  second call for the cause sentence, whatever the deployment's defaults name
  *  (LOOM_CODE_SEARCH_RERANK_DEFAULT, a HyDE or concept-expansion model), and
- *  the pick only where the deployment names a pick model
+ *  the pick and its sentence only where the deployment names a pick model
  *  (LOOM_CODE_SEARCH_PICK_MODEL): elsewhere the server ranks as for "none". */
 export function searchBody(repo, prompt, { topK = 3, token } = {}) {
   const query = promptQuery(prompt, token);
@@ -310,11 +313,16 @@ export function searchBody(repo, prompt, { topK = 3, token } = {}) {
 }
 
 // The listwise pick: the server's pick model chooses the pointers among its ranked
-// results and says how sure it is (`pick_confidence`).
+// results and says how sure it is (`pick_confidence`). After a pick it is confident of
+// it states the cause in one sentence (`pick_cause`).
 export const PICK = "builtin:pick";
 // The most pointers a picked answer sends, whatever `topK` asks for: the model orders its
 // picks most likely first, and a session reads every pointer again on each later request.
 export const PICK_CAP = 3;
+// The longest cause sentence printed, in characters (code points, as the server counts
+// them): the server's own cap on what it serves. A longer one is not that sentence, and
+// none is cut to fit.
+export const CAUSE_MAX_CHARS = 600;
 // The server's reading of a bug report, the only query it runs the pick for: twelve
 // words or more, or a word that starts like one of these
 // (tests/fixtures/search-intent.json holds both sides to one rule).
@@ -661,8 +669,11 @@ export function pointerOf(unit) {
  * Render at most `cap` distinct pointers from this response.
  * Later prompts may need fresh evidence at the same indexed span.
  * The pointers are candidates: the text never tells the model to stop looking.
+ * `cause`, when there is one, is printed under them as a last line. A model wrote it from
+ * indexed code and the prompt, and nothing checked it: the line says so, so the session
+ * reads it as a candidate, as it reads the pointers.
  */
-export function renderPack(res, { cap = 3, header } = {}) {
+export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   const seenSet = new Set();
   const lines = [];
   for (const u of res.results || []) {
@@ -682,6 +693,7 @@ export function renderPack(res, { cap = 3, header } = {}) {
   // these pointers are it.
   const lead =
     header || "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
+  if (cause) lines.push(`Cause (a candidate a model wrote from the indexed code, not checked): ${cause}`);
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
@@ -702,6 +714,14 @@ export function renderPack(res, { cap = 3, header } = {}) {
  * deadline or lost, a call its inference gateway refused for the caller, and
  * a page whose first unit is not the pick's first (the server clears the word
  * there and keeps the picked order).
+ *
+ * Beside `high` the server may answer one sentence that states the cause
+ * (`pick_cause`): its pick model wrote it from the request and the code of
+ * the first picks, without sight of a fix. It is the last line of the block,
+ * on one line under a label that calls it an unchecked candidate (`renderPack`),
+ * and only of a block built from a `high` answer: no sentence, a
+ * server that sends none, one longer than `CAUSE_MAX_CHARS` and any other
+ * word leave the block as it is.
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
   const word = res?.pick_confidence;
@@ -709,7 +729,9 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const cap = picked ? Math.min(topK, PICK_CAP) : topK;
   const pointers =
     accept(res, minConfidence) && word !== "low" ? places(res, { query: body.query, text: prompt, cap, picked }) : [];
-  return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length }).text };
+  const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
+  return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }
 
 /**
