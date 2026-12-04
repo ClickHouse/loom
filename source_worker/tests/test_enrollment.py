@@ -21,7 +21,6 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from loom_source_worker import main
 from loom_source_worker.enrollment import (
-    ENROLLMENT_CONCURRENT,
     MAX_ENROLLMENT_TOKEN_BYTES,
     enrollment_audience,
     verify_enrollment_grant,
@@ -197,14 +196,13 @@ def test_the_enrollment_switch_is_a_strict_boolean(deployment: dict[str, Any], v
         _parse_settings(json.dumps(deployment["config"]).encode())
 
 
-@pytest.mark.parametrize("enrollment", [False, True])
+@pytest.mark.parametrize(("enrollment", "extra"), [(False, 0), (True, 4)])
 def test_listener_capacity_covers_enrollment_slots_only_when_served(
-    deployment: dict[str, Any], enrollment: bool
+    deployment: dict[str, Any], enrollment: bool, extra: int
 ) -> None:
     settings = _parse_settings(json.dumps(deployment["config"]).encode())
     config = main._server_config(Starlette(), settings.read_limits, enrollment=enrollment)
-    enrolling = ENROLLMENT_CONCURRENT if enrollment else 0
-    assert config.limit_concurrency == 2 + enrolling + main._BACKLOG
+    assert config.limit_concurrency == 2 + extra + main._BACKLOG
 
 
 def test_the_connection_binding_is_what_the_statement_attests() -> None:

@@ -9,8 +9,8 @@ contract between the two. Running the worker is in its
 ## Source entry points
 
 - `source_worker/loom_source_worker/http_service.py` (`create_app`) serves the two
-  read routes on the private socket, and the enrollment route when the worker has an
-  enrollment key.
+  read routes on the private socket, and the enrollment route when `enrollment` is on
+  (which requires the enrollment key).
 - `source_worker/loom_source_worker/protocol.py` (`verify_read_grant`) checks a grant
   against the pinned issuer and the worker's own identity.
 - `source_worker/loom_source_worker/enrollment.py` (`EnrollmentService.admitted`)
@@ -53,11 +53,12 @@ The worker contains no Loom server, database client or indexing code. It serves 
 routes on a private Unix socket behind a TLS proxy that admits only the Loom service:
 `POST /v1/live` returns the document, and `POST /v1/check-access` returns its content
 digest and fetch time without the body. Neither read route takes a query string or a
-body. With an enrollment key configured, `POST /v1/enroll` returns a signed statement
-that a connection is provisioned; it takes exactly the body `{}` as `application/json`
-and no query string, and without that key the worker does not serve it. The worker
-answers any other request shape with `400` and `invalid`, and the proxy refuses most
-first with its own non-JSON error page, whose statuses the
+body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
+returns a signed statement that a connection is provisioned; it takes exactly the body
+`{}` as `application/json` and no query string, and with `enrollment` off the worker
+does not serve it. The worker answers a query string, any other body or content type,
+or a content or transfer encoding with `400` and `invalid`, and the proxy refuses most
+of these first with its own non-JSON error page, whose statuses the
 [README](../../source_worker/README.md#responses) lists.
 
 Each request carries one grant: an Ed25519-signed token from a pinned issuer that lives

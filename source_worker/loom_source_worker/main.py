@@ -304,7 +304,6 @@ def _listen(path: Path) -> Iterator[socket.socket]:
 
 
 def _server_config(app: Starlette, limits: ReadLimits, *, enrollment: bool) -> uvicorn.Config:
-    # The enrollment slots count only when the route is served.
     enrolling = ENROLLMENT_CONCURRENT if enrollment else 0
     return uvicorn.Config(
         app,
