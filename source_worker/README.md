@@ -362,7 +362,20 @@ mismatched record `denied`. DNS timeouts and a credential lookup past
 as does an endpoint name that does not resolve or resolves to no address. Any
 retry needs current authority and a new session; the worker does not retry
 inside the failed read. The handler refuses a body or query with `400` and
-`invalid`. The enrollment handler answers the same statuses for a refused grant
+`invalid`.
+
+A refusal body is `{"status": "<code>"}`. One read refusal adds a reason: when the
+upstream answers the read itself with HTTP 403, the worker answers `403` with
+`{"status": "denied", "reason": "upstream_access"}`, the upstream's word that the
+account cannot read the resource. Loom retires a stored copy only on that body. Every
+refusal the worker makes itself (a grant that fails to verify, an issuer, lifetime or
+operation it refuses, a missing bearer, a record or binding that no longer matches, a
+document naming another resource, an upstream redirect) stays a plain `denied`, and so
+does an upstream 403 to the closing session `DELETE`. A worker build without the reason
+never sends it, so Loom never retires a copy on its answer; the copy stops being served
+once its access goes unconfirmed past Loom's stale window.
+
+The enrollment handler answers the same statuses for a refused grant
 or record, `429 overloaded` when its slots are full, and `400 invalid` for a
 query string, a body other than `{}`, another content type, a content or
 transfer encoding, or a body not sent within 5 seconds. With `enrollment` off,

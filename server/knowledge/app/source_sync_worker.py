@@ -9,15 +9,16 @@ nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds
 access checked (a digest, no content). The oldest confirmation goes first, and only copies
 spend the pass's document bound.
 
-A denial the worker itself answers (its 403) retires that resource's copy, once the
-registration and the owner's authority are read again and still hold; any other denial
-is Loom's own check or a reply that failed validation, and ends the turn with every copy
-kept. A `timeout` or `unsupported` answer keeps that resource's copy and the turn goes on;
-any other refusal keeps every copy, ends the turn and records no listing. A resource left
-without a copy is tried again after a wait: its refresh interval, or half the stale
-window. The listing the mirror read gate needs records the oldest
-confirmation of every stored copy, so a copy whose access was not confirmed within the
-stale window stops every copy of the source being served, whatever stopped its check.
+A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
+retires that resource's copy, once the registration and the owner's authority are read
+again and still hold; any other denial (a grant the worker refused, Loom's own check, a
+reply that failed validation) ends the turn with every copy kept. A `timeout` or
+`unsupported` answer keeps that resource's copy and the turn goes on; any other refusal
+keeps every copy, ends the turn and records no listing. A resource left without a copy
+is tried again after a wait: its refresh interval, or half the stale window. The listing
+the mirror read gate needs records the oldest confirmation of every stored copy, so a
+copy whose access was not confirmed within the stale window stops every copy of the
+source being served, whatever stopped its check.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
@@ -38,7 +39,7 @@ from uuid import UUID
 from server.auth import aliases, authz
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import ValidationError
-from server.knowledge.app import connected_accounts, mirrors, private_sync, source_push
+from server.knowledge.app import connected_accounts, mirrors, private_sync
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_authority import (
@@ -170,20 +171,7 @@ async def _end_registration(src: KnowledgeSource, directory: LiveSourceDirectory
             current = await registered(src)
             if current is None or await authority(current, directory) != "gone":
                 raise sync.SourceGone(sync._cursor_of(src))
-        pending = await source_ops._queue_retirement(current)
-        await source_push.retire(current)
-        await source_store.insert_source(
-            dataclasses.replace(
-                current, active=False, pending_delete=pending or current.pending_delete
-            )
-        )
-        await source_store.write_state(
-            current.org,
-            current.namespace,
-            current.name,
-            state_value="",
-            detail={"status": "owner_inactive"},
-        )
+        await source_ops.retire_owner_inactive(current)
     raise sync.SourceGone(sync._cursor_of(src))
 
 
@@ -343,10 +331,11 @@ class _Turn:
     async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> bool:
         reason, result = refusal.reason, self.result
         if reason == "denied":
-            # Only the worker's own denial, under authority read again just now, says the
-            # owner's account no longer reads the resource. Loom's own refusal (authority
-            # that changed meanwhile, a reply that failed validation) keeps every copy.
-            if refusal.status != 403 or not await self._authority_holds():
+            # Only the worker's report of the upstream's denial, under authority read again
+            # just now, says the owner's account no longer reads the resource. A grant the
+            # worker refused, Loom's own refusal (authority that changed meanwhile, a reply
+            # that failed validation) and a worker that names no reason keep every copy.
+            if not refusal.upstream_access or not await self._authority_holds():
                 result.fail("denied", "denied")
                 return False
             if copy.stored and await sync.retire(self.src, copy.uri):
@@ -417,6 +406,10 @@ async def _sync_copies(
     result.kind_state[_LISTED] = listed
     _keep(result, copies)
     for uri in unselected:
+        if run.budget.exhausted():
+            result.mark(sync.TurnMark.PASS_BOUND)
+            return
+        pass_context.check_stop()
         if await sync.retire(src, uri):
             result.removed += 1
     now = datetime.now(UTC)

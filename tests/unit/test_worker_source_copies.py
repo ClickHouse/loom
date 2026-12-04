@@ -121,7 +121,8 @@ class _Worker:
         self.texts = {i: f"text of {i}" for i in _IDS}
         # Each resource's refusal and the worker's HTTP status for it (None: Loom's own).
         self.refusals: dict[str, str] = {}
-        self.statuses: dict[str, int | None] = {}
+        # Whether a `denied` carries the worker's upstream-denial reason (by default it does).
+        self.upstream: dict[str, bool] = {}
         self.calls: list[tuple[str, str]] = []
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
@@ -130,8 +131,8 @@ class _Worker:
         self.calls.append((op, scope.resource_id))
         if scope.resource_id in self.refusals:
             reason = self.refusals[scope.resource_id]
-            status = self.statuses.get(scope.resource_id, 403 if reason == "denied" else None)
-            raise WorkerReadRefused(reason, status=status)
+            named = self.upstream.get(scope.resource_id, True)
+            raise WorkerReadRefused(reason, upstream_access=named)
         return self.texts[scope.resource_id]
 
     async def copy(self, scope: Any, *, require_current: Any) -> WorkerReading:
@@ -425,7 +426,9 @@ def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
     monkeypatch.setattr(w.source_ops, "sources_lease", lease)
     monkeypatch.setattr(w.source_ops, "_queue_retirement", queue)
-    monkeypatch.setattr(w.source_push, "retire", AsyncMock())
+    from server.knowledge.app import source_push
+
+    monkeypatch.setattr(source_push, "retire", AsyncMock())
     monkeypatch.setattr(w.source_store, "insert_source", insert)
     monkeypatch.setattr(w.source_store, "write_state", state)
     return events
@@ -516,10 +519,18 @@ def gate(monkeypatch: pytest.MonkeyPatch, world: _World) -> Any:
     monkeypatch.setattr(source_access, "current_auth", lambda: state.auth)
     monkeypatch.setattr(source_access, "check_authorized", AsyncMock())
     monkeypatch.setattr(mcp_worker_runtime, "current_directory", lambda: world.directory)
-    monkeypatch.setattr(connected_accounts, "own_subject", lambda _auth: _subject(state.subject))
+    state.subject_reads = 0
+    state.latest_reads = 0
+
+    async def own_subject(_auth: Any) -> tuple[str, str]:
+        state.subject_reads += 1
+        return await _subject(state.subject)
+
+    monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
     from server.knowledge.store import sources as source_store
 
     async def latest(org: str, namespace: str, name: str) -> Any:
+        state.latest_reads += 1
         return state.latest
 
     monkeypatch.setattr(source_store, "latest_source", latest)
@@ -536,7 +547,12 @@ def _plan(state: Any) -> source_access.ReadPlan:
     return plan
 
 
-_ROW = {"namespace": "team", "name": "handbook", "source_id": str(_SOURCE)}
+_ROW = {
+    "namespace": "team",
+    "name": "handbook",
+    "source_id": str(_SOURCE),
+    "owner_subject": "alice",
+}
 
 
 @pytest.mark.asyncio
@@ -551,6 +567,27 @@ async def test_the_owner_is_admitted_to_the_copies_and_pinned(gate) -> None:
 @pytest.mark.asyncio
 async def test_another_reader_is_refused_the_copies(gate) -> None:
     gate.subject = "bob"
+    assert not await source_access._worker_copy_eligible(_plan(gate), _ROW)
+
+
+@pytest.mark.asyncio
+async def test_a_readers_plan_reads_no_registry_row_of_a_source_it_does_not_own(gate) -> None:
+    gate.subject = "bob"
+    plan = _plan(gate)
+    rows = [
+        dict(_ROW, credential_mode="worker"),
+        dict(_ROW, name="other", source_id=str(UUID(int=6)), credential_mode="worker"),
+    ]
+    eligible, _ = await source_access._eligible_sources(plan, rows)
+    assert eligible == [] and gate.latest_reads == 0
+    # The reader's own subject is read once for the plan, not once per row.
+    assert gate.subject_reads == 1
+
+
+@pytest.mark.asyncio
+async def test_a_row_naming_another_owner_than_its_registration_is_refused(gate) -> None:
+    # The row's owner admits the reader to the registry read; the registration decides.
+    gate.latest = dataclasses.replace(gate.latest, owner_subject="bob")
     assert not await source_access._worker_copy_eligible(_plan(gate), _ROW)
 
 
@@ -652,7 +689,7 @@ async def test_a_denial_loom_answers_keeps_every_copy(world, ending, cause) -> N
 
     async def check(scope, *, require_current):
         if cause == "malformed":
-            world.worker.statuses["doc:one"] = None  # a reply that failed validation
+            world.worker.upstream["doc:one"] = False  # a reply that failed validation
         try:
             return await original(scope, require_current=require_current)
         except WorkerReadRefused:
@@ -764,3 +801,52 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None
     args = argparse.Namespace(org="org", namespace="team", source="", full=False)
     assert cli._cmd_sync(args) == 0
     assert seen == [("open", "/routes.json"), "sync", "closed"]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_denial_without_the_upstream_reason_retires_nothing(world) -> None:
+    # A grant the worker could not verify (a rotated key, a skewed clock) answers a plain
+    # 403 for every request; authority on Loom's side is intact.
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    world.worker.refusals = dict.fromkeys(_IDS, "denied")
+    world.worker.upstream = dict.fromkeys(_IDS, False)
+    result, _ = await world.turn(_detail(old))
+    assert result.status == "denied" and not result.complete
+    assert world.worker.calls == [("check", "doc:one")]
+    assert not world.retired and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_registration_ends_through_the_shared_retirement(world, monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from server.knowledge.app import sources as source_ops
+
+    ended: list[Any] = []
+
+    @asynccontextmanager
+    async def lease(org: str, namespace: str):
+        yield
+
+    async def retire(src) -> None:
+        ended.append(src.source_id)
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "retire_owner_inactive", retire)
+    world.approval = 8
+    with pytest.raises(source_sync.SourceGone):
+        await source_sync_worker._end_registration(world.src, world.directory)
+    assert ended == [str(_SOURCE)]
+
+
+@pytest.mark.asyncio
+async def test_unselected_copies_wait_once_the_pass_is_spent(world) -> None:
+    stray = resource_uri(str(_SOURCE), "doc:gone")
+    world.stored = {_uri(i) for i in _IDS} | {stray}
+    started = time.monotonic()
+    run = source_sync.Pass(PassBudget(started, started), 40)
+    result = source_sync.TurnResult(mirror=_MIRROR)
+    await source_sync_worker._sync_copies(world.src, {}, run, result)
+    assert world.retired == [] and source_sync.TurnMark.PASS_BOUND in result.marks
+    assert not world.worker.calls

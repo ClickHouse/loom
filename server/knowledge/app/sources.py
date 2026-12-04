@@ -1309,6 +1309,19 @@ def _retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
     return retired
 
 
+async def retire_owner_inactive(src: KnowledgeSource) -> None:
+    """Retire a source whose owner's authority is gone for good, as a removal does, its
+    state reading `owner_inactive`. The caller holds `sources_lease` and read `src` under it."""
+    pending = await _queue_retirement(src)
+    from server.knowledge.app.source_push import retire
+
+    await retire(src)
+    await store.insert_source(_retired(src, pending or src.pending_delete))
+    await store.write_state(
+        src.org, src.namespace, src.name, state_value="", detail={"status": "owner_inactive"}
+    )
+
+
 async def _queue_retirement(src: KnowledgeSource) -> bool:
     """Called under the sources lease, before inactivation; never creates a mirror."""
     from server.knowledge.app.mirrors import live_mirror

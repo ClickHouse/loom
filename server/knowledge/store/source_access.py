@@ -63,8 +63,8 @@ async def active_sources(
     native = f"NOT {WORKER_HISTORY}"
     rows = f"({native} OR {_COPIED_WORKER})" if workers else native
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, name, credential_mode, toString(source_id) AS source_id "
-        "FROM loom.knowledge_sources FINAL "
+        "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, "
+        "owner_subject FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
         f"AND active AND access = 'mirrored' AND {rows} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},

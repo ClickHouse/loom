@@ -287,7 +287,7 @@ async def test_read_and_proof_with_two_accounts(mode: str, monkeypatch: pytest.M
         ("tool", "discover"),
     ],
 )
-@pytest.mark.parametrize(("status", "code"), [(401, "reconnect"), (403, "denied")])
+@pytest.mark.parametrize(("status", "code"), [(401, "reconnect"), (403, "forbidden")])
 async def test_upstream_http_refusal_at_sdk_boundary(
     mode: str, phase: str, status: int, code: mcp_client.ErrorCode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -404,8 +404,11 @@ async def test_upstream_http_refusal_at_sdk_boundary(
         ("dns-unavailable", 503, "unavailable"),
         ("dns-timeout", 504, "timeout"),
         ("dns-prohibited", 403, "denied"),
+        # The upstream's own refusal of the account names its reason.
+        ("upstream-403", 403, "denied"),
         # Revoked while the upstream fails: the current refusal outranks the failure.
         ("revoked-at-upstream-503", 403, "denied"),
+        ("revoked-at-upstream-403", 403, "denied"),
         ("revoked-at-expired-session", 403, "denied"),
         # One credential lookup fails during the read, the next succeeds.
         ("backend-blip", 503, "unavailable"),
@@ -463,7 +466,12 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
         if method == "initialize" and faulted and fault == "network":
             raise httpx.ConnectError("synthetic private network detail")
         refused = None
-        upstream = {"upstream-503": 503, "upstream-429": 429, "missing-endpoint": 404}
+        upstream = {
+            "upstream-503": 503,
+            "upstream-429": 429,
+            "upstream-403": 403,
+            "missing-endpoint": 404,
+        }
         if method == "initialize" and faulted and upstream_fault in upstream:
             assert session is None
             refused = upstream[upstream_fault]
@@ -545,7 +553,8 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
     ):
         failed = await worker.post(f"/v1/{route}", headers=headers())
         assert failed.status_code == status
-        assert failed.json() == {"status": code}
+        named = {"reason": "upstream_access"} if fault == "upstream-403" else {}
+        assert failed.json() == {"status": code, **named}
         assert failed.headers["Cache-Control"] == "no-store"
         assert not successful_sessions
         assert sorted(queries) == ["A", "AAAA"]

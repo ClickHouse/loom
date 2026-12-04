@@ -1154,9 +1154,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     counts an inactive worker row as blocking. A rollback to N-1 leaves the copies in
     the mirror, unserved, and an owner erased or a source removed under N-1 queues none
     of them: before rolling back, remove every snapshot and selected-refresh worker
-    source with N and let the `knowledge_source_retire` worker drain. No gate holds the
-    rollout. `tests/unit/test_worker_source_copies.py` checks N's side, and the
-    mixed-version gate does not check this rule.
+    source with N and let the `knowledge_source_retire` worker drain. A source worker
+    build older than N's names no reason on its `403`, so N never retires a copy on its
+    answer, and an N-1 Loom ignores the reason N's worker adds: a refused resource's
+    copy is kept and its source's copies stop being served after the stale window,
+    until a worker that names the reason answers. No gate holds the rollout.
+    `tests/unit/test_worker_source_copies.py` checks N's side, and the mixed-version
+    gate does not check this rule.
 
 ## What checks them
 

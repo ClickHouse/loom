@@ -528,19 +528,32 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         sent.assert_called_once()
         self.assertEqual(checks, 1)
 
-    async def test_a_refusal_names_the_workers_status_or_none(self) -> None:
-        channel = self._channel(httpx.MockTransport(lambda request: httpx.Response(403)))
-        with self.assertRaises(WorkerReadRefused) as answered:
-            await channel.copy(self.scope, require_current=self._authorized)
-        self.assertEqual((answered.exception.reason, answered.exception.status), ("denied", 403))
+    async def test_only_the_workers_named_upstream_denial_is_marked(self) -> None:
+        marker = {"status": "denied", "reason": "upstream_access"}
+        as_json = {"Content-Type": "application/json"}
+        cases = [
+            (403, as_json, marker, True),
+            (403, as_json, {"status": "denied"}, False),
+            (403, {}, None, False),
+            (403, as_json, marker | {"extra": 1}, False),
+            (403, as_json, marker | {"reason": "x" * 300}, False),
+            (403, {"Content-Type": "text/plain"}, marker, False),
+            (200, {"Content-Type": "text/html"}, {}, False),
+        ]
+        for status, headers, body, named in cases:
+            with self.subTest(status=status, body=body, named=named):
 
-        def wrong_type(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, headers={"Content-Type": "text/html"}, content=b"{}")
+                def answer(
+                    request: httpx.Request, status=status, headers=headers, body=body
+                ) -> httpx.Response:
+                    content = b"" if body is None else json.dumps(body).encode()
+                    return httpx.Response(status, headers=headers, stream=httpx.ByteStream(content))
 
-        channel = self._channel(httpx.MockTransport(wrong_type))
-        with self.assertRaises(WorkerReadRefused) as refused:
-            await channel.copy(self.scope, require_current=self._authorized)
-        self.assertEqual((refused.exception.reason, refused.exception.status), ("denied", None))
+                channel = self._channel(httpx.MockTransport(answer))
+                with self.assertRaises(WorkerReadRefused) as refused:
+                    await channel.copy(self.scope, require_current=self._authorized)
+                self.assertEqual(refused.exception.reason, "denied")
+                self.assertIs(refused.exception.upstream_access, named)
 
     async def test_a_failed_check_frees_its_slot(self) -> None:
         for status, reason in ((503, "unavailable"), (403, "denied")):

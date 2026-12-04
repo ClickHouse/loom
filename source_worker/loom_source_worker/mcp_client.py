@@ -34,6 +34,7 @@ ErrorCode = Literal[
     "config",
     "unsupported",
     "denied",
+    "forbidden",
     "reconnect",
     "session_ended",
     "unavailable",
@@ -61,9 +62,10 @@ class MCPSourceError(Exception):
 # result, a mapped read's returned id that differs, or a reply that breaks Streamable
 # HTTP or JSON-RPC framing is `protocol`; a reply the HTTP layer cannot frame, such as
 # an interrupted one, is `unavailable`. An upstream HTTP status maps in
-# `_check_response`. The worker answers `schema`, `limit`, `unsupported` and `protocol`
-# all as `unsupported`. A profile refused at startup is one StartupError, whatever its
-# code.
+# `_check_response`: the upstream's own 403 to a session request is `forbidden`, its
+# verdict that the account cannot read, apart from every `denied` this worker decides.
+# The worker answers `schema`, `limit`, `unsupported` and `protocol` all as
+# `unsupported`. A profile refused at startup is one StartupError, whatever its code.
 def _error_code(error: BaseException) -> ErrorCode:
     if isinstance(error, (AddressResolutionError, MCPSourceError)):
         return error.code
@@ -83,6 +85,7 @@ def _error_code(error: BaseException) -> ErrorCode:
         codes = {_error_code(child) for child in error.exceptions}
         priorities: tuple[ErrorCode, ...] = (
             "denied",
+            "forbidden",
             "reconnect",
             "limit",
             "timeout",
@@ -100,9 +103,9 @@ def _error_code(error: BaseException) -> ErrorCode:
 
 # Failures that also stop the closing DELETE: lost authority, or a deadline the read
 # already missed, which the close does not wait out again.
-_CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect", "timeout"})
+_CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "forbidden", "reconnect", "timeout"})
 # Failures of the closing DELETE that still replace a completed read's result.
-_AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect"})
+_AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "forbidden", "reconnect"})
 
 
 def _guard_state(deadline: float, failure: ErrorCode | None, *, active: bool = True) -> None:
@@ -120,8 +123,10 @@ def _check_response(
     status = response.status_code
     if status == 401:
         raise MCPSourceError("reconnect")
-    if response.is_redirect or status == 403:
+    if response.is_redirect or (status == 403 and method == "DELETE"):
         raise MCPSourceError("denied")
+    if status == 403:
+        raise MCPSourceError("forbidden")
     # A throttled or timed-out upstream is temporary, like a server error.
     if status in {408, 429} or 500 <= status < 600:
         raise MCPSourceError("unavailable")

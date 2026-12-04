@@ -64,11 +64,25 @@ _STATUSES: dict[int, WorkerFailure] = {
 
 
 class WorkerReadRefused(Exception):
-    def __init__(self, reason: WorkerFailure, *, status: int | None = None) -> None:
+    def __init__(self, reason: WorkerFailure, *, upstream_access: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
-        # The worker's own HTTP status when it answered the refusal; None when Loom refused.
-        self.status = status
+        # The worker said the upstream refused the account's access to the resource; any
+        # other `denied`, the worker's refusal of the grant or Loom's own, says nothing of it.
+        self.upstream_access = upstream_access and reason == "denied"
+
+
+class _UpstreamDenial(BaseModel):
+    """The worker's 403 body when the upstream refused the account's access."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    status: Literal["denied"]
+    reason: Literal["upstream_access"]
+
+
+# not a setting: the worker's fixed upstream-denial body, with margin
+_MAX_DENIAL_BODY = 256
 
 
 @dataclass(frozen=True, repr=False)
@@ -172,6 +186,26 @@ class ProofCheck(Protocol):
     async def __call__(
         self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
     ) -> WorkerAccess: ...
+
+
+async def _upstream_denial(response: httpx.Response) -> bool:
+    """Whether a 403 carries the worker's upstream-denial body, read whole and bounded; a
+    worker that sends none, or anything else, answers a plain denial."""
+    if (
+        response.headers.get("content-encoding", "identity") != "identity"
+        or response.headers.get("content-type", "").partition(";")[0] != "application/json"
+    ):
+        return False
+    data = bytearray()
+    async for chunk in response.aiter_raw():
+        if len(data) + len(chunk) > _MAX_DENIAL_BODY:
+            return False
+        data.extend(chunk)
+    try:
+        _UpstreamDenial.model_validate_json(data)
+    except ValidationError:
+        return False
+    return True
 
 
 def _answers(reading: WorkerReading | WorkerAccess, issued: _Issued) -> None:
@@ -280,12 +314,12 @@ class WorkerReadChannel:
             headers["Content-Type"] = "application/json"
         data = bytearray()
         async with self._client.stream("POST", url, headers=headers, content=body) as response:
+            if response.status_code == 403:
+                raise WorkerReadRefused("denied", upstream_access=await _upstream_denial(response))
             if response.status_code != 200:
                 # A server error is the worker or its proxy failing, not a refusal.
                 other: WorkerFailure = "unavailable" if response.status_code >= 500 else "denied"
-                raise WorkerReadRefused(
-                    _STATUSES.get(response.status_code, other), status=response.status_code
-                )
+                raise WorkerReadRefused(_STATUSES.get(response.status_code, other))
             if (
                 response.headers.get("content-encoding", "identity") != "identity"
                 or response.headers.get("content-type", "").partition(";")[0] != "application/json"

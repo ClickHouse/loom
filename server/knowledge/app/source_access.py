@@ -88,6 +88,9 @@ class ReadPlan:
 
     _crawl_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
     _worker_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
+    # The reader's own sign-in subject, read once per plan for its worker rows; "" when the
+    # reader has none, so it owns no worker source.
+    _own_subject: str | None = field(default=None, repr=False)
 
     @property
     def discovery_sources(self) -> dict[tuple[str, str], str]:
@@ -395,11 +398,24 @@ async def _eligible_sources(
     return eligible, crawl_generations
 
 
+async def _reader_own_subject(plan: ReadPlan, auth: AuthInfo) -> str:
+    """The reader's own sign-in subject in the plan's org, read once per plan."""
+    from server.knowledge.app import connected_accounts
+
+    if plan._own_subject is None:
+        try:
+            owner_org, subject = await connected_accounts.own_subject(auth)
+        except Exception:  # noqa: BLE001 — a reader without standing owns no worker source
+            owner_org, subject = "", ""
+        plan._own_subject = subject if owner_org == plan.org else ""
+    return plan._own_subject
+
+
 async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
     """A worker row's copies are read only by their owner, while the registration this
     request first read stays the latest, keeps copies, and its approval and the owner's
     worker account are current."""
-    from server.knowledge.app import connected_accounts, source_sync_worker
+    from server.knowledge.app import source_sync_worker
     from server.knowledge.app.mcp_worker_runtime import current_directory
     from server.knowledge.domain.mcp_worker_source import worker_copied
     from server.knowledge.store import sources as source_store
@@ -410,6 +426,10 @@ async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
     try:
         auth, directory = plan._auth, current_directory()
         if auth is None or current_auth() is not auth or directory is None:
+            return False
+        # A row the reader does not own costs no registry read.
+        subject = await _reader_own_subject(plan, auth)
+        if not subject or row.get("owner_subject") != subject:
             return False
         source = await source_store.latest_source(plan.org, row["namespace"], row["name"])
         if source is None or source.source_id != row["source_id"] or not worker_copied(source):
@@ -422,8 +442,7 @@ async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
         ):
             return False
         await check_authorized(auth, Role.VIEWER, plan.org, row["namespace"])
-        owner_org, subject = await connected_accounts.own_subject(auth)
-        if (owner_org, subject) != (source.org, source.owner_subject):
+        if (plan.org, subject) != (source.org, source.owner_subject):
             return False
         if not await source_sync_worker.account_current(source, directory):
             return False
