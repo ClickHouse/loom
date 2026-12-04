@@ -774,6 +774,75 @@ def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monke
     assert _keys(payload["memory"]["results"]) == ["older", "fp"]
 
 
+def test_a_summary_parked_for_a_later_page_names_its_row_there(search_state, monkeypatch):
+    """The first page parks its tail (`encode_page`, `store_page`) and the later page reads
+    it back (`load_page`, `unparked`): the summary it serves by its head names in `next`
+    the memory.get of the row the vector leg read, its agent and session included."""
+    import server.core.ch as ch_mod
+    from tests.unit._memory_search_pkg import patch_handler_name
+
+    parked: dict[str, str] = {}
+
+    class _PageCH:
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            return []
+
+        async def query_one(self, sql: str, params: dict | None = None) -> dict | None:
+            key = str((params or {}).get("key") or "")
+            return {"content": parked[key]} if "context_blobs" in sql and key in parked else None
+
+        async def insert(self, table: str, rows: list[dict], settings: Any = None) -> None:
+            parked.update({r["blob_key"]: r["content"] for r in rows if "context_blobs" in table})
+
+    ch = _PageCH()
+    patch_handler_name(monkeypatch, "get_client", lambda: ch)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    summary = _svc("pr/7", 0.50, "kind:summary", text=LONG_SUMMARY)
+    search_state.hits_by_ns["ns"] = [
+        _svc("fp", 0.60, "kind:false_positive"),
+        replace(summary, identity=("pr-bot", "-", "s2")),
+    ]
+    shape = {"top_k": 1, "bodies": "full", "short_summaries": True}
+    first = _search(**shape, paging=True)
+    assert _keys(first.results) == ["fp"] and first.next_page and len(parked) == 1
+    (row,) = _search(**shape, page=first.next_page).results
+    assert row.memory_key == "pr/7" and row.body_truncated and len(row.content_excerpt) <= 200
+    assert (
+        row.next == 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s2")'
+    )
+
+
+def test_search_trace_takes_kinds_first_and_short_summaries_and_answers_the_same(monkeypatch):
+    """memory.search_trace takes memory.search's input, the two fields with it, and scores
+    the vector leg alone: neither field leads a row or clips a summary there."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.api.models_search import MemorySearchTraceInput
+    from server.memory.app.search import trace
+    from server.memory.domain.search_types import SearchTraceHit
+
+    class _Embedder:
+        model_name = "m"
+
+    async def embed_query(_embed: Any, _text: str, _inp: Any, _model: str) -> Any:
+        return [1.0], {}
+
+    async def scored(_q: Any) -> list[SearchTraceHit]:
+        summary = _svc("pr/7", 0.60, "kind:summary", text=LONG_SUMMARY)
+        lesson = _svc("fp", 0.55, "kind:false_positive")
+        return [SearchTraceHit(**vars(h)) for h in (summary, lesson)]
+
+    monkeypatch.setattr(trace, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(trace, "embed_query", embed_query)
+    monkeypatch.setattr(retrieval, "vector_search_trace", scored)
+    base = {"org": "o", "namespace": "ns", "agent": "*", "query": "q"}
+    plain = asyncio.run(trace.handle_memory_search_trace(MemorySearchTraceInput(**base)))
+    fields = {"kinds_first": ["false_positive"], "short_summaries": True}
+    shaped = asyncio.run(trace.handle_memory_search_trace(MemorySearchTraceInput(**base, **fields)))
+    assert shaped.model_dump() == plain.model_dump()
+    assert _keys(plain.results) == ["pr/7", "fp"]
+    assert plain.results[0].content_excerpt == LONG_SUMMARY
+
+
 def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):
     search_state.hits_by_ns["ns"] = [
         _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),

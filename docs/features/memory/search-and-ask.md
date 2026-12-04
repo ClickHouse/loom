@@ -164,15 +164,15 @@ from the tags the search legs already read with each hit:
   namespace with its own default. A shared row carries no tags, so only `bodies` `unit` or
   `source` serves one short. A shared row other than a governed definition (below) then has
   no call that reads the rest: its copy is in `loom.shared`, which no read op reads by key,
-  and `memory.get` of its key reads another row. Its `next` is empty. Each value in a call is a JSON string, with `<`, `>`, U+0085, U+2028 and U+2029
-  written as `\uXXXX`, so the text around the call (a block that escapes `<`, a line that
-  ends at a line separator) leaves it whole. Every MCP toolset and profile lists `agent`,
-  `user_id` and `session_id` on `loom_memory_get`, each with its description, so a model
-  passes what the call names. Every other row keeps `bodies`, a decision or constraint is
-  served as stored, and `unit` and `source` serve whole values as asked. The stored row is
-  not changed. `loom_search` and `context.pack` (the coding plugins' per-prompt recall)
-  turn it on; `memory.search` and `memory.ask` leave it off, so a reader that answers from
-  whole bodies keeps them.
+  and `memory.get` of its key reads another row. Its `next` is empty. Each value in a call
+  is a JSON string, with `<`, `>`, U+0085, U+2028 and U+2029 written as `\uXXXX`, so the
+  text around the call (a block that escapes `<`, a line that ends at a line separator)
+  leaves it whole. Every MCP toolset and profile lists `agent`, `user_id` and `session_id`
+  on `loom_memory_get`, each with its description, so a model passes what the call names.
+  Every other row keeps `bodies`, a decision or constraint is served as stored, and `unit`
+  and `source` serve whole values as asked. The stored row is not changed. `loom_search`
+  and `context.pack` (the coding plugins' per-prompt recall) turn it on; `memory.search`
+  and `memory.ask` leave it off, so a reader that answers from whole bodies keeps them.
 - A row served short, a summary served by its head or a `bodies` `unit` or `source` value
   over the body budget or whose body no read returned, ends with
   `[cut here: <its next> reads the whole record]` in its paragraph of `reader_block`

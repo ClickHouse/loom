@@ -11,8 +11,8 @@ from typing import Any
 
 def cut_mark(call: str) -> str:
     """What ends a row served short: the call that reads its whole record, or the cut alone
-    where no call reads it (a record, or a shared row other than a governed definition,
-    whose call under memory.search is the `memory.search` hint; search.query empties it)."""
+    where `next` is empty (a record, a shared row other than a governed definition, and
+    under search.query a governed definition too)."""
     return f" [cut here: {call} reads the whole record]" if call else " [cut here]"
 
 

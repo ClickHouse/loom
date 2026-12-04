@@ -744,7 +744,7 @@ class MemorySearchOutput(BaseModel):
     # not the caller's checkout. '' when no hit names code.
     code_note: str = ""
     # render="reader" only: the results as memory.ask's prompt block would read them
-    # ("[date] [key] (type) excerpt", in its order), but that a row served short ends with
+    # ("[date] [key] (type) excerpt", in its order), except that a row served short ends with
     # a mark naming the call that reads the rest, where one does. The mark is
     # `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next` is empty.
     reader_block: str = ""
