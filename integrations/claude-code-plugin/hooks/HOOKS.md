@@ -950,9 +950,10 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   its bound, and never waits for it past the search's answer: an answer
   that has not come by then, an error and a miss print nothing, and the
   pointers are the same bytes with or without the line. The row as it was
-  read, a miss too, is kept in the session's state with its hash and the
-  agent that wrote it, so a session asks once; a read that failed or came
-  late is asked again at the next bug report. The line is made of the row's
+  read, a miss too, is kept in the session's state with its hash, the
+  agent that wrote it and the checkout it was read in, so a session asks
+  once in a checkout; a read that failed or came late is asked again at
+  the next bug report. The line is made of the row's
   path and numbers and never of its text: a value that is not the stored
   sentence prints nothing. Nor does a row whose whole run is under 60 s, or
   whose file the checkout does not hold. It needs the memory plane and a
@@ -1342,22 +1343,28 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
     `--deselect`, which may run every case), a run that only collects or
     prints, and a command with two pytest runs or two paths are noted as
-    nothing (lib/test-cost.mjs). The file is the one the command names,
-    from the payload's folder and the command's one `cd`, where it is
-    there.
+    nothing (lib/test-cost.mjs). The word after a long flag is a second
+    path where the flag takes no value (`--no-header tests`), so a run
+    with such a word that names a Python file or a folder is noted as
+    nothing too. The file is the one the command names, from the payload's
+    folder and the command's one `cd`, where it is there.
     The report is the command's when the command's visible output shows
     pytest's summary line with the seconds the report holds, within a
     second or a twentieth of them, and the report's first case is in the
     file the command names: a run the option did not reach writes no
     report, and the one read after it is an earlier run's. A run whose
-    output shows no summary has not ended: one that outlives its shell
-    call writes the file after the hook ran. It is kept as the session's
-    pending run. A report that comes with a later command is its own when
-    that command names a test runner and starts none (`pgrep -f pytest`,
-    `mayRunTests` in lib/test-gate.mjs), and the launcher reads the report
-    once more at SessionEnd, before it removes the file, without reading a
-    token. A command that starts another test run in between drops the
-    pending run, since the next report could be either's.
+    output shows no summary may not have ended: one that outlives its
+    shell call writes the file after the hook ran. It is kept as the
+    session's pending run, with the time its command returned. Any other
+    report the hook reads is the pending run's when the run that wrote it
+    began by that time, and no run's otherwise: pytest began it at the
+    time the file was written less the seconds of its `testsuite`, and a
+    run that a later command started, by any launcher and whether or not
+    a hook ran for that command, began after it. The launcher reads the
+    report once more at SessionEnd, before it removes the file, without
+    reading a token. A run of another kind left open while one is pending
+    drops both, since one would be counted as the other. A run put in the
+    background at once returns before pytest began, and is not counted.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
     flusher, with the session's turns, where a prompt of the session read
     the row, a miss included, and its runs say something the row does not

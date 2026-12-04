@@ -47,10 +47,10 @@
 // runs and an earlier session stored what a whole run of a slow test file
 // costs in this repository (lib/test-cost.mjs): the file, its case count and
 // seconds, the seconds of a run filtered with -k, and to check a change with
-// -k selections. The row is read by its key once a session, beside the search
-// and inside the prompt's bound, and the line is sent only when that read has
-// answered by the time the search has: it never holds the pointers back. A
-// row whose file the checkout does not hold prints nothing.
+// -k selections. The row is read by its key once a session and checkout,
+// beside the search and inside the prompt's bound, and the line is sent only
+// when that read has answered by the time the search has: it never holds the
+// pointers back. A row whose file the checkout does not hold prints nothing.
 //
 // A search whose query reads as a bug report (twelve words or more, or a word
 // such as `error` or `crash`) asks the server's pick model

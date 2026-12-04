@@ -17,7 +17,7 @@ import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { claim, costKey, noteCommand, parseClaim, renderCost, revised, settleRun } from "../lib/test-cost.mjs";
-import { fileRun, mayRunTests } from "../lib/test-gate.mjs";
+import { fileRun } from "../lib/test-gate.mjs";
 import { newReport, reportPath, runCost } from "../lib/test-report.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
 
@@ -51,16 +51,18 @@ const BOTH = `In the repository tagged repo:${REPO}, a whole run of ${FILE} coll
 // --- the parts ----------------------------------------------------------------
 
 test("the head of a report gives the run's case count and its seconds", () => {
-  assert.deepEqual(runCost(WHOLE.slice(0, 4096)), { tests: 8000, seconds: 140, failed: 0, file: FILE });
+  const whole = { tests: 8000, seconds: 140, time: 140.2, failed: 0, file: FILE };
+  assert.deepEqual(runCost(WHOLE.slice(0, 4096)), whole);
   assert.deepEqual(runCost(report({ tests: 3, time: "0.4", failures: 2 })), {
     tests: 3,
     seconds: 0,
+    time: 0.4,
     failed: 2,
     file: FILE,
   });
   // A head cut inside the first case still holds the suite's totals.
   const cut = WHOLE.slice(0, WHOLE.indexOf("<testcase") + 20);
-  assert.deepEqual(runCost(cut), { tests: 8000, seconds: 140, failed: 0, file: "" });
+  assert.deepEqual(runCost(cut), { ...whole, file: "" });
   // No suite, a suite's tag that does not end, no case, no time.
   for (const head of [
     "",
@@ -82,12 +84,13 @@ test("a report over the read bound is read for its head", { skip: WINDOWS }, (t)
     const read = newReport(SESSION, { mtimeMs: 1, size: 0 });
     assert.equal(read.xml, "");
     assert.equal(read.head.length, 4096);
-    assert.deepEqual(runCost(read.head), { tests: 8000, seconds: 140, failed: 0, file: FILE });
+    assert.equal(read.mtimeMs, fs.statSync(reportPath(SESSION)).mtimeMs);
+    assert.deepEqual(runCost(read.head), { tests: 8000, seconds: 140, time: 140.2, failed: 0, file: FILE });
   });
 });
 
 test("a command's one pytest run of one test file is whole or filtered with -k", () => {
-  const whole = { path: FILE, dir: "", whole: true, seconds: null };
+  const whole = { path: FILE, dir: "", whole: true, seconds: null, values: [] };
   for (const command of [
     `pytest ${FILE}`,
     `python -m pytest ${FILE} -q`,
@@ -111,6 +114,11 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     ...whole,
     dir: "pkg",
   });
+  // The word after a long flag is its value, or a second path where the flag takes none.
+  assert.deepEqual(fileRun(`pytest ${FILE} --durations 5 --no-header tests -k parse`), {
+    ...part,
+    values: ["5", "tests"],
+  });
   // The seconds of pytest's summary, where the output holds it: the run ended inside the call.
   assert.equal(fileRun(`pytest ${FILE} -q`, "........\n8000 passed in 140.21s (0:02:20)").seconds, 140.21);
   assert.equal(fileRun(`pytest ${FILE} -k parse`, "12 passed, 7988 deselected in 2.31s").seconds, 2.31);
@@ -127,6 +135,10 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     // The word after a flag that may take a value is that value.
     `pytest --ignore ${FILE}`,
     `pytest -p ${FILE}`,
+    // A Python file after a flag ran too, where the flag takes no value.
+    `pytest ${FILE} --no-header tests/test_small.py`,
+    `pytest ${FILE} --disable-warnings tests/test_small.py::test_one -q`,
+    `pytest -x -f tests/test_small.py ${FILE}`,
     // A selection that may run every case of the file, or is not by name.
     `pytest ${FILE} --lf`,
     `pytest ${FILE} --sw -q`,
@@ -156,29 +168,6 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     "",
   ]) {
     assert.equal(fileRun(command), null, command);
-  }
-});
-
-test("a command that only names pytest starts no test run", () => {
-  for (const command of [
-    "ps aux | grep pytest",
-    "pgrep -f pytest",
-    "tail -5 /tmp/pytest/out.log",
-    'git commit -m "fix pytest flake"',
-    `echo "pytest ${FILE}"`,
-    `docker exec app pytest ${FILE}`,
-  ]) {
-    assert.equal(mayRunTests(command), false, command);
-  }
-  for (const command of [
-    `pytest ${FILE} -k parse`,
-    "cd pkg && python -m pytest tests",
-    "make test",
-    "tox -e py312",
-    "ps aux | grep pytest; npm test",
-    "./runtests.py",
-  ]) {
-    assert.equal(mayRunTests(command), true, command);
   }
 });
 
@@ -321,15 +310,30 @@ function inTmp(t, fn) {
   fs.writeFileSync(path.join(cwd, FILE), "");
   return withTmpdir(tmp, () => fn(cwd, path.join(cwd, FILE)));
 }
-const runs = () => readJsonFile(sessionStatePath("test-cost", SESSION), null);
-const head = (xml) => (xml === null ? null : xml.slice(0, 4096));
+/** A session's cost state as `file` holds it; a pending run has the time its command returned. */
+function noted(file) {
+  const state = readJsonFile(file, null);
+  if (!state?.pending) return state;
+  const { at, ...pending } = state.pending;
+  assert.ok(Math.abs(Date.now() - at) < 60000, `the pending run was noted at ${at}`);
+  return { ...state, pending };
+}
+const runs = () => noted(sessionStatePath("test-cost", SESSION));
+/** What `newReport` reads of a report `xml` that was written `after` ms from now. */
+const read = (xml, after = 0) => (xml === null ? null : { head: xml.slice(0, 4096), mtimeMs: Date.now() + after });
+/** Write the report `xml` to `file` as a run that ends `after` ms from now writes it. */
+function written(file, xml, after) {
+  fs.writeFileSync(file, xml);
+  const at = new Date(Date.now() + after);
+  fs.utimesSync(file, at, at);
+}
 const STARTED = "Command running in background with ID: bash_1";
 
 test("a report is the command's whose output shows the summary with the report's seconds", {
   skip: WINDOWS,
 }, (t) => {
   inTmp(t, (cwd, file) => {
-    const note = (command, output, xml) => noteCommand(SESSION, { command, output, head: head(xml), cwd });
+    const note = (command, output, xml) => noteCommand(SESSION, { command, output, report: read(xml), cwd });
     const whole = (seconds) => ({ tests: 8000, seconds });
     note(WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
     assert.deepEqual(runs(), { files: { [file]: { whole: whole(140) } } });
@@ -347,13 +351,16 @@ test("a report is the command's whose output shows the summary with the report's
     // A command that names the file from another folder, and a report of another file.
     note("cd tests && pytest test_big.py -q", "8000 passed in 150.00s", report({ tests: 8000, time: "150.0" }));
     assert.deepEqual(runs().files[file].whole, whole(150));
+    // A long flag's value that names no folder.
+    note(`pytest ${FILE} --durations 5 -q`, "8000 passed in 160.00s", report({ tests: 8000, time: "160.0" }));
+    assert.deepEqual(runs().files[file].whole, whole(160));
     note(WHOLE_COMMAND, "9000 passed in 900.00s", report({ tests: 9000, time: "900.0", file: "tests/test_other.py" }));
-    assert.deepEqual(runs().files[file].whole, whole(150));
+    assert.deepEqual(runs().files[file].whole, whole(160));
     // A run the option did not reach wrote no report: the one read after it is an
     // earlier run's, and its seconds are not the summary's.
     note(`PYTEST_ADDOPTS=-q pytest ${FILE} -k parse`, FILTERED_OUTPUT, report({ tests: 8000, time: "600.0" }));
     note(WHOLE_COMMAND, "8000 passed in 2.31s", report({ tests: 8000, time: "600.0" }));
-    assert.deepEqual(runs(), { files: { [file]: { whole: whole(150), filtered } } });
+    assert.deepEqual(runs(), { files: { [file]: { whole: whole(160), filtered } } });
   });
 });
 
@@ -361,10 +368,13 @@ test("a command that is no file run, or names a file that is not there, leaves n
   skip: WINDOWS,
 }, (t) => {
   inTmp(t, (cwd) => {
-    const note = (command, output) => noteCommand(SESSION, { command, output, head: head(WHOLE), cwd });
+    const note = (command, output) => noteCommand(SESSION, { command, output, report: read(WHOLE), cwd });
     note("make test", "8000 passed in 140.21s");
     note(`pytest ${FILE} -q; pytest ${FILE} -k parse`, WHOLE_OUTPUT);
     note(`pytest ${FILE} tests/test_small.py`, WHOLE_OUTPUT);
+    // The word after a long flag names a folder: pytest ran it too, where the flag takes no value.
+    note(`pytest ${FILE} --no-header tests`, WHOLE_OUTPUT);
+    note(`cd tests && pytest test_big.py --disable-warnings ../tests -q`, WHOLE_OUTPUT);
     note(`pytest ${FILE} --lf -q`, WHOLE_OUTPUT);
     note("pytest tests/test_gone.py -q", WHOLE_OUTPUT);
     note(`cd elsewhere && pytest ${FILE.replace("big", "gone")} -q`, WHOLE_OUTPUT);
@@ -377,7 +387,7 @@ test("the files a session's state holds are the eight it ran last", { skip: WIND
     const note = (name) => {
       fs.writeFileSync(path.join(cwd, name), "");
       const xml = report({ tests: 12, time: "2.3", file: name });
-      noteCommand(SESSION, { command: `pytest ${name} -k parse -q`, output: FILTERED_OUTPUT, head: head(xml), cwd });
+      noteCommand(SESSION, { command: `pytest ${name} -k parse -q`, output: FILTERED_OUTPUT, report: read(xml), cwd });
     };
     note(FILE);
     for (let i = 0; i < 7; i++) note(`tests/test_${i}.py`);
@@ -397,7 +407,8 @@ test("the files a session's state holds are the eight it ran last", { skip: WIND
 
 test("a run that outlives its call is pending, and the report at the session's end is its", { skip: WINDOWS }, (t) => {
   inTmp(t, (cwd, file) => {
-    const note = (xml) => noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, head: head(xml), cwd });
+    const note = (xml) =>
+      noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, report: read(xml), cwd });
     writePrivateFile(reportPath(SESSION), "");
     writeJsonFile(sessionStatePath("test-report", SESSION), { mtimeMs: 1, size: 0 });
     note(null);
@@ -418,17 +429,18 @@ test("a run that outlives its call is pending, and the report at the session's e
   });
 });
 
-test("a command that only names a runner keeps the pending run, and a report that came with it is that run's", {
+test("a later command keeps the pending run, and a report of a run that began before it returned is its", {
   skip: WINDOWS,
 }, (t) => {
   inTmp(t, (cwd, file) => {
-    const note = (command, output, xml) => noteCommand(SESSION, { command, output, head: head(xml), cwd });
+    const note = (command, output, xml) => noteCommand(SESSION, { command, output, report: read(xml), cwd });
     note(`pytest ${FILE} -q`, STARTED, null);
-    // The session looks for its run from the shell: nothing is dropped.
+    // The session looks for its run from the shell, and runs another test: nothing is dropped.
     note("ps aux | grep pytest", "dev 4242 python -m pytest", null);
     note("tail -5 /tmp/pytest/out.log", "....", null);
+    note("make test", "ok", null);
     assert.deepEqual(runs(), { pending: { file, whole: true } });
-    // The run has ended by the next look.
+    // The run has ended by the next look: its 140 s began before its command returned.
     note("pgrep -f pytest", "", WHOLE);
     assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
   });
@@ -436,19 +448,45 @@ test("a command that only names a runner keeps the pending run, and a report tha
 
 test("a report that could be another run's is counted for none", { skip: WINDOWS }, (t) => {
   inTmp(t, (cwd, file) => {
-    const note = (command, output, xml) => noteCommand(SESSION, { command, output, head: head(xml), cwd });
+    const note = (command, output, xml, after) =>
+      noteCommand(SESSION, { command, output, report: read(xml, after), cwd });
     const pending = () => note(`pytest ${FILE} -q`, STARTED, null);
-    // Another command that starts a runner: the next report could be its.
+    const open = { pending: { file, whole: true } };
+    // A selection of the file that began after the whole run's command returned
+    // wrote the report 3 s from now: it is not the whole run's, whatever started
+    // it, and whether or not the command that came with it names the run.
     pending();
-    note("make test", "ok", null);
+    for (const command of [
+      `time pytest ${FILE} -k parse`,
+      `nohup python -u -m pytest ${FILE} -k parse`,
+      `hatch run pytest ${FILE} -k parse`,
+      `bash -c "pytest ${FILE} -k parse"`,
+      // After a script that started pytest, which no hook is run for.
+      "pgrep -f pytest",
+      "make test",
+    ]) {
+      note(command, FILTERED_OUTPUT, FILTERED, 3000);
+      assert.deepEqual(runs(), open, command);
+    }
+    // The whole run's own report, read with a later command, still counts.
+    note("pgrep -f pytest", "", WHOLE, 3000);
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // A selection of the file started while the whole run is open: one of the
+    // two would be counted as the other.
+    pending();
+    note(`pytest ${FILE} -k parse`, STARTED, null);
     assert.deepEqual(runs(), {});
-    // A selection of the file started while the whole run is open.
+    // A run whose summary is in sight takes its own report, and the open run stays.
     pending();
-    note(`pytest ${FILE} -k parse`, STARTED, WHOLE);
-    assert.deepEqual(runs(), {});
-    // A run whose summary is in sight takes the report; the open run's is lost.
-    pending();
-    note(FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED);
+    note(FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED, 3000);
+    assert.deepEqual(runs(), { ...open, files: { [file]: { filtered: [[12, 2]] } } });
+    // The report at the session's end is a later run's too.
+    writePrivateFile(reportPath(SESSION), "");
+    writeJsonFile(sessionStatePath("test-report", SESSION), { mtimeMs: 1, size: 0 });
+    written(reportPath(SESSION), report({ tests: 30, time: "70.0" }), 71000);
+    settleRun(SESSION);
     assert.deepEqual(runs(), { files: { [file]: { filtered: [[12, 2]] } } });
   });
 });
@@ -471,8 +509,9 @@ const BUG = "Nested record prefixes raise an error before validation when the pa
 /** The repository's row as memory.get answers it. */
 const row = (value = BOTH, agent = "claude-code") => ({ found: true, value, content_sha256: "abc", agent });
 
-/** A stub Loom server. `get` is what memory.get answers, or a status for a
- *  failure; `getStall` holds that answer back. A search answers after 300 ms,
+/** A stub Loom server. `get` is what memory.get answers, a function of the
+ *  request's body that gives it, or a status for a failure; `getStall` holds
+ *  that answer back. A search answers after 300 ms,
  *  as one that embeds its query does. Each request is kept with what
  *  `mark()` says of the moment it came. */
 async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({}) } = {}) {
@@ -490,8 +529,9 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
       }
       requests.push({ op, body, headers: req.headers, ...mark() });
       const failed = op === "memory.get" && typeof get === "number";
+      const row = typeof get === "function" ? get(body) : get;
       const answer =
-        op === "code.search" ? SEARCH : op === "memory.get" ? get : op === "run.begin" ? { run_id: body.run_id } : {};
+        op === "code.search" ? SEARCH : op === "memory.get" ? row : op === "run.begin" ? { run_id: body.run_id } : {};
       res.writeHead(failed ? get : 200, { "content-type": "application/json" });
       const wait = op === "code.search" ? 300 : op === "memory.get" ? getStall : 0;
       // Unreferenced: an answer still held back when the test ends does not keep the run open.
@@ -507,27 +547,18 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
   return { url: `http://127.0.0.1:${server.address().port}`, requests, sent };
 }
 
-/** A checkout of ORIGIN that configures pytest and holds FILE, a home and a
- *  temp folder, in a session that has the test report; `server` holds the
- *  checkout's index. */
-function sandbox(t, server) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-test-cost-hook-")));
-  const box = { dir, home: path.join(dir, "home"), tmp: path.join(dir, "tmp"), cwd: path.join(dir, "work") };
-  for (const d of [box.home, box.tmp, box.cwd]) fs.mkdirSync(d);
-  fs.writeFileSync(path.join(box.cwd, "pytest.ini"), "[pytest]\n");
-  box.file = path.join(box.cwd, FILE);
-  fs.mkdirSync(path.dirname(box.file));
-  fs.writeFileSync(box.file, "");
-  const git = (...a) => execFileSync("git", a, { cwd: box.cwd, stdio: "ignore" });
+/** `box` in a checkout of `origin` at `cwd`, which configures pytest and
+ *  holds FILE; `server` holds the checkout's index. */
+function checkout(box, cwd, origin, server) {
+  fs.mkdirSync(path.join(cwd, path.dirname(FILE)), { recursive: true });
+  fs.writeFileSync(path.join(cwd, "pytest.ini"), "[pytest]\n");
+  fs.writeFileSync(path.join(cwd, FILE), "");
+  const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
-  git("remote", "add", "origin", ORIGIN);
-  box.report = reportPath(SESSION, { tmp: box.tmp });
-  box.runs = sessionStatePath("test-cost", SESSION, { tmp: box.tmp });
-  box.row = sessionStatePath("test-cost-row", SESSION, { tmp: box.tmp });
-  writePrivateFile(box.report, "");
-  writeJsonFile(sessionStatePath("test-report", SESSION, { tmp: box.tmp }), { mtimeMs: 1, size: 0 });
+  git("remote", "add", "origin", origin);
+  const repo = new URL(origin).pathname.slice(1).replace(/\.git$/, "");
   fs.writeFileSync(
-    cachePathFor(box.cwd, box.tmp, { serverUrl: server.url, token: "t" }),
+    cachePathFor(cwd, box.tmp, { serverUrl: server.url, token: "t" }),
     JSON.stringify({
       ts: Date.now(),
       indexed: true,
@@ -535,10 +566,26 @@ function sandbox(t, server) {
       matchedVia: "origin",
       org: "o",
       namespace: "code-app",
-      repo: "example/app",
+      repo,
       prefixes: [],
     }),
   );
+  return { ...box, cwd, file: path.join(cwd, FILE) };
+}
+
+/** A checkout of ORIGIN that configures pytest and holds FILE, a home and a
+ *  temp folder, in a session that has the test report; `server` holds the
+ *  checkout's index. */
+function sandbox(t, server) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-test-cost-hook-")));
+  const box = { dir, home: path.join(dir, "home"), tmp: path.join(dir, "tmp") };
+  for (const d of [box.home, box.tmp]) fs.mkdirSync(d);
+  Object.assign(box, checkout(box, path.join(dir, "work"), ORIGIN, server));
+  box.report = reportPath(SESSION, { tmp: box.tmp });
+  box.runs = sessionStatePath("test-cost", SESSION, { tmp: box.tmp });
+  box.row = sessionStatePath("test-cost-row", SESSION, { tmp: box.tmp });
+  writePrivateFile(box.report, "");
+  writeJsonFile(sessionStatePath("test-report", SESSION, { tmp: box.tmp }), { mtimeMs: 1, size: 0 });
   box.env = (extra = {}) =>
     hostEnv({
       PATH: process.env.PATH,
@@ -668,13 +715,36 @@ test("a whole run that outlived its call is stored from the report it wrote befo
   const box = sandbox(t, server);
   await ask(box);
   await afterCommand(box, `python -m pytest ${FILE} -q`, STARTED);
-  assert.deepEqual(readJsonFile(box.runs, null), { pending: { file: box.file, whole: true } });
+  assert.deepEqual(noted(box.runs), { pending: { file: box.file, whole: true } });
   // The run ends after its command's hook ran, and no test command follows it.
   fs.writeFileSync(box.report, WHOLE);
   await endSession(box);
   await arrived(server, box, "memory.set");
   assert.equal(server.sent("memory.set")[0].body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 140 }));
   assert.equal(fs.existsSync(box.report), false);
+});
+
+test("a later run's report is not stored as the whole run that was pending", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  await ask(box);
+  await afterCommand(box, `python -m pytest ${FILE} -q`, STARTED);
+  const open = { pending: { file: box.file, whole: true } };
+  // A selection of the file, started in a way the hook does not read as a run of
+  // the file, ends 3 s from now: its report began after the whole run's command returned.
+  written(box.report, FILTERED, 3000);
+  await afterCommand(box, `time pytest ${FILE} -k parse`, FILTERED_OUTPUT);
+  assert.deepEqual(noted(box.runs), open);
+  // A script that starts pytest names no runner, so no hook reads its report
+  // before the session ends.
+  written(box.report, report({ tests: 12, time: "2.0" }), 4000);
+  await afterCommand(box, "./scripts/check.sh", FILTERED_OUTPUT);
+  assert.deepEqual(noted(box.runs), open);
+  await endSession(box);
+  await settled(box);
+  // The stored 140 s is not lowered to a selection's 2 s.
+  assert.deepEqual(server.sent("memory.set"), []);
+  assert.equal(fs.existsSync(box.runs), false);
 });
 
 test("the launcher at an agent's SessionEnd reads the pending run's report and exchanges no token", {
@@ -825,6 +895,43 @@ test("a session lowers the row of a file that got faster, and replaces the row o
   const { body } = renamed.sent("memory.set")[0];
   assert.equal(body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 100 }));
   assert.equal(body.if_match_sha256, "abc");
+});
+
+test("a session whose folder moves to another checkout reads and writes that repository's row", {
+  skip: WINDOWS,
+}, async (t) => {
+  const origin = "https://github.com/example/lib.git";
+  const repo = repoIdentity(origin).id;
+  // The first repository has a row, the second has none.
+  const server = await loom(t, { get: (body) => (body.memory_key === KEY ? row(BOTH, "team-bot") : { found: false }) });
+  const box = sandbox(t, server);
+  const other = checkout(box, path.join(box.dir, "lib"), origin, server);
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  // The second checkout holds a file at the row's path: the first repository's row is not its.
+  assert.equal(context(await ask(other)), BLOCK);
+  assert.deepEqual(
+    server.sent("memory.get").map((r) => r.body.memory_key),
+    [KEY, `repo:${repo}/test-cost/pytest`],
+  );
+  await afterCommand(other, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
+  await endSession(other);
+  await arrived(server, box, "memory.set");
+  const { body } = server.sent("memory.set")[0];
+  // A first row of the second repository, not a revision of the first one's.
+  assert.equal(body.memory_key, `repo:${repo}/test-cost/pytest`);
+  assert.equal(body.agent, "claude-code");
+  assert.equal(body.if_match_sha256, "absent");
+  assert.equal(body.value, claim(repo, { path: FILE, tests: 8000, seconds: 140 }));
+
+  // A session that ends in a checkout whose row no prompt read stores nothing.
+  const none = await loom(t);
+  const first = sandbox(t, none);
+  const second = checkout(first, path.join(first.dir, "lib"), origin, none);
+  await ask(first);
+  await afterCommand(second, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
+  await endSession(second);
+  await settled(first);
+  assert.deepEqual(none.sent("memory.set"), []);
 });
 
 test("a miss is kept for the session, and a row that is not the claim's text prints nothing", {

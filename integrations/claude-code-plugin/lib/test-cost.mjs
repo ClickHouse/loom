@@ -9,8 +9,9 @@
 // one pytest run of one test file (`noteCommand`), in the session's private
 // state: for each file, the costliest whole run that passed and the runs
 // filtered with -k. A run that outlives its shell call writes the file after
-// that call's hook ran, so the launcher reads it once more before it removes
-// the file at the session's end (`settleRun`).
+// that call's hook ran: a report read later is its when pytest began the run
+// that wrote it before that call returned, and the launcher reads the file
+// once more before it removes it at the session's end (`settleRun`).
 //
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
@@ -26,7 +27,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { gitToplevel, hookClient, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
-import { fileRun, mayRunTests } from "./test-gate.mjs";
+import { fileRun } from "./test-gate.mjs";
 import { newReport, runCost, seenReport } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
@@ -41,10 +42,12 @@ const MAX_SAMPLES = 15;
 
 // The session's runs: `{ pending, files }`, by each file's absolute path.
 const RUNS = "test-cost";
-// The repository's row as the session read it: `{ read, row }`.
+// The repository's row as the session read it in the checkout at `root`:
+// `{ read, root, row }`.
 const ROW = "test-cost-row";
 
 const isFile = (file) => Boolean(fs.statSync(file, { throwIfNoEntry: false })?.isFile());
+const isFolder = (file) => Boolean(fs.statSync(file, { throwIfNoEntry: false })?.isDirectory());
 
 /** `file`, a path in the checkout, when it may be sent, else "". */
 function sendable(file) {
@@ -60,21 +63,24 @@ const apart = (seen, stored) => Math.abs(seen - stored) > Math.max(stored / 4, 2
 /** `run` (`fileRun`) with `file`, the absolute path of the file it names, or
  *  null where the command names none that is there. The payload's `cwd` is
  *  the session's folder before the command or after it, so the run's own
- *  `cd` is tried first and then left out. */
+ *  `cd` is tried first and then left out. A run is none either when a word
+ *  after a long flag names a folder there: pytest ran it too, where the flag
+ *  takes no value. */
 function located(run, cwd) {
   if (!run) return null;
-  const file = [path.resolve(cwd, run.dir, run.path), path.resolve(cwd, run.path)].find(isFile);
-  return file ? { ...run, file } : null;
+  const from = [path.resolve(cwd, run.dir), path.resolve(cwd)].find((dir) => isFile(path.resolve(dir, run.path)));
+  if (!from || run.values.some((word) => isFolder(path.resolve(from, word)))) return null;
+  return { ...run, file: path.resolve(from, run.path) };
 }
 
-/** Add what `run` cost to `state`, from the head of the report it wrote. A
- *  report whose first case is in another file is another run's (pytest names
- *  the file from its root, a folder at or above the file's). A whole run
- *  counts when no case failed: one that stopped at a failure took less. The
- *  file is put last, so the bound drops the one least recently run. */
-function add(state, run, head) {
-  const cost = runCost(head);
-  if (!cost?.file || !run.file.split(path.sep).join("/").endsWith(`/${cost.file}`)) return;
+/** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
+ *  report it wrote. A report whose first case is in another file is another
+ *  run's (pytest names the file from its root, a folder at or above the
+ *  file's). A whole run counts when no case failed: one that stopped at a
+ *  failure took less. The file is put last, so the bound drops the one least
+ *  recently run. */
+function add(state, run, cost) {
+  if (!cost.file || !run.file.split(path.sep).join("/").endsWith(`/${cost.file}`)) return;
   const { [run.file]: seen = {}, ...files } = state.files || {};
   const whole = run.whole && !cost.failed && cost.seconds > (seen.whole?.seconds ?? -1);
   const next = {
@@ -86,38 +92,49 @@ function add(state, run, head) {
   state.files = Object.fromEntries(Object.entries(files).slice(-MAX_FILES));
 }
 
+/** Count `report` (`newReport`) for the session's pending run when the run
+ *  that wrote it began before the pending run's command returned: pytest
+ *  began it at the time the file was written less the suite's seconds. A
+ *  command that came later, whatever it is and whether or not a hook saw it,
+ *  began its run after that. The pending run is then settled. */
+function settle(state, report) {
+  const cost = report ? runCost(report.head) : null;
+  if (!cost || !state.pending || report.mtimeMs - cost.time * 1000 > state.pending.at) return;
+  add(state, state.pending, cost);
+  state.pending = undefined;
+}
+
 /**
  * Note a shell command the test report was read for: its text, its visible
- * `output`, the `head` of the report when a run wrote it since the session's
- * last read (else null), and the payload's `cwd`.
+ * `output`, the `report` when a run wrote it since the session's last read
+ * (`newReport`, else null), and the payload's `cwd`.
  *
  * The report is the command's when the command is one pytest run of one test
  * file (`fileRun`) and its output shows pytest's summary with the seconds
  * the report holds: a run the option did not reach writes no report, and the
  * one read after it is an earlier run's. A run whose output shows no summary
- * has not ended: it is kept as the session's pending run. A report that
- * comes with a later command is the pending run's when that command starts
- * the same run again, or starts no test run at all (`mayRunTests`), as a
- * command that only names a runner does. Any other command drops the pending
- * run: a report after it could be either's.
+ * may not have ended: it is kept as the session's pending run, with the time
+ * its command returned. Any other report is the pending run's when its run
+ * began by that time (`settle`), and no run's otherwise. So a run that was
+ * put in the background before pytest began is not counted. An open run of
+ * another kind than the pending one drops both: one of the two would be
+ * counted as the other.
  */
-export function noteCommand(sessionId, { command, output, head, cwd }) {
+export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
     const run = located(fileRun(command, output), cwd || process.cwd());
     const state = readSessionState(RUNS, sessionId);
-    const pending = state.pending;
-    if (!run && !pending) return;
-    if (!run && !mayRunTests(command)) {
-      if (!head) return;
-      add(state, pending, head);
-      state.pending = undefined;
-    } else {
-      const open = Boolean(run && run.seconds === null);
-      const again = Boolean(open && pending && pending.file === run.file && pending.whole === run.whole);
-      // The summary's seconds and the report's are two clocks on one run.
-      const ended = run && !open && Math.abs(run.seconds - runCost(head)?.seconds) <= Math.max(1, run.seconds / 20);
-      if (head && (again || ended)) add(state, run, head);
-      state.pending = open && (!pending || again) ? { file: run.file, whole: run.whole } : undefined;
+    if (!run && !state.pending) return;
+    const cost = report ? runCost(report.head) : null;
+    const open = Boolean(run && run.seconds === null);
+    // The summary's seconds and the report's are two clocks on one run.
+    const own = run && !open && cost && Math.abs(run.seconds - cost.seconds) <= Math.max(1, run.seconds / 20);
+    if (own) add(state, run, cost);
+    else settle(state, report);
+    if (open) {
+      const pending = state.pending;
+      const free = !pending || (pending.file === run.file && pending.whole === run.whole);
+      state.pending = free ? { file: run.file, whole: run.whole, at: Date.now() } : undefined;
     }
     writeSessionState(RUNS, sessionId, state);
   } catch {
@@ -126,15 +143,14 @@ export function noteCommand(sessionId, { command, output, head, cwd }) {
 }
 
 /** At the session's end, before its report is removed: a report written
- *  since the session's last read is the pending run's. One bounded read of
- *  the session's own file, and no token is read. */
+ *  since the session's last read is counted for the pending run (`settle`).
+ *  One bounded read of the session's own file, and no token is read. */
 export function settleRun(sessionId) {
   try {
     const state = readSessionState(RUNS, sessionId);
     if (!state.pending) return;
     const seen = seenReport(sessionId);
-    const report = seen && newReport(sessionId, seen);
-    if (report) add(state, state.pending, report.head);
+    settle(state, seen && newReport(sessionId, seen));
     state.pending = undefined;
     writeSessionState(RUNS, sessionId, state);
   } catch {
@@ -192,26 +208,27 @@ const identity = (scope, agent) => ({
 
 /**
  * The line for a prompt of a session that has the test report, in the
- * checkout at `root`, or "": the repository's row, read once a session
- * (`memory.get` by key, bounded by `options.timeoutMs`) and kept in the
- * session's state, a miss too, with the agent that wrote it. `scopeOf()` is
- * asked only for that read. An answer that does not come and an error give no
- * line, and a later prompt asks again. A row gives none whose value is not
- * `claim`'s text, whose whole run is under `MIN_WHOLE_SECONDS`, or whose
- * file the checkout does not hold.
+ * checkout at `root`, or "": the repository's row, read once a session and
+ * checkout (`memory.get` by key, bounded by `options.timeoutMs`) and kept in
+ * the session's state, a miss too, with the agent that wrote it and the
+ * checkout it was read in: a session whose folder moved to another checkout
+ * reads that one's row. `scopeOf()` is asked only for that read. An answer
+ * that does not come and an error give no line, and a later prompt asks
+ * again. A row gives none whose value is not `claim`'s text, whose whole run
+ * is under `MIN_WHOLE_SECONDS`, or whose file the checkout does not hold.
  */
 export async function costLine(sessionId, root, scopeOf, options) {
   try {
     if (!seenReport(sessionId)) return "";
     let held = readSessionState(ROW, sessionId);
-    if (!held.read) {
+    if (!held.read || held.root !== root) {
       const scope = scopeOf();
       if (!costKey(scope)) return "";
       const fields = ["value", "content_sha256", "agent"];
       const res = await postBounded("memory.get", { ...identity(scope), fields }, options);
       if (!res) return "";
       const found = { sha: String(res.content_sha256 || ""), agent: String(res.agent || "") };
-      held = { read: true, row: res.found ? { ...parseClaim(scope.repo.id, res.value), ...found } : null };
+      held = { read: true, root, row: res.found ? { ...parseClaim(scope.repo.id, res.value), ...found } : null };
       writeSessionState(ROW, sessionId, held);
     }
     const row = held.row;
@@ -286,12 +303,12 @@ function measured(state, root) {
 /**
  * The flusher's post that stores what the session measured, or null; the
  * session's cost state is removed either way. Only a session whose prompt
- * read the row stores, a miss included: it knows what it replaces, and where
- * no prompt can read the row no session writes one. One `memory.set` of the
- * repository's key follows where `revised` has a claim: a revision of the
- * row as read (`if_match_sha256`, under the row's agent), else a first row
- * (`absent`). The value names no file to the server (`files: []`), and its
- * class says a tool measured it.
+ * read the row in the checkout of `cwd` stores, a miss included: it knows
+ * what it replaces, and where no prompt can read the row no session writes
+ * one. One `memory.set` of the repository's key follows where `revised` has
+ * a claim: a revision of the row as read (`if_match_sha256`, under the row's
+ * agent), else a first row (`absent`). The value names no file to the server
+ * (`files: []`), and its class says a tool measured it.
  */
 export function costPost(sessionId, cwd, scopeOf) {
   try {
@@ -299,7 +316,7 @@ export function costPost(sessionId, cwd, scopeOf) {
     const held = readSessionState(ROW, sessionId);
     for (const kind of [RUNS, ROW]) removeFile(sessionStatePath(kind, sessionId));
     const root = held.read && state.files ? gitToplevel(cwd) : "";
-    const runs = root ? measured(state, root) : {};
+    const runs = root && held.root === root ? measured(state, root) : {};
     if (!Object.keys(runs).length) return null;
     const row = held.row?.path ? { ...held.row, gone: !isFile(path.join(root, held.row.path)) } : held.row;
     const next = revised(runs, row);

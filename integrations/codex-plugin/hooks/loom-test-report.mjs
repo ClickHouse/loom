@@ -76,7 +76,7 @@ function answer(payload) {
   // Read whatever the output shows: a report left unread would be the next command's.
   const report = newReport(sessionId, seen);
   const cwd = payload.cwd || process.cwd();
-  if (COST) noteCommand(sessionId, { command, output, head: report ? report.head : null, cwd });
+  if (COST) noteCommand(sessionId, { command, output, report, cwd });
   if (!report || shownAlready(output)) return null;
   return reportContext(payload, digest(report.xml, { root: gitToplevel(cwd) || cwd, cwd, redact: redactSecrets }));
 }

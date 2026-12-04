@@ -118,9 +118,10 @@ export function seenReport(sessionId) {
 }
 
 /** The session's report when a run wrote it since the session saw it as
- *  `seen`: `{ xml, head }`, with "" as `xml` for a report over the read
- *  bound and its first `HEAD_BYTES` as `head`, and the file noted as seen.
- *  null when no run wrote it, or the file is not this user's regular file. */
+ *  `seen`: `{ xml, head, mtimeMs }`, with "" as `xml` for a report over the
+ *  read bound, its first `HEAD_BYTES` as `head` and the time it was written,
+ *  and the file noted as seen. null when no run wrote it, or the file is not
+ *  this user's regular file. */
 export function newReport(sessionId, seen) {
   let fd;
   try {
@@ -134,7 +135,7 @@ export function newReport(sessionId, seen) {
     const large = st.size > MAX_REPORT_BYTES;
     const buf = Buffer.alloc(large ? HEAD_BYTES : st.size);
     const text = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0));
-    return { xml: large ? "" : text, head: text.slice(0, HEAD_BYTES) };
+    return { xml: large ? "" : text, head: text.slice(0, HEAD_BYTES), mtimeMs: st.mtimeMs };
   } catch {
     return null;
   } finally {
@@ -290,10 +291,11 @@ function scan(xml) {
 }
 
 /** What the run that wrote a result file cost, from the file's `head`: the
- *  first testsuite's case count, its seconds to the nearest one, how many
- *  cases failed or ended in an error, and the file of its first testcase,
- *  which pytest names in the family the option sets ("" where the head holds
- *  none). null for a head with no whole testsuite tag, no case or no time. */
+ *  first testsuite's case count, its seconds to the nearest one and as
+ *  written (`time`), how many cases failed or ended in an error, and the file
+ *  of its first testcase, which pytest names in the family the option sets
+ *  ("" where the head holds none). null for a head with no whole testsuite
+ *  tag, no case or no time. */
 export function runCost(head) {
   const first = (text, name) => {
     try {
@@ -313,6 +315,7 @@ export function runCost(head) {
   return {
     tests,
     seconds: Math.round(seconds),
+    time: seconds,
     failed: (Number(has.failures) || 0) + (Number(has.errors) || 0),
     file: testcase ? attributes(testcase.attrs).file || "" : "",
   };

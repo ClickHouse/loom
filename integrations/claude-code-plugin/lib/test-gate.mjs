@@ -1360,15 +1360,17 @@ const CLUSTER = /^-[A-Za-z]+[km]/;
 // A run that names its own result file, or turns the result file off,
 // does not write the session's.
 const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
+// A Python file, or a test in one, as a word of a pytest command.
+const PYTHON_FILE = /\.py(?:::|$)/;
 
 /**
  * The pytest run of `command` when it is the command's one pytest run,
  * started in this checkout (`ranHere`), and names one test file and nothing
- * else to run: `{ path, dir, whole, seconds }`, else null. `path` is the file
- * as the command spells it and `dir` the folder of the one `cd` before the
- * run, "" for none. `whole` is false for a run filtered with `-k`. `seconds`
- * is what pytest's summary line in the visible `output` shows, null where
- * the output holds none: the run did not finish inside the call.
+ * else to run: `{ path, dir, whole, seconds, values }`, else null. `path` is
+ * the file as the command spells it and `dir` the folder of the one `cd`
+ * before the run, "" for none. `whole` is false for a run filtered with `-k`.
+ * `seconds` is what pytest's summary line in the visible `output` shows, null
+ * where the output holds none: the run did not finish inside the call.
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1378,7 +1380,10 @@ const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
  * `cd`, `pushd`, a `cd` in a subshell that closed, or to a folder the shell
  * expands). The word after a flag that may take a value is that value and no
  * path (`BARE`); a short flag written with its value (`-rf`, `-kparse`,
- * `-n4`) takes none after it.
+ * `-n4`) takes none after it. A long flag may take none (`--no-header`), and
+ * the word after it is then a second path: a run with such a word that names
+ * a Python file is none, and the others are `values`, for a reader that can
+ * tell a folder (`--cov src` from `--no-header tests`).
  */
 export function fileRun(command, output = "") {
   const text = String(command || "").replace(/\\\n/g, "");
@@ -1392,14 +1397,21 @@ export function fileRun(command, output = "") {
     cd.every((m) => !/^-$|[$~`*?]/.test(m[1]) && !closesParen(head.slice(m.index + m[0].length)));
   const words = (runs[0][1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
   const named = [];
-  let value = false;
+  const values = [];
+  // The flag before a word, where the word may be its value.
+  let flag = "";
   for (const word of words) {
-    const flag = word.startsWith("-");
-    if (!flag && !value) named.push(word);
-    value = flag && !word.includes("=") && !BARE.test(word) && !/^-[^-]./.test(word);
+    if (word.startsWith("-")) {
+      flag = !word.includes("=") && !BARE.test(word) && !/^-[^-]./.test(word) ? word : "";
+      continue;
+    }
+    if (!flag) named.push(word);
+    else if (flag.startsWith("--") || PYTHON_FILE.test(word)) values.push(word);
+    flag = "";
   }
   const other = (word) => !BY_NAME.test(word) && (PARTIAL.test(word) || CLUSTER.test(word) || OWN_REPORT.test(word));
   if (!followed || named.length !== 1 || !/^[^\s:]+\.py$/.test(named[0]) || words.some(other)) return null;
+  if (values.some((word) => PYTHON_FILE.test(word))) return null;
   const summary = String(output || "")
     .split(/\r?\n/)
     .findLast((line) => line.length < 300 && SUMMARY.test(line));
@@ -1408,20 +1420,8 @@ export function fileRun(command, output = "") {
     dir: cd.length ? unquoted(cd[0][1]) : "",
     whole: !words.some((word) => BY_NAME.test(word)),
     seconds: summary ? Number(/ in ([\d.]+)s\b/.exec(summary)[1]) : null,
+    values,
   };
-}
-
-// The name of pytest where a command only mentions it.
-const PYTEST_NAME = /(?<![\w.-])py\.?test(?![\w.-])/g;
-
-/** True when `command` may start a test run in this checkout: a pytest run
- *  started here (`ranHere`), or another runner of `startsRunner`. A command
- *  that only names pytest starts none: `pgrep -f pytest`, `tail -5
- *  /tmp/pytest/out.log`, `git commit -m "fix pytest flake"`. */
-export function mayRunTests(command) {
-  const text = String(command || "").replace(/\\\n/g, "");
-  if ([...text.matchAll(PYTEST)].some((run) => ranHere(text.slice(0, run.index)))) return true;
-  return startsRunner(text.replace(PYTEST_NAME, " "));
 }
 
 /**

@@ -1661,15 +1661,18 @@ session's private state, by the file:
   of the session's filtered runs of it that ran fewer cases than the whole file;
 - a run of another part of the file (a node id, `-m`, `--lf`, `--sw`, `--deselect`), a
   command with two pytest runs or two paths, and a run that only collects or prints
-  (`--collect-only`, `--fixtures`) count as neither.
+  (`--collect-only`, `--fixtures`) count as neither. The word after a long flag is a
+  second path where the flag takes no value (`--no-header tests`): a run with such a word
+  that names a Python file or a folder counts as neither too.
 
 The result file is the command's when the command's output shows pytest's summary line
 with the seconds the file holds (within a second, or a twentieth of them), and the file's
 first case is in the test file the command names. A run that outlives its shell call
 writes the file after the hook ran: it is read after the next shell command that names a
-test runner and starts none (`pgrep -f pytest`), or when the session ends. A command that
-starts another test run in between drops it, since the next result file could be
-either's.
+test runner, or when the session ends. That file is the run's when pytest began the run
+that wrote it before the run's own command returned (the time the file was written, less
+the seconds it holds): a run that any later command started began after that, and its
+file counts for no run.
 
 **What is stored.** When the session ends, what it measured goes to the repository's one
 memory row, written with the session's turns (`memory.set`, key
@@ -1706,11 +1709,11 @@ Test cost in this repository (measured in earlier sessions): a whole run of test
 
 The clause about the timeout is printed for a run over 120 s, the default of a shell call
 under Claude Code, and the middle sentence where a filtered run was measured. The row is
-read with one `memory.get` a session, sent beside the prompt's search and never waited
-for past its answer: a read that fails or is slow adds nothing, and the pointers are
-printed as they are. The line is made of the row's path and numbers, so a value someone
-rewrote is neither printed nor overwritten. A row whose whole run is under 60 s, or whose
-file the checkout does not hold, prints nothing.
+read with one `memory.get` a session and checkout, sent beside the prompt's search and
+never waited for past its answer: a read that fails or is slow adds nothing, and the
+pointers are printed as they are. The line is made of the row's path and numbers, so a
+value someone rewrote is neither printed nor overwritten. A row whose whole run is under
+60 s, or whose file the checkout does not hold, prints nothing.
 
 What it does not do:
 
@@ -1719,8 +1722,9 @@ What it does not do:
 - a session none of whose prompts read the row stores nothing: one with no bug report,
   and every session in `memory` mode, with the prompt pointers off or in a repository
   this Loom does not index;
-- a run that outlives its shell call is noted only where no command that starts another
-  test run follows it in the session;
+- a run that outlives its shell call is noted when it began before that call returned: a
+  run put in the background at once, before pytest began, is not, and neither is one
+  that was open together with a run of another kind of the same file;
 - a row whose file was removed stays, unprinted, until a session measures a slow whole
   run of another file;
 - the row is an ordinary memory row, so recall can serve its sentence, and two
