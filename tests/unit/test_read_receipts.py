@@ -1251,9 +1251,14 @@ def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
     from server.memory.app import stack
     from server.memory.app.served_reads import stack_keys
 
+    stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
+
     class _Selected:
+        """Answers the columns the statement selects, as ClickHouse does."""
+
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}]
+            selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
+            return [{name: value for name, value in stored.items() if name in selected}]
 
     async def handler(input: MemoryStackInput) -> Any:
         fill = stack._StackFill(budget=100)

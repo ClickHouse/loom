@@ -240,6 +240,64 @@ async def test_a_row_read_by_id_for_a_file_or_in_the_stack_is_recorded(
         assert recorded == await _stored(ch_client, ns, key), op
 
 
+async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """Where the deployment's default scope is `all_mine`, a file's block also prints the
+    rows the caller wrote in their other namespaces: such a row's receipt is filed under
+    the namespace that holds it, with the revision stored there."""
+    from loom import Agent
+
+    home, records, run = _ns("home"), _ns("records"), _run_id("own")
+    repo, path = f"repo:{uuid.uuid4().hex[:10]}", f"ops/{uuid.uuid4().hex[:6]}/backup.py"
+    owner = mint_test_token(org=ORG, namespaces=[home, records], roles=["writer"], subject="w")
+    operator = mint_test_token(org="*", roles=["platform_admin"], subject="rr-operator")
+
+    async def default_scope(**body: Any) -> None:
+        """Set or clear the scope a read with no named scope takes (deployment-wide)."""
+        async with httpx.AsyncClient(timeout=30.0) as http:
+            r = await http.post(
+                f"{control_plane_url}/v1/admin/settings.set",
+                json={"name": "memory_search_default_namespace_scope", **body},
+                headers={"Authorization": f"Bearer {operator}"},
+            )
+        assert r.status_code == 200, r.text
+
+    async def printed(a: Any) -> bool:
+        out = await _read(a, "memory.for_file", run, path=path, tags=[repo])
+        return [hit["namespace"] for hit in out["hits"]] == [records]
+
+    async with Agent(
+        org=ORG, namespace=home, agent="w", base_url=control_plane_url, api_key=owner
+    ) as a:
+        await _read(
+            a,
+            "memory.set",
+            namespace=records,
+            memory_key="backup_window",
+            value=FIRST,
+            files=[path],
+            tags=[repo],
+        )
+        await default_scope(value="all_mine")
+        try:
+            await eventually(
+                lambda: printed(a),
+                max_wait=30.0,
+                description="the file's block prints the caller's row of another namespace",
+            )
+        finally:
+            await default_scope(clear=True)
+            await overrides_adopted()
+
+    stored = await _stored(ch_client, records, "backup_window")
+    rows = await _landed(ch_client, records, run_id=run)
+    assert {(r["operation"], r["item_key"], r["version"], r["content_sha256"]) for r in rows} == {
+        ("memory.for_file", "backup_window", *stored)
+    }
+    assert _receipts(ch_client, home, run_id=run) == []  # filed where the row is, only there
+
+
 async def test_a_row_read_through_both_tables_records_its_stored_hash(
     control_plane_url: str, ch_client: Any
 ) -> None:
