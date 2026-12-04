@@ -143,7 +143,7 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     ["no tests ran in 0.01s", 0.01, 0],
     ["1 warning in 0.02s", 0.02, 0],
   ]) {
-    const run = fileRun(`pytest ${FILE} -q`, `collected 8000 items\n${line}`);
+    const run = fileRun(`pytest ${FILE} -k parse -q`, `collected 8000 items\n${line}`);
     assert.deepEqual([run.seconds, run.skipped], [seconds, skipped], line);
   }
 });
@@ -191,6 +191,16 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     "",
   ]) {
     assert.equal(fileRun(command), null, command);
+  }
+  // A selection the run's words do not show: the last line counts deselected cases.
+  for (const command of [
+    `pytest ${FILE} -q`,
+    `pytest ${FILE} 2>&1 -k parse | tail -3`,
+    `export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -k parse"; pytest ${FILE}`,
+  ]) {
+    assert.equal(fileRun(command, WHOLE_OUTPUT).whole, true, command);
+    assert.equal(fileRun(command, FILTERED_OUTPUT), null, command);
+    assert.equal(fileRun(command, "8000 deselected in 1.20s"), null, command);
   }
 });
 
@@ -416,7 +426,7 @@ test("a command that is no file run, or names a file that is not there, leaves n
   });
 });
 
-test("a session's state holds the eight files it ran last, and the last 15 filtered runs of each", {
+test("a session's state holds eight files, the costliest whole run among them, and 15 filtered runs of each", {
   skip: WINDOWS,
 }, (t) => {
   inTmp(t, (cwd, file) => {
@@ -444,6 +454,16 @@ test("a session's state holds the eight files it ran last, and the last 15 filte
       runs().files[file].filtered,
       Array.from({ length: 15 }, (_, i) => [i + 2, 2]),
     );
+    // The file with the costliest whole run stays, however long ago it ran:
+    // eight files run after it drop the seven before it and the first of their own.
+    noteCommand(SESSION, { command: WHOLE_COMMAND, output: WHOLE_OUTPUT, report: read(WHOLE), cwd });
+    for (let i = 8; i < 16; i++) note(`tests/test_${i}.py`);
+    const last = runs().files;
+    assert.deepEqual(Object.keys(last), [
+      file,
+      ...Array.from({ length: 7 }, (_, i) => path.join(cwd, `tests/test_${i + 9}.py`)),
+    ]);
+    assert.deepEqual(last[file].whole, { tests: 8000, seconds: 140 });
   });
 });
 
@@ -849,6 +869,33 @@ test("nothing is stored for a whole run under 60 s, a command of two runs or two
   assert.deepEqual(server.sent("memory.set"), []);
 });
 
+test("a slow whole run of a file whose path is not sent stores nothing", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const names = [
+    // A character outside letters, digits and `._/-`.
+    "tests/test_big+v2.py",
+    // Over 160 characters.
+    `tests/test_${"x".repeat(160)}.py`,
+    // The secret redaction changes it.
+    `tests/ghp_${"a".repeat(36)}.py`,
+  ];
+  for (const [at, name] of names.entries()) {
+    const box = sandbox(t, server);
+    fs.writeFileSync(path.join(box.cwd, name), "");
+    // The session's prompt read the row, a miss: its end may store a first one.
+    await ask(box);
+    assert.equal(server.sent("memory.get").length, at + 1, name);
+    const xml = report({ tests: 8000, time: "140.2", file: name });
+    await afterCommand(box, `python -m pytest ${name} -q`, WHOLE_OUTPUT, xml);
+    const seen = { [path.join(box.cwd, name)]: { whole: { tests: 8000, seconds: 140 } } };
+    assert.deepEqual(readJsonFile(box.runs, null), { files: seen }, name);
+    await endSession(box);
+    await settled(box);
+    assert.equal(fs.existsSync(box.runs), false, name);
+  }
+  assert.deepEqual(server.sent("memory.set"), []);
+});
+
 test("a session's end with the test report switched off reads no report and stores nothing", {
   skip: WINDOWS,
 }, async (t) => {
@@ -895,10 +942,15 @@ test("a pytest run that ends before a hook read the pending run's report replace
   assert.equal(fs.existsSync(box.runs), false);
 });
 
-test("a whole run that skipped most of its cases does not lower the row", { skip: WINDOWS }, async (t) => {
+test("a run that skipped most of its cases, or left cases out by a selection its command does not show, does not lower the row", {
+  skip: WINDOWS,
+}, async (t) => {
   const server = await loom(t, { get: row() });
   const box = sandbox(t, server);
   assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  // The command's words end at `2>&1`: its last line says cases were left out.
+  await afterCommand(box, `python -m pytest ${FILE} 2>&1 -k parse | tail -3`, FILTERED_OUTPUT, FILTERED);
+  assert.equal(readJsonFile(box.runs, null), null);
   // The cases need a service this machine does not run.
   const xml = report({ tests: 8000, time: "2.3", skipped: 7988 });
   await afterCommand(box, WHOLE_COMMAND, "12 passed, 7988 skipped in 2.31s", xml);

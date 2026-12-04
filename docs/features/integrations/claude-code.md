@@ -1681,6 +1681,9 @@ session's private state, by the file:
 - a run that skipped more than a tenth of its cases counts as neither: a run on a machine
   where the cases skip takes less. The skipped cases are the ones pytest's summary line
   counts, apart from the expected failures (`xfail`);
+- a run with no `-k` in its command whose summary line counts deselected cases counts as
+  neither: a selection the command does not show left cases out (one in `PYTEST_ADDOPTS`
+  or the repository's pytest settings, or one written after `2>&1`);
 - a run of another part of the file (a node id, `-m`, `--lf`, `--sw`, `--deselect`), a
   command with two pytest runs or two paths, and a run that only collects or prints
   (`--collect-only`, `--fixtures`) count as neither. The word after a long flag is a
@@ -1743,6 +1746,13 @@ What it does not do:
 
 - it is one row a repository and names one test file, the costliest one a session ran
   whole;
+- the session's state holds eight test files, the one with the costliest whole run and
+  the ones run last: the runs of any other file are dropped once the session has run
+  eight files after it;
+- a whole run started with xdist workers (`-n`) counts with the seconds it took, and the
+  row does not say how its run was started: a session that runs the file only in
+  parallel lowers a row that a serial run made, a row under 60 s prints nothing, and the
+  next serial run raises it again;
 - a session none of whose prompts read the row stores nothing: one with no bug report,
   and every session in `memory` mode, with the prompt pointers off or in a repository
   this Loom does not index;
@@ -1757,7 +1767,9 @@ What it does not do:
   where a `-k` run follows its end at once;
 - a run that outlives its shell call has no summary line, and the result file counts an
   expected failure (`xfail`) as skipped: such a run of a file where more than a tenth of
-  the cases are expected failures is not counted;
+  the cases are expected failures is not counted. Nor does the result file count the
+  deselected cases: such a run with a selection its command does not show is counted as
+  a whole run, with the cases it ran;
 - the result file of a run of the same file that something else started while a run that
   outlived its shell call was in that call, such as a script in the background, is
   counted as that run's when a command that is not the other run reads it;

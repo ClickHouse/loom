@@ -1377,7 +1377,10 @@ const LAST_LINE =
  * `-k`. `seconds` is what pytest's last line in the visible `output` shows
  * (`LAST_LINE`) and `skipped` the skipped cases that line counts, apart from
  * the expected failures; both are null where the output holds no such line:
- * the run did not finish inside the call.
+ * the run did not finish inside the call. A run with no `-k` whose last line
+ * counts deselected cases is none: a selection its words do not show left
+ * cases out (one in `PYTEST_ADDOPTS` or the settings file, or written after
+ * `2>&1`, where the words end).
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1423,10 +1426,12 @@ export function fileRun(command, output = "") {
   const summary = String(output || "")
     .split(/\r?\n/)
     .findLast((line) => line.length < 300 && LAST_LINE.test(line));
+  const whole = !words.some((word) => BY_NAME.test(word));
+  if (whole && summary && /\b\d+ deselected\b/.test(summary)) return null;
   return {
     path: named[0],
     dir: cd.length ? unquoted(cd[0][1]) : "",
-    whole: !words.some((word) => BY_NAME.test(word)),
+    whole,
     seconds: summary ? Number(/ in ([\d.]+)s\b/.exec(summary)[1]) : null,
     skipped: summary ? Number(/\b(\d+) skipped\b/.exec(summary)?.[1] ?? 0) : null,
     values,

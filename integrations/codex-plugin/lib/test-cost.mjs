@@ -81,7 +81,8 @@ function located(run, cwd) {
  *  file's). A run counts when no more than `MAX_SKIPPED_SHARE` of its cases
  *  were skipped, and a whole run when no case failed either: one that ran
  *  where its cases skip, or stopped at a failure, took less. The file is put
- *  last, so the bound drops the one least recently run. */
+ *  last, and the bound drops the one least recently run that is not the one
+ *  with the costliest whole run: that run is what the session's end stores. */
 function add(state, run, cost) {
   if (!cost.file || !run.file.split(path.sep).join("/").endsWith(`/${cost.file}`)) return;
   const { [run.file]: seen = {}, ...files } = state.files || {};
@@ -95,7 +96,13 @@ function add(state, run, cost) {
       : { filtered: [...(seen.filtered || []), [cost.tests, cost.seconds]].slice(-MAX_SAMPLES) }),
   };
   if (next.whole || next.filtered) files[run.file] = next;
-  state.files = Object.fromEntries(Object.entries(files).slice(-MAX_FILES));
+  const held = Object.entries(files);
+  const slowest = held.reduce(
+    (top, entry) => ((entry[1].whole?.seconds ?? -1) > (top?.[1].whole.seconds ?? -1) ? entry : top),
+    null,
+  );
+  const dropped = held.length > MAX_FILES ? held.find((entry) => entry !== slowest) : null;
+  state.files = Object.fromEntries(held.filter((entry) => entry !== dropped));
 }
 
 /** Count `report` (`newReport`) for the session's pending run when the run

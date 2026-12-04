@@ -1360,9 +1360,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     case count and the seconds of the report's first `testsuite`
     (`runCost`, read from the file's first 4,096 bytes, also for a file
     over the 2 MB bound). The session's private state keeps, for each of
-    the eight files it ran last, the costliest whole run in which no case
-    failed, and the case count and seconds of its last 15 runs filtered
-    with `-k`. A run that skipped more than a tenth of its cases is not
+    eight files, the costliest whole run in which no case failed, and the
+    case count and seconds of its last 15 runs filtered with `-k`. The
+    eight are the file with the costliest whole run, which is what the
+    session's end stores, and the ones run last. A run that skipped more than a tenth of its cases is not
     kept: it ran where the cases skip, and took less. The skipped cases are
     the ones pytest's last line counts, where the command's output shows
     it. The report counts an expected failure (`xfail`) as skipped too, and
@@ -1372,7 +1373,15 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
     `--deselect`, which may run every case), a run that only collects or
     prints, and a command with two pytest runs or two paths are noted as
-    nothing (lib/test-cost.mjs). The word after a long flag is a second
+    nothing (lib/test-cost.mjs). So is a run with no `-k` among its words
+    whose last line counts deselected cases: a selection the words do not
+    show left cases out, one in `PYTEST_ADDOPTS` or the settings file, or
+    one written after `2>&1`, where the words end. A run that outlived its
+    shell call shows no last line, and such a run is counted as a whole
+    run with the cases it ran. A whole run started with xdist workers
+    (`-n`) counts with the seconds it took: the row does not say how its
+    run was started, so a session that runs the file only in parallel
+    lowers a row that a serial run made. The word after a long flag is a second
     path where the flag takes no value (`--no-header tests`), so a run
     with such a word that names a Python file or a folder is noted as
     nothing too. The file is the one the command names, from the payload's
