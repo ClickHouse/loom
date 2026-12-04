@@ -1228,12 +1228,12 @@ async def build_for_merge(
         # blame and diff sections: serve it, but leave the store to a process that
         # reads the diff, or every later read would serve the degraded copy.
         failed = failed_reads(payload.get("sections") or {})
+        fell_back = not degradations.keepable()
+        tracker_failed = (provenance or {}).get("tracker") == FAILED
         if store and changed_paths and not diff:
             logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
             payload["stored"] = False
-        elif store and (
-            failed or not degradations.keepable() or (provenance or {}).get("tracker") == FAILED
-        ):
+        elif store and (failed or fell_back or tracker_failed):
             # A stored brief is served as it is: a read that raised would never be retried,
             # and the stored copy would be served later without its `degraded`
             logger.info(
@@ -1241,8 +1241,8 @@ async def build_for_merge(
                 " tracker failed %s)",
                 pr_number,
                 failed,
-                not degradations.keepable(),
-                (provenance or {}).get("tracker") == FAILED,
+                fell_back,
+                tracker_failed,
             )
             payload["stored"] = False
         elif store:
@@ -1397,7 +1397,8 @@ async def build_for_open(
         # an overlay that was off, left a changed file unreached or parsed another head; a
         # parse that failed or ran past its limits does so again, so its brief is stored
         overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
-        if store and (failed or diff_unread or overlay_partial or not degradations.keepable()):
+        fell_back = not degradations.keepable()
+        if store and (failed or diff_unread or overlay_partial or fell_back):
             logger.info(
                 "review_brief: open PR %s served unstored (diff unread %s, overlay off or"
                 " partial %s, failed reads %s, a read fell back %s)",
@@ -1405,7 +1406,7 @@ async def build_for_open(
                 diff_unread,
                 overlay_partial,
                 failed,
-                not degradations.keepable(),
+                fell_back,
             )
             payload["stored"] = False
         elif store:

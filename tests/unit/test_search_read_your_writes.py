@@ -246,3 +246,29 @@ def test_a_pass_names_the_notes_of_the_pass_it_serves(monkeypatch, served: bool)
     unchecked = "memory.search: read_your_writes_unchecked (RuntimeError)"
     expected = [retried] if served else [first, unchecked]
     assert notes == ["identity: repo_gate_unverified", *expected]
+
+
+def test_a_served_retry_carries_its_mark_to_the_pass(monkeypatch) -> None:
+    """The retry's scoped list is restored as it stands: an `unkeepable` mark set in the
+    re-read the pass serves keeps the pass's unit out of its caches, though it names
+    nothing."""
+    from types import SimpleNamespace
+
+    import server.memory.app.search as pkg
+    from server.memory.app.search.consistency import _consistency_reread
+    from server.observability import degradations
+
+    async def search(inp: object) -> object:
+        degradations.unkeepable()
+        return SimpleNamespace(results=["hit"], retrieval_work={})
+
+    async def one_pass() -> tuple[object, bool, list[str]]:
+        degradations.begin()
+        with degradations.unit():  # as handle_memory_search runs a pass
+            out = await _consistency_reread(_empty_pass_ctx(60_000), [])  # type: ignore[arg-type]
+            return out, degradations.keepable(), degradations.current()
+
+    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
+    out, keepable, notes = asyncio.run(one_pass())
+    assert out is not None and not keepable and notes == []

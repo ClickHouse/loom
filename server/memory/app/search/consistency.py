@@ -218,15 +218,16 @@ async def _consistency_reread(
 
 async def _sequential_pass(
     reread_input: MemorySearchInput, search_budget: Any, what: str
-) -> tuple[MemorySearchOutput | None, list[str]]:
+) -> tuple[MemorySearchOutput | None, list[degradations.Entry]]:
     """The whole search once more under sequential consistency, within the wall budget:
-    its answer (None when it failed or ran out of time) and the notes it took inside
-    `scoped()`, which reach the request only if the caller serves it. A failure is noted
+    its answer (None when it failed or ran out of time) and its `scoped()` list as it
+    stands (with its held groups and `unkeepable` mark), which reaches the request only
+    if the caller serves it. A failure is noted
     after the scope, so it is named whether or not the re-read is served."""
     from server.memory.app.search import handle_memory_search
 
     result, failure = None, ""
-    with degradations.scoped():
+    with degradations.scoped() as noted:
         try:
             with sequential_reads():
                 result = await asyncio.wait_for(
@@ -241,13 +242,12 @@ async def _sequential_pass(
         except Exception as e:  # noqa: BLE001 — an optional re-read; the first pass stands
             log.warning("memory.search: %s failed: %s", what, e)
             failure = caller_text(e)
-        noted = degradations.current()
     if failure:
         degradations.partial("memory.search", "read_your_writes_unchecked", failure)
     return result, noted
 
 
-def _serve_notes_of(noted: list[str]) -> None:
+def _serve_notes_of(noted: list[degradations.Entry]) -> None:
     """The pass serves its re-read's answer, so it names the re-read's notes in place of
     its own. `handle_memory_search` runs each pass in a `degradations.unit()`: this
     rebinds only that unit's list, and the caller's notes stand."""
