@@ -6,8 +6,8 @@
 // lib/session-memory.mjs).
 //
 // With the turns goes what the session's test runs cost: one memory.set of
-// the repository's test cost row, when the session saw a slow whole run of a
-// test file or can add a missing time to the row (lib/test-cost.mjs;
+// the repository's test cost row, where the session's runs of a test file say
+// something the row one of its prompts read does not (lib/test-cost.mjs;
 // LOOM_TEST_REPORT=off stops it).
 //
 // Off-switch: LOOM_SESSION_MEMORY=off. Needs a writer token; fire-and-forget
@@ -55,7 +55,7 @@ async function main() {
   if (planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) {
     const posts = [
       await handOff(payload, journal, recalledKeys),
-      testReportOn() ? costPost(sid, () => resolveScope(payload.cwd)) : null,
+      testReportOn() ? costPost(sid, payload.cwd, () => resolveScope(payload.cwd)) : null,
     ].filter(Boolean);
     // Spawn failure: nothing is lost that the next session cannot say again.
     if (posts.length) dispatchFlush({ posts });

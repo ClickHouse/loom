@@ -77,7 +77,7 @@
       "category": "scope",
       "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
     },
-    "integrations/claude-code-plugin/lib/test-cost.mjs:memory.get:c16ad269d7fdfb5f894a:1": {
+    "integrations/claude-code-plugin/lib/test-cost.mjs:memory.get:b24b4138da905c52ed4a:1": {
       "category": "reference",
       "reason": "Reads the repository's test cost row by its key, which is built from the repository's id, with the scoped identity and a fixed field list; no prompt, transcript, path or file content is sent."
     },
@@ -157,7 +157,7 @@
       "category": "scope",
       "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
     },
-    "integrations/codex-plugin/lib/test-cost.mjs:memory.get:c16ad269d7fdfb5f894a:1": {
+    "integrations/codex-plugin/lib/test-cost.mjs:memory.get:b24b4138da905c52ed4a:1": {
       "category": "reference",
       "reason": "Reads the repository's test cost row by its key, which is built from the repository's id, with the scoped identity and a fixed field list; no prompt, transcript, path or file content is sent."
     },
@@ -398,7 +398,7 @@
     "integrations/claude-code-plugin/hooks/loom-code-shunt.mjs": "f4f761e9f5ed207c8cf4abd6759c1401f9354cddcae2b9065bda9835d778f04b",
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "a7634c8a3115aa98f0d7f5d098469cc3a87af4018fb2737c1a90fd27fc19c6e0",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "5f2bd718a88587c5f66b9823317bc77c18ce6a124f0602368b254d2c8c733ddb",
-    "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f941d1e83d8266834ce224625aa8dc95fb5adfabf374b017b46de7f1fcc3965a",
+    "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "02d39ad9db1f1882a115bee950e11eb0248424c0a911e56705c38fa97493b20b",
     "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "65a0e04dba5319c703c7d267179bb1739014a16d133f6eb6c504ef5c12e596fc",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/claude-code-plugin/lib/first-session.mjs": "ea5c41ac14f173aa81c8fefc894d72a6661be66e242d0b614f502a0de98b8646",
@@ -410,11 +410,11 @@
     "integrations/claude-code-plugin/lib/session-brief.mjs": "3aee492198a400ed0fa5fee733b4a4e04463efcc4d0b22ff760e1b765a76e28b",
     "integrations/claude-code-plugin/lib/session-start.mjs": "60675fae31105740885c3b76a34f50e7d18e31447d792bbea5e7c03fc1b30627",
     "integrations/claude-code-plugin/lib/task-inbox.mjs": "33fbb1040e9b6db936928a66e4b90555a556220415f4e6394f6d2cd67821dcfc",
-    "integrations/claude-code-plugin/lib/test-cost.mjs": "521211877ccd370f6d922b3b66ab874e944ce70cff110b6964301f5b86756a58",
+    "integrations/claude-code-plugin/lib/test-cost.mjs": "a048dd09f6e714ae0d0e7c6da268b58bb1c6fdc1e7c89cc910a34f234c77c2cb",
     "integrations/codex-plugin/hooks/loom-code-shunt.mjs": "f4f761e9f5ed207c8cf4abd6759c1401f9354cddcae2b9065bda9835d778f04b",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "a7634c8a3115aa98f0d7f5d098469cc3a87af4018fb2737c1a90fd27fc19c6e0",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "5f2bd718a88587c5f66b9823317bc77c18ce6a124f0602368b254d2c8c733ddb",
-    "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f941d1e83d8266834ce224625aa8dc95fb5adfabf374b017b46de7f1fcc3965a",
+    "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "02d39ad9db1f1882a115bee950e11eb0248424c0a911e56705c38fa97493b20b",
     "integrations/codex-plugin/hooks/loom-session-start.mjs": "65a0e04dba5319c703c7d267179bb1739014a16d133f6eb6c504ef5c12e596fc",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/codex-plugin/lib/first-session.mjs": "ea5c41ac14f173aa81c8fefc894d72a6661be66e242d0b614f502a0de98b8646",
@@ -426,7 +426,7 @@
     "integrations/codex-plugin/lib/session-brief.mjs": "3aee492198a400ed0fa5fee733b4a4e04463efcc4d0b22ff760e1b765a76e28b",
     "integrations/codex-plugin/lib/session-start.mjs": "60675fae31105740885c3b76a34f50e7d18e31447d792bbea5e7c03fc1b30627",
     "integrations/codex-plugin/lib/task-inbox.mjs": "33fbb1040e9b6db936928a66e4b90555a556220415f4e6394f6d2cd67821dcfc",
-    "integrations/codex-plugin/lib/test-cost.mjs": "521211877ccd370f6d922b3b66ab874e944ce70cff110b6964301f5b86756a58",
+    "integrations/codex-plugin/lib/test-cost.mjs": "a048dd09f6e714ae0d0e7c6da268b58bb1c6fdc1e7c89cc910a34f234c77c2cb",
     "integrations/cursor/cursor-session-hook.sh": "71064260b50c8aee803523c4981fed8ebc9afab69be25e2ed472a727a538db03",
     "integrations/generic/ingest.sh": "23b2410ce557114d83598ebd603431bd387f6af0ee9f1a7f4decb347d89b3e12",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",

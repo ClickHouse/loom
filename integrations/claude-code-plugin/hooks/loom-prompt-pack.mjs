@@ -49,7 +49,8 @@
 // seconds, the seconds of a run filtered with -k, and to check a change with
 // -k selections. The row is read by its key once a session, beside the search
 // and inside the prompt's bound, and the line is sent only when that read has
-// answered by the time the search has: it never holds the pointers back.
+// answered by the time the search has: it never holds the pointers back. A
+// row whose file the checkout does not hold prints nothing.
 //
 // A search whose query reads as a bug report (twelve words or more, or a word
 // such as `error` or `crash`) asks the server's pick model
@@ -222,9 +223,9 @@ async function testLine(pointers, prompt, root, payload, until) {
 /** The test cost line of the session's repository, or "" (`costLine` in
  *  lib/test-cost.mjs, loaded only for a bug report). Never rejects: nothing
  *  waits for it when the search answers first. */
-function costNote(payload, cwd, options) {
+function costNote(payload, root, cwd, options) {
   return import("../lib/test-cost.mjs")
-    .then(({ costLine }) => costLine(payload.session_id, () => resolveScope(cwd), options))
+    .then(({ costLine }) => costLine(payload.session_id, root, () => resolveScope(cwd), options))
     .catch(() => "");
 }
 
@@ -277,7 +278,7 @@ async function main() {
   const options = { token, serverUrl: resolveServerUrl(), timeoutMs: left };
   const asked = requestLookup(lookup.op, body, options);
   // Started beside the search, once that is sent, and not waited for after it.
-  const cost = COST_LINE && pick && payload.session_id ? costNote(payload, cwd, options) : null;
+  const cost = COST_LINE && pick && payload.session_id ? costNote(payload, root, cwd, options) : null;
   const res = await asked;
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =

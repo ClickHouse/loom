@@ -1352,9 +1352,11 @@ function allRan(output, runs) {
   );
 }
 
-// The options of `PARTIAL` that run a selection of what the paths name. The
-// others run no test.
-const SELECTS = /^(?:-[km]|--(?:lf|last-failed|sw|stepwise|deselect)\b)/;
+// A name expression: the one option with which a run counts as a filtered run
+// of its file.
+const BY_NAME = /^-k/;
+// A cluster of short flags that may hold `-k` or `-m` (`-qk parse`).
+const CLUSTER = /^-[A-Za-z]+[km]/;
 // A run that names its own result file, or turns the result file off,
 // does not write the session's.
 const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
@@ -1362,20 +1364,32 @@ const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
 /**
  * The pytest run of `command` when it is the command's one pytest run,
  * started in this checkout (`ranHere`), and names one test file and nothing
- * else to run: `{ path, whole, ended }`, else null. `path` is the file as the
- * command spells it. `whole` is false for a run of a part of the file: a node
- * id after the path, or an option that selects (`SELECTS`). `ended` says the
- * visible `output` holds pytest's summary line, so the run finished inside
- * the call. A run that prints what pytest knows and exits, or only collects
- * (the rest of `PARTIAL`), is none, and so is one that does not write the
- * session's result file (`OWN_REPORT`). The word after a flag that may take a
- * value is that value and no path (`BARE`); a short flag written with its
- * value (`-rf`, `-kparse`, `-n4`) takes none after it.
+ * else to run: `{ path, dir, whole, seconds }`, else null. `path` is the file
+ * as the command spells it and `dir` the folder of the one `cd` before the
+ * run, "" for none. `whole` is false for a run filtered with `-k`. `seconds`
+ * is what pytest's summary line in the visible `output` shows, null where
+ * the output holds none: the run did not finish inside the call.
+ *
+ * A run of another part of the file is none: a node id after the path, any
+ * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
+ * every case; the rest run none), or a cluster of short flags that may hold
+ * one. Nor is a run that does not write the session's result file
+ * (`OWN_REPORT`), or one after a move the reader cannot follow (a second
+ * `cd`, `pushd`, a `cd` in a subshell that closed, or to a folder the shell
+ * expands). The word after a flag that may take a value is that value and no
+ * path (`BARE`); a short flag written with its value (`-rf`, `-kparse`,
+ * `-n4`) takes none after it.
  */
 export function fileRun(command, output = "") {
   const text = String(command || "").replace(/\\\n/g, "");
   const runs = [...text.matchAll(PYTEST)];
-  if (runs.length !== 1 || !ranHere(text.slice(0, runs[0].index))) return null;
+  const head = runs.length === 1 ? text.slice(0, runs[0].index) : "";
+  if (runs.length !== 1 || !ranHere(head)) return null;
+  const cd = [...head.matchAll(CD)];
+  const followed =
+    cd.length < 2 &&
+    (head.match(MOVE) || []).length === cd.length &&
+    cd.every((m) => !/^-$|[$~`*?]/.test(m[1]) && !closesParen(head.slice(m.index + m[0].length)));
   const words = (runs[0][1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
   const named = [];
   let value = false;
@@ -1384,13 +1398,30 @@ export function fileRun(command, output = "") {
     if (!flag && !value) named.push(word);
     value = flag && !word.includes("=") && !BARE.test(word) && !/^-[^-]./.test(word);
   }
-  const file = named.length === 1 ? /^([^\s:]+\.py)(::\S*)?$/.exec(named[0]) : null;
-  const partial = words.filter((word) => PARTIAL.test(word));
-  if (!file || !partial.every((word) => SELECTS.test(word)) || words.some((word) => OWN_REPORT.test(word))) return null;
-  const ended = String(output || "")
+  const other = (word) => !BY_NAME.test(word) && (PARTIAL.test(word) || CLUSTER.test(word) || OWN_REPORT.test(word));
+  if (!followed || named.length !== 1 || !/^[^\s:]+\.py$/.test(named[0]) || words.some(other)) return null;
+  const summary = String(output || "")
     .split(/\r?\n/)
-    .some((line) => line.length < 300 && SUMMARY.test(line));
-  return { path: file[1], whole: !file[2] && !partial.length, ended };
+    .findLast((line) => line.length < 300 && SUMMARY.test(line));
+  return {
+    path: named[0],
+    dir: cd.length ? unquoted(cd[0][1]) : "",
+    whole: !words.some((word) => BY_NAME.test(word)),
+    seconds: summary ? Number(/ in ([\d.]+)s\b/.exec(summary)[1]) : null,
+  };
+}
+
+// The name of pytest where a command only mentions it.
+const PYTEST_NAME = /(?<![\w.-])py\.?test(?![\w.-])/g;
+
+/** True when `command` may start a test run in this checkout: a pytest run
+ *  started here (`ranHere`), or another runner of `startsRunner`. A command
+ *  that only names pytest starts none: `pgrep -f pytest`, `tail -5
+ *  /tmp/pytest/out.log`, `git commit -m "fix pytest flake"`. */
+export function mayRunTests(command) {
+  const text = String(command || "").replace(/\\\n/g, "");
+  if ([...text.matchAll(PYTEST)].some((run) => ranHere(text.slice(0, run.index)))) return true;
+  return startsRunner(text.replace(PYTEST_NAME, " "));
 }
 
 /**

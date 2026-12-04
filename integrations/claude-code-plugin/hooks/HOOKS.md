@@ -941,20 +941,22 @@ in.
   repository (**loom-test-report**, below, **The cost of a run**):
   `Test cost in this repository (measured in earlier sessions): a whole run
 of <path> collects about <N> cases and takes about <S> s, longer than the
-120 s limit of a shell call. A run filtered with -k takes about <s> s.
-Check a change with -k selections of the cases it affects.` The clause
-  about the
-  limit is printed for a run over 120 s, and the middle sentence where a
-  filtered run was measured (`renderCost` in lib/test-cost.mjs). The hook
-  reads the row by its key with one `memory.get`, sent beside the search
-  and inside its bound, and never waits for it past the search's answer: an
-  answer that has not come by then, an error and a miss print nothing, and
-  the pointers are the same bytes with or without the line. The row as it
-  was read, a miss too, is kept in the session's state, so a session asks
-  once; a read that failed or came late is asked again at the next bug
-  report. The line is made of the row's path and numbers and never of its
-  text: a value that is not the stored sentence prints nothing. It needs
-  the memory plane and a session that has the test report.
+default 120 s timeout of a shell call. A run filtered with -k takes about
+<s> s. Check a change with -k selections of the cases it affects.` The
+  clause about the timeout is printed for a run over 120 s, the default of
+  a shell call under Claude Code, and the middle sentence where a filtered
+  run was measured (`renderCost` in lib/test-cost.mjs). The hook reads the
+  row by its key with one `memory.get`, sent beside the search and inside
+  its bound, and never waits for it past the search's answer: an answer
+  that has not come by then, an error and a miss print nothing, and the
+  pointers are the same bytes with or without the line. The row as it was
+  read, a miss too, is kept in the session's state with its hash and the
+  agent that wrote it, so a session asks once; a read that failed or came
+  late is asked again at the next bug report. The line is made of the row's
+  path and numbers and never of its text: a value that is not the stored
+  sentence prints nothing. Nor does a row whose whole run is under 60 s, or
+  whose file the checkout does not hold. It needs the memory plane and a
+  session that has the test report.
   **The listwise pick.** For a request that reads as a bug report (twelve
   words or more, or the vocabulary of a failure, as the search reads it) the
   search carries `rerank: "builtin:pick"`. On a server that names a pick
@@ -1334,40 +1336,57 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     test file and nothing else to run (`fileRun` in lib/test-gate.mjs): the
     case count and the seconds of the report's first `testsuite`
     (`runCost`, read from the file's first 4,096 bytes, also for a file
-    over the 2 MB bound). The session's private state keeps the costliest
-    whole run in which no case failed, and the seconds of each run of a
-    selection of a file (`-k`, `-m`, a node id, `--lf`, `--sw`,
-    `--deselect`). A run that only collects or prints is neither, and a
-    command with two pytest runs or two paths is noted as nothing
-    (lib/test-cost.mjs).
+    over the 2 MB bound). The session's private state keeps, for each of
+    the eight files it ran last, the costliest whole run in which no case
+    failed and the case count and seconds of each run filtered with `-k`.
+    A run of another part of the file (a node id, `-m`, `--lf`, `--sw`,
+    `--deselect`, which may run every case), a run that only collects or
+    prints, and a command with two pytest runs or two paths are noted as
+    nothing (lib/test-cost.mjs). The file is the one the command names,
+    from the payload's folder and the command's one `cd`, where it is
+    there.
     The report is the command's when the command's visible output shows
-    pytest's summary line and the report's first case is in the file the
-    command names. A run whose output shows no summary has not ended: one
-    that outlives its shell call writes the file after the hook ran. It is
-    kept as the session's pending run, and the launcher reads the report
-    once more at SessionEnd, before it removes the file. Any other test
-    command in between drops the pending run, since the next report could
-    be either's.
+    pytest's summary line with the seconds the report holds, within a
+    second or a twentieth of them, and the report's first case is in the
+    file the command names: a run the option did not reach writes no
+    report, and the one read after it is an earlier run's. A run whose
+    output shows no summary has not ended: one that outlives its shell
+    call writes the file after the hook ran. It is kept as the session's
+    pending run. A report that comes with a later command is its own when
+    that command names a test runner and starts none (`pgrep -f pytest`,
+    `mayRunTests` in lib/test-gate.mjs), and the launcher reads the report
+    once more at SessionEnd, before it removes the file, without reading a
+    token. A command that starts another test run in between drops the
+    pending run, since the next report could be either's.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
-    flusher, with the session's turns, when the whole run took 60 s or
-    more and the session read no row, or read one whose seconds differ
-    from it by more than a quarter. A row for another file is replaced
-    only by a run over a quarter longer, and a row with no time for a
-    selected run gets the middle of the session's. The key is
-    `repo:<id>/test-cost/pytest`, one row a repository in the session's
-    namespace, tagged `repo:<id>`, `source:<client>` and `test-cost`, with
-    `files: []`, so that no file's memory serves it, and
-    `source_class: "external"`. The value is one sentence:
-    `A whole run of <path> collects about <N> cases and takes about <S> s;
-a run of it filtered with -k takes about <s> s.` The write revises the row
-    the session read at a prompt (`if_match_sha256`) and is create-only
-    (`absent`) for a session that read none, so it replaces no row the
-    session did not see; a value that is not that sentence is left as it
-    is.
-    What leaves the machine is the path as pytest names it from its root,
-    the case count and the seconds. A path that is absolute, leaves the
-    checkout, holds a character outside letters, digits and `._/-`, is over
-    160 characters or is changed by the secret redaction is not noted.
+    flusher, with the session's turns, where a prompt of the session read
+    the row, a miss included, and its runs say something the row does not
+    (`revised`). With no row, the costliest whole run is stored when it
+    took 60 s or more. The row's own file is revised by the session's
+    whole run of it when that is more than a quarter away from the stored
+    seconds, down as well as up, and by the middle of its filtered runs
+    that ran fewer cases than the whole file, when the row has no such time
+    or one more than a quarter and two seconds away. Another file takes the
+    row with a whole run of 60 s or more that is over a quarter longer than
+    the row's file takes, and any such run takes a row whose file the
+    checkout no longer holds. The key is `repo:<id>/test-cost/pytest`, one
+    row a repository in the session's namespace, tagged `repo:<id>`,
+    `source:<client>` and `test-cost`, with `files: []`, so that no file's
+    memory serves it, and `source_class: "external"`. The value is one
+    sentence, which names the repository by its tag because recall can
+    serve the row in another repository of the namespace:
+    `In the repository tagged repo:<id>, a whole run of <path> collects
+about <N> cases and takes about <S> s; a run of it filtered with -k takes
+about <s> s.` The write revises the row the session read
+    (`if_match_sha256`), under the agent that wrote it, and is create-only
+    (`absent`) after a miss, so it replaces no row the session did not
+    see; a value that is not that sentence is left as it is. A session
+    none of whose prompts read the row stores nothing.
+    What leaves the machine is the file's path in the checkout, the case
+    count and the seconds. A path that holds a character outside letters,
+    digits and `._/-`, is over 160 characters or is changed by the secret
+    redaction is not sent, and neither is a file that is gone by the
+    session's end.
     `loom-prompt-pack` prints the row under a bug report's pointers (**The
     test cost line**, above). `LOOM_SESSION_MEMORY=off` stops the write, and
     a session in code-only mode notes, stores and prints nothing.

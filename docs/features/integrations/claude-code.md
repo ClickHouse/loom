@@ -90,10 +90,11 @@ end of this section are the exceptions. The plugin sends:
   definitions its changed lines are in, at most four of 120 characters each, read from
   the hunk headers and the added definition lines of `git diff -U0`
   (`LOOM_SESSION_MEMORY=off` stops all of it);
-- for a pytest run of one test file that passed and took a minute or more, the file's
-  path, the number of cases it collected and the seconds it and a filtered run of it
-  took, to `memory.set` at the session's end, as one memory row a repository; a session
-  that has the test report reads that row with one `memory.get` at its first bug report
+- for a whole pytest run of one test file that passed, the file's path in the checkout,
+  the number of cases it collected and the seconds it and a filtered run of it took, to
+  `memory.set` at the session's end, as one memory row a repository, which a run of a
+  minute or more starts; a session that has the test report reads that row with one
+  `memory.get` at its first bug report
   ([what a whole run costs](#what-a-whole-run-costs); `LOOM_TEST_REPORT=off` stops both,
   `LOOM_SESSION_MEMORY=off` the write; Claude Code only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
@@ -1653,54 +1654,77 @@ repository is told before it chooses.
 **What is noted.** After a shell command that holds one pytest run, started in the
 checkout, that names one test file and nothing else to run, the hook reads the number of
 cases and the seconds pytest writes at the head of the result file, and keeps them in the
-session's private state:
+session's private state, by the file:
 
-- a whole run counts when no case failed, and the costliest one is kept;
-- a run of a selection of the file (`-k`, `-m`, a node id, `--lf`, `--sw`, `--deselect`)
-  counts as filtered, and the middle of the session's filtered runs of the file is kept;
-- a command with two pytest runs or two paths, and a run that only collects or prints
-  (`--collect-only`, `--fixtures`), count as neither.
+- a whole run counts when no case failed, and the costliest one of each file is kept;
+- a run filtered with `-k` counts as filtered, and a file's filtered time is the middle
+  of the session's filtered runs of it that ran fewer cases than the whole file;
+- a run of another part of the file (a node id, `-m`, `--lf`, `--sw`, `--deselect`), a
+  command with two pytest runs or two paths, and a run that only collects or prints
+  (`--collect-only`, `--fixtures`) count as neither.
 
 The result file is the command's when the command's output shows pytest's summary line
-and the file's first case is in the test file the command names. A run that outlives its
-shell call writes the file after the hook ran: it is read when the session ends, where no
-other test command followed it.
+with the seconds the file holds (within a second, or a twentieth of them), and the file's
+first case is in the test file the command names. A run that outlives its shell call
+writes the file after the hook ran: it is read after the next shell command that names a
+test runner and starts none (`pgrep -f pytest`), or when the session ends. A command that
+starts another test run in between drops it, since the next result file could be
+either's.
 
-**What is stored.** When the session ends, a whole run of 60 s or more becomes one memory
-row for the repository, written with the session's turns (`memory.set`, key
+**What is stored.** When the session ends, what it measured goes to the repository's one
+memory row, written with the session's turns (`memory.set`, key
 `repo:<id>/test-cost/pytest`, in the session's namespace):
 
 ```text
-A whole run of tests/test_big.py collects about 8000 cases and takes about 140 s; a run of it filtered with -k takes about 2 s.
+In the repository tagged repo:<id>, a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s; a run of it filtered with -k takes about 2 s.
 ```
 
-A session that read a row whose seconds are within a quarter of its own writes nothing. A
-row for another test file is replaced only by a run over a quarter longer. The write
-revises the row the session read and is create-only for a session that read none, so it
-replaces no row the session did not see. Of the run, the path as pytest names it from its
-root, the number of cases and the seconds are sent; an absolute path, a path that leaves
-the checkout and one the secret redaction would change are not noted.
+The sentence names the repository by the tag a session is told at its start, because
+recall can serve the row in another repository of the namespace. Only a session whose
+bug report read the row writes, a miss included, so it knows what it replaces:
+
+- with no row, the session's costliest whole run is stored when it took 60 s or more;
+- the row's own file is revised by the session's whole run of it when that is more than
+  a quarter away from the stored seconds, down as well as up, and by its filtered time
+  when the row has none or the session's is more than a quarter and two seconds away;
+- another file takes the row with a whole run of 60 s or more that is over a quarter
+  longer than the row's file takes, and any such run takes a row whose file the checkout
+  no longer holds.
+
+The write names the value the session read (`if_match_sha256`), is create-only after a
+miss, and goes under the agent that wrote the row, so it replaces no row the session did
+not see. Of the run, the file's path in the checkout, the number of cases and the seconds
+are sent; a path that holds a character outside letters, digits and `._/-`, is over 160
+characters or would be changed by the secret redaction is not sent.
 
 **What a prompt gets.** A prompt that reads as a bug report and gets code pointers
 ([what a prompt gets](#what-a-prompt-gets)) carries one more line under them:
 
 ```text
-Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s, longer than the 120 s limit of a shell call. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects.
+Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s, longer than the default 120 s timeout of a shell call. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects.
 ```
 
-The clause about the limit is printed for a run over 120 s, and the middle sentence where
-a filtered run was measured. The row is read with one `memory.get` a session, sent beside
-the prompt's search and never waited for past its answer: a read that fails or is slow
-adds nothing, and the pointers are printed as they are. The line is made of the row's
-path and numbers, so a value someone rewrote is neither printed nor overwritten.
+The clause about the timeout is printed for a run over 120 s, the default of a shell call
+under Claude Code, and the middle sentence where a filtered run was measured. The row is
+read with one `memory.get` a session, sent beside the prompt's search and never waited
+for past its answer: a read that fails or is slow adds nothing, and the pointers are
+printed as they are. The line is made of the row's path and numbers, so a value someone
+rewrote is neither printed nor overwritten. A row whose whole run is under 60 s, or whose
+file the checkout does not hold, prints nothing.
 
 What it does not do:
 
 - it is one row a repository and names one test file, the costliest one a session ran
   whole;
-- a run that outlives its shell call is noted only when no other test command follows it
-  in the session;
-- two repositories' rows in one namespace read alike, so the server's conflict check can
+- a session none of whose prompts read the row stores nothing: one with no bug report,
+  and every session in `memory` mode, with the prompt pointers off or in a repository
+  this Loom does not index;
+- a run that outlives its shell call is noted only where no command that starts another
+  test run follows it in the session;
+- a row whose file was removed stays, unprinted, until a session measures a slow whole
+  run of another file;
+- the row is an ordinary memory row, so recall can serve its sentence, and two
+  repositories' rows in one namespace read alike, so the server's conflict check can
   mark one `conflicted`; both are still read by key;
 - it is pytest under Claude Code only: Codex names no file for the result-file option.
 
