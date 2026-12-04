@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Table } from "@clickhouse/click-ui/Table";
-import { decideProposals, getMemoryById, listProposals, type MemoryProposal, type MemoryById } from "../../api";
+import { decideProposals, memoryHistory, listProposals, type MemoryProposal, type MemoryHistoryEntry } from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -38,7 +38,9 @@ export function ProposalsPanel() {
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState<{ proposal: MemoryProposal; row?: MemoryById; error?: string } | null>(null);
+  const [review, setReview] = useState<{ proposal: MemoryProposal; row?: MemoryHistoryEntry; error?: string } | null>(
+    null,
+  );
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // Accept and Reject stay in view for a role that cannot decide, with the role it needs.
@@ -53,16 +55,19 @@ export function ProposalsPanel() {
   const openReview = async (proposal: MemoryProposal) => {
     setReview({ proposal });
     try {
-      const row = await getMemoryById(identity.org, proposal.memory_id);
+      const { rows } = await memoryHistory({ ...scope, agent: "*" }, proposal.memory_key, 1);
+      const row = rows[0];
       setReview((current) =>
         current?.proposal === proposal
           ? {
               proposal,
               row,
               error:
-                !row.found ||
-                row.namespace !== identity.namespace ||
-                row.memory_key !== proposal.memory_key ||
+                !row ||
+                row.memory_id !== proposal.memory_id ||
+                row.status !== "proposed" ||
+                row.tombstoned_at ||
+                row.redacted_at ||
                 !row.content_sha256
                   ? "This proposal is no longer available. Refresh the list."
                   : undefined,

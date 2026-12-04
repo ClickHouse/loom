@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from server.core import namespace_write_marks
 from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
@@ -426,7 +427,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
             tombstoned_at=r.tombstoned_at,
             redacted_at=r.redacted_at,
             redaction_reason=r.redaction_reason,
-            content_sha256=_content_sha256_of_stored(r.value) if r.value else "",
+            content_sha256=sha256_value(memory_repo.parse_memory_value(r.value)) if r.value else "",
             actor=r.actor,
             source_class=r.source_class,
             agent=r.agent,
