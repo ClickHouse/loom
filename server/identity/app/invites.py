@@ -77,8 +77,10 @@ log = logging.getLogger(__name__)
 # The open invitations a namespace lists.
 _LISTED = 200
 # Invitation emails, so that the server's mail is no relay for a namespace admin (whom any
-# sign-up can make): per inviter, and per address invited. Past either the invitation is
-# still made, and its link is the inviter's to pass on.
+# sign-up can make): per org, which more sign-ups do not multiply, per inviter, and per
+# mailbox invited. Past any of them the invitation is still made, and its link is the
+# inviter's to pass on.
+_mail_by_org = Attempts("invite.mail.org", 100, 3600)
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
 _GONE = (
@@ -255,16 +257,28 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
     )
 
 
+def _mailbox(email: str) -> str:
+    """The mailbox an address reaches, its `+tag` dropped, so tagged spellings share one
+    limit."""
+    local, _, domain = email.lower().rpartition("@")
+    return f"{local.split('+', 1)[0]}@{domain}"
+
+
 async def _may_mail(org: str, inviter: str, email: str) -> bool:
-    """Whether this invitation may be emailed: the server sends mail, and neither the
-    inviter nor the address is past its limit."""
+    """Whether this invitation may be emailed: the server sends mail, and neither the org,
+    the inviter nor the mailbox is past its limit."""
     if not invite_mail.can_send():
         return False
-    # An address at its limit is refused before the inviter's attempt is counted, and an
-    # inviter at theirs before the address's is.
-    if await _mail_by_address.blocked(email):
+    mailbox = _mailbox(email)
+    # A mailbox or org at its limit is refused before the inviter's attempt is counted,
+    # and each limit before the next one's is.
+    if await _mail_by_address.blocked(mailbox) or await _mail_by_org.blocked(org):
         return False
-    return await _mail_by_inviter.allow(f"{org}/{inviter}") and await _mail_by_address.allow(email)
+    return (
+        await _mail_by_inviter.allow(f"{org}/{inviter}")
+        and await _mail_by_org.allow(org)
+        and await _mail_by_address.allow(mailbox)
+    )
 
 
 async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsListInvitesOutput:

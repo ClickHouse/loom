@@ -1,6 +1,7 @@
 """Attempt limits for the auth routes that run before a token exists to
-rate-limit by: sign-up, sign-in, OIDC sign-in starts and workload-token
-exchanges.
+rate-limit by (sign-up, sign-in, OIDC sign-in starts and workload-token
+exchanges), and for the invitation emails `grants.invite` sends, whose limits
+more sign-ups must not multiply.
 
 The attempts are rows of `loom.auth_attempts`, so every Loom process of the
 deployment counts the same ones. A key is stored as an HMAC keyed by the root

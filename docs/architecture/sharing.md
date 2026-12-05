@@ -228,9 +228,10 @@ accepted by whoever opens it signed in, and a handle Loom has not seen yet is re
 off infers it too, and there a grant by email would reach nobody.
 
 The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
-at most 20 invitations an hour per inviter and 3 a day per address, counted in
-`loom.auth_attempts` across the deployment (`server.auth.attempts`). Past either limit
-the invitation is still made, and its link is the inviter's to pass on.
+at most 100 invitations an hour per org, which more sign-ups do not multiply, 20 an hour
+per inviter and 3 a day per mailbox (an address with its `+tag` dropped), counted in
+`loom.auth_attempts` across the deployment (`server.auth.attempts`). Past any limit the
+invitation is still made, and its link is the inviter's to pass on.
 
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
@@ -247,7 +248,9 @@ opens again only when no grant at or above its role stands, so a failure after t
 row landed (a lost reply, a step after the write) leaves it used. A higher role the caller
 holds already stands. Its accepter opening the link again, as after a reply that was lost,
 is answered the role they hold now and writes nothing; once that grant is gone, the link
-is answered as used.
+is answered as used. So is a retry that lands while the first accept's grant is still
+being written, as the grant runs in that request right after the spend: the server has no
+request deadline to tell a grant still running from one that is gone.
 
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to

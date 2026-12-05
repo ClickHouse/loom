@@ -176,7 +176,8 @@ grants_accept_invite = Operation(
     input_model=GrantsAcceptInviteInput,
     output_model=GrantsAcceptInviteOutput,
     handler=handle_grants_accept_invite,
-    # A second call finds the link used and answers 404.
+    # A second call by its accepter is answered the role held, writing nothing; anyone
+    # else's finds the link used and answers 404, so no reply is replayed.
     idempotent=False,
     required_role=Role.VIEWER,
     audit=True,

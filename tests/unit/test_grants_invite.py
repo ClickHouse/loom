@@ -395,16 +395,19 @@ async def test_mail_waits_for_the_settings_then_counts_inviter_and_address(
             asked.append((self.name, key))
             return self.answer
 
+    monkeypatch.setattr(mod, "_mail_by_org", Gate("org", True))
     monkeypatch.setattr(mod, "_mail_by_inviter", Gate("inviter", True))
     monkeypatch.setattr(mod, "_mail_by_address", Gate("address", False))
     monkeypatch.setattr(invite_mail, "can_send", lambda: False)
-    assert await mod._may_mail("o", "ann", "m@example.com") is False
+    assert await mod._may_mail("o", "ann", "M+news@example.com") is False
     assert asked == []
     monkeypatch.setattr(invite_mail, "can_send", lambda: True)
-    assert await mod._may_mail("o", "ann", "m@example.com") is False
+    assert await mod._may_mail("o", "ann", "M+news@example.com") is False
     assert asked == [
         ("address blocked", "m@example.com"),
+        ("org blocked", "o"),
         ("inviter", "o/ann"),
+        ("org", "o"),
         ("address", "m@example.com"),
     ]
 
@@ -418,9 +421,21 @@ async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_addr
     assert to_one == [True, True, True, False]
     by_one = [await mod._may_mail("o", "bea", f"p{i}@example.com") for i in range(21)]
     assert by_one == [True] * 20 + [False]
-    # An address at its limit spends none of an inviter's.
-    assert [await mod._may_mail("o", "cid", "m@example.com") for _ in range(20)] == [False] * 20
+    # An address at its limit spends none of an inviter's, whatever `+tag` it carries.
+    tagged = [await mod._may_mail("o", "cid", f"m+{i}@example.com") for i in range(20)]
+    assert tagged == [False] * 20
     assert await mod._may_mail("o", "cid", "fresh@example.com") is True
+
+
+@pytest.mark.asyncio
+async def test_mail_stops_at_a_hundred_an_hour_per_org_however_many_inviters_sign_up(
+    auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(invite_mail, "can_send", lambda: True)
+    sent = [await mod._may_mail("o", f"new-{i}", f"p{i}@example.com") for i in range(101)]
+    assert sent == [True] * 100 + [False]
+    # Another org's room is its own.
+    assert await mod._may_mail("p", "new-0", "q@example.com") is True
 
 
 @pytest.mark.asyncio
