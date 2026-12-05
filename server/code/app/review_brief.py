@@ -263,13 +263,56 @@ async def _payload_for(
         if payload is not None and not is_open:
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
-    # A brief stored at an older payload version never settles (`brief:v<n>`): rebuild
-    # it, and serve the stored one only when the build cannot run.
-    stale = None
     if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
-        stale, payload = payload, None
+        # A brief stored at an older payload version never settles (`brief:v<n>`):
+        # rebuild it. When the rebuild fails, its notes go and the stored brief is served.
+        failure: Exception | None = None
+        with degradations.scoped() as notes:
+            try:
+                rebuilt, source = await _build(
+                    repo,
+                    org,
+                    ns,
+                    pr_number=pr_number,
+                    merge_sha=merge_sha,
+                    is_open=is_open,
+                    head_sha=head_sha,
+                    store=store,
+                )
+            except Exception as e:  # noqa: BLE001 — the stored brief is still an answer
+                rebuilt, failure = None, e
+        if rebuilt is not None:
+            degradations.restore(notes)
+            return rebuilt, source
+        degradations.partial("code.review_brief", "stored_brief_served", failure)
+        return payload, "precomputed"
     if payload is not None:
         return payload, "precomputed"
+    return await _build(
+        repo,
+        org,
+        ns,
+        pr_number=pr_number,
+        merge_sha=merge_sha,
+        is_open=is_open,
+        head_sha=head_sha,
+        store=store,
+    )
+
+
+async def _build(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    pr_number: int,
+    merge_sha: str,
+    is_open: bool,
+    head_sha: str,
+    store: bool,
+) -> tuple[dict[str, Any] | None, Source]:
+    """(payload, source) of a brief built on a miss: an open PR's at its head, else the
+    merged PR's from the ledger or the mirror."""
     with code_span("review_brief.build") as sp:
         if is_open:
             payload = (
@@ -295,8 +338,6 @@ async def _payload_for(
                 store=store,
             )
         span_attrs(sp, results=int(payload is not None))
-    if payload is None and stale is not None:
-        return stale, "precomputed"
     return payload, source
 
 

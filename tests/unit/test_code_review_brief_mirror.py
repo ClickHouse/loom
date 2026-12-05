@@ -19,6 +19,7 @@ import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import commit_coverage, review_brief_build, review_brief_sources
 from server.code.app.index import review_brief as rb
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.test_code_review_brief_sections import (
     DIFF,
@@ -573,9 +574,21 @@ async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
     async def _no_build(*args: Any, **kwargs: Any) -> dict[str, Any]:
         raise RuntimeError("mirror unreadable")
 
+    async def _no_facts(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise TimeoutError("ledger read timed out")
+
+    # The build itself fails, then a read before it: either way the stored brief is
+    # served, named as such, and the rebuild's own notes are dropped.
     monkeypatch.setattr(review_brief_build, "build_for_merge", _no_build)
-    kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
-    assert kept.source == "precomputed" and kept.sections == built.sections
+    for step in ("build", "facts"):
+        if step == "facts":
+            monkeypatch.setattr(wired["repo"], "pr_merge_facts", _no_facts)
+        degradations.begin()
+        kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+        assert kept.source == "precomputed" and kept.sections == built.sections
+        notes = [n.split(" (")[0] for n in degradations.current()]
+        assert "code.review_brief: stored_brief_served" in notes
+        assert "code.review_brief: brief_missing" not in notes
 
 
 # ---- the ledger path is byte-identical to the base brief ---------------------
