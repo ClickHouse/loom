@@ -264,8 +264,9 @@ class _InviteEntry(BaseModel):
     created_by: str
     created_at: datetime
     expires_at: datetime
-    # True when its maker no longer administers the namespace: the link admits nobody, and
-    # still holds the name until it is cancelled or expires.
+    # True when its maker no longer stands (no admin grant, a disabled account or a revoked
+    # subject): the link admits nobody, and still holds the name until it is cancelled or
+    # expires.
     stopped: bool = False
 
 

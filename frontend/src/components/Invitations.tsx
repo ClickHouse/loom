@@ -106,7 +106,7 @@ export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; ve
                 <span className="min-w-0 flex-1 truncate">{r.email}</span>
                 <span className="text-xs text-text-muted">
                   {r.stopped
-                    ? `stopped: ${subjectLabel(r.created_by, scope.org)} no longer administers this namespace`
+                    ? `stopped: made by ${subjectLabel(r.created_by, scope.org)}, who can no longer invite here`
                     : `${r.role}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}
                 </span>
                 <Button
@@ -123,7 +123,7 @@ export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; ve
           </ul>
         </>
       )}
-      {/* Even with no row shown: the newest read can all be links that admit nobody. */}
+      {/* Even with no row shown: the newest read can all hold roles this build does not know. */}
       {cut && (
         <p className="mt-1 text-xs text-text-muted">{`Only the newest ${fmtInt(INVITES_READ)} invitations were read.`}</p>
       )}

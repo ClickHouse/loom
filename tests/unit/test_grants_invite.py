@@ -54,7 +54,7 @@ class World:
         self.invites: dict[str, domain.Invite] = {}
         self.writes: list[domain.Invite] = []
         # Rows' owners: an account's handle, or whatever `namespace.register` was given.
-        self.accounts = {"robin", "platform@acme.example"}
+        self.accounts = {"robin", "platform@acme.example", "robin@corp.example"}
         # Handles a live grant in the org is stored under, as stored.
         self.granted = {"Carol", "bob@example.com"}
         self.verified = {"sso@example.com": "sso-handle"}
@@ -118,7 +118,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return w.verified.get(subject.lower(), subject)
 
     async def verified_tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
-        return [subject], subject.lower() in w.verified or subject.lower() in w.email_handles
+        alias = w.verified.get(subject.lower())
+        spellings = [subject, alias] if alias else [subject]
+        return spellings, bool(alias) or subject.lower() in w.email_handles
 
     async def create_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> None:
         # Written under the handle a verified email ties to, as the real one writes it.
@@ -341,7 +343,8 @@ async def test_a_mail_limit_that_cannot_be_read_leaves_no_link_listed(world: Wor
 
 @pytest.mark.asyncio
 async def test_a_verified_email_an_account_signs_in_as_is_granted_at_once(world: World) -> None:
-    out = await invite("robin@corp.example")
+    """Under the handle as stored, whatever the case typed: grants are read by subject."""
+    out = await invite("Robin@Corp.Example")
     assert (out.outcome, out.subject, out.link_path) == ("granted", "robin@corp.example", "")
     assert [g.subject for g, _ in world.grants] == ["robin@corp.example"]
 

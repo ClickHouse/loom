@@ -199,8 +199,8 @@ def test_a_link_stops_when_its_maker_loses_admin(
     ann = mint_test_token(
         is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
     )
-    _register(control_plane_url, ann, org, ns, "ann-admin")  # ann's admin is her own grant
-    _, secret = _invite(control_plane_url, ann, org, ns, "robin@example.com")
+    _register(control_plane_url, ann, org, ns, "ann-admin")  # ann's admin role is a grant
+    invite_id, secret = _invite(control_plane_url, ann, org, ns, "robin@example.com")
 
     # Another admin stays, so ann's grant can go.
     grant = {"org": org, "namespace": ns, "subject": "bea-admin", "role": "admin"}
@@ -223,3 +223,11 @@ def test_a_link_stops_when_its_maker_loses_admin(
     r = _post(control_plane_url, person, "grants.accept_invite", accept)
     assert r.status_code == 404, r.text
     assert "no longer administers" in r.text
+
+    # It still holds the name: listed as stopped, for another admin to cancel.
+    scope = {"org": org, "namespace": ns}
+    r = _post(control_plane_url, bea, "grants.list_invites", scope)
+    assert r.status_code == 200, r.text
+    assert [(x["invite_id"], x["stopped"]) for x in r.json()["rows"]] == [(invite_id, True)]
+    r = _post(control_plane_url, bea, "grants.cancel_invite", {**scope, "invite_id": invite_id})
+    assert r.status_code == 200 and r.json()["cancelled"] is True, r.text

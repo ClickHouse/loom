@@ -27,8 +27,8 @@ export interface OpenInvite {
   created_by: string;
   created_at: string;
   expires_at: string;
-  // Its maker no longer administers the namespace: it admits nobody, but holds the name
-  // until it is cancelled or expires.
+  // Its maker can no longer invite here (no admin grant, a disabled account or a revoked
+  // subject): it admits nobody, but holds the name until it is cancelled or expires.
   stopped: boolean;
 }
 

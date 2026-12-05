@@ -56,10 +56,10 @@ const open = {
 };
 
 describe("OpenInvitations", () => {
-  it("marks a link whose maker no longer administers the namespace, and still cancels it", async () => {
+  it("marks a link whose maker can no longer invite here, and still cancels it", async () => {
     vi.mocked(listInvites).mockResolvedValue({ rows: [{ ...open, stopped: true }], truncated: false });
     render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />);
-    expect(await screen.findByText("stopped: ann no longer administers this namespace")).toBeInTheDocument();
+    expect(await screen.findByText("stopped: made by ann, who can no longer invite here")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel the invitation to pat@example.com" })).toBeEnabled();
   });
 

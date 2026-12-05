@@ -270,7 +270,7 @@ through an invitation: the link went to that address, and opening it proves the 
 got it. The whole link is a fragment, which a browser never sends to a server or puts in a
 Referer. Namespaces in your org moves it out of the address into the tab's session
 storage, where it waits until the person accepts it or closes the card, or the server
-refuses it; where the browser refuses that storage, the card holds it until the page goes.
+refuses it; where the browser refuses that storage, the page holds it until it reloads.
 
 ## Consistency
 

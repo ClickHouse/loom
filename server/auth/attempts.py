@@ -68,9 +68,11 @@ class Attempts:
             return False
 
     async def blocked(self, key: str) -> bool:
-        """Whether `key` is at its limit, for a limit that counts failures only
-        (a wrong device code, a refused callback): checked before the attempt,
-        `record`ed after one that failed. A process too busy to check refuses."""
+        """Whether `key` is at its limit, recording nothing: for a limit that
+        counts failures only (a wrong device code, a refused callback), checked
+        before the attempt and `record`ed after one that failed; or to check a
+        limit `allow` counts before another limit spends its room. A process too
+        busy to check refuses."""
         known = (self.kind, _digest(key))
         if _known_over.get(known, 0.0) > _clock():
             return True

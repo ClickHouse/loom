@@ -126,21 +126,21 @@ def _person(to: str) -> str:
 
 async def _held(org: str, person: str) -> str | None:
     """The subject an account signs in as for `person`, as stored; None when there is
-    none. An email counts only through the handle it is verified for: a row's
+    none. An email counts only through the account it is verified for: a row's
     `owner_email` and a grant's subject are whatever their writer typed. A handle counts
     when an active row is owned under it or a live grant in the org is stored under it
     (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
     refuses such a name (`self_signup._refuse_empowered`), so no later account takes
     a grant meant for it."""
-    from server.auth.aliases import canonical_subject, verified_tie
+    from server.auth.aliases import verified_tie
 
-    subject = await canonical_subject(org, person)
-    if subject != person:
-        return subject
     if "@" in person:
-        # Verified for an account whose login handle is itself an email: held as typed,
-        # the subject grants.create writes it under.
-        return person if (await verified_tie(org, person))[1] else None
+        spellings, tied = await verified_tie(org, person)
+        handle = next((s for s in spellings if "@" not in s), None)
+        if handle or not tied:
+            return handle
+        # An account whose login handle is itself an email: its handle as stored.
+        return await namespaces_repo.account_handle(org, person) or person.lower()
     handle = await namespaces_repo.account_handle(org, person)
     return handle or await grants_repo.granted_spelling(org, person)
 
