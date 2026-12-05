@@ -3300,7 +3300,8 @@
           "revoke",
           "actor",
           "user_id",
-          "session_id"
+          "session_id",
+          "if_match_sha256"
         ]
       },
       "nested": {

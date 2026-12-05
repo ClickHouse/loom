@@ -1070,6 +1070,7 @@
  "oidc_jit_email_domains": "",
  "oidc_jit_org": "",
  "oidc_jit_provision": false,
+ "oidc_platform_admin_group": "",
  "openai_base_url": "https://api.openai.com/v1",
  "ops_incidents_error_share": 0.1,
  "ops_incidents_min_requests": 20,

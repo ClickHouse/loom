@@ -21,7 +21,10 @@
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
 // and module-level code do not; a unit of any other file passes whatever its
-// kind. A test or a file of a test data directory passes when the prompt asks
+// kind. Module-level code passes as the first result of an answer the pick
+// model worded `high` or `medium` (below): the model read the prompt against
+// its candidates and put that unit first. A test or a file of a test data
+// directory passes when the prompt asks
 // for tests or names its file, a document when the prompt asks for
 // documentation or names its file, and a numbered Python migration, a C or
 // C++ file in a directory below a directory named `external`, a top-level

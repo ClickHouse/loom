@@ -1283,8 +1283,9 @@ class MemorySweepExpiredOutput(BaseModel):
 
 
 class MemoryVerifyInput(BaseModel):
-    """Attest or revoke, refusing a changed source with retryable 503
-    `ADMISSION_CONTENDED` without writing a memory version; review the current row
+    """Attest or revoke, refusing content other than `if_match_sha256` with 409
+    `PRECONDITION_FAILED` and a source that changes during the call with retryable 503
+    `ADMISSION_CONTENDED`. A refusal writes no memory version; read the current row
     before retrying.
 
     Address the row by `memory_id`, or by `namespace` + `memory_key` with the
@@ -1309,6 +1310,10 @@ class MemoryVerifyInput(BaseModel):
     memory_key: str = ""
     # True clears the attestation instead of making one.
     revoke: bool = False
+    # The `content_sha256` `memory.get` or `memory.get_by_id` returned for the content
+    # being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED`
+    # and writes nothing; '' checks nothing.
+    if_match_sha256: str = ""
     # Attester recorded when the server runs without auth (`human:` / `process:` +
     # subject); under auth the token decides.
     actor: str = ""
