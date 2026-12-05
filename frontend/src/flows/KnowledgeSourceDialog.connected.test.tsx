@@ -22,6 +22,8 @@ vi.mock("../api/knowledgeSources", async (load) => ({
 const LINK = "https://drive.google.com/file/d/selected-file/view";
 const OTHER = "https://docs.google.com/document/d/selected-doc/edit";
 const NS = { org: "acme", namespace: "col-team" };
+/** The place the dialog adds to: a collection, which the copy never calls a namespace. */
+const PLACE = { ...NS, label: "Team library", noun: "collection" as const };
 const connections = (connected = true, available = true, stored = connected) => ({
   connections: [
     {
@@ -58,6 +60,14 @@ const result = (dry_run = true) => ({
   config: {},
   probe: { documents: 0, more: false, sample: [], checked: 2, sampled: false },
   dry_run,
+  // A connected shared-folder source of single files, as the server states its rule.
+  access_rule: {
+    reader_policy: "source_permission_checked",
+    reason: "",
+    stores_copy: true,
+    later_matches: false,
+    limits: ["groups_not_expanded", "link_shares_not_read"],
+  },
 });
 const parsedLinks = (links: string[]) => ({
   links: links.map((link) => {
@@ -89,9 +99,7 @@ afterEach(() => {
 });
 
 function open(onAdded = vi.fn()) {
-  render(
-    <AddSourceDialog open onOpenChange={() => {}} {...NS} label="Team library" allowShared={false} onAdded={onAdded} />,
-  );
+  render(<AddSourceDialog open onOpenChange={() => {}} {...PLACE} allowShared={false} onAdded={onAdded} />);
   return onAdded;
 }
 async function fill() {
@@ -314,16 +322,7 @@ describe("connected account to document source", () => {
     let resolve!: (value: ReturnType<typeof result>) => void;
     const onOpenChange = vi.fn();
     const onAdded = vi.fn();
-    render(
-      <AddSourceDialog
-        open
-        onOpenChange={onOpenChange}
-        {...NS}
-        label="Team library"
-        allowShared={false}
-        onAdded={onAdded}
-      />,
-    );
+    render(<AddSourceDialog open onOpenChange={onOpenChange} {...PLACE} allowShared={false} onAdded={onAdded} />);
     await fill();
     await check();
     vi.mocked(addKnowledgeSource).mockImplementationOnce(
@@ -377,7 +376,7 @@ describe("connected account to document source", () => {
   });
 
   it("clears a shared credential draft when administration is removed while the dialog is open", async () => {
-    const props = { open: true, onOpenChange: vi.fn(), ...NS, label: "Team library", onAdded: vi.fn() };
+    const props = { open: true, onOpenChange: vi.fn(), ...PLACE, onAdded: vi.fn() };
     const { rerender } = render(<AddSourceDialog {...props} allowShared />);
     await screen.findByText("Using reader@example.com.");
     await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
@@ -392,7 +391,7 @@ describe("connected account to document source", () => {
   });
 
   it("clears a typed shared credential when the account is switched", async () => {
-    render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Team library" allowShared onAdded={vi.fn()} />);
+    render(<AddSourceDialog open onOpenChange={() => {}} {...PLACE} allowShared onAdded={vi.fn()} />);
     await screen.findByText("Using reader@example.com.");
     await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
     fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: "private-shared-key" } });
@@ -400,6 +399,36 @@ describe("connected account to document source", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
     // The key belonged to the shared account mode: switching away dropped it.
     expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
+  });
+
+  it("says at the account choice that Check states who reads", async () => {
+    const depends = "Who can read the copies depends on the provider and on this account. Check states it.";
+    const shared =
+      "Everyone who can see this collection can read the copies. The provider's permissions are not checked.";
+    render(<AddSourceDialog open onOpenChange={() => {}} {...PLACE} allowShared onAdded={vi.fn()} />);
+    await screen.findByText("Using reader@example.com.");
+    expect(screen.getByText(depends)).toBeVisible();
+    expect(screen.queryByText(shared)).toBeNull();
+    // Neither sentence the dialog used to state on its own remains, for either account.
+    const gone = [/readers whose access Loom can verify/, /read this destination/, /permissions are not mirrored/];
+    for (const old of gone) expect(screen.queryByText(old)).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+    expect(screen.getByText(shared)).toBeVisible();
+    expect(screen.queryByText(depends)).toBeNull();
+    for (const old of gone) expect(screen.queryByText(old)).toBeNull();
+
+    // Check then states the rule, in the words of the place the source is added to.
+    await userEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    await fill();
+    await check();
+    const review = screen.getByText(/Access checked for 2 items/).closest('[role="status"]');
+    expect([...(review?.querySelectorAll("p") ?? [])].slice(1).map((line) => line.textContent)).toEqual([
+      "Someone reads a copy only if they can see this collection and the provider's permissions, as Loom last listed them, also admit them.",
+      "A file shared only with a group is shown to no one through that group.",
+      "A file shared only by link is shown to no one through the link.",
+      "Only the files selected are imported.",
+    ]);
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
   });
 
   it("keeps keyboard focus on Refresh account during its own read", async () => {

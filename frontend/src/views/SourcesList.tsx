@@ -29,6 +29,7 @@ import {
   syncCounts,
   unconvertedDetail,
   type KnowledgeSource,
+  type PlaceNoun,
   type SyncTone,
 } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/trackerSources";
@@ -143,7 +144,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
 }
 
 /** The place a list belongs to: what the add dialog's title names, and what the copy calls it. */
-export type SourcesPlace = { label: string; noun: "repository" | "namespace" | "collection" };
+export type SourcesPlace = { label: string; noun: PlaceNoun };
 
 interface SourcesListProps {
   org: string;
@@ -393,7 +394,13 @@ function ScopedSourcesList({
       )}
       {details && (
         <Suspense fallback={null}>
-          <SourceDetailsDialog org={org} namespace={namespace} name={details} onClose={() => setDetails(null)} />
+          <SourceDetailsDialog
+            org={org}
+            namespace={namespace}
+            name={details}
+            noun={place.noun}
+            onClose={() => setDetails(null)}
+          />
         </Suspense>
       )}
       {adding && (
@@ -403,6 +410,7 @@ function ScopedSourcesList({
             org={org}
             namespace={namespace}
             label={place.label}
+            noun={place.noun}
             allowShared={manageable}
             onOpenChange={(v) => {
               if (!v) setAdding(false);

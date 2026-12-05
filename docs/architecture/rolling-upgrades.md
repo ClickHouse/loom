@@ -1272,6 +1272,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
     check this rule.
 
+83. **The dashboard adds a document source only after a stated access rule** (no
+    migration): N's dashboard words who reads a source's copies from the `access_rule`
+    of `knowledge.source.list`, `inspect` and `add`
+    ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)),
+    and its **Add source** needs a Check whose answer carries a policy it words. N-1
+    answers no `access_rule`. While both builds serve, a Check that a replica of N-1
+    answers states no rule: the add dialog says the server did not say who can read the
+    copies and keeps Add off until a Check is answered by N, and a source's details say
+    the server does not say. No answer reads as a rule the server did not state. N-1's
+    dashboard bundle ignores the field, and `knowledge.source.add` outside the dashboard
+    needs no rule. No gate holds the rollout, and a rollback leaves nothing behind.
+    `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
+    mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
