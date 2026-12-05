@@ -2272,7 +2272,10 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
     assert [a for a in seen if "ls-tree" in a] and not [a for a in seen if "diff" in a]
     assert (await verdict(blob_diff, other))[0] == ("unsettled", ["symbols:drifted:1"])
     assert (await verdict(_SHIFT_DIFF, same))[0] == ("unsettled", ["symbols:drifted:1"])
-    # a rename's lines are placed on its new path, so its old blob is read there
+    # a rename's lines are placed on its new path: a head without that path holds no row
+    # of them, and one that has it is read there
+    got, _ = await verdict(renamed, {"src/Functions/was.cpp": old + "9" * 33})
+    assert not [c for c in got[1] if "drift" in c]
     assert (await verdict(renamed, same))[0][1] == []
     renamed_over = {"src/Functions/was.cpp": old + "9" * 33, **other}
     got, _ = await verdict(renamed, renamed_over)
@@ -2313,17 +2316,17 @@ def test_old_blobs_names_each_files_old_blob_under_both_its_paths() -> None:
         "--- a/src/bare.cpp\n+++ b/src/bare.cpp\n@@ -1 +1 @@\n-a\n+b\n"
     )
     assert rb.old_blobs(diff) == {
-        "src/a.cpp": "1111111",
-        "src/new.cpp": "0000000",
-        "src/gone.cpp": "4444444",
-        "src/old.cpp": "",
-        "src/moved.cpp": "",
-        "src/run.sh": "",
-        "img.png": "5555555",
-        "src/x.cpp": "",
-        "src/y.cpp": "",
-        "src/empty.h": "0000000",
-        "src/my file.cpp": "7777777",
+        "src/a.cpp": ("1111111", False),
+        "src/new.cpp": ("0000000", True),
+        "src/gone.cpp": ("4444444", False),
+        "src/old.cpp": ("", False),
+        "src/moved.cpp": ("", True),
+        "src/run.sh": ("", False),
+        "img.png": ("5555555", False),
+        "src/x.cpp": ("", False),
+        "src/y.cpp": ("", True),
+        "src/empty.h": ("0000000", False),
+        "src/my file.cpp": ("7777777", False),
     }
     # a file copied from a modified file: its own section names its old blob in either
     # order, and one with hunks and no `index` line stays absent
@@ -2337,9 +2340,12 @@ def test_old_blobs_names_each_files_old_blob_under_both_its_paths() -> None:
     )
     no_index = modified.replace("index 1111111..2222222 100644\n", "")
     for both in (modified + copied, copied + modified):
-        assert rb.old_blobs(both) == {"src/x.cpp": "1111111", "src/y.cpp": ""}
+        assert rb.old_blobs(both) == {"src/x.cpp": ("1111111", False), "src/y.cpp": ("", True)}
     for both in (no_index + copied, copied + no_index):
-        assert rb.old_blobs(both) == {"src/y.cpp": ""}
+        assert rb.old_blobs(both) == {"src/y.cpp": ("", True)}
+    # a series of patches that changes one file twice names two old blobs for its lines
+    again = modified.replace("1111111..2222222", "2222222..3333333")
+    assert rb.old_blobs(modified + again) == {}
 
 
 class _RetriesRepo(_WiringRepo):

@@ -299,14 +299,17 @@ def _git_header_paths(line: str) -> tuple[str, str]:
     return "", ""
 
 
-def old_blobs(diff: str) -> dict[str, str]:
-    """{path: the blob its old side had} for each file of a git diff, under its old and
-    its new path: the blob from the `index <old>..<new>` line, all zeros for a file the
-    diff adds, and '' for a file git names with no `index` line and no hunk (a rename, a
-    copy or a mode change that leaves the text as it was). A file with hunks and no
-    `index` line, as a diff not made by git has, is absent, whatever another section
-    says of its path."""
-    out: dict[str, str] = {}
+def old_blobs(diff: str) -> dict[str, tuple[str, bool]]:
+    """{path: (the blob its old side had, whether the file arrives at that path)} for
+    each file of a git diff, under its old and its new path: the blob from the
+    `index <old>..<new>` line, all zeros for a file the diff adds, and '' for a file git
+    names with no `index` line and no hunk (a rename, a copy or a mode change that
+    leaves the text as it was). A file arrives at the new path of an add, a rename or a
+    copy. A file with hunks and no `index` line, as a diff not made by git has, is
+    absent, and so is a path two sections own (a series of patches), whatever another
+    section says of it."""
+    out: dict[str, tuple[str, bool]] = {}
+    owned: set[str] = set()
     unplaced: set[str] = set()
     old = new = blob = ""
     open_ = False
@@ -314,10 +317,15 @@ def old_blobs(diff: str) -> dict[str, str]:
     def close() -> None:
         # a section owns its new path (its old one when it deletes the file); a copy's
         # or rename's other path holds only when no section of its own names it
-        if open_ and (old or new):
-            out[new or old] = blob
-            if old and new:
-                out.setdefault(old, blob)
+        if not open_ or not (old or new):
+            return
+        path = new or old
+        if path in owned:
+            unplaced.add(path)
+        owned.add(path)
+        out[path] = (blob, bool(new) and new != old)
+        if old and new and old != new:
+            out.setdefault(old, (blob, False))
 
     for line in diff.split("\n"):
         line = line.removesuffix("\r")

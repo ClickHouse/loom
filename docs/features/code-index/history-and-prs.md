@@ -301,12 +301,14 @@ line. One `git diff --name-only` on the mirror finds them, and a failed read kee
 brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
 hold, so its drift is read off the blobs it names: a file drifted when the old blob its
 `index` line names is not the file at the path its lines are placed on (its new path)
-at the commit the rows are at (one `git ls-tree`), and a file it adds drifted when that
-commit already holds it. A file git
-names with no `index` line and no hunk (a rename, a copy or a mode change that changes
-no line) has no line to place, nor does a post-image sent with no diff; a file with
-hunks and no `index` line, as in a diff not made by git, drifted. A function the PR
-changes in a test file is not listed: it is no coverage obligation.
+at the commit the rows are at (one `git ls-tree`). A file that arrives at its path (one
+the diff adds, or a rename's or a copy's new path) drifted only when that commit holds
+another file there; with none, no row holds its lines. A file git names with no `index`
+line and no hunk (a rename, a copy or a mode change that changes no line) has no line
+to place, nor does a post-image sent with no diff. A file with hunks and no `index`
+line, as in a diff not made by git, drifted, and so did a file two sections of the diff
+change (a series of patches). A function the PR changes in a test file is not listed:
+it is no coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
