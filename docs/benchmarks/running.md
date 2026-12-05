@@ -368,14 +368,14 @@ fixed number of sync passes in its own process.
 The `registered` input adds that many registrations beyond `sources`, so a run can hold more
 registered sources than it copies. Each is the row `knowledge.source.worker_register`
 writes, built with the same encoder and written with the same store call after the same
-selection check, without the preview proof and the operation's other checks (caller, lease,
-quota and name), so thousands fit a run's setup time. Extra registration `j` lives in
-collection `j % collections`, under that collection's owner, and copies the worker, profile,
-account and generations of the source registered there first, so it needs at least as many
-sources as collections. Each is a `live` registration: active and counted against its
-collection's source quotas, but one the sync keeps no copy of, so a pass reads it in its
-source scan and drops it before any lease, state read or worker request. A person can
-register a live source through the same operations; no operation pauses a worker
+selection check, without the preview proof and the operation's other checks (the driver's
+own quota check stands in for the quota one), so thousands fit a run's setup time. Extra
+registration `j` lives in collection `j % collections`, under that collection's owner, and
+copies the worker, profile, account and generations of the source registered there first, so
+it needs at least as many sources as collections. Each is a `live` registration: active and
+counted against its collection's source quotas, but one the sync keeps no copy of, so a pass
+reads it in its source scan and drops it before any lease, state read or worker request. A
+person can register a live source through the same operations; no operation pauses a worker
 registration. The `sources` registrations go through the full setup and are the eligible
 ones. The driver refuses a run that would put a collection past the lesser of
 `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` and

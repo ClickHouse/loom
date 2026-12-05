@@ -22,17 +22,17 @@ profile when `i // 2` is even and the mapped-tool profile otherwise; each select
 
 `--registered` adds that many registrations beyond the sources, each the row
 `knowledge.source.worker_register` writes, through the same row encoder
-(`encode_worker_source`) and store writer (`sources.insert_worker_registration`), without
-the preview proof and the operation's other checks (caller, lease, quota and name); the
-selection check runs. Registration `j` lives in collection `j % collections` and copies the
-binding (worker, profile, account and generations) that source `j % collections` was
-registered with, so it needs at least as many sources as collections. Each is a `live`
-registration: active and counted against the collection's quotas, but one the sync keeps no
-copy of (`worker_copied`), so a pass reads it in its source scan and drops it before any
-lease, state read or worker request. A live source is one a person can register through the
-same setup operations, which a paused one is not. After seeding, the driver reads the
-registry back as a pass does and refuses a run whose registered and eligible counts are not
-the planned ones.
+(`encode_worker_source`) and store writer (`sources.insert_worker_registration`) after its
+selection check, without the preview proof and the operation's other checks, for which
+`require_seed_room` stands in on quota. Registration `j` lives in collection
+`j % collections` and copies the binding (worker, profile, account and generations) that
+source `j % collections` was registered with, so it needs at least as many sources as
+collections. Each is a `live` registration: active and counted against the collection's
+quotas, but one the sync keeps no copy of (`worker_copied`), so a pass reads it in its
+source scan and drops it before any lease, state read or worker request. A live source is
+one a person can register through the same setup operations, which a paused one is not.
+After seeding, the driver reads the registry back as a pass does and refuses a run whose
+registered and eligible counts are not the planned ones.
 
 After setup the driver runs `--passes` sync passes in this process, each the pass the
 `knowledge_source_sync` worker runs (`run_sync()` over every source), `--pass-interval`
@@ -93,7 +93,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -119,8 +119,8 @@ _SETUP_ATTEMPTS = 5
 _ADMIN = "capacity-admin"
 # Every percentile summary has exactly these keys.
 SUMMARY_KEYS = ("count", "mean", "p50", "p90", "p99", "max")
-# The workflow's Measure step runs 75 minutes; setup gets `--setup-allowance` of them (15 by
-# default), the passes the rest.
+# The workflow's Measure step runs 75 minutes; setup gets `--setup-allowance` seconds of it
+# (900 by default), the passes the rest.
 STEP_BUDGET_SECONDS = 75 * 60
 SETUP_ALLOWANCE_SECONDS = 15 * 60
 # The mode of every registration beyond `--sources`: active, and never copied by the sync.
@@ -651,8 +651,14 @@ def validate_metrics(doc: Any) -> list[str]:
     totals = doc["totals"]
     problems += _check_fields("totals", totals, _TOTALS)
     if not problems:
-        names = ("copy_latency_ms", "check_latency_ms", "turn_seconds")
-        for name in (*names, "scan_seconds", "select_seconds"):
+        names = (
+            "copy_latency_ms",
+            "check_latency_ms",
+            "turn_seconds",
+            "scan_seconds",
+            "select_seconds",
+        )
+        for name in names:
             problems += _check_summary(f"totals.{name}", totals[name])
         if totals["passes"] != len(doc["passes"]):
             problems.append("totals.passes: does not match the pass list")
@@ -860,7 +866,7 @@ def registration_name(index: int) -> str:
     return f"reg{index:05d}"
 
 
-def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]) -> Iterable[Any]:
+def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]) -> Iterator[Any]:
     """The `--registered` rows, in order: registration `j` copies the binding of the source
     `templates[j % collections]` was registered as, in `INELIGIBLE_MODE`, through the row
     encoder `knowledge.source.worker_register` uses."""
@@ -873,13 +879,20 @@ def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]
     )
 
     collections = len(templates)
-    bindings = {c: decode_worker_source(src)[0] for c, src in templates.items()}
+    # Only the selection, name and id vary by row; each collection's config is built once.
+    settled = {
+        c: WorkerSourceConfig.model_validate(
+            {
+                **decode_worker_source(src)[0].model_dump(),
+                "mode": INELIGIBLE_MODE,
+                "interval_seconds": None,
+            }
+        )
+        for c, src in templates.items()
+    }
     for j in range(config.registered):
         c = j % collections
-        source, bound = templates[c], bindings[c]
-        settled = WorkerSourceConfig.model_validate(
-            {**bound.model_dump(), "mode": INELIGIBLE_MODE, "interval_seconds": None}
-        )
+        source = templates[c]
         kind = plans[c].kind
         # The selection check the registration makes of what it is sent.
         selection = checked_worker_selection(
@@ -895,7 +908,7 @@ def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]
             name=registration_name(j),
             source_id=uuid.uuid4(),
             owner=source.owner_subject,
-            config=settled,
+            config=settled[c],
             selection=selection,
         )
 
@@ -920,7 +933,7 @@ async def seed_registrations(
                 raise HarnessError(f"{plans[c].name}: not registered, so nothing to copy")
             templates[c] = found
     # Each row is built only when a writer takes it, never all of them up front.
-    rows = iter(seed_rows(config, plans, templates))
+    rows = seed_rows(config, plans, templates)
 
     async def writer() -> None:
         for row in rows:
