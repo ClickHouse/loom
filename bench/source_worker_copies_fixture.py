@@ -3,8 +3,8 @@
 
 Runs in the source worker's own environment (its wheel and lock), not Loom's:
 
-    python -I bench/source_worker_copies_fixture.py prepare --dir DIR --org ORG --collections 4 \
-        --orgs 1
+    python -I bench/source_worker_copies_fixture.py prepare --dir DIR --org ORG --collections 4
+    python -I bench/source_worker_copies_fixture.py prepare --dir DIR --org ORG --orgs 3
     python -I bench/source_worker_copies_fixture.py serve --dir DIR
 
 `prepare` writes synthetic keys and certificates under one fixture CA, the worker's

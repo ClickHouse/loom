@@ -345,11 +345,12 @@ def listing_state(
 
 
 def listing_by_org(
-    listing: dict[str, list[str]], org_of: dict[str, str]
+    listing: dict[str, list[str]], org_of: dict[str, str], orgs: Iterable[str]
 ) -> dict[str, dict[str, int]]:
-    """`listing`'s served, unserved and never listed counts in each org of `org_of`, which
-    maps each source to its org's name."""
-    counts = {org: dict.fromkeys(("served", "unserved", "never"), 0) for org in org_of.values()}
+    """`listing`'s served, unserved and never listed counts in each of `orgs`, an org with
+    no source counting zeros, as `setup.by_org` does. `org_of` maps each source to its
+    org."""
+    counts = {org: dict.fromkeys(("served", "unserved", "never"), 0) for org in orgs}
     for state, names in listing.items():
         for name in names:
             counts[org_of[name]][state] += 1
@@ -818,25 +819,25 @@ def admin_name(org_index: int) -> str:
 
 
 async def _setup_org(
-    setup: _Setup, harness: dict[str, Any], org_index: int
-) -> tuple[dict[int, str], dict[tuple[int, str], str]]:
+    setup: _Setup, harness: dict[str, Any], org_index: int, org: str
+) -> tuple[dict[tuple[int, int], str], dict[tuple[int, int, str], str]]:
     """One org's collections, grants, approvals and accounts, as its administrator and
-    owners would set them up. Returns the owners' tokens by collection and the accounts'
-    connection ids by (collection, kind), which its registrations use."""
-    org = harness_orgs(harness)[org_index]
+    owners would set them up. Returns the owners' tokens by (org_index, collection) and
+    the accounts' connection ids by (org_index, collection, kind) for its registrations."""
     collections = int(harness["collections"])
+    worker_id, digests = harness["worker_id"], harness["profiles"]
     mine = [a for a in harness["accounts"] if a["org"] == org]
     owners = {a["collection"]: a["owner"] for a in mine}
-    accounts = {(a["collection"], a["kind"]): a["connection_id"] for a in mine}
+    accounts = {(org_index, a["collection"], a["kind"]): a["connection_id"] for a in mine}
     if len(accounts) != collections * len(KINDS):
         raise HarnessError(
             f"harness.json: expected one account per collection and profile in {org}"
         )
     await _seed_identities(org, [admin_name(org_index), *owners.values()])
     admin = _bearer(admin_name(org_index), org, ["*"], "org_admin")
-    worker_id, digests = harness["worker_id"], harness["profiles"]
     owner_tokens = {
-        c: _bearer(owners[c], org, [collection_name(c)], "writer") for c in range(collections)
+        (org_index, c): _bearer(owners[c], org, [collection_name(c)], "writer")
+        for c in range(collections)
     }
     for c in range(collections):
         ns = collection_name(c)
@@ -866,12 +867,12 @@ async def _setup_org(
             await setup.call(
                 "knowledge.source.worker_enroll",
                 org,
-                owner_tokens[c],
+                owner_tokens[(org_index, c)],
                 {
                     "namespace": ns,
                     "worker_id": worker_id,
                     "profile_digest": digests[kind],
-                    "connection_id": accounts[(c, kind)],
+                    "connection_id": accounts[(org_index, c, kind)],
                     "connection_generation": "1",
                 },
             )
@@ -886,10 +887,10 @@ async def run_setup(
     worker_id, digests = harness["worker_id"], harness["profiles"]
     owner_tokens: dict[tuple[int, int], str] = {}
     accounts: dict[tuple[int, int, str], str] = {}
-    for k in range(len(orgs)):
-        tokens, linked = await _setup_org(setup, harness, k)
-        owner_tokens |= {(k, c): token for c, token in tokens.items()}
-        accounts |= {(k, c, kind): connection for (c, kind), connection in linked.items()}
+    for k, org in enumerate(orgs):
+        tokens, linked = await _setup_org(setup, harness, k, org)
+        owner_tokens |= tokens
+        accounts |= linked
     for plan in plans:
         body: dict[str, Any] = {
             "namespace": collection_name(plan.collection),
@@ -1267,7 +1268,7 @@ async def drive_passes(
         record.listing = listing_state(
             recorder.listed, names, datetime.now(UTC), loop.stale_seconds
         )
-        record.listing_orgs = listing_by_org(record.listing, org_of)
+        record.listing_orgs = listing_by_org(record.listing, org_of, loop.orgs)
         served = set(record.listing["served"])
         record.lapsed = sorted(served_before - served)
         served_before = served

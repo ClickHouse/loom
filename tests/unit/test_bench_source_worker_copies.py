@@ -1722,6 +1722,25 @@ def test_each_pass_counts_its_listing_by_org(tmp_path):
     }
 
 
+def test_an_org_with_no_source_still_counts_its_listing_as_zeros(tmp_path):
+    plans = plan_sources(2, 1, 1, orgs=3)  # fewer sources than orgs: org-c holds none
+    recorder = swc._Recorder()
+
+    async def sync():
+        recorder.listed[plans[0].name] = datetime.now(UTC).isoformat()
+        for plan in plans:
+            recorder.current.turns.append(TurnRecord(plan.name, "ok", False, 0, 0, 0.1))
+        return SimpleNamespace(errors=[])
+
+    loop = _loop(tmp_path, recorder, sync, plans, orgs=tuple(_ORGS))
+    _, [record] = _drive(tmp_path, 1, loop, plans)
+    assert swc.pass_metrics(record)["listing"]["by_org"] == {
+        "org-a": {"served": 1, "unserved": 0, "never": 0},
+        "org-b": {"served": 0, "unserved": 0, "never": 1},
+        "org-c": {"served": 0, "unserved": 0, "never": 0},
+    }
+
+
 def test_the_harness_orgs_are_one_to_sixteen_distinct_names():
     assert swc.harness_orgs({"orgs": ["a", "b"]}) == ["a", "b"]
     for orgs in ([], ["a", "a"], [""], "a", [f"o{k}" for k in range(swc.MAX_ORGS + 1)]):
