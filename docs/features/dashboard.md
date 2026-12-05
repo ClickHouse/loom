@@ -133,6 +133,20 @@ Until then the grant is kept as typed and reaches nobody. With sign-in on, **Set
 **Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,
 agent or script.
 
+**Settings** on a namespace you manage changes its description, visibility, spend caps,
+join rule and capture consent. On a memory namespace it also sets the
+[proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
+runs that mark a proposal ready to accept, and the count of failed graded runs that marks
+one ready to reject, which also rejects it when rejecting is automatic. Loom never accepts
+a proposal; an admin of the namespace who did not propose it does. The same dialog sets
+the extraction
+[coverage sweep](memory/extraction.md#operator-extraction-policy) to always, never, or
+left to Loom, which runs it only on fact-dense turns. **Curator** sets the
+[namespace's curator mode](../architecture/curator.md#the-namespaces-mode): **Off**, or
+**Findings only, no model**, under which a scheduled pass reports what in the namespace
+needs a person. The pass runs only where the deployment's operator has turned the
+curator on. On a person's own namespace the control is disabled and says why.
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows
@@ -482,7 +496,10 @@ proposals waiting and no open conflict, the queue opens on Proposals. The addres
 open tab (`?tab=proposals`), so a link, a reload and Back reopen it, and a tab the address
 names stays over what the count says. A proposal opens from its key in the list, and
 `/admin/review_queue?tab=proposals&key=<key>`, the key percent-encoded, opens the pending proposal under that
-key. Usage warns when the
+key. Under a proposal's text the tab shows the [advice](memory/writing.md#proposals) on it,
+**Ready to accept** or **Suggest rejecting**, and the reasons for it in the server's words;
+the review shows the same as **Advice**, below the graded runs. The advice decides nothing:
+both decisions stay in the review. A server that sends no advice shows none. Usage warns when the
 namespace is over its 24-hour cap, Agents counts clients new in the last 24 hours. The header
 carries a task bell (triage and blocked-on-person items) and a pending-approvals bell (grant
 requests the person can decide). The phone's More sheet lists the same admin entries with the same badges; a

@@ -537,9 +537,12 @@ async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
     from server.memory.app import proposals_ops
 
     class CH:
-        async def query_all(self, sql, **kwargs):
-            if "substring(value" in sql:
-                return [{"memory_key": "p", "mid": "m", "content_sha256": _HASH.encode()}]
+        async def query_all(self, sql, params=None, **kwargs):
+            # The locate answers the stored hash; the reads beside it answer nothing.
+            if "content_sha256" in sql:
+                return [
+                    {"memory_key": "p", "mid": "m", "version": 1, "content_sha256": _HASH.encode()}
+                ]
             return []
 
     async def policy(*args, **kwargs):
@@ -672,3 +675,33 @@ def test_count_only_with_ready_is_refused_after_the_grant_check_on_both_transpor
         params = {"name": op.mcp_tool_name, "arguments": dict(body)}
         out = asyncio.run(mcp_call._call_tool(1, params, auth=tokens[who]))
         assert out["result"]["structuredContent"]["code"] == code, out
+
+
+async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
+    """The totals statement raises to its caller; the proposals listing is the caller
+    that answers without the counts and says so."""
+    from server.memory.app import proposals_ops
+    from server.memory.store import usage
+
+    class Down:
+        async def query_all(self, sql, params=None, **_):
+            raise RuntimeError("usage totals unreadable")
+
+    class Up:
+        async def query_all(self, sql, params=None, **_):
+            assert "FROM loom.memory_usage_totals" in sql
+            assert (params["org"], params["ns"], params["ids"]) == ("o", "n", ["m1"])
+            return [{"mid": "m1", "used": 3, "harm": 1}]
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        proposals_ops.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
+    )
+    with pytest.raises(RuntimeError, match="unreadable"):
+        await usage.used_harm_totals("o", "n", ["m1"], ch=Down())
+    # Unread, which is not the same answer as no counter.
+    assert await proposals_ops._usage_counts(Down(), "o", "n", ["m1"]) is None
+    assert noted == [("memory.proposals", "usage_unread")]
+    assert await proposals_ops._usage_counts(Up(), "o", "n", ["m1"]) == {"m1": (3, 1)}
+    # No id, no statement: a client that fails every read is never asked.
+    assert await usage.used_harm_totals("o", "n", [], ch=Down()) == {}

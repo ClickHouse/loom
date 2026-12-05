@@ -8,6 +8,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.domain.assigned_source import (
+    DEFAULT_MAX_DOCUMENTS,
+    MAX_ASSIGNED_ITEMS,
+    MAX_ITEM_ID_BYTES,
+)
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
@@ -100,15 +105,43 @@ class KnowledgeSourceSync(BaseModel):
     extract_error: str = ""
 
 
+class KnowledgeSourceAccessRule(BaseModel):
+    """Who reads the copies a source stores, as codes each surface words
+    (docs/features/knowledge.md, Who reads a source's copies)."""
+
+    # `collection_wide`: every reader of the namespace or collection reads every copy,
+    # whatever the provider permits; `source_permission_checked`: at most a reader of
+    # the place whom the provider's permissions, as the last complete listing read them,
+    # admit, while that listing is current; `owner_only`: at most the source's owner;
+    # `unavailable`: nobody, for `reason`; `not_stated`: this answer does not say, which
+    # never means nobody. A client reads a code it does not know as `not_stated`.
+    reader_policy: str
+    # Why nobody reads an `unavailable` source's copies: `auth_off` (the deployment
+    # requires no sign-in, so no reader can be checked) or `mirrored_sources_off`
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off); '' for another policy.
+    reason: str = ""
+    # Whether the source stores copies of what it reads; None when `not_stated`.
+    stores_copy: bool | None = None
+    # Whether a later pass may bring in documents the items do not name now: false when
+    # every item of a gdrive source is one file, true for any other items; None when the
+    # caller is not shown the items, or when `not_stated`.
+    later_matches: bool | None = None
+    # The provider's shares the permission check does not follow: `groups_not_expanded`
+    # (a share to a group admits nobody), `selected_groups_only` (a share to a group
+    # admits its members only when the crawl selects the group), `link_shares_not_read`
+    # (a share to anyone with the link admits nobody); [] when none.
+    limits: list[str] = Field(default_factory=list)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
     # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
     # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
-    # store's recordings; `mcp`: a source worker's registration, which this build lists,
-    # inspects, reads live and removes; its other operations refuse it with
-    # `SOURCE_WORKER_OWNED`).
+    # store's recordings; `mcp`: a source worker's registration, or a source assigned to a
+    # worker subject, which this build lists, inspects and removes, and reads live when
+    # it is a registration; its other operations refuse it with `SOURCE_WORKER_OWNED`).
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
@@ -136,12 +169,21 @@ class KnowledgeSourceEntry(BaseModel):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
+    # The subject whose token syncs a source assigned to a worker subject; '' for every
+    # other source.
+    worker_subject: str = ""
+    # The reader an assigned source's worker subject runs; '' for every other source.
+    reader: str = ""
+    # The subject that assigned the source, which alone changes it; '' for every other
+    # source.
+    managed_by: str = ""
 
 
 class KnowledgeSourceListInput(BaseModel):
-    """The document sources registered on a namespace, with each one's sync
-    state. Any reader of the namespace may list them; the credential
-    is never returned."""
+    """A namespace's document sources, each with its sync state and who reads its copies.
+    Any reader of the namespace may list them; the credential is never returned."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the sources live in.")
@@ -316,6 +358,8 @@ class KnowledgeSourceAddOutput(BaseModel):
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
     # True when the call only probed.
     dry_run: bool = False
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
@@ -427,9 +471,9 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
 
 
 class KnowledgeSourceInspectInput(BaseModel):
-    """One registered document source: its items, its sync state and the
-    documents it wrote (the 200 most recently ingested). Any reader of the
-    namespace may; the credential is never returned."""
+    """One document source: its items, sync state, documents and who reads its copies.
+    The documents are the 200 most recently ingested. Any reader of the namespace may;
+    the credential is never returned."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -479,6 +523,16 @@ class KnowledgeSourceInspectOutput(BaseModel):
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
     # The source's live documents, most recently ingested first, at most 200.
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
+    # The subject whose token syncs a source assigned to a worker subject; '' for every
+    # other source.
+    worker_subject: str = ""
+    # The reader an assigned source's worker subject runs; '' for every other source.
+    reader: str = ""
+    # The subject that assigned the source, which alone changes it; '' for every other
+    # source.
+    managed_by: str = ""
 
 
 class KnowledgeSourceCheckInput(BaseModel):
@@ -602,3 +656,81 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
     name: str
     # Whether this deployment runs the sync worker; false: the request waits until it does.
     enabled: bool = False
+
+
+class KnowledgeSourceAssignedItem(BaseModel):
+    # The account host's opaque id of one document, or of the one container of a `listed`
+    # source; shown to every reader of the namespace, so never a secret.
+    id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
+
+
+class KnowledgeSourceWorkerAssignInput(BaseModel):
+    """Assign a document source to a worker subject, or change that assignment: the
+    subject's own token then syncs the source into this namespace, where every reader of
+    the namespace reads its copies. The namespace must be the worker subject's own (an
+    agent's namespace), and a namespace administrator other than that subject assigns.
+    The assignment names a reader, the host's id of a connection and the documents; its
+    own fields hold no address, tool name or credential, which the host's tool channel
+    adds, and an item id is the host's opaque id, shown to every reader of the
+    namespace. A call that changes nothing writes nothing. Only the subject that
+    assigned the source changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker
+    subject, reader or connection is a remove and a new assignment under another name
+    (SOURCE_REPLACED), since a removed source keeps its name (SOURCE_WORKER_OWNED).
+    Refused while the agent has lent the namespace to another agent
+    (SOURCE_WORKER_NAMESPACE_SHARED)."""
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The worker subject's own namespace.")
+    name: str = Field(..., max_length=64, description="The source name, unique in the namespace.")
+    worker_subject: str = Field(
+        ...,
+        max_length=256,
+        description="The agent's subject (sa:<trust>:<agent>) whose token syncs the source.",
+    )
+    reader: str = Field(
+        ...,
+        max_length=32,
+        description="The reader the worker runs: a lower-case letter, then letters, digits or _.",
+    )
+    ref: str = Field(
+        ...,
+        max_length=64,
+        description="The host's id of the connection: lower-case letters, digits and -.",
+    )
+    generation: int = Field(..., description="The connection's generation at the host, from 1.")
+    profile_digest: str = Field(
+        ..., max_length=64, description="The approved reader profile's SHA-256, 64 hex digits."
+    )
+    selection: str = Field(
+        ...,
+        max_length=16,
+        description="`selected`: the items are the documents; `listed`: the one item is a "
+        "container the worker lists on each pass.",
+    )
+    changed_since: bool = Field(
+        False, description="Ask the container only for what changed since the last pass."
+    )
+    items: list[KnowledgeSourceAssignedItem] = Field(
+        ...,
+        max_length=MAX_ASSIGNED_ITEMS,
+        description=f"1-{MAX_ASSIGNED_ITEMS} distinct ids of at most {MAX_ITEM_ID_BYTES} bytes "
+        "for `selected`, or one container id for `listed`; every reader of the namespace "
+        "is shown them, so never a secret.",
+    )
+    max_documents: int = Field(
+        DEFAULT_MAX_DOCUMENTS,
+        description="The documents the source keeps, at most; from 1 to the deployment's "
+        "LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS.",
+    )
+    paused: bool = Field(False, description="Keep the assignment and stop its sync.")
+
+
+class KnowledgeSourceWorkerAssignOutput(BaseModel):
+    # The source assigned.
+    name: str
+    # The registration's id: the same across changes, new after a remove.
+    source_id: str
+    # Whether this call made the source.
+    created: bool = False
+    # Whether this call wrote a row; false when the assignment was already as sent.
+    changed: bool = False

@@ -659,6 +659,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the credential found. |
 | `dry_run` | `bool` | True when the call only probed. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 
 ## `knowledge.source.check`
 
@@ -686,7 +687,7 @@ Probe a registered document source with its stored credential or its owner's con
 
 ## `knowledge.source.inspect`
 
-One registered document source: its items, its sync state and the documents it wrote (the 200 most recently ingested).
+One document source: its items, sync state, documents and who reads its copies.
 
 `POST /v1/knowledge.source.inspect` · MCP `loom_knowledge_source_inspect` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -712,10 +713,14 @@ One registered document source: its items, its sync state and the documents it w
 | `created_at` | `str` | When it was added, ISO UTC. |
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
+| `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
+| `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
+| `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 
 ## `knowledge.source.list`
 
-The document sources registered on a namespace, with each one's sync state.
+A namespace's document sources, each with its sync state and who reads its copies.
 
 `POST /v1/knowledge.source.list` · MCP `loom_knowledge_source_list` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -934,6 +939,25 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
 
+## `knowledge.source.worker_accounts`
+
+List the worker profiles the collection approves, with the caller's own account.
+
+`POST /v1/knowledge.source.worker_accounts` · MCP `loom_knowledge_source_worker_accounts` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection whose approved profiles are read. |
+| `limit` | `int` | `20` | Profiles per page, 1 to 50; 20 by default. |
+| `after` | `WorkerProfileCursor \| None` | `None` | The previous page's `next_page`; omit for the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'unavailable']` | `ok` carries the page; `denied` when the caller cannot read this collection's worker setup; `unavailable` when the deployment provisions no source workers. |
+| `profiles` | `list[WorkerAccountChoice]` | Approved, still provisioned profiles, by worker and digest. |
+| `next_page` | `WorkerProfileCursor \| None` | Cursor of the next page; none on the last. |
+
 ## `knowledge.source.worker_approve`
 
 Set or revoke the collection's approval of one provisioned worker profile.
@@ -954,6 +978,35 @@ Set or revoke the collection's approval of one provisioned worker profile.
 | --- | --- | --- |
 | `status` | `Literal['ok', 'denied', 'stale', 'unavailable']` | `ok` carries the new generation; `stale`: the approval changed since it was read, so read it again and retry; `denied`: the caller cannot make this change; `unavailable`: no source workers are provisioned. |
 | `approval_generation` | `str \| None` | The approval's new generation when `status` is `ok`. |
+
+## `knowledge.source.worker_assign`
+
+Assign a document source to a worker subject, or change that assignment: the subject's own token then syncs the source into this namespace, where every reader of the namespace reads its copies.
+
+`POST /v1/knowledge.source.worker_assign` · MCP `loom_knowledge_source_worker_assign` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The worker subject's own namespace. |
+| `name` | `str` | required | The source name, unique in the namespace. |
+| `worker_subject` | `str` | required | The agent's subject (sa:<trust>:<agent>) whose token syncs the source. |
+| `reader` | `str` | required | The reader the worker runs: a lower-case letter, then letters, digits or _. |
+| `ref` | `str` | required | The host's id of the connection: lower-case letters, digits and -. |
+| `generation` | `int` | required | The connection's generation at the host, from 1. |
+| `profile_digest` | `str` | required | The approved reader profile's SHA-256, 64 hex digits. |
+| `selection` | `str` | required | `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. |
+| `changed_since` | `bool` | `False` | Ask the container only for what changed since the last pass. |
+| `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
+| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. |
+| `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source assigned. |
+| `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
+| `created` | `bool` | Whether this call made the source. |
+| `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
 
 ## `knowledge.source.worker_enroll`
 

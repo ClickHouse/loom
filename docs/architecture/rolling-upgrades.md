@@ -1214,6 +1214,54 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_ledger_invariants.py` check N's side, and the mixed-version gate
     does not check this rule.
 
+79. **The `other_namespaces` section of a pack** (`context.pack`, no migration): N
+    renders the section and takes its name in `only_sections`, `section_token_budgets`
+    and `block_order`. N-1 renders no such section, refuses a request that names it in
+    `only_sections` with a 422 (its list of section names does not hold the value) and
+    ignores the name in the other two fields. So a pack N-1 serves lacks the section
+    and is otherwise what N serves, and a session whose packs alternate between the
+    builds sees the section come and go, which moves its stable prefix. No shipped
+    client names the section, and none may name it in `only_sections` before the
+    release that serves it is on every replica. The section reads existing tables
+    through existing statements and writes only the read receipts and served counters
+    a pack already writes, under each row's own namespace, so a rollback leaves nothing
+    behind. No gate holds the rollout.
+    `tests/unit/test_context_pack_other_namespaces.py` checks N's side, and the
+    mixed-version gate does not check this rule.
+
+80. **A namespace's curator mode** (`loom.namespaces.curator_mode`, migration
+    `123_namespace_curator_mode.sql`): N stores the mode a namespace admin sets with
+    `namespace.register` and writes it forward with the rest of the registry row. N-1
+    builds that row without the column, so a `namespace.register` N-1 serves during the
+    upgrade returns the namespace's mode to the column's default, which reads as `off`,
+    and N-1 ignores a `curator_mode` it is sent (rule 12). The loss is toward `off`: the
+    admin sets the mode again once every replica runs N. N-1 answers `namespace.get` and
+    `namespace.list` without the field. N serves a stored word it does not accept on a
+    write as it is, and keeps it through a register that omits the field, so a mode a
+    later build adds outlives a write N serves. The mode runs nothing
+    ([the namespace's mode](curator.md#the-namespaces-mode)), so no gate holds the
+    rollout. `tests/unit/test_namespace_curator_mode.py` checks N's side, and the
+    mixed-version gate does not check this rule.
+
+81. **A source assigned to a worker subject** (`worker_subject` on
+    `loom.knowledge_sources`, migration `124_knowledge_source_worker_subject.sql`): N
+    writes a worker row with `access` `namespace`, no owner and the subject that syncs
+    it ([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
+    N-1 does not know the column. It lists the row as a worker source with its details
+    withheld, skips it in its sync, refuses its other ops with `SOURCE_WORKER_OWNED`,
+    and never writes it active: its only rewrite retires the row, which leaves
+    `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
+    `knowledge.source.worker_assign` answers 503 `OVERLOADED` (`retry_after_s` 30) while
+    any live process of any deployment on the ClickHouse service reports a schema
+    version below the migration, or no heartbeat has been read; the gate reads the
+    number from one constant, which `tests/unit/test_assigned_source.py` holds to the
+    migration's file name. The gate covers the roll forward only. N-1's
+    `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
+    rollback below N is unsupported while one is active: remove each with
+    `knowledge.source.remove` first. This statement lists them:
+    `SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != ''`.
+    The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

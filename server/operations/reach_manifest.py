@@ -313,6 +313,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "curator.status": ("sdk_method",),
     "decision.chain": ("sdk_method",),
     "decision.outcome": ("sdk_method",),
     "decision.precedents": ("sdk_method",),
@@ -571,7 +572,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.worker_accounts": ("sdk_method",),
     "knowledge.source.worker_approve": ("sdk_method",),
+    "knowledge.source.worker_assign": ("sdk_method",),
     "knowledge.source.worker_enroll": ("sdk_method",),
     "knowledge.source.worker_preview": ("sdk_method",),
     "knowledge.source.worker_profiles": ("sdk_method",),
@@ -976,6 +979,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
+    "namespace.worklist": ("sdk_method",),
     "observe.crystallize": (
         "sdk_method",
         "plugin_hook",
@@ -1109,6 +1113,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
+    "skill.check": ("sdk_method",),
     "task.accept": (
         "sdk_method",
         "dashboard",

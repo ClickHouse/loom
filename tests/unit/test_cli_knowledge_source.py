@@ -3,6 +3,7 @@ refusals it answers on its own, before any request."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -155,6 +156,26 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     assert capsys.readouterr().err.strip() == line
 
 
+def test_list_prints_the_rule_the_server_answered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rule = {
+        "reader_policy": "source_permission_checked",
+        "reason": "",
+        "stores_copy": True,
+        "later_matches": None,
+        "limits": ["groups_not_expanded", "link_shares_not_read"],
+    }
+    answer = {"sources": [{"name": "decks", "kind": "gdrive", "access_rule": rule}]}
+    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
+    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    assert cli._cmd_list(args) == 0
+    # The answer is printed whole, so the rule shows with every code the server sent.
+    assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
+
+
 def test_add_with_nothing_to_read_is_refused_before_reading_the_credential(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -169,3 +190,41 @@ def test_a_bad_item_is_refused_before_the_credential_is_read(
     args = _args(credential_file="/nonexistent/key.json", item_json=["[1]"])
     assert cli._cmd_add(args) == 2 and calls == []
     assert "not a JSON object" in capsys.readouterr().err
+
+
+def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> None:
+    args = SimpleNamespace(
+        name="notes",
+        worker_subject="sa:fleet:scout",
+        reader="pages",
+        ref="notes-1",
+        generation=3,
+        profile_digest="ab" * 32,
+        selection="selected",
+        item=["page-1", "page-2"],
+        changed_since=False,
+        max_documents=None,
+        paused=True,
+    )
+    assert cli._cmd_assign(args) == 0
+    assert calls == [
+        (
+            "knowledge.source.worker_assign",
+            {
+                "name": "notes",
+                "worker_subject": "sa:fleet:scout",
+                "reader": "pages",
+                "ref": "notes-1",
+                "generation": 3,
+                "profile_digest": "ab" * 32,
+                "selection": "selected",
+                "changed_since": False,
+                "items": [{"id": "page-1"}, {"id": "page-2"}],
+                "paused": True,
+            },
+        )
+    ]
+    # The server's default stands unless a bound is given.
+    args.max_documents = 50
+    assert cli._cmd_assign(args) == 0
+    assert calls[-1][1]["max_documents"] == 50

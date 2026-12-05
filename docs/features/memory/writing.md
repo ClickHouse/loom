@@ -366,6 +366,36 @@ the ids of rows inside its read scope, and its graded counts, `last_graded_at` a
 come from the runs inside that scope alone. A `high` row lists no `content_sha256`: its
 hash comes with its value from `memory.get_by_id`.
 
+Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
+`accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
+blocker removes it. `advice_reasons` is never empty: its entries, each a `code` and a
+`title`, come in the order of this table, what decides first, then what blocks an
+acceptance, then what informs. A client shows the server's `title`, also for a code it
+does not know.
+
+| Code               | Title                         | When                                                      | Effect           |
+| ------------------ | ----------------------------- | --------------------------------------------------------- | ---------------- |
+| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                       | advises `accept` |
+| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                       | advises `reject` |
+| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                              | blocks `accept`  |
+| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                   | blocks `accept`  |
+| `usage_unread`     | Usage counters unread         | the usage counters could not be read                      | blocks `accept`  |
+| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                   | blocks `accept`  |
+| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                    | none             |
+| `untested`         | No graded run relied on it    | no graded pass or fail                                    | none             |
+| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0 | none             |
+
+Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
+filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
+its blocker. A `high` row blocks because the listing serves neither its text nor its hash.
+When the usage counters cannot be read, `used_count` and `harm_count` show 0, the row
+carries `usage_unread`, and it is not called `stale`. `stale` counts from `created_at`, the
+date the row under the key was first written: a key proposed again under the same identity,
+also after a rejection, keeps that date, and a key deleted and proposed again starts a new
+one. The reasons come from the fields the answer serves its caller: a token narrowed below
+the namespace reads no `contradicts_fact` for a conflict outside its read scope.
+`count_only` computes no advice.
+
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
 Service accounts and anonymous callers cannot approve. Acceptance supplies
@@ -374,11 +404,12 @@ read. Missing hashes or changed content leave that key undecided. The approved r
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
-at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it. A
+at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it and, under
+its text, the advice on it and the reasons. A
 proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
 opens the pending proposal under that key. The review shows the key, the proposer, the
-agent, when the fact was first proposed and its graded runs above the complete text, and
-holds both decisions: the tab supplies the displayed hash when an administrator accepts,
+agent, when the fact was first proposed, its graded runs and the advice above the complete
+text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
 proposed again.
 A decision names a key and decides its newest row, so the tab offers no decision for a key
@@ -386,6 +417,32 @@ that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
+
+## Facts that need a second look
+
+`curator.status` tells a namespace admin what waits for a person: how many proposals are
+pending and how long the oldest has waited, the accepted facts with a harm report or a
+failed graded run (`flagged`), and the served facts whose linked code or source document
+changed (`stale`). It answers with counts, ids and keys, never a value, and changes
+nothing.
+
+Each finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
+the `content_sha256` that `memory.get` serves for it. Add the new `value` and run it:
+the write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
+report. A high-sensitivity fact is listed with no write, because a report cites no hash
+of one.
+
+```console
+$ loom curator status --namespace support
+proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
+flagged: 1
+  Reported harmful (4): refund-window  fix with memory.update_by_id
+stale: 0
+`loom curator status --namespace support --json` prints each write's arguments.
+```
+
+[Curator status](../../architecture/curator.md) describes what each section reads, its
+bounds and its codes.
 
 ## Typed records
 

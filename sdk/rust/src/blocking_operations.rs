@@ -1991,6 +1991,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSyncNowOutput>, crate::CallFailure> {
         self.call("knowledge.source.sync_now", &request, options)
     }
+    /// Call `knowledge.source.worker_assign`.
+    pub fn knowledge_source_worker_assign(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignInput,
+    ) -> Result<crate::KnowledgeSourceWorkerAssignOutput, crate::Error> {
+        self.knowledge_source_worker_assign_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_assign` with per-request options and metadata.
+    pub fn knowledge_source_worker_assign_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerAssignOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker_assign", &request, options)
+    }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
         &self,
@@ -2041,6 +2059,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkerApproveOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_approve", &request, options)
+    }
+    /// Call `knowledge.source.worker_accounts`.
+    pub fn knowledge_source_worker_accounts(
+        &self,
+        request: crate::WorkerAccountsInput,
+    ) -> Result<crate::WorkerAccountsOutput, crate::Error> {
+        self.knowledge_source_worker_accounts_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_accounts` with per-request options and metadata.
+    pub fn knowledge_source_worker_accounts_with_options(
+        &self,
+        request: crate::WorkerAccountsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerAccountsOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_accounts", &request, options)
     }
     /// Call `knowledge.source.worker_enroll`.
     pub fn knowledge_source_worker_enroll(
@@ -3709,6 +3744,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::NamespaceGuideHistoryOutput>, crate::CallFailure> {
         self.call("namespace.guide_history", &request, options)
+    }
+    /// Call `namespace.worklist`.
+    pub fn namespace_worklist(
+        &self,
+        request: crate::NamespaceWorklistInput,
+    ) -> Result<crate::NamespaceWorklistOutput, crate::Error> {
+        self.namespace_worklist_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.worklist` with per-request options and metadata.
+    pub fn namespace_worklist_with_options(
+        &self,
+        request: crate::NamespaceWorklistInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceWorklistOutput>, crate::CallFailure> {
+        self.call("namespace.worklist", &request, options)
     }
     /// Call `mentor.brief`.
     pub fn mentor_brief(
@@ -6633,5 +6685,39 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::UiVitalsOutput>, crate::CallFailure> {
         self.call("ui.vitals", &request, options)
+    }
+    /// Call `curator.status`.
+    pub fn curator_status(
+        &self,
+        request: crate::CuratorStatusInput,
+    ) -> Result<crate::CuratorStatusOutput, crate::Error> {
+        self.curator_status_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `curator.status` with per-request options and metadata.
+    pub fn curator_status_with_options(
+        &self,
+        request: crate::CuratorStatusInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CuratorStatusOutput>, crate::CallFailure> {
+        self.call("curator.status", &request, options)
+    }
+    /// Call `skill.check`.
+    pub fn skill_check(
+        &self,
+        request: crate::SkillCheckInput,
+    ) -> Result<crate::SkillCheckOutput, crate::Error> {
+        self.skill_check_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.check` with per-request options and metadata.
+    pub fn skill_check_with_options(
+        &self,
+        request: crate::SkillCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillCheckOutput>, crate::CallFailure> {
+        self.call("skill.check", &request, options)
     }
 }

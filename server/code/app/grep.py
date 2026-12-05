@@ -741,12 +741,13 @@ async def _grep_lead(
 ) -> list[dict[str, Any]]:
     """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
     read once the page's other reads are done, within what the op's `lead` budget and the
-    caller's `deadline_ms` leave less the lessons read's bound when that read runs after
-    the handler (`result_lessons.lessons_read`), else less `RESERVE_S`.
-    A definition the pattern names leads before one that only holds a match. [] on a
-    continuation page (`offset`), a related answer (`related_pattern`), a page without
-    bodies, `lead: false`, or when no leg started. The call is priced by the `lead` shape
-    only when a leg ran (`Block.ran`)."""
+    caller's `deadline_ms` leave less the lessons read's bound when that read runs after the
+    handler (`result_lessons.lessons_read`), else less `RESERVE_S`. A definition the pattern
+    names leads before one that only holds a match. [] on a continuation page (`offset`), a
+    related answer (`related_pattern`), a page without bodies, `lead: false`, when no leg
+    started, or when the wall leaves no time to place `at_commit` (noted as
+    `lead_at_commit_deadline`); an `at_commit` that does not resolve raises. The call is
+    priced by the `lead` shape only when a leg ran (`Block.ran`)."""
     definitions = bodies.get("definitions") or []
     if not (input.lead and definitions) or offset or related_pattern:
         return []
@@ -758,7 +759,18 @@ async def _grep_lead(
     rows = code_lead.named_first(definitions, patterns)
     lessons = result_lessons.lessons_read(input)
     reserve = settings.code_enrich_timeout_s if lessons else code_lead.RESERVE_S
-    cap_s = budget.left_ms() / 1000.0 - reserve if budget is not None else math.inf
+    left = budget.left_ms if budget is not None else lambda: math.inf
+    # A commit that does not resolve refuses the call, as on code.test_gate; one the block's
+    # wall leaves no time to place serves no block. With no definition to lead with, the
+    # commit is not read.
+    at = input.at_commit if code_lead.lead_definition(rows) is not None else ""
+    wall = code_lead.wall_s("code.grep", started, reserve=reserve) if at else 0.0
+    limit = min(wall, left() / 1000.0 - reserve)
+    try:
+        pin = await code_lead.pin(org, ns, at, op="code.grep", limit_s=limit)
+    except TimeoutError:
+        degradations.partial("code_index", "lead_at_commit_deadline", "lead_wall")
+        return []
     with code_span("grep.lead", results=len(definitions)):
         block = await code_lead.definition_leads(
             "code.grep",
@@ -768,8 +780,9 @@ async def _grep_lead(
             agent=input.agent,
             user_id=input.user_id,
             started=started,
-            cap_s=cap_s,
+            cap_s=left() / 1000.0 - reserve,
             reserve=reserve,
+            pin=pin,
         )
     if block.ran:
         note_budget_shape(code_lead.LEAD_SHAPE)
@@ -1407,6 +1420,7 @@ def _grep_trace_args(
         "include_dependencies",
         "context_lines",
         "prefer_complete_context",
+        "at_commit",
         context_lines=context_lines,
         paged=bool(input.cursor) or None,
         lead=False if not input.lead else None,

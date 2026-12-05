@@ -23,7 +23,8 @@ a live grant on the name.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
-`null` returns to the server default.
+`null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
+`proposal_policy`, `coverage_sweep` and `curator_mode` too.
 
 | Field                                                           | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -37,6 +38,7 @@ Re-registering is a partial update: an omitted field keeps its stored value. `ta
 | `retention_days`, `warm_days`, `tag_registry`                   | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                 |
 | `conversation_logging_enabled`, `capture_generation_io`         | Consent for storing transcripts, and for sending prompt and completion text to Langfuse. Both opt-in.                                                                                                                                                                                                                                                                                                                                                        |
 | `consolidation_enabled`, `daily_cost_cap_usd`, `coverage_sweep` | Background consolidation, the namespace's upstream spend cap, and the extraction coverage sweep.                                                                                                                                                                                                                                                                                                                                                             |
+| `curator_mode`                                                  | Whether the curator's scheduled pass reads the namespace: `off` (the default) or `findings`, which reports what `curator.status` reports and calls no model. Only a shared memory namespace takes `findings`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode).                                                |
 
 ```python
 from loom import Agent
@@ -170,6 +172,10 @@ What its members can then count on:
   `owner_email` again, and it replaces the namespace's `tags` whole: send back the tags
   `namespace.get` returns, with the change
   ([registering a namespace](#registering-a-namespace)).
+- **A member's sessions start with its guide and its pinned rows,** in whichever of the
+  member's namespaces the session runs, once the member has taken the namespace up
+  ([below](#what-a-session-is-given-from-other-namespaces)). Pinning a row
+  (`memory.pin`) is what puts it in front of every member.
 
 Two figures say whether the team uses it, and both need `viewer`. The writers and new
 memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
@@ -225,11 +231,62 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
         print(f"{accepted} of {accepted + rejected} proposals accepted")
 ```
 
+### What a session is given from other namespaces
+
+`context.pack`, in every mode, opens with an `other_namespaces` section: the guide and
+the pinned rows of the caller's other memory namespaces, so a session that runs in a
+member's own namespace starts with the team's standing rules without asking for them.
+
+- **Which namespaces.** The ones an `all_mine` memory search of the caller reads, other
+  than the pack's own, that the caller has taken up. A namespace is taken up when the
+  caller's token names it, when the caller holds a live grant they made themselves
+  (they registered or joined it), or when they hold a grant someone else made and have
+  opened the namespace since: in the dashboard, or with `namespace.mark_seen`. A client
+  token that reads through its creator takes up what its creator did, restricted
+  namespaces excepted. A grant alone is its sender's act and puts nothing in a session;
+  it still lets the member read the namespace by naming it.
+- **How many.** The first three, in the search's order (a scoped token's namespace
+  order, otherwise by name), that have a guide or a pinned row. One the pack read and
+  found with neither takes none of the three places and is not named. The pack reads
+  the namespaces three at a time and stops at three found or nine read, so the section
+  serves none after the ninth. The rest, which are the ones after the third that have a
+  guide or a pinned row and the ones not read, are named on a last line, the first five
+  by name: `(2 more: team-data, team-web; ask with namespace=team-data)`.
+- **What of each.** Its guide as one item, `- [guide:<namespace>/<revision> by=<writer>]
+  <summary>` with the text indented under it, then its pinned rows, newest first, at most
+  five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
+- **What is never served.** A row that is not pinned, a duplicate, superseded or
+  proposed row, a high-sensitivity row, a transcript row, a row of a type an unfiltered
+  search leaves out (session replays, profiles, reflections), and a row outside the
+  request's read scope. A pack that names a `user_id` is served each guide and, of the
+  pinned rows, only the ones filed under that user: none a teammate pinned under another
+  user or under no user. A token narrowed to one user or session gets no section at all.
+  When one of the section's reads fails the section is left out, the rest of the pack is
+  served, and `degraded` names `other_namespaces_dropped`.
+- **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
+  namespaces served. A guide takes at most half of its namespace's share; a cut one ends
+  with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
+  not fit in what is left of the share is not served, nor are the rows after it, and
+  `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
+  holds five rows of a line each beside its guide; with three namespaces that each have
+  a guide, a share holds about two. `section_token_budgets` changes the size:
+  `{"other_namespaces": 800}`.
+- **It costs the session's own context nothing.** The section is served on top of the
+  pack's `token_budget`, so every other section is the same bytes with and without it
+  ([`context.pack`](unified-search.md#contextpack) has the arithmetic and its two
+  exceptions).
+- **It changes only when its sources do.** Its bytes move when someone pins, unpins or
+  rewrites a pinned row, saves a guide, or the reader takes up another namespace, so it
+  sits in the pack's stable prefix.
+- **A served row is recorded under its own namespace** in the served counters and the
+  read receipts. A guide is no memory row and has neither.
+
 ## Reading a namespace's health
 
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory) | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, then proposals), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                       |
 | `namespace.summary`                                                              | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                             | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
 | `namespace.audit`                                                                | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
@@ -308,6 +365,42 @@ it searchable with that model.
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
 [history and provenance](memory/history-and-provenance.md).
+
+### The worklist
+
+`namespace.worklist` (viewer) lists the live memories of one namespace that wait for a
+person's decision, in sections called kinds: `conflict` (rows marked `conflicted`) and
+`proposal` (rows written with `proposed`). These are the two counts of the Review queue
+badge. A kind carries its whole count (`total`), `truncated` when it holds more rows than
+`limit` lists (10 per kind by default, at most 100), why its rows wait (`reason`), and
+the operation and role that settle one (`settle_op`, `settle_role`). An item names one
+row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
+`updated_at`, and never carries its value. A key with several live copies lists each
+copy.
+
+Inside a kind the order is `served_count`, most first, then the oldest write.
+`served_count` is the number of retrieval reads that returned any live copy of the row's
+key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
+90); the copies of a key share it. `served_agents` is the distinct agents among those
+reads and `last_served_at` the newest. The count holds reads by a named agent or
+consumer. It leaves out key lookups (`memory.get`, `memory.bulk_get`, `memory.list`),
+dashboard and assistant reads, evaluation reads (`memory.search` with `auto_touch:
+false`, `memory.ask` with `reinforce: false`), benchmark runs and reads that name neither
+an agent nor a consumer; the answer says so in `served_covers`. A read returns a proposal
+only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
+such a read returns it, or a read returns a fact another identity wrote under its key.
+`served_recorded: false` says the namespace recorded no served read in the window: every
+count is 0 and the order is by last write. `used_count` and `harm_count` are the row's
+own all-time totals.
+
+```bash
+loom call namespace.worklist namespace=<ns> limit:=5
+```
+
+The call writes nothing. A token whose read scope is narrower than the namespace is
+refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
+by. Under the Postgres authority it reads at the published barrier, as the inventory does
+([storage authority](../architecture/storage-authority.md)).
 
 ## Inspecting one user, agent or session
 
@@ -505,6 +598,9 @@ The guide reaches agents without being asked for:
   `{"namespace_guide": 600}` allows 2,400 characters. The `loom_context_pack` tool takes
   the field without listing it. The text is recalled data, escaped and indented under one
   item like any other writer's text.
+- **At session start in a member's other namespaces,** the pack's `other_namespaces`
+  section carries the guide of each namespace the member has taken up
+  ([what a session is given from other namespaces](#what-a-session-is-given-from-other-namespaces)).
 - **In the directory,** each `namespace.browse` row of a public namespace carries its
   `guide_revision` and `guide_summary`, and `query` also matches the guide's summary,
   so an agent looking through many public namespaces finds the one whose guide

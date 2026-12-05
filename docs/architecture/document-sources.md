@@ -56,7 +56,9 @@ and answers `documents_pending` 0, as for any mirrored source.
 which does not clear on retry, and `add` refuses the name of a removed one the same way.
 `knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
 marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `config`,
-`sync` and documents, with `owned_by_caller` false even for its owner.
+`sync` and documents, with `owned_by_caller` false even for its owner. A source assigned
+to a worker subject shows its items and who syncs and manages it
+([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
@@ -66,6 +68,65 @@ Postgres `cursors` from wave 3).
 
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
+
+## A source a worker syncs for an agent
+
+An agent that runs beside an account host has no person to own a source and no
+credential Loom may hold: the host's tool channel adds the credential to each call. So a
+namespace administrator assigns the source instead, with
+`knowledge.source.worker_assign`: the row names the worker subject whose own token syncs
+the source (`worker_subject`, an agent's subject `sa:<trust>:<agent>`), the reader that
+subject runs (`reader`), the host's id of the connection (`ref`) with its `generation`,
+the digest of the reader profile the administrator approved (`profile_digest`), and the
+documents: 1 to 1,000 ids (`selection: selected`) or one container the worker lists on
+each pass (`selection: listed`). The registration's own fields (`reader`, `ref`,
+`profile_digest`, `selection`) each have a closed alphabet, so none holds an address, a
+tool name or a credential. An item id is the host's opaque id: free text, stored as sent
+and shown to every reader of the namespace by `list` and `inspect`, so a host never puts
+a secret in one. The assignment writes no document and starts no sync.
+
+The row is a worker row (`kind` `mcp`, `credential_mode` `worker`) with `access`
+`namespace`, no owner and no credential; its registration is stored under the config key
+`worker_assignment`, beside the sealed registration's `worker_registration`
+([source registration](mcp-source-worker-boundary.md#source-registration)), and only
+`insert_assigned_source` writes it active. Its copies live in the namespace itself, so
+every reader of the namespace reads them: `access_rule` answers `collection_wide`,
+`stores_copy` true, and `later_matches` true only for a `listed` source. Because the
+audience is the namespace's, the assignment fixes it where it is made:
+
+| Case                                                                           | Answer                                                                             |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| The caller is not the namespace's administrator                                | 403, the op's role refusal                                                         |
+| The caller is the worker subject                                               | 403 `SOURCE_WORKER_SELF_ASSIGNED`                                                  |
+| `worker_subject` is not an agent's subject, or the namespace is not its own    | 422 `SOURCE_WORKER_NAMESPACE`                                                      |
+| The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                               |
+| A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                                 |
+| No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`                  |
+| A source of that name that is not an assignment                                | 422 `SOURCE_EXISTS`                                                                |
+| A removed worker source of that name, a removed assignment included            | 422 `SOURCE_WORKER_OWNED`: a removed source keeps its name                         |
+| An assignment another subject made                                             | 403 `SOURCE_MANAGED_BY_REGISTRANT`                                                 |
+| The same assignment again                                                      | no row; `changed: false`                                                           |
+| Another `generation`, `profile_digest`, `selection`, items, bound or pause     | one version row, same `source_id`; `changed: true`; the copies stay                |
+| Another `worker_subject`, `reader` or `ref`                                    | 409 `SOURCE_REPLACED`: remove the source and assign the new one under another name |
+
+The namespace's own is the directory row the agent's trust made: active, tagged for the
+trust and owned by the agent. A share is a live grant the agent made to another subject:
+the admin grant the agent's namespace starts with is none, and a grant an administrator
+made on the namespace is that administrator's decision and refuses nothing. The other
+way round, `grants.share_agent` answers 409 `NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the
+namespace holds an active assignment, and both run under the namespace's source lease,
+so neither lands beside the other. An assigned source counts against the namespace's
+source quota (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+
+Only the subject that assigned a source changes it, an org administrator included: the
+source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
+to every reader of the namespace, since it holds no private detail: its `kind`,
+`credential_mode`, `access`, `items`, `worker_subject`, `reader` and `managed_by` (the
+subject that assigned it). `add`, `update`, `check`, `rotate`, `sync_now`, the push ops
+and the sealed registration's ops refuse it as they refuse any worker source; `remove`
+writes it inactive for the namespace's administrator and queues nothing, since no copy
+exists until a worker syncs it. The restore checks that refuse a deployment holding
+worker rows refuse one holding an assignment too.
 
 ## Items and links
 
@@ -457,6 +518,15 @@ A source's `access`:
   (`notion`, `recording`), and the default for `shared` `gdrive` and `linear` sources.
 - `mirrored`: a document is shown only to a reader the store says may read it. Required
   for every `crawl` and every `connected` source.
+
+`knowledge.source.list`, `inspect` and `add` state who reads a source's copies in
+`access_rule` ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)).
+Its policy, reason, limits and `stores_copy` are a function of the source's kind,
+credential mode and `access`, which every reader of the namespace is shown, and of the
+two deployment switches named below; `later_matches` follows from the items and goes
+only to a caller who is shown them. The rule reads nothing a mirror holds. One
+function computes it (`access_rule` in `server/knowledge/domain/sources.py`), and the
+sync writer asks the same predicate (`owner_only`) when it stores a document's list.
 
 The model has four parts: mirrored documents live in a companion namespace no grant
 opens; each document carries its permission list; every read through that namespace
@@ -1201,9 +1271,14 @@ requests. That design has to answer what this page found:
   verified owner; a namespace admin sees neither but can still check, sync and remove
   it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
   as "a connected account", not its items, `config` or `created_by`; its error text
-  carries codes only, for every viewer. Python and TypeScript SDKs are regenerated.
+  carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
+  the codes for who reads the source's copies. `knowledge.source.worker_assign` assigns
+  a source to a worker subject
+  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)). Python and TypeScript
+  SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
-  (`--credential-file`, `--connected`), `loom connect gdrive|notion|linear`,
+  (`--credential-file`, `--connected`), `loom knowledge source assign`,
+  `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
   of each mirrored source (for a platform admin; a connected owner sees fresh or stale).
@@ -1587,6 +1662,12 @@ Each implementing pull request lists its own; these pin the model:
     - An erased namespace's name registered again with a new mirror.
     - N reporting a below-schema heartbeat while a mirror holds rows.
   - The list and who may read:
+    - The access rule of each kind, mode and `access` under both switches, a worker row
+      and an `access` this build does not write stating no rule, and no rule naming a
+      reader the access check refuses (`tests/unit/test_source_access_rule.py`).
+    - A reader who is not a connected source's owner getting the rule without
+      `later_matches`, and two sources that differ only in hidden fields answering that
+      reader one rule.
     - The access check on fresh and stale listings, `unread`, group, stale group,
       domain, link-only, anyone and unknown permissions, and for a delegated token, a
       bot and an end-user token.

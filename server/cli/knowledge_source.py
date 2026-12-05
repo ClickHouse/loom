@@ -1,8 +1,9 @@
-"""`loom knowledge source list|add|update|worker-*`: a namespace's document sources over
-a running server's `knowledge.source.*` ops, as the token's principal. Items are
-given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
-is read from a file, never from the command line. The `worker-*` commands call the
-source worker setup ops; a selection and a preview's answer are read from JSON files."""
+"""`loom knowledge source list|add|update|assign|worker-*`: a namespace's document
+sources over a running server's `knowledge.source.*` ops, as the token's principal. Items
+are given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
+is read from a file, never from the command line. `assign` names the worker subject that
+syncs a source and takes no credential. The `worker-*` commands call the source worker
+setup ops; a selection and a preview's answer are read from JSON files."""
 
 from __future__ import annotations
 
@@ -34,7 +35,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_add = ssub.add_parser(
         "add",
         help="Register a source from links or items, probed with the credential before "
-        "anything is stored (knowledge.source.add).",
+        "anything is stored; a source added with a credential file is read by every reader "
+        "of the namespace (knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -59,6 +61,49 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
     p_update.set_defaults(func=_cmd_update)
+    p_assign = ssub.add_parser(
+        "assign",
+        help="Assign a source to a worker subject, or change that assignment; the namespace "
+        "is that subject's own, and every reader of it reads the copies "
+        "(knowledge.source.worker_assign, experimental).",
+    )
+    _common(p_assign, "The worker subject's own namespace")
+    p_assign.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_assign.add_argument(
+        "--worker-subject", required=True, help="The agent's subject, sa:<trust>:<agent>"
+    )
+    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
+    p_assign.add_argument(
+        "--generation", required=True, type=int, help="The connection's generation, from 1"
+    )
+    p_assign.add_argument(
+        "--profile-digest", required=True, help="The approved reader profile's SHA-256"
+    )
+    p_assign.add_argument(
+        "--selection",
+        required=True,
+        choices=("selected", "listed"),
+        help="selected: each --item is a document; listed: the one --item is a container",
+    )
+    p_assign.add_argument(
+        "--item", action="append", required=True, help="An id to read; repeatable"
+    )
+    p_assign.add_argument(
+        "--changed-since",
+        action="store_true",
+        help="listed: ask the container only for what changed since the last pass",
+    )
+    p_assign.add_argument(
+        "--max-documents",
+        type=int,
+        default=None,
+        help="The documents kept, at most; default 2000",
+    )
+    p_assign.add_argument(
+        "--paused", action="store_true", help="Keep the assignment and stop its sync"
+    )
+    p_assign.set_defaults(func=_cmd_assign)
     _register_worker_setup(ssub)
 
 
@@ -78,19 +123,21 @@ def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParse
     return parser
 
 
+def _page_arguments(parser: argparse.ArgumentParser) -> None:
+    _common(parser, _COLLECTION)
+    parser.add_argument(
+        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
+    )
+    parser.add_argument("--after-json", default=None, help="The previous page's next_page, as JSON")
+
+
 def _register_worker_setup(ssub: Any) -> None:
     p_profiles = _worker_parser(
         ssub,
         "worker-profiles",
         "List the provisioned source worker profiles and the collection's approval of each",
     )
-    _common(p_profiles, _COLLECTION)
-    p_profiles.add_argument(
-        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
-    )
-    p_profiles.add_argument(
-        "--after-json", default=None, help="The previous page's next_page, as JSON"
-    )
+    _page_arguments(p_profiles)
     p_profiles.set_defaults(func=_cmd_worker_profiles)
     p_approve = _worker_parser(
         ssub,
@@ -111,6 +158,13 @@ def _register_worker_setup(ssub: Any) -> None:
         "--expected-generation", required=True, help="The approval_generation last read"
     )
     p_approve.set_defaults(func=_cmd_worker_approve)
+    p_accounts = _worker_parser(
+        ssub,
+        "worker-accounts",
+        "List the worker profiles the collection approves, with your own account on each",
+    )
+    _page_arguments(p_accounts)
+    p_accounts.set_defaults(func=_cmd_worker_accounts)
     p_enroll = _worker_parser(
         ssub,
         "worker-enroll",
@@ -324,6 +378,24 @@ def _cmd_add(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.add", body)
 
 
+def _cmd_assign(args: argparse.Namespace) -> int:
+    body: dict[str, Any] = {
+        "name": args.name,
+        "worker_subject": args.worker_subject,
+        "reader": args.reader,
+        "ref": args.ref,
+        "generation": args.generation,
+        "profile_digest": args.profile_digest,
+        "selection": args.selection,
+        "changed_since": args.changed_since,
+        "items": [{"id": item} for item in args.item],
+        "paused": args.paused,
+    }
+    if args.max_documents is not None:
+        body["max_documents"] = args.max_documents
+    return _call(args, "knowledge.source.worker_assign", body)
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     added = _item_objects(args.item_json)
     removed = _item_objects(args.remove_item_json, "--remove-item-json")
@@ -341,16 +413,31 @@ def _cmd_update(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body)
 
 
-def _cmd_worker_profiles(args: argparse.Namespace) -> int:
+def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """A profile page's body, or None when `--after-json` is unreadable."""
     body: dict[str, Any] = {}
     if args.limit is not None:
         body["limit"] = args.limit
     if args.after_json is not None:
         after = _item_objects([args.after_json], "--after-json")
         if after is None:
-            return 2
+            return None
         body["after"] = after[0]
+    return body
+
+
+def _cmd_worker_profiles(args: argparse.Namespace) -> int:
+    body = _page_body(args)
+    if body is None:
+        return 2
     return _call(args, "knowledge.source.worker_profiles", body, has_status=True)
+
+
+def _cmd_worker_accounts(args: argparse.Namespace) -> int:
+    body = _page_body(args)
+    if body is None:
+        return 2
+    return _call(args, "knowledge.source.worker_accounts", body, has_status=True)
 
 
 def _cmd_worker_approve(args: argparse.Namespace) -> int:

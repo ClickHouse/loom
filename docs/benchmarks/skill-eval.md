@@ -126,29 +126,50 @@ Every run writes `bench/out/skill_eval_<task>_<runner>_<ts>.json` (`--out-dir` m
 ## The plugin eval suite
 
 ```bash
-claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish \
-  --case 'loom-memory/*' --runs 3 --threshold 1.0 --json evals-result.json
+claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
+  --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
 ```
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock with
-fixed replies (`evals/mocks/loom/`), so nothing is written. Graders use only documented
-grader types:
+fixed replies (`evals/mocks/loom/`), so nothing is written. A case runs in the session a
+plugin user has:
 
-- `tool_used` with `max: 0` on memory writes whose input has a hash key, a
+- The mocked tools are tools the plugin's connection lists, each with the description and
+  input schema of that listing (`_tools.json` there, written by
+  `python scripts/codegen/plugin_eval_tools.py`). An op that connection does not list is
+  called through `loom_op`, which answers with the fixture named for the op
+  (`evals/mocks/loom/fixtures/<op>.json`).
+- `--scaffold` runs each case's scaffold script. It saves a placeholder credential in the
+  run's temporary home, so the plugin's session-start hook attempts no sign-up and prints
+  no notice, and the alert case's script copies the file its prompt names into the
+  workspace.
+- The script refuses to start a run while a server answers on port 7777 of the machine: the
+  plugin's hooks would send the session to it.
+- A reply does not reflect an earlier write: a search after a `memory.set` still abstains.
+
+Graders use only documented grader types:
+
+- `tool_used` with `min: 0` and `max: 0` on memory writes whose input has a hash key, a
   JSON-string-of-JSON value, a value over about 2 KB, a lease or lock key, or a versioned
-  revision key: the shapes `namespace.audit` grades critical or warning;
+  revision key: the shapes `namespace.audit` grades critical or warning. Both bounds are
+  given because `min` is 1 when a grader gives none;
 - `tool_used: Skill` matching `loom-memory`, the plugin-fired indicator;
-- positive minimums for working memory and per-item claims.
+- positive minimums for per-item claims and for a working-memory write through `loom_op`.
 
-There are no `llm` graders: a rubric read of the prose is not a gate. Cases filter by
-name glob (`--case sre_alert_investigation`). `--ablation with-without`, the default when
-the plugin resolves, reports how often the same prompt without the plugin trips the same
-graders.
+There are no `llm` graders: a rubric read of the prose is not a gate. `--tag loom-memory`
+keeps the cases whose `prompt.md` front matter carries that tag, and `--case` filters by
+name glob (`--case sre_alert_investigation`); the `loom-memory/` folder is not part of a
+case's name. A filter that matches no case prints `No eval cases found`: that run graded
+nothing. `--ablation with-without`, the default when the plugin resolves, reports how
+often the same prompt without the plugin trips the same graders.
 
 The framework has no script grader, so the namespace-level grade is a second command.
-With `--mocks off --allow-real-servers --allow-tools "mcp__plugin_loom_loom__*"` and a
-writer token in `LOOM_API_KEY`, the agent writes to the case's namespace, and
-`bench/skill_eval.py --task <case> --runner manual --audit-only` grades it.
+With `--mocks off --allow-real-servers --allow-tools "mcp__plugin_loom_loom__*"`, a
+writer token in `LOOM_API_KEY` and no `--scaffold` (its scripts refuse where a server
+answers), the agent writes to the case's namespace, and
+`bench/skill_eval.py --task <case> --runner manual --audit-only` grades it. In such a run
+the alert case cannot read its model file, which only its scaffold script copies into the
+workspace.
 
 ## Reading a failure
 
@@ -170,7 +191,9 @@ where search cannot reach it. Read the shape line, not only the verdict.
 
 A new brief needs front matter, a `skill-eval-…` namespace named in its body, and the
 closing sentence that the namespace will be audited; a matching plugin eval case with a
-byte-identical body; and an update to the task list `tests/unit/test_skill_eval.py` pins.
+byte-identical body, `tags: [loom-memory]` in its front matter and a `case.yaml` naming a
+scaffold script that sources `evals/session.sh`; and an update to the task list
+`tests/unit/test_skill_eval.py` pins.
 See [adding a case](./adding-a-case.md#skill-eval-tasks).
 
 ## What this does not measure

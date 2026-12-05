@@ -231,12 +231,20 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
         ),
+        "namespace.worklist": (
+            "the Review queue lists the same conflicts and proposals with conflicts.list and "
+            "memory.proposals"
+        ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
         "search.query": (
             "each page searches its own plane: Memories memory.search, the Library "
             "knowledge.search, Conversations conversation.search"
+        ),
+        "curator.status": (
+            "read from the command line with `loom curator status`; the Review queue lists "
+            "proposals with memory.proposals and conflicts with conflicts.list"
         ),
         "assistant.ask": (
             "the assistant for agents and scripts, one whole answer; the Assistant page's "
@@ -253,8 +261,15 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
+        "knowledge.source.worker_accounts": (
+            "Experimental source worker setup; the dashboard has no account enrollment view yet"
+        ),
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
+        ),
+        "knowledge.source.worker_assign": (
+            "an account host's control plane assigns a source and is the only place it is "
+            "changed; the Sources page lists the source and who manages it"
         ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
@@ -268,5 +283,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
+        "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
     },
 )

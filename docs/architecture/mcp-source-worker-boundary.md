@@ -44,12 +44,13 @@ client needs a timeout above 242 seconds for a full selection. A proof reserves 
 request slots of its own on Loom's side of the worker for its whole run, so proofs on
 one worker run one at a time on each server process: a second is refused `overloaded`
 before it sends any check, and a proof never fails partway for Loom's own capacity; the
-worker's own limit can still refuse a check. Stored-copy confirmations have two slots
-that proofs never take, and live reads keep `max_live_requests`, so none of the three
-refuses another in Loom. The bundled worker admits live reads and access checks through
-one read limit, so there they share its slots, and a proof needs its `concurrent` and
-`concurrent_per_org` to be at least 2 with room for the org's live reads: below that,
-every proof of two or more resources answers `overloaded` ([source
+worker's own limit can still refuse a check. Stored copies and their confirmations share
+`knowledge_source_worker_copy_concurrency` slots that proofs never take, and live reads
+keep `max_live_requests`, so none of the three refuses another in Loom. The bundled
+worker admits live reads and access checks through one read limit, so there they share
+its slots, and a proof needs its `concurrent` and `concurrent_per_org` to be at least 2
+with room for the org's live reads: below that, every proof of two or more resources
+answers `overloaded` ([source
 worker](../../source_worker/README.md#running-the-companion)).
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
@@ -79,8 +80,9 @@ change an approval: an impersonated or answer token cannot, and the change appli
 to the approval generation the administrator read. Removing an approval needs no
 provisioned profile. A worker's optional `max_live_requests`, 8 by default and at most
 64, caps its concurrent live reads on each server process; a read over the cap answers
-`overloaded`. Selection proofs, stored-copy checks and enrollment requests each have two
-slots of their own and do not count against it.
+`overloaded`. Selection proofs and enrollment requests each have two slots of their own,
+and stored copies and their access checks share `knowledge_source_worker_copy_concurrency`
+slots; none counts against it.
 
 The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries configure
 mutual TLS; the client key must be an unencrypted PEM. `grant_key_file` names Loom's
@@ -206,7 +208,10 @@ server descriptions cannot expand the accepted operations or outbound addresses.
 Returned data is evidence for the requested resource only. An account host can
 implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
-credential export. An agent's own integration does not establish that authority.
+credential export. A host connection gives authority for the host identity's own
+namespace only, and only when an administrator of that namespace, not the agent,
+assigned the source
+([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
 
 ## Live read statuses
 
@@ -259,6 +264,30 @@ seconds, a second before the 30 seconds its challenge lives. Both may be retried
 are. `unavailable`, answered only once the caller check passes, means the deployment has
 no routes file or Postgres authority, the collection does not approve the profile, the
 worker has no enrollment key, or the worker failed to answer.
+
+The experimental
+[`knowledge.source.worker_accounts`](../reference/operations/knowledge.md#knowledgesourceworker_accounts)
+shows a member what to link and which account to register a source on. It pages, up to
+50 at a time and ordered by worker and digest, through the profiles the routes file
+provisions for the organization that the collection actively approves with at least one
+mode the provision still allows. Loom reads the collection's active approvals in that
+order and keeps each one whose profile the routes file still provisions, so a page costs
+reads in proportion to the collection's approvals, not to the size of the provision.
+Each entry gives the approved modes and team access within that provision, whether the
+worker has an enrollment key, and the caller's own account on the profile: whether it is
+linked, its connection ID and its generation as exact decimal text, `0` when the caller
+has none. When the caller holds several accounts on one profile, the entry shows the
+linked account written last, else the account written last. A member never sees a
+profile the collection does not approve, an approval generation, or another subject's
+account. The caller check is the one `knowledge.source.worker_enroll` runs, and it runs
+again after the reads. It refuses tokens restricted to one user or session. `denied`
+means what it means for `knowledge.source.worker_enroll`. `unavailable` means only that
+the deployment has no routes file or Postgres authority, or that the runtime stopped
+during the read. Where an enrollment would answer `unavailable` because the collection
+does not approve the profile or the worker has no enrollment key, this list answers
+`ok`, with the profile left out or with `enrollment_configured` false. The cursor is the
+last entry shown, and a next page is returned exactly when another listed profile sorts
+after it.
 
 ## Source registration
 
@@ -341,14 +370,15 @@ restricted to one user or session.
 
 ## Command line
 
-`loom knowledge source worker-profiles`, `worker-approve`, `worker-enroll`,
-`worker-preview` and `worker-register` call these five operations on a running server
-with the CLI's token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each
-prints the answer as JSON and exits 1 when its `status` is not `ok`. The preview and the
-registration read the selection from a JSON file (`--selection-file`), and the
-registration reads the fingerprint and evidence from the preview's saved answer
-(`--preview-file`). The CLI sends no session protection declaration, so the server
-answers these commands `denied`, as it answers any caller that does not declare one.
+`loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
+`worker-enroll`, `worker-preview` and `worker-register` call these six operations on a
+running server with the CLI's token, as an SDK caller does
+([CLI reference](../reference/cli.md)). Each prints the answer as JSON and exits 1 when
+its `status` is not `ok`. The preview and the registration read the selection from a
+JSON file (`--selection-file`), and the registration reads the fingerprint and evidence
+from the preview's saved answer (`--preview-file`). The CLI sends no session protection
+declaration, so the server answers these commands `denied`, as it answers any caller
+that does not declare one.
 
 ## Worker account stores
 
@@ -401,32 +431,46 @@ with the `stored` purpose), with the owner as requester: before a copy request a
 its reply, and for an access check also just before it is sent. A resource with no copy,
 or a selected-refresh one whose interval has passed, is read through the worker's live
 path; a reply with the stored digest writes nothing. A process's turns run one after
-another, so it has at most one copy in flight, in a channel share of one request per
-worker that Loom's live reads never wait on. That share guards only Loom's own channel
-slots: on the worker, a copy and a live read take the same `read_limits.concurrent` and
-`concurrent_per_org` slots, so on a small worker a copy in flight can make a live read
-answer `overloaded`. Every other copy whose access was last confirmed more than half of
-`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
-returns the digest only. Resources without a copy go first, then the stored copies by
-oldest confirmation. Copies count against the pass's mirror document bound; checks count
-against its time alone, so a worker source's turn still starts once other mirrored
-sources have used up the bound, and only its due copies wait for a pass with room. A
-copy's address is fixed by its source ID and its resource, and a registration's
-selection never changes, so every stored copy belongs to a selected resource.
+another, and a turn sends up to `knowledge_source_worker_copy_concurrency` copies and
+checks at once (default 1, one at a time), in one channel share of that many requests
+per worker that Loom's live reads never wait on. Once a request ends the turn, no new
+one starts; those in flight finish and their answers apply, but an upstream denial
+retires its copy only when no other request ended the turn before its authority was read
+again. That share guards only Loom's own channel slots: on the worker, a copy, a check
+and a live read take the same `read_limits.concurrent` and `concurrent_per_org` slots.
+Raising the setting is the operator's step, sized so that each worker's
+`concurrent_per_org` is at least the setting plus room for the org's live reads and
+setup proofs, and twice the setting where a manual `loom knowledge sync` runs beside the
+background pass (or a lease handover overlaps two passes); below that, live reads answer
+`overloaded`, and a turn whose own request answers `overloaded` ends. Every other copy
+whose access was last confirmed more than half of `knowledge_source_acl_stale_seconds`
+ago is checked with `/v1/check-access`, which returns the digest only. Resources without
+a copy go first, then the stored copies by oldest confirmation, in that order of
+starting. Copies count against the pass's mirror document bound, each taking its place
+before it is sent and giving it back when no document arrives, so the copies in flight
+never spend more than the bound has left; checks count against its time alone, so a
+worker source's turn still starts once other mirrored sources have used up the bound,
+and only its due copies wait for a pass with room. A copy's address is fixed by its
+source ID and its resource, and a registration's selection never changes, so every
+stored copy belongs to a selected resource.
 
-Capacity: a process sends its copies and checks one at a time, within the mirrored phase
-of each `knowledge_source_sync` pass, which native mirrored sources share. Every stored
-copy needs a check every half of `knowledge_source_acl_stale_seconds`, so the copies one
-deployment keeps served are bounded by the mirrored phase time in that window divided by
-one check's time (Loom's authority reads and the worker's upstream session). Past that
-bound the oldest listings lapse and those copies stop being served, which fails closed;
-a turn the bound cuts reads `pass bound reached`, and a source the phase does not reach
-keeps its last state. A `selected_refresh` copy is read again at most once a pass and
-spends the mirror document bound even when its digest is unchanged, so
-`interval_seconds` is the least time between copies, not a schedule. This feature is
-experimental and off by default. A dispatched workflow measures the bound on one hosted
-runner ([source worker copy
-capacity](../benchmarks/running.md#source-worker-copy-capacity)).
+Capacity: a process sends up to `knowledge_source_worker_copy_concurrency` copies and
+checks at once, within the mirrored phase of each `knowledge_source_sync` pass, which
+native mirrored sources share. Every stored copy needs a check every half of
+`knowledge_source_acl_stale_seconds`, so the copies one deployment keeps served are
+bounded by the mirrored phase time in that window divided by one check's time (Loom's
+authority reads and the worker's upstream session). Requests overlap only within one
+source's turn, and the sources' turns run one after another, so raising the setting
+divides that check time by at most the setting, and only for a source with that many
+resources due; a turn's own authority and listing reads stay serial, and the worker's
+read slots or its upstream can become the limit first. It stays a bound. Past that bound
+the oldest listings lapse and those copies stop being served, which fails closed; a turn
+the bound cuts reads `pass bound reached`, and a source the phase does not reach keeps
+its last state. A `selected_refresh` copy is read again at most once a pass and spends
+the mirror document bound even when its digest is unchanged, so `interval_seconds` is
+the least time between copies, not a schedule. This feature is experimental and off by
+default. A dispatched workflow measures the bound on one hosted runner
+([source worker copy capacity](../benchmarks/running.md#source-worker-copy-capacity)).
 
 Of the worker's answers, only its report that the upstream refused the account retires a
 copy at once: a `403` whose body is exactly
@@ -458,7 +502,7 @@ holding, in a turn no other refusal ended. Removal, namespace retirement, owner 
 and the end of a registration (below) also retire every copy of the source. A resource
 left without a copy, denied by the upstream or unsupported, is read again only after its
 refresh interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`; one
-that timed out, or whose refusal ended the turn, after half of
+that timed out or answered any other refusal, after half of
 `knowledge_source_acl_stale_seconds`. The mirror read gate needs a listing no older than
 `knowledge_source_acl_stale_seconds`, and the turn records the listing at the oldest
 confirmation among the stored copies, so a copy whose access was not confirmed in that

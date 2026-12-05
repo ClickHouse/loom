@@ -350,6 +350,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "namespace.get",
         "namespace.summary",
         "namespace.inventory",
+        # What waits for a person's decision, by kind.
+        "namespace.worklist",
         "memory.inspect",
         "knowledge.inspect",
         "namespace.tune",
@@ -394,6 +396,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
+    # Five rows of each kind with the kind's `total` stay under the built-in chat's default
+    # bound on one tool result (`assistant_max_tool_result_chars`, 20,000) and still say
+    # how many wait.
+    "namespace.worklist": {"limit": 5},
 }
 
 
@@ -472,6 +478,8 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.list_categories": ("categories",),
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
+    # The kinds are listed with a total of 0 when nothing waits; the rows are the find.
+    "namespace.worklist": ("items",),
 }
 
 

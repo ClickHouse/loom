@@ -24,6 +24,8 @@ import { Modal } from "../components/ui/Modal";
 import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
+import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
+import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -63,6 +65,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // previous namespace is never shown under this one or used to build its save.
   const key = JSON.stringify([org, namespace]);
   const budgetAlertsRef = useRef<BudgetAlertsHandle>(null);
+  const policyRef = useRef<PolicyControlsHandle>(null);
   const keyRef = useRef(key);
   keyRef.current = key;
   const [loaded, setLoaded] = useState<{ key: string; info: NamespaceInfo | null } | null>(null);
@@ -215,9 +218,10 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       title={`Settings · ${namespace}`}
       className="w-full max-w-[600px]"
       onEscapeKeyDown={(e) => {
-        // Escape while editing the cap restores it; the next Escape closes the dialog.
+        // Escape while editing a number restores it; the next Escape closes the dialog.
         const cancelledBudgetDraft = budgetAlertsRef.current?.cancelDrafts() ?? false;
-        if (capDraft === null && !cancelledBudgetDraft) return;
+        const cancelledPolicyDraft = policyRef.current?.cancelDrafts() ?? false;
+        if (capDraft === null && !cancelledBudgetDraft && !cancelledPolicyDraft) return;
         e.preventDefault();
         setCapEdit(null);
       }}
@@ -442,6 +446,19 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     minute.
                   </p>
                 </div>
+
+                <NamespacePolicyControls
+                  ref={policyRef}
+                  key={`${key}:${open}`}
+                  namespace={ns}
+                  locked={locked}
+                  save={save}
+                />
+
+                {/* The server takes a mode on a memory namespace only. */}
+                {(ns.kind ?? "memory") === "memory" && (
+                  <NamespaceCuratorControl namespace={ns} locked={locked} save={save} />
+                )}
               </>
             )}
 

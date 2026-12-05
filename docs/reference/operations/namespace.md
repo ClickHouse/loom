@@ -133,6 +133,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `captured_conflict_confidence` | `float` |  |
 | `proposal_policy` | `ProposalPolicy \| None` | How proposals (`memory.set proposed=true`) are decided; the manual default when unset. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
+| `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, or a mode a newer build stored, served as it is). |
 | `tag_registry` | `list[dict[str, Any]] \| None` | Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy); empty when none are registered. |
 | `classification` | `Literal['standard', 'restricted'] \| None` | `standard` or `restricted` (loom.namespaces.classification). |
 | `guide_revision` | `int \| None` | The current revision of the namespace's guide, the `expected_revision` of its next `namespace.guide_set`; 0 when it never had one. |
@@ -387,6 +388,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `captured_conflict_confidence` | `float \| None` | `None` | Minimum resolver confidence for an opted-in captured-to-captured update. |
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
+| `curator_mode` | `Literal['off', 'findings'] \| None` | `None` | Whether the curator's scheduled pass reads this namespace: `off` (a fresh row) or `findings`, which reports what `curator.status` reports and calls no model. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -641,5 +643,29 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `keys_scoped` | `int` | How many keys the report was scoped to (0 = whole namespace), so a caller can tell a per-task report from a full one. |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |
+
+## `namespace.worklist`
+
+The live memories of one namespace that wait for a person's decision, by kind, the most served key first.
+
+`POST /v1/namespace.worklist` · MCP `loom_namespace_worklist` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |
+| `limit` | `int` | `10` | At most this many items of each kind. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `computed_at` | `datetime` | When the reads started. |
+| `window_days` | `int` | The UTC days, today included, the served reads were counted over. |
+| `kinds` | `list[WorklistKind]` | One per kind, in a fixed order, present with a total of 0 when nothing waits. |
+| `items` | `list[WorklistItem]` | The listed rows: kinds in the order of `kinds`; inside a kind the most served key first, then the oldest write. |
+| `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
+| `served_covers` | `str` | What the served count holds and what it leaves out. |
 
 <!-- prettier-ignore-end -->

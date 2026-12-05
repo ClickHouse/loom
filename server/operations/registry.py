@@ -21,6 +21,7 @@ from server.identity.api import ops_grants as grants
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_policy as policy
+from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
 from server.insights.api import ops_analysis as analysis
 from server.insights.api import ops_audit as audit
@@ -44,6 +45,7 @@ from server.memory.api import ops_calibration as calibration
 from server.memory.api import ops_conflicts as conflicts
 from server.memory.api import ops_context as context
 from server.memory.api import ops_context_offload as context_offload
+from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
 from server.memory.api import ops_demonstrate as demonstrate
 from server.memory.api import ops_extraction_policy as extraction_policy
@@ -116,6 +118,8 @@ _OPERATION_MODULES = (
     tracker,
     task,
     ui,
+    curator,
+    skills,
 )
 
 

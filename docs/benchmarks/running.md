@@ -372,20 +372,23 @@ between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the
 `selected_refresh` sources, the upstream and credential latencies, the worker's read
-limits and the faults (resources whose upstream denies the read, returns an empty
-document, stalls past the read deadline, answers 503 or answers slowly). The faults go on
-after the first pass at whose end every faulted resource holds a stored copy, so each one
-reaches a copy the sync keeps; `run.faults_on_after_pass` names that pass, or is `null`
-when they never went on. The defaults shorten the stale window and the pass bound so a
-run reaches both within its time limit. The measuring step has 75 minutes, 15 of them kept
-for setup, so the driver refuses a run whose passes times the time between passes exceeds
-3,600 seconds. Setup that runs past its 15 minutes stops the run as a harness error. A pass
-that runs past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is cancelled and recorded as
-timed out, and no pass starts when one more such bound would end past the step, less a
-minute for the last write; `run.stopped` reads `setup_time` or `step_time` when the run
-stopped early and `run.passes_run` how many passes ran. The workflow also sets
-`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the server's own sync
-is off, but a turn reads the setting to decide when a copy that keeps answering
+limits, `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` (default 2, which the workflow's
+default `worker_concurrent_per_org` of 4 leaves room for; the driver refuses a value above
+the worker's `concurrent_per_org` and records it in `environment.loom`) and the faults
+(resources whose upstream denies the read, returns an empty document, stalls past the read
+deadline, answers 503 or answers slowly). The faults go on after the first pass at whose
+end every faulted resource holds a stored copy, so each one reaches a copy the sync keeps;
+`run.faults_on_after_pass` names that pass, or is `null` when they never went on. The
+defaults shorten the stale window and the pass bound so a run reaches both within its time
+limit. The measuring step has 75 minutes, 15 of them kept for setup, so the driver refuses
+a run whose passes times the time between passes exceeds 3,600 seconds. Setup that runs
+past its 15 minutes stops the run as a harness error. A pass that runs past
+`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is cancelled and recorded as timed out, and
+no pass starts when one more such bound would end past the step, less a minute for the
+last write; `run.stopped` reads `setup_time` or `step_time` when the run stopped early and
+`run.passes_run` how many passes ran. The workflow also sets
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the server's own
+sync is off, but a turn reads the setting to decide when a copy that keeps answering
 `unsupported` is retired.
 
 The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
