@@ -91,6 +91,7 @@ const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Rec
 const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
 const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
 const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
+const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
 const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
 const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
 const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
@@ -720,6 +721,8 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Profile />;
     case "knowledge":
       return <Documents />; // file unchanged, just relabelled
+    case "skills":
+      return <Skills />;
     case "sharing":
       return <Sharing />;
     case "sessions":

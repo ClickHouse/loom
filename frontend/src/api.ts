@@ -1686,3 +1686,4 @@ export * from "./api/runs";
 export * from "./api/facts";
 export * from "./api/tracker";
 export * from "./api/assistant";
+export * from "./api/skills";
