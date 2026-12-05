@@ -207,14 +207,18 @@ class NamespaceRegisterInput(BaseModel):
     code_change_policy: CodeChangePolicy | None = None
     # A mode other than `off` is refused on a person's own namespace (PERSONAL_NAMESPACE)
     # and on a namespace whose kind is not `memory`. The mode records the choice: a pass
-    # also needs the deployment's own switch.
+    # also needs the deployment's own switch. The description opens with what `assist`
+    # sends: the API reference prints a description's first sentence and the TypeScript
+    # SDK its first 160 characters.
     curator_mode: CuratorMode | None = Field(
         default=None,
         description=(
-            "Whether the curator's scheduled pass reads this namespace: `off` (a fresh "
-            "row), `findings`, which reports what `curator.status` reports and calls no "
-            "model, or `assist`, which also asks a model whether each pending proposal "
-            f"fits the namespace's guide. {curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}. "
+            "`off`, `findings` or `assist`, which calls a model: "
+            f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}. "
+            "The mode says whether the curator's scheduled pass reads this namespace: "
+            "none does under `off` (a fresh row), a pass under `findings` reports what "
+            "`curator.status` reports and calls no model, and a pass under `assist` "
+            "also asks a model whether each pending proposal fits the namespace's guide. "
             "None keeps the stored mode."
         ),
     )

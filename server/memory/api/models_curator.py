@@ -17,9 +17,10 @@ from server.memory.domain.curator import State, StatusSection
 class CuratorStatusInput(BaseModel):
     """Report what in a namespace needs a person and what its sessions start with.
     The proposal queue, the facts that need a second look, the startup budget and the
-    facts to pin or unpin, and whether the curator's scheduled pass runs there. Read-only,
-    for a namespace admin: nothing is changed, and each finding names the write that
-    applies it for a person to run."""
+    facts to pin or unpin, whether the curator's scheduled pass runs there, and the
+    opinions a pass in `assist` mode stored on whether each pending proposal fits the
+    namespace's guide. Read-only, for a namespace admin: nothing is changed, no model
+    is called, and each finding names the write that applies it for a person to run."""
 
     org: str
     namespace: str
@@ -177,13 +178,12 @@ class CuratorLastPass(BaseModel):
     mode: str
     # What the pass counted, by section; a section it did not count has no entry.
     counts: dict[str, int] = Field(default_factory=dict)
-    # How the model work of the pass ended: `ok`; `not_called` for a pass with no
-    # proposal to ask about, and for every pass outside `assist` mode; `no_provider`
-    # when the deployment has no model provider; `off` when the org's model calls are
-    # switched off or the switch could not be read; `over_cap` when the curator's share
-    # of the namespace's daily cost cap is spent or the spend could not be read;
-    # `unavailable` after three failed calls in a row. '' from a build that does not
-    # state it.
+    # How the model work of the pass ended: `ok`; `not_called` for a pass that made no
+    # call, and for every pass outside `assist` mode; `no_provider` when the deployment
+    # has no model provider; `off` when the org's model calls are switched off or the
+    # switch could not be read; `over_cap` when the curator's share of the namespace's
+    # daily cost cap is spent or the spend could not be read; `unavailable` after three
+    # calls in a row raised or ran out of time. '' from a build that does not state it.
     model: str = ""
     # The model calls the pass made.
     llm_calls: int = 0

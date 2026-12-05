@@ -13,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from loom import cli_curator
 
+from server.core.errors import ModelCallRefused
 from server.identity.api.models import NamespaceRegisterInput
 from server.llm import customer
 from server.memory.api.models_curator import CuratorStatusInput
@@ -40,6 +42,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.switch_state import switch_off, switch_stale
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+REPO = Path(__file__).resolve().parents[2]
 
 # The worker test's world: the ledger, the registry, the lease and the clock.
 world = _worker_tests.world
@@ -321,21 +324,103 @@ async def test_three_failures_stop_the_calls(assist: _Assist) -> None:
     assert [what for what, _ in assist.failures] == ["model_error"] * 3
 
     # Failures count in a row: an answer between them starts the count again, and a
-    # call that timed out is one of them.
+    # call that timed out is one of them. The three the last pass got no answer on are
+    # asked after the others.
     assist.model.calls.clear()
     assist.failures.clear()
     failed = RuntimeError("the provider answered 503")
     assist.model.script = [failed, TimeoutError(), FITS, failed, failed, FITS]
     assist.model.default = FITS
     row = await assist.tick()
-    assert _model_of(row) == ("ok", 6)
+    assert (_model_of(row), assist.model.asked()) == (("ok", 6), [4, 5, 6, 1, 2, 3])
     assert [what for what, _ in assist.failures] == [
         "model_error",
         "timeout",
         "model_error",
         "model_error",
     ]
-    assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(3), _id(6)]
+    assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(6), _id(3)]
+
+
+def _unanswered(*numbers: int, revision: int = 3) -> list[dict[str, Any]]:
+    """What a pass row stores of the proposals it took up and has no opinion on."""
+    return [
+        {
+            "memory_id": _id(n),
+            "hash_prefix": opinions.hash_prefix(_sha(n)),
+            "guide_revision": revision,
+        }
+        for n in numbers
+    ]
+
+
+@pytest.mark.asyncio
+async def test_proposals_that_get_no_answer_do_not_hold_up_the_rest(assist: _Assist) -> None:
+    """A proposal's text is its writer's, and one that talks the model out of JSON gets
+    no answer on any pass. Asked first every pass and counted as a provider that is
+    down, three of them would end every pass's model work before an older proposal was
+    asked."""
+    prose = "I cannot answer that in JSON."
+    assist.proposals = [_proposal(n) for n in (1, 2, 3, 4)]
+    assist.model.script = [prose, prose, prose]
+    row = await assist.tick()
+    # An answer outside the sets shows the provider is up: the fourth is asked.
+    assert (_model_of(row), assist.model.asked()) == (("ok", 4), [1, 2, 3, 4])
+    assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(4)]
+    assert row["metadata"]["unanswered"] == _unanswered(1, 2, 3)
+    assert [what for what, _ in assist.failures] == ["invalid_output"] * 3
+
+    # The next pass asks the proposals no pass took up first, and the three after them.
+    assist.proposals = [_proposal(n) for n in (1, 2, 3, 5, 6)]
+    assist.model.calls.clear()
+    assist.model.script = [FITS, FITS, prose, prose, prose]
+    row = await assist.tick()
+    assert (_model_of(row), assist.model.asked()) == (("ok", 5), [5, 6, 1, 2, 3])
+    assert row["metadata"]["unanswered"] == _unanswered(1, 2, 3)
+
+    # With a pass's worth of others, the three have no place in it.
+    assist.proposals = [_proposal(n) for n in (1, 2, 3, *range(10, 31))]
+    assist.model.calls.clear()
+    row = await assist.tick()
+    assert assist.model.asked() == list(range(10, 30))
+    assert row["metadata"]["unanswered"] == []
+
+    # Between two failed calls, an answer outside the sets starts the count again.
+    failed = RuntimeError("the provider answered 503")
+    assist.proposals = [_proposal(n) for n in range(40, 47)]
+    assist.model.calls.clear()
+    assist.model.script = [failed, failed, prose, failed, failed, failed]
+    row = await assist.tick()
+    assert (_model_of(row), assist.model.asked()) == (("unavailable", 6), [40, 41, 42, 43, 44, 45])
+    assert row["metadata"]["unanswered"] == _unanswered(40, 41, 42, 43, 44, 45)
+
+    # A new revision of the guide is a new question: the proposals are asked in their
+    # own order again.
+    assist.guide = (4, GUIDE)
+    assist.model.calls.clear()
+    row = await assist.tick()
+    assert assist.model.asked() == [40, 41, 42, 43, 44, 45, 46]
+
+
+@pytest.mark.asyncio
+async def test_only_the_orgs_switch_ends_the_calls_as_off(assist: _Assist) -> None:
+    """A gateway that refuses the curator's identity is not the org's switch: recorded
+    as `off`, the row would send an admin to a switch that is on."""
+    assist.proposals = [_proposal(n) for n in range(1, 6)]
+    assist.model.script = [ModelCallRefused("the agent is over its budget")] * 3
+    row = await assist.tick()
+    assert (_model_of(row), assist.model.asked()) == (("unavailable", 3), [1, 2, 3])
+    assert [what for what, _ in assist.failures] == ["model_error"] * 3
+    assert row["metadata"]["unanswered"] == _unanswered(1, 2, 3)
+
+    # Switched off, or no longer readable, between the gate's read and the call's own:
+    # the call sent nothing, and its proposal is asked first by the next pass.
+    for hold in (customer.ModelCallsDisabled("switched off"), customer.SwitchUnread("stale")):
+        assist.model.calls.clear()
+        assist.model.script = [hold]
+        row = await assist.tick()
+        assert (_model_of(row), assist.model.asked()) == (("off", 1), [4])
+        assert (row["metadata"]["opinions"], row["metadata"]["unanswered"]) == ([], [])
 
 
 @pytest.mark.asyncio
@@ -488,6 +573,37 @@ async def test_no_opinion_on_high_rows_or_without_a_guide(assist: _Assist) -> No
     assert (mirror.code, mirror.llm_calls, assist.model.calls) == ("not_called", 0, [])
 
 
+@pytest.mark.asyncio
+async def test_a_proposal_whose_text_reads_high_is_not_sent_whatever_its_label(
+    assist: _Assist,
+) -> None:
+    """A writer's label wins on a write, and a deployment with detection off labels no
+    row: a step that trusted the label would send a credential its writer called `low`
+    to the model provider."""
+    assist.proposals = [
+        _proposal(1, "PROPOSAL-MARK-1 the deploy user's password=hunter2xyzzy42"),
+        _proposal(2),
+        # An object value is read as stored.
+        _proposal(3, json.dumps({"note": "PROPOSAL-MARK-3", "db": {"password": "hunter2xyz"}})),
+    ]
+    row = await assist.tick()
+    assert (_model_of(row), assist.model.asked()) == (("ok", 1), [2])
+    assert "hunter2" not in "".join(c.user for c in assist.model.calls)
+    assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(2)]
+    # The row says which proposals it passed over, and nothing of their text.
+    assert row["metadata"]["unanswered"] == _unanswered(1, 3)
+    assert "hunter2" not in json.dumps(row["metadata"])
+    # Passed over before the gate: no spend was flushed and no cap read for them.
+    assert (assist.events.count("flush"), assist.events.count("cap")) == (1, 1)
+
+    # They keep no place of a later pass that has others to ask about.
+    assist.proposals += [_proposal(n) for n in range(10, 31)]
+    assist.model.calls.clear()
+    row = await assist.tick()
+    assert assist.model.asked() == list(range(10, 30))
+    assert row["metadata"]["unanswered"] == []
+
+
 def _row(n: int, **kw: Any) -> str:
     """One version of a `loom.memory` row, a pending proposal of the shared scope
     unless said otherwise."""
@@ -604,6 +720,9 @@ async def test_the_largest_assist_row_stays_under_the_metadata_bound(assist: _As
     assist.model.default = json.dumps({"verdict": verdict, "reason": reason})
     row = await assist.tick()
     assert len(row["metadata"]["opinions"]) == codes.OPINIONS_A_PASS == 20
+    # A proposal the pass took up is in one of the two lists, and an opinion is the
+    # longer entry: twenty opinions are the largest row.
+    assert row["metadata"]["unanswered"] == []
     longest = {**row["metadata"], "unavailable": dict.fromkeys(codes.SECTIONS, "no_usage_labels")}
     assert len(run._dumps(longest)) < codes.PASS_METADATA_MAX
     assert set(row["metadata"]) == {
@@ -617,6 +736,7 @@ async def test_the_largest_assist_row_stays_under_the_metadata_bound(assist: _As
         "llm_calls",
         "spend_usd",
         "opinions",
+        "unanswered",
     }
     assert all(
         set(o) == {"memory_id", "hash_prefix", "verdict", "reason", "guide_revision"}
@@ -768,6 +888,11 @@ def test_an_opinion_of_another_shape_reads_as_not_there() -> None:
     assert [(o.memory_id, o.verdict, o.prompt_version) for o in read] == [(_id(1), "fits", 1)]
     assert opinions._opinions_of({"opinions": "fits"}) == []
     assert opinions._opinions_of({}) == []
+    # The same for a proposal a row lists as taken up without an opinion.
+    passed_over = [good, {**good, "guide_revision": "2"}, {"memory_id": _id(2)}, "fits", None]
+    assert opinions._unanswered_of({"unanswered": passed_over}) == [(_id(1), "0" * 16, 2)]
+    assert opinions._unanswered_of({"unanswered": {"memory_id": _id(1)}}) == []
+    assert opinions._unanswered_of({}) == []
     assert codes.model_facts({"model": 1, "llm_calls": "3", "spend_usd": True}) == (
         "not_called",
         0,
@@ -783,6 +908,14 @@ def test_the_scope_sentence_is_on_every_surface_that_sets_the_mode() -> None:
     model provider: a surface without the sentence takes that consent unasked."""
     described = NamespaceRegisterInput.model_fields["curator_mode"].description or ""
     assert f"{codes.MODEL_SCOPE}: {codes.ASSIST_SENDS}." in described
+    # The API reference prints a description's first sentence and the TypeScript SDK its
+    # first 160 characters: the sentence is in both, after the mode it is about.
+    assert "`assist`" in described[: described.index(codes.MODEL_SCOPE)]
+    for generated in (
+        "docs/reference/operations/namespace.md",
+        "sdk/typescript/src/generated/ops.ts",
+    ):
+        assert codes.MODEL_SCOPE in (REPO / generated).read_text(encoding="utf-8"), generated
     said = " ".join(cli_curator._MODE_DOC.split())
     assert codes.MODEL_SCOPE in said
     for sent in ("the namespace's guide", "not marked `high`", "2,000 characters"):

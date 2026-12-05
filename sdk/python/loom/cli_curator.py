@@ -193,7 +193,7 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
 # has no words for is printed alone.
 _MODEL = {
     "ok": "the model answered",
-    "not_called": "no proposal to ask about",
+    "not_called": "no call was made",
     "no_provider": "the deployment has no model provider",
     "off": "the org's model calls are switched off, or the switch could not be read",
     "over_cap": "the curator's share of the namespace's daily cost cap is spent",

@@ -1427,13 +1427,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 92. **The curator mode `assist`** (no migration): N accepts `assist` in
     `namespace.register` and stores the word in `loom.namespaces.curator_mode`; a pass
     of N over such a namespace asks a model about its pending proposals and adds
-    `prompt_version`, `model`, `llm_calls`, `spend_usd` and `opinions` to its row's
-    metadata ([the model step](curator.md#the-model-step)). N-1 refuses the word on a
-    write with 422, serves a stored one as it is, keeps it through a register that
-    omits the field, and its worker runs the namespace's pass as `findings`: it calls
-    no model and records `findings` as the mode it ran in. While both builds serve, a
-    namespace set to `assist` therefore gets its opinions from the first pass a replica
-    of N runs, at most a cadence later than the mode was set. N-1's `curator.status`
+    `prompt_version`, `model`, `llm_calls`, `spend_usd`, `opinions` and `unanswered` to
+    its row's metadata ([the model step](curator.md#the-model-step)). N-1 refuses the
+    word on a write with 422, serves a stored one as it is, keeps it through a register
+    that omits the field, and its worker runs the namespace's pass as `findings`: it
+    calls no model and records `findings` as the mode it ran in. While both builds
+    serve, a namespace set to `assist` therefore gets its opinions from the passes a
+    replica of N runs. N's tick takes a namespace whose newest closed pass ran in
+    another mode, so a pass of N-1 is followed by one of N at N's next tick: one more
+    pass a cadence at the most. N-1's `curator.status`
     refuses `sections: ["opinions"]`, as it refuses any section it does not know, and
     answers no `opinions`, no `proposals.with_opinion` and no `model`, `llm_calls` or
     `spend_usd` on `last_pass`; a client reads each as not computed. No gate holds the

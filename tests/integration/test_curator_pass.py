@@ -427,6 +427,10 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
     # Two a model may not be sent: a `high` row, and a row of one user's scope.
     await _propose(org, team, "payroll-note", "SECRET-MARK payroll.", sensitivity="high")
     await _propose(org, team, "own-note", "PRIVATE-MARK a note.", user_id="alice")
+    # And one whose label lets it through: its writer called a credential `low`.
+    labelled = await _propose(
+        org, team, "db-login", "LOW-MARK the deploy password=hunter2xyzzy42", sensitivity="low"
+    )
     advice = await _advice(org, team)
 
     assert (await worker.run_pass())["failed"] == 0
@@ -438,13 +442,18 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
     sent = "\n".join(model.prompts)
     assert all(mark in sent for mark in ("GUIDE-MARK", "KEPT-MARK", "EDITED-MARK", "OBJECT-MARK"))
     assert "SECRET-MARK" not in sent and "PRIVATE-MARK" not in sent
+    # The text is read, whatever the row is marked: the row says the proposal got no opinion.
+    assert "LOW-MARK" not in sent and "hunter2" not in sent
+    (passed_over,) = meta["unanswered"]
+    assert set(passed_over) == {"memory_id", "hash_prefix", "guide_revision"}
+    assert (passed_over["memory_id"], passed_over["guide_revision"]) == (labelled["memory_id"], 1)
     # The row holds ids and codes: no value, and no word of the model's.
     assert all(
         set(o) == {"memory_id", "hash_prefix", "verdict", "reason", "guide_revision"}
         and (o["verdict"], o["reason"], o["guide_revision"]) == ("does_not_fit", "not_durable", 1)
         for o in meta["opinions"]
     ), meta["opinions"]
-    assert "MARK" not in str(meta)
+    assert "MARK" not in str(meta) and "hunter2" not in str(meta)
 
     served = await org.call("curator.status", namespace=team, sections=["proposals", "opinions"])
     # The newest proposal first.

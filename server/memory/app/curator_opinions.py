@@ -8,13 +8,14 @@ other code reads one: `curator.status` shows it beside the proposal.
 
 What a model is sent: the guide and the text of one pending proposal of the namespace's
 shared scope that is not marked `high`, cut in the statement that reads it, each inside
-a fence. Before every call the namespace's mode, the org's model switch and the
-curator's share of the namespace's daily cost cap are read again, and one that cannot
-be read sends nothing.
+a fence. A text that reads as `high` is not sent, whatever its row is marked. Before
+every call the namespace's mode, the org's model switch and the curator's share of the
+namespace's daily cost cap are read again, and one that cannot be read sends nothing.
 
 A stored opinion holds the proposal's id, a keyed hash of its content hash, the two
-codes and the guide's revision: no value and no word the model wrote
-(docs/architecture/curator.md).
+codes and the guide's revision: no value and no word the model wrote. A proposal the
+step took up and has no opinion on is stored by the same id, hash and revision, and
+the next pass takes it up after the others (docs/architecture/curator.md).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from server.memory.domain.curator_prompts import (
     parse_opinion,
 )
 from server.memory.domain.prompt_fence import new_nonce
+from server.memory.domain.sensitivity import reads_high
 from server.memory.store import curator as store
 from server.observability import capture_consent, cost_accumulator, genai
 from server.observability.budget import namespace_over_cap
@@ -70,6 +72,9 @@ class ModelWork:
     # Each opinion as stored: `memory_id`, `hash_prefix`, `verdict`, `reason`,
     # `guide_revision`.
     opinions: list[dict[str, Any]] = field(default_factory=list)
+    # Each proposal the step took up and has no opinion on, as stored: `memory_id`,
+    # `hash_prefix`, `guide_revision`.
+    unanswered: list[dict[str, Any]] = field(default_factory=list)
     # The namespace's mode was no longer `assist` before a call.
     mode_changed: bool = False
 
@@ -81,6 +86,7 @@ class ModelWork:
             "llm_calls": self.llm_calls,
             "spend_usd": round(self.spend_usd, 6),
             "opinions": self.opinions,
+            "unanswered": self.unanswered,
         }
 
 
@@ -131,12 +137,33 @@ def _opinions_of(metadata: Mapping[str, Any]) -> list[_Stored]:
     return out
 
 
-async def _stored(org: str, namespace: str) -> list[_Stored]:
-    """The opinions of the namespace's last `OPINION_LOOKBACK_ROWS` passes, the newest
+def _unanswered_of(metadata: Mapping[str, Any]) -> list[tuple[str, str, int]]:
+    """The proposals a pass row says it took up without an opinion, each as its id, its
+    hash prefix and the guide's revision. An entry of another shape reads as not there."""
+    listed = metadata.get("unanswered")
+    out: list[tuple[str, str, int]] = []
+    for entry in listed if isinstance(listed, list) else ():
+        if not isinstance(entry, Mapping):
+            continue
+        memory_id, prefix, revision = (
+            entry.get(k) for k in ("memory_id", "hash_prefix", "guide_revision")
+        )
+        if isinstance(memory_id, str) and isinstance(prefix, str) and type(revision) is int:
+            out.append((memory_id, prefix, revision))
+    return out
+
+
+async def _lookback(org: str, namespace: str) -> list[dict[str, Any]]:
+    """The metadata of the namespace's last `OPINION_LOOKBACK_ROWS` passes, the newest
     pass first. The rows are read through the statement every read of a pass uses, so
     an opinion planted under a pass-shaped id is never read."""
     rows = await run.pass_rows(org, [namespace], 0, codes.OPINION_LOOKBACK_ROWS)
-    return [o for row in rows for o in _opinions_of(run.pass_metadata(row))]
+    return [run.pass_metadata(row) for row in rows]
+
+
+async def _stored(org: str, namespace: str) -> list[_Stored]:
+    """The opinions of the namespace's last passes, the newest pass first."""
+    return [o for metadata in await _lookback(org, namespace) for o in _opinions_of(metadata)]
 
 
 async def _switched_off(org: str) -> bool:
@@ -163,19 +190,26 @@ async def _over_cap(org: str, namespace: str) -> bool:
 
 
 async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[str, Any]]:
-    """The proposals to ask about, the newest first and at most `OPINIONS_A_PASS`: the
-    pending ones a model may be sent that have no stored opinion on their content at
-    this revision of the guide. Each with its `hash_prefix`; no value is read."""
+    """The proposals to take up, at most `OPINIONS_A_PASS`: the pending ones a model may
+    be sent that have no stored opinion on their content at this revision of the guide.
+    The newest first, and those an earlier pass took up without an opinion after the
+    others, so a proposal that never gets one keeps no other from its turn. Each with
+    its `hash_prefix`; no value is read."""
     rows = await store.opinion_rows(org, namespace, limit=int(settings.memory_proposals_scan_cap))
     if not rows:
         return []
-    asked = {(o.memory_id, o.hash_prefix, o.guide_revision) for o in await _stored(org, namespace)}
+    passes = await _lookback(org, namespace)
+    asked = {
+        (o.memory_id, o.hash_prefix, o.guide_revision) for m in passes for o in _opinions_of(m)
+    }
+    unanswered = {key for m in passes for key in _unanswered_of(m)}
     todo = [
         {**r, "hash_prefix": hash_prefix(r["content_sha256"])} for r in rows if r["content_sha256"]
     ]
-    return [r for r in todo if (r["id"], r["hash_prefix"], guide_revision) not in asked][
-        : codes.OPINIONS_A_PASS
-    ]
+    todo = [r for r in todo if (r["id"], r["hash_prefix"], guide_revision) not in asked]
+    # A stable sort: each of the two groups stays newest first.
+    todo.sort(key=lambda r: (r["id"], r["hash_prefix"], guide_revision) in unanswered)
+    return todo[: codes.OPINIONS_A_PASS]
 
 
 async def _ask(
@@ -238,7 +272,8 @@ async def run_step(org: str, namespace: str, began: float) -> ModelWork:
     """The model step of the pass that began at `began` (monotonic): ask about the
     eligible proposals one at a time, and answer what the pass row stores of it. A gate
     that stops the step, a failed call and an answer outside the closed sets leave the
-    pass as it is: the proposals not reached wait for the next pass."""
+    pass as it is: the proposals not reached wait for the next pass. A proposal whose
+    text reads as `high` is passed over, so nothing of it is sent."""
     work = ModelWork()
     if no_model_error():
         work.code = codes.MODEL_NO_PROVIDER
@@ -254,40 +289,46 @@ async def run_step(org: str, namespace: str, began: float) -> ModelWork:
     todo = await _eligible(org, namespace, guide.revision)
     texts = await store.opinion_texts(org, namespace, todo, chars=codes.OPINION_TEXT_MAX)
     capture = await capture_consent.resolve_or_off(org, namespace) if texts else "off"
+    # Calls in a row that raised or ran out of time.
     failures = 0
     for row in todo:
         text = texts.get(row["id"])
         if not text:
             continue  # rewritten, decided or marked high since it was listed
+        taken = {"memory_id": row["id"], "hash_prefix": row["hash_prefix"]}
+        # The mark is its writer's word, and a deployment can leave every row unmarked:
+        # the text is read here, whatever the row says.
+        if reads_high(text):
+            work.unanswered.append({**taken, "guide_revision": guide.revision})
+            continue
         if not await _gate(org, namespace, began, work):
             break
-        failed = ""
+        parsed = None
         try:
             parsed = await _ask(org, namespace, guide.content, text, capture, work)
-        except customer.HOLDS:
-            work.code = codes.MODEL_OFF  # switched off since the gate read the switch
+        except (customer.ModelCallsDisabled, customer.SwitchUnread):
+            # Switched off, or no longer read, since the gate read the switch.
+            work.code = codes.MODEL_OFF
             break
         except TimeoutError as e:
-            failed = "timeout"
-            pass_context.note_failure(e, failed)
+            failures += 1
+            pass_context.note_failure(e, "timeout")
         except Exception as e:  # noqa: BLE001 — one proposal's failed call must not fail the pass
-            failed = "model_error"
-            pass_context.note_failure(e, failed)
+            failures += 1
+            pass_context.note_failure(e, "model_error")
         else:
+            # The provider answered, inside the sets or not: it is not down.
+            failures = 0
             if parsed is None:
-                failed = "invalid_output"
-                pass_context.note_failure(ValueError("an answer outside the closed sets"), failed)
-            else:
-                work.opinions.append(
-                    {
-                        "memory_id": row["id"],
-                        "hash_prefix": row["hash_prefix"],
-                        "verdict": parsed[0],
-                        "reason": parsed[1],
-                        "guide_revision": guide.revision,
-                    }
-                )
-        failures = failures + 1 if failed else 0
+                wrong = ValueError("an answer outside the closed sets")
+                pass_context.note_failure(wrong, "invalid_output")
+        if parsed is None:
+            work.unanswered.append({**taken, "guide_revision": guide.revision})
+        else:
+            verdict, reason = parsed
+            work.opinions.append(
+                {**taken, "verdict": verdict, "reason": reason, "guide_revision": guide.revision}
+            )
         if failures >= codes.OPINION_FAILURES_STOP:
             work.code = codes.MODEL_UNAVAILABLE
             break

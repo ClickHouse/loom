@@ -271,10 +271,10 @@ The worker ticks every 300 s. A tick:
 
 1. Does nothing until every live replica has the migration that adds the mode ([rolling upgrades](rolling-upgrades.md#the-rules), rule 83).
 2. Reads the namespaces that are active, of kind `memory` and hold a mode other than `off`, in one statement. A deployment where none does stops here.
-3. Reads the newest pass of each from the run ledger. A namespace is due when it has no pass, when its newest pass started more than the cadence ago, or when that pass is [abandoned](#an-abandoned-pass).
+3. Reads the newest pass of each from the run ledger. A namespace is due when it has no pass, when its newest pass started more than the cadence ago, or when that pass is [abandoned](#an-abandoned-pass). A namespace whose mode is `assist` is also due when its newest pass is closed and ran in another mode: the mode was set since, and the namespace gets its first [model step](#the-model-step) at the next tick. A pass that ran as `assist` records that mode however it ended, so the rule runs one pass.
 4. Runs the due namespaces one after another, the longest without a pass first. A namespace with no pass in the last two cadences sorts with those that never had one.
 
-What is due is read from the ledger, so a restarted worker and a second replica need no state of their own.
+What is due is read from the ledger and the registry, so a restarted worker and a second replica need no state of their own.
 
 ### A pass
 
@@ -287,7 +287,7 @@ For each due namespace the tick:
 5. Writes the pass row as `active`.
 6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
 7. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
-8. Reads the erasure ledger. An erasure of the namespace that was open during the pass, or a ledger that cannot be read, closes the pass with no count and no opinion.
+8. Reads the erasure ledger. An erasure of the namespace that was open during the pass, or a ledger that cannot be read, closes the pass with no count, no opinion and no `unanswered` entry.
 9. Writes the row again as `completed` or `failed`, with the outcome.
 
 | `outcome`      | `status`    | When                                                                                                                                                        |
@@ -308,7 +308,7 @@ A pass in `assist` mode asks the deployment's model one question about each pend
 What a model is sent, and nothing else of the namespace:
 
 - the namespace's guide;
-- the text of one pending proposal a call. A proposal is sent only when it is of the namespace's shared scope (`user_id` and `session_id` are `-`), is not marked `high` and is not redacted. Its text is cut to 2,000 characters by the statement that reads it.
+- the text of one pending proposal a call. A proposal is sent only when it is of the namespace's shared scope (`user_id` and `session_id` are `-`), is not marked `high` and is not redacted. Its text is cut to 2,000 characters by the statement that reads it. The step then reads the cut text and sends none that reads as `high` ([sensitivity](security.md#sensitivity)), whatever the row is marked: a writer's own level wins on a write, and a deployment can turn detection off.
 
 Both are placed inside a fence with a nonce made for the prompt (`fence` in `server/memory/domain/prompt_fence.py`, as for recalled memory in [security](security.md)), and the system text tells the model that fenced text is data. Nothing of a namespace that mirrors a source or holds a code store is sent.
 
@@ -319,21 +319,23 @@ The step ends its model work at the first of these gates that holds, and records
 | `no_provider` | The deployment has no model provider: a keyed provider without its key, or none chosen.                                                                                  |
 | `off`         | The org's model calls are switched off, or the switch cannot be read.                                                                                                    |
 | `over_cap`    | The curator's calls in the namespace reached `LOOM_CURATOR_CAP_SHARE` of its daily cost cap (a quarter by default), the whole cap is spent, or the spend cannot be read. |
-| `unavailable` | Three calls in a row failed.                                                                                                                                             |
-| `not_called`  | No call was made: the namespace has no guide, or no proposal is eligible.                                                                                                |
+| `unavailable` | Three calls in a row raised or ran out of time: the provider is down, or the inference gateway refuses the curator's calls.                                              |
+| `not_called`  | No call was made. The namespace has no guide or no proposal to ask about, the pass spent its first 60 s counting, or the mode changed before the first call.             |
 | `ok`          | Calls were made and none of the gates above stopped them.                                                                                                                |
 
 Before every call the step reads the namespace's mode, the org's model switch and the spend again, after it flushed the cost of the calls it already made. A mode that is no longer `assist` ends the pass with the outcome `mode_changed`. A switch or a spend that cannot be read ends the calls as `off` or `over_cap`, and a mode that cannot be read fails the pass as `error`: none of the three sends anything.
 
-A proposal is eligible when it is pending, may be sent, and has no stored opinion on its content at the guide's current revision. The step reads the ids, keys and content hashes of the newest `LOOM_MEMORY_PROPOSALS_SCAN_CAP` such proposals with no value, compares them with the opinions in the namespace's last 100 pass rows, and then reads the text of at most 20 of them, the newest first. A proposal is therefore asked about once for each content and guide revision, and the ones a pass does not reach wait for the next.
+A proposal is eligible when it is pending, may be sent, and has no stored opinion on its content at the guide's current revision. The step reads the ids, keys and content hashes of the newest `LOOM_MEMORY_PROPOSALS_SCAN_CAP` such proposals with no value, compares them with the opinions in the namespace's last 100 pass rows, and then reads the text of at most 20 of them. It takes the newest first, and after them the ones a pass of those rows took up and stored no opinion on (`unanswered` in [the pass row](#the-pass-row)). A proposal is therefore asked about once for each content and guide revision, the ones a pass does not reach wait for the next, and one that gets no answer on any pass keeps no other proposal from its turn.
 
 Each call:
 
 - is made for `(org, namespace, loom-curator, -, -)` under the operation `worker.curator`, at the stage `curator_advice`, with the namespace's capture consent. Its cost is the namespace's spend, recorded whether the call answers or fails;
-- runs alone, with no tool and one attempt, for at most 60 output tokens and 15 s;
+- runs alone and with no tool, for at most 60 output tokens and 15 s. The step asks once a pass for each proposal. The model client's own retries (`LOOM_LLM_RETRY_ATTEMPTS`) and its fallback model (`LOOM_LLM_FALLBACK_MODEL`) run inside the 15 s, so one question can be several requests to the provider;
 - starts only in the first 60 s of the pass's 120 s.
 
-The model answers one JSON object, `{"verdict": ..., "reason": ...}`, with a `verdict` of `fits`, `does_not_fit` or `unclear` and a `reason` of `in_scope`, `outside_scope`, `not_durable`, `sensitive` or `unclear`. Any other answer is `invalid_output`: it stores no opinion and counts as a failed call, like a call that raised (`model_error`) or ran out of time (`timeout`). The worker notes each as a failure of the pass's leg.
+The model answers one JSON object, `{"verdict": ..., "reason": ...}`, with a `verdict` of `fits`, `does_not_fit` or `unclear` and a `reason` of `in_scope`, `outside_scope`, `not_durable`, `sensitive` or `unclear`. Any other answer is `invalid_output` and stores no opinion, and neither does a call that raised (`model_error`) or ran out of time (`timeout`). A call the inference gateway refuses for the curator's identity is one that raised. The worker notes each as a failure of the pass's leg, and the pass row lists the proposal under `unanswered`.
+
+Three calls in a row that raised or ran out of time end the model work as `unavailable`. An answer outside the sets comes from a provider that is up, so it starts that count again and the step goes on to the next proposal.
 
 ### The pass row
 
@@ -352,17 +354,18 @@ A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
 
 A pass in `assist` mode adds what [the model step](#the-model-step) did:
 
-| Key              | Value                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------- |
-| `prompt_version` | The version of the prompt the step asks with (`PROMPT_VERSION` in `server/memory/domain/curator_prompts.py`). |
-| `model`          | How the model work ended: a code of the model step's table.                                                   |
-| `llm_calls`      | The calls the step made, failed ones included.                                                                |
-| `spend_usd`      | What they cost.                                                                                               |
-| `opinions`       | One entry an answer, at most 20: `memory_id`, `hash_prefix`, `verdict`, `reason` and `guide_revision`.        |
+| Key              | Value                                                                                                                                                                                                            |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt_version` | The version of the prompt the step asks with (`PROMPT_VERSION` in `server/memory/domain/curator_prompts.py`).                                                                                                    |
+| `model`          | How the model work ended: a code of the model step's table.                                                                                                                                                      |
+| `llm_calls`      | The calls the step made, failed ones included.                                                                                                                                                                   |
+| `spend_usd`      | What they cost.                                                                                                                                                                                                  |
+| `opinions`       | One entry an answer, at most 20: `memory_id`, `hash_prefix`, `verdict`, `reason` and `guide_revision`.                                                                                                           |
+| `unanswered`     | One entry a proposal the step took up and stored no opinion on: `memory_id`, `hash_prefix` and `guide_revision`. Its call failed, its answer was outside the sets, or its text reads as `high` and was not sent. |
 
-An opinion holds no key, no value and no word the model wrote: the two codes come from closed sets. `hash_prefix` is the first 16 hex digits of a hash of the proposal's content hash, keyed with the deployment's root secret. Every viewer of the namespace can read the row, and the row outlives the proposal. A reader without the key cannot test a guessed value against the prefix, as they could against a prefix of the plain content hash. A deployment that rotates the root secret asks about each pending proposal once more.
+An opinion holds no key, no value and no word the model wrote: the two codes come from closed sets. An `unanswered` entry holds the same id, hash prefix and revision and no reason. `hash_prefix` is the first 16 hex digits of a hash of the proposal's content hash, keyed with the deployment's root secret. Every viewer of the namespace can read the row, and the row outlives the proposal. A reader without the key cannot test a guessed value against the prefix, as they could against a prefix of the plain content hash. A deployment that rotates the root secret asks about each pending proposal once more.
 
-The largest row, with 20 opinions, stays under the 6,000 characters.
+A proposal a pass took up is in `opinions` or in `unanswered`, 20 in all at the most, and an opinion is the longer entry. The largest row, with 20 opinions, stays under the 6,000 characters.
 
 Every read of pass rows is one statement (`pass_rows` in `server/tasks/store/runs.py`): the rows of the namespace whose `run_id` lies between `cur-<lower bound>` and the end of the `cur-` prefix, at a `version` of 4 × 10^18 or more, newest first. A request path writes the nanosecond clock as its version, which is below that floor. A row a caller opened under a pass-shaped id on a build that did not reserve the shape is therefore never read as a pass, however far ahead its id is dated.
 
@@ -385,8 +388,8 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 | Time a pass has               | 120 s, checked before each step.                                                                                        |
 | Time a tick starts passes for | 720 s. The supervisor cuts a tick at 900 s, which leaves the last pass its 120 s.                                       |
 | Passes at once                | One a namespace, by the lease, and one after another inside a tick.                                                     |
-| Model calls a pass            | 20, one at a time, none started after 60 s of the pass. Three failed calls in a row end them.                           |
-| One model call                | 60 output tokens, 15 s, a proposal text of 2,000 characters, one attempt.                                               |
+| Model calls a pass            | 20, one at a time, none started after 60 s of the pass. Three in a row that raised or ran out of time end them.         |
+| One model call                | 60 output tokens, a proposal text of 2,000 characters, and 15 s for the client's retries and fallback model together.   |
 | Model spend in a namespace    | `LOOM_CURATOR_CAP_SHARE` of its daily cost cap, read before every call: at most one call past the share.                |
 | Opinions the step compares    | The namespace's last 100 pass rows, and `LOOM_MEMORY_PROPOSALS_SCAN_CAP` pending proposals without their value.         |
 
@@ -400,7 +403,7 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 - A namespace with no daily cost cap, of its own or the deployment's, has no share to spend: its model calls are bound by the 20 a pass and the cadence.
 - An opinion older than the namespace's last 100 passes is asked again and no longer served.
 - A proposal past the newest `LOOM_MEMORY_PROPOSALS_SCAN_CAP` pending ones gets no opinion until the queue shortens.
-- A model call that fails or answers outside the sets is not repeated in the pass: the next pass asks again.
+- A proposal whose call fails or answers outside the sets is not asked about again in the pass. Later passes ask again, after the proposals no pass took up. One that never gets an answer therefore costs a call in every pass that has a place left for it.
 - The model reads the first 2,000 characters of a proposal, and the guide whole.
 
 ## Whether the pass runs
@@ -427,7 +430,7 @@ Every answer of `curator.status` holds four fields besides its sections, whateve
 - A pass that is still running is the namespace's pass: the state is `ok` until the pass after it is late.
 - The state does not read the namespace's classification. A restricted namespace whose passes are skipped while `LOOM_RESTRICTED_SERVE` is false reads `waiting`, or `overdue` once its newest pass is a cadence old.
 
-`next_due_at` is the newest pass's start plus `LOOM_CURATOR_CADENCE_SECONDS`, or the time of the call for a namespace with no pass. It is `null` when the state is `off` or `deployment_off`, where no pass will run. The next tick runs [an abandoned pass](#an-abandoned-pass) again, before the time this field names.
+`next_due_at` is the newest pass's start plus `LOOM_CURATOR_CADENCE_SECONDS`, or the time of the call for a namespace with no pass. It is `null` when the state is `off` or `deployment_off`, where no pass will run. The next tick runs [an abandoned pass](#an-abandoned-pass) again, and the first pass of a namespace set to `assist` since its newest pass, before the time this field names.
 
 `last_pass` is the namespace's newest pass, whatever the mode is now, or `null` for a namespace with none:
 

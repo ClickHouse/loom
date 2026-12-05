@@ -156,7 +156,9 @@ OUTCOME_OK = "ok"
 OUTCOME_TIME_BOUND = "time_bound"
 # An erasure reaching the namespace was open during the pass: the row holds no count.
 OUTCOME_ERASURE = "erasure"
-# The namespace's mode was set to `off` during the pass.
+# The namespace's mode was set to `off` during the pass, or left `assist` before a model
+# call. The row of the first holds the sections counted until then, that of the second
+# every count.
 OUTCOME_MODE_CHANGED = "mode_changed"
 # The pass never closed its row; a later tick closed it.
 OUTCOME_ABANDONED = "abandoned"
@@ -185,8 +187,8 @@ PASS_METADATA_MAX = 6000
 # How the model work of a pass ended (`model` in its row's metadata), the first that holds:
 # the deployment has no model provider; the org's model calls are switched off, or the
 # switch cannot be read; the curator's share of the namespace's daily cost cap is spent,
-# or the spend cannot be read; three calls in a row failed. Else `ok`, or `not_called`
-# for a pass that had no proposal to ask about.
+# or the spend cannot be read; three calls in a row raised or ran out of time. Else `ok`,
+# or `not_called` for a pass that made no call.
 MODEL_NO_PROVIDER = "no_provider"
 MODEL_OFF = "off"
 MODEL_OVER_CAP = "over_cap"
@@ -200,15 +202,17 @@ OPINION_START_SECONDS = 60
 # not a setting: with PASS_METADATA_MAX it bounds the row; a test checks the largest
 OPINIONS_A_PASS = 20
 # The pass rows a namespace's opinions are read back from: a proposal with an opinion in
-# them, on its content and the guide's revision, is not asked about again.
+# them, on its content and the guide's revision, is not asked about again, and one a pass
+# of them took up without an opinion is taken up after the others.
 # not a setting: bounds one read of the ledger, about 600 KB at PASS_METADATA_MAX a row
 OPINION_LOOKBACK_ROWS = 100
 # not a setting: the prompt's share of the proposal; the scope sentence states it
 OPINION_TEXT_MAX = 2000
 # not a setting: with OPINION_START_SECONDS it keeps the step inside PASS_SECONDS
 OPINION_CALL_SECONDS = 15
-# Failed calls in a row that end the model work of a pass: the provider is down, and the
-# proposals wait for the next pass.
+# Calls in a row that raised or ran out of time and so end the model work of a pass: the
+# provider is down, and the proposals wait for the next pass. An answer outside the
+# closed sets comes from a provider that is up, and starts the count again.
 OPINION_FAILURES_STOP = 3  # not a setting: the rule of the `unavailable` code
 
 
