@@ -573,8 +573,8 @@ class _Visits:
         self.running.clear()
 
     async def finish(self) -> None:
-        """Let the requests still in flight after an error finish, or cancel them when the
-        wait is cancelled, so none outlives the turn."""
+        """Wait for the requests still in flight, or cancel them when the wait is cancelled,
+        so none outlives the turn."""
         try:
             await self.settle(0)
         except asyncio.CancelledError:

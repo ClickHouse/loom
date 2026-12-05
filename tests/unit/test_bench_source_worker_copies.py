@@ -797,7 +797,7 @@ def test_the_environment_records_the_copy_concurrency(monkeypatch) -> None:
 def test_a_copy_concurrency_past_the_workers_per_org_limit_is_a_harness_error(
     tmp_path, monkeypatch
 ) -> None:
-    # Every turn would answer overloaded, which would read as a figure.
+    # A turn with more requests in flight would answer overloaded, read as a figure.
     _harness(tmp_path)
 
     def environment(harness: dict) -> dict:

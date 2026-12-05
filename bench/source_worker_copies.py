@@ -1013,8 +1013,9 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
 
 
 def _require_worker_room(environment: dict[str, Any]) -> None:
-    """Refuse a copy concurrency past the worker's per-org read limit: every turn would
-    answer `overloaded`, which would read as a figure, not as a misconfigured run."""
+    """Refuse a copy concurrency past the worker's per-org read limit: a turn with more
+    requests in flight than that limit answers `overloaded`, which would read as a figure,
+    not as a misconfigured run."""
     concurrency = environment["loom"]["knowledge_source_worker_copy_concurrency"]
     per_org = environment["worker"].get("concurrent_per_org")
     if per_org is not None and concurrency > per_org:
