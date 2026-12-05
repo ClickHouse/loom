@@ -42,7 +42,7 @@ from server.operations.base import Role
 
 # The migration that made loom.memory_copy_rules: a build below it has no erasure step
 # for a rule, so none is stored while such a build can run an erasure.
-COPY_RULES_MIGRATION = 133  # tests/unit/test_copy_rule_ops.py ties it to the file
+COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the file
 
 
 def _claim(org: str, namespace: str) -> str:

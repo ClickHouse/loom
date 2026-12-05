@@ -222,6 +222,8 @@ OpName = Literal[
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
+    "knowledge.suites.results",
+    "knowledge.suites.submit_results",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -635,6 +637,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
+    "knowledge.suites.results",
+    "knowledge.suites.submit_results",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -3054,6 +3058,30 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSuitesPublishInput",
         "KnowledgeSuitesPublishBody",
         "KnowledgeSuitesPublishOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
+    "knowledge.suites.results": OpSpec(
+        "knowledge.suites.results",
+        "KnowledgeSuitesResultsInput",
+        "KnowledgeSuitesResultsBody",
+        "KnowledgeSuitesResultsOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
+    "knowledge.suites.submit_results": OpSpec(
+        "knowledge.suites.submit_results",
+        "KnowledgeSuitesSubmitResultsInput",
+        "KnowledgeSuitesSubmitResultsBody",
+        "KnowledgeSuitesSubmitResultsOutput",
         True,
         "admin",
         "experimental",
@@ -8607,6 +8635,7 @@ class CodeTestGateOutput(TypedDict, total=False):
     touched_symbols: NotRequired[list[dict[str, Any]]]
     obligations: NotRequired[bool]
     tests_total: NotRequired[int]
+    must_run_total: NotRequired[int]
     tests_unnamed: NotRequired[int]
     untested_total: NotRequired[int]
     unlinked_total: NotRequired[int]
@@ -13564,6 +13593,84 @@ class KnowledgeSuitesPublishOutput(TypedDict, total=False):
     revision: Required[int]
 
 
+class KnowledgeSuitesResultsInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+
+
+class KnowledgeSuitesResultsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+
+
+class KnowledgeSuitesResultsOutput(TypedDict, total=False):
+    covered: Required[bool]
+    suite: NotRequired[str]
+    revision: NotRequired[int]
+    state: NotRequired[Literal["satisfied", "failed", "missing", "outdated", ""]]
+    passed: NotRequired[int]
+    failed: NotRequired[int]
+    unavailable: NotRequired[int]
+    runner: NotRequired[str]
+    config: NotRequired[dict[str, str]]
+    recorded_at: NotRequired[Optional[str]]
+    earlier: NotRequired[int]
+    earlier_failed: NotRequired[int]
+    cases: NotRequired[list["SuiteCaseResult"]]
+    kinds: NotRequired[dict[str, int]]
+
+
+class SuiteCaseResult(TypedDict, total=False):
+    case_id: Required[str]
+    kind: Required[Literal["expect", "decline", "must_not_state"]]
+    baseline: Required[Literal["pass", "fail", "unavailable", ""]]
+    candidate: Required[Literal["pass", "fail", "unavailable"]]
+    change: Required[Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]]
+
+
+class KnowledgeSuitesSubmitResultsInput(TypedDict, total=False):
+    "Record how every case of a suite's current revision went for one exact content of"
+
+    org: Required[str]
+    namespace: Required[str]
+    suite: Required[str]
+    revision: Required[int]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+    outcomes: Required[list["SuiteCaseOutcome"]]
+    config: Required[dict[str, str]]
+
+
+class SuiteCaseOutcome(TypedDict, total=False):
+    case_id: Required[str]
+    candidate: Required[Literal["pass", "fail", "unavailable"]]
+    baseline: NotRequired[Optional[Literal["pass", "fail", "unavailable"]]]
+
+
+class KnowledgeSuitesSubmitResultsBody(TypedDict, total=False):
+    "Record how every case of a suite's current revision went for one exact content of"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    suite: Required[str]
+    revision: Required[int]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+    outcomes: Required[list["SuiteCaseOutcome"]]
+    config: Required[dict[str, str]]
+
+
+class KnowledgeSuitesSubmitResultsOutput(TypedDict, total=False):
+    state: Required[Literal["satisfied", "failed", "missing"]]
+    passed: Required[int]
+    failed: Required[int]
+    unavailable: Required[int]
+
+
 class KnowledgeSynthesizeInput(TypedDict, total=False):
     "Complete a task over WHOLE documents, not a search slice:"
 
@@ -16736,6 +16843,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    order: NotRequired[Literal["newest", "oldest"]]
     count_only: NotRequired[bool]
 
 
@@ -16747,6 +16855,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    order: NotRequired[Literal["newest", "oldest"]]
     count_only: NotRequired[bool]
 
 

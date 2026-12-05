@@ -1640,12 +1640,13 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
-| `limit` | `int` | `50` | At most this many proposals returned, newest first. |
+| `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written: `newest` (the default) or `oldest`, the proposals that waited longest. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `proposals` | `list[MemoryProposal]` | The proposals in scope, newest first, with graded counts and `ready`. |
+| `proposals` | `list[MemoryProposal]` | The proposals in scope, in the asked `order` (newest first by default), with graded counts and `ready`. |
 | `total` | `int` | Proposals in scope before `only` and `limit`, up to the scan cap; exact with `count_only`. |
 | `policy` | `ProposalPolicy` | The namespace's proposal policy: `mode` (manual / auto) and thresholds. |
 

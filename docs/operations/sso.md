@@ -61,8 +61,8 @@ lists that and a [platform-admin group](#platform-admins) is set. It needs:
   either: its sessions end when the access token does.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
-names ([platform admins](#platform-admins)). Namespace access comes from
-Loom's own grants.
+names ([platform admins](#platform-admins)). Loom maps no group to a
+namespace grant.
 
 Loom checks an ID token's signature with the algorithms the discovery document
 lists in `id_token_signing_alg_values_supported`, among RS256, RS384, RS512,
@@ -140,7 +140,8 @@ For a person with no account:
 
 - `LOOM_OIDC_JIT_PROVISION=true` creates one on their first sign-in: a
   personal namespace in `LOOM_OIDC_JIT_ORG`, which the person is admin of;
-  their sessions carry role `writer`.
+  their sessions carry role `writer`, or `platform_admin` for a
+  [platform admin](#platform-admins).
 - `LOOM_OIDC_JIT_EMAIL_DOMAINS=example.com,example.org` limits that to
   those domains. Anyone else is shown "sign-in denied", and `loom login`
   stops with an error.
@@ -160,6 +161,15 @@ their verified ID token's `groups` claim holds the group
 ```bash
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 ```
+
+A platform admin's session reaches every namespace of every org but a
+restricted one, a mirror and a code store, and reads every repository without
+writing one, whatever its token names and with no grant there
+([the gate](../architecture/security.md#the-gate)). A third-party MCP client
+the person signs in to Loom gets none of the namespace reach: it keeps its
+claim and grants, still reads every repository, and, holding the role, still
+passes every other check that admits the role (the gate gives examples), though
+it changes no person's sign-in and registers no platform-admin bot.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a
@@ -183,8 +193,8 @@ list the group. A refresh that brings no ID token Loom can verify for the same
 email refreshes without the role; while discovery or the provider's keys
 cannot be fetched, the refresh answers 503 and is retried with the role kept.
 A refresh never adds the role: a person added to the group signs in again to
-get it. The provider grants nothing else: namespace roles come from Loom's own
-grants. Taking someone out of the group leaves the `--platform-admin` bots
+get it. The group confers `platform_admin` alone and maps to no namespace
+grant. Taking someone out of the group leaves the `--platform-admin` bots
 they registered working: disable those with `loom bot disable`.
 
 ## Bots and CI
@@ -242,7 +252,8 @@ asks for another lifetime up to that maximum (below), and its writes are stamped
   `<trust>-<agent>` in the trust's org, made on its first exchange. The
   `--namespace-role`s are what every agent shares besides its own. The trust
   never reaches a namespace it did not make, and a claim never picks the org.
-  People reach an agent's memory as any namespace's: an admin grants it.
+  People reach an agent's memory as any namespace's: an admin grants it (a
+  platform admin reaches it without one).
 
   ```bash
   loom bot create --name fleet --org acme --issuer https://issuer.example \
@@ -413,13 +424,15 @@ loom mint-token --subject sa:legacy --org acme --service-account \
 
 A system that administers Loom itself, such as a control plane that registers
 trusts and grants for its tenants, holds the `platform_admin` role as a bot.
-**Platform admin spans every org**: a token holding it passes every admin route
-and acts in any org, so give it to as few identities as you can, and prefer a
-trust (no secret to leak) to a key. `--platform-admin` registers such a bot; it
-takes no `--namespace-role` (its tokens cover every namespace), no
-`--agent-claim` (it is one identity, never an agent's), and only exact `--claim`
-values (a prefix would hand the role to every token it matches). Give it an
-audience of its own, so no token meant for another trust can meet it:
+**Platform admin spans every org**: a token holding it passes the platform-admin
+routes but the cell automation routes (a cell's key-proof bots only) and those that
+change a person's sign-in or register a platform-admin bot, and acts in any org, so
+give it to as few identities as you can, and prefer a trust (no secret to leak) to a
+key. `--platform-admin` registers such a bot; it takes no `--namespace-role` (its
+tokens claim every namespace of its org and hold a signed-in platform admin's
+reach), no `--agent-claim` (it is one identity, never an agent's), and only exact
+`--claim` values (a prefix would hand the role to every token it matches). Give it
+an audience of its own, so no token meant for another trust can meet it:
 
 ```bash
 loom bot create --name controlplane --org acme --platform-admin \

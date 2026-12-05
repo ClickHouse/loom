@@ -417,6 +417,26 @@ describe("Runs page", () => {
     expect(within(dialog).getAllByRole("button", { name: "fact_a" })).toHaveLength(2);
   });
 
+  it("a run opened in an MCP session says its list holds that session's reads", async () => {
+    listRuns.mockResolvedValue([row({ ...full, metadata: { session_run: `mcp-${"5e".repeat(20)}` } })]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("table", { name: "What this run read" });
+    expect(dialog).toHaveTextContent("The list also holds the reads that session made while the run was open");
+  });
+
+  it("a run that names no session's run is not said to list a session's reads", async () => {
+    listRuns.mockResolvedValue([full]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("table", { name: "What this run read" });
+    expect(dialog).not.toHaveTextContent("reads that session made");
+  });
+
   it("an inferred run with reads on record is not said to have recalled nothing", async () => {
     listRuns.mockResolvedValue([row({ metadata: { implicit: true } })]);
     getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
