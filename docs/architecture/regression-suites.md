@@ -185,8 +185,11 @@ No evidence is no verdict: an unavailable case and an absent set read `missing`,
 `knowledge.suites.results` reads the namespace's suite heads (coverage and case ids),
 then one aggregate over the sets of the key under S, grouped by content hash and
 revision (`server/knowledge/store/suite_results.py`). The group of `(H, N)` is ordered
-first and the read takes two rows, so it learns C and whether any other group exists
-without reading every group. Inside a group the deciding set is
+first and the read takes two rows, so the answer holds two rows at most: the group of
+`(H, N)` when it has a set, and another group when one exists. The scan is not bounded:
+the statement reads every set stored for the key under S and builds every group before
+it orders them. Only a namespace erasure removes a set, so the scan grows with the
+key's history. Inside a group the deciding set is
 `argMax(columns, (recorded_at, has a failed case, has an unavailable case))`: the
 newest set, and of sets with one `recorded_at` the worse one. `recorded_at` is the
 serving replica's clock, and the skew between replicas is below the length of a run.
