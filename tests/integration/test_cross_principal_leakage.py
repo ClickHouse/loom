@@ -108,6 +108,9 @@ _SKIP_OPS = {
     "knowledge.source.rotate",
     "knowledge.source.remove",
     "knowledge.source.sync_now",
+    # ADMIN on the worker subject's own namespace; its gate is driven as tenant B in
+    # test_a_viewer_of_another_namespace_sees_no_assigned_source.
+    "knowledge.source.worker_assign",
     "procedure.add",
     "procedure.record_run",
     "procedure.evolve",
@@ -2497,3 +2500,71 @@ def test_the_file_lookups_wider_read_serves_only_the_callers_own_rows(
         r = _for_file(control_plane_url, token, d)
         assert r.status_code == 403, r.text
         assert d.nonce not in r.text
+
+
+def test_a_viewer_of_another_namespace_sees_no_assigned_source(
+    control_plane_url, seed, tokens, mint_test_token, ch_client
+) -> None:
+    """A source assigned to a worker subject is shown to every reader of its namespace
+    and to nobody else: tenant B's viewer, writer and admin and a principal of another
+    org get the gate's refusal for `list`, `inspect` and the assignment itself, and none
+    of the answers carries the source's name, items, worker subject or manager."""
+    tail = uuid.uuid4().hex[:6]
+    trust, nonce = f"leakfleet{tail}", _canary()
+    home, worker = f"{trust}-scout", f"sa:{trust}:scout"
+    # The agent's home as its first exchange leaves it: the directory row and the
+    # agent's own admin grant.
+    ch_client.insert(
+        "loom.namespaces",
+        [[seed.org, home, worker, [f"machine:{trust}"]]],
+        column_names=["org", "namespace", "owner_email", "tags"],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[seed.org, home, worker, "admin", worker, 1]],
+        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
+    )
+    host = mint_test_token(
+        org=seed.org, namespaces=[home], roles=["admin"], subject=f"host-{nonce}"
+    )
+    assign = {
+        "org": seed.org,
+        "namespace": home,
+        "name": f"s{nonce[-12:]}",
+        "worker_subject": worker,
+        "reader": "pages",
+        "ref": "notes-1",
+        "generation": 1,
+        "profile_digest": "ab" * 32,
+        "selection": "selected",
+        "items": [{"id": f"page-{nonce}"}],
+    }
+    made = _post(control_plane_url, host, "knowledge.source.worker_assign", assign)
+    assert made.status_code == 200, made.text[:300]
+    at = {"org": seed.org, "namespace": home}
+    named = {**at, "name": assign["name"]}
+    # Positive control: a reader of the namespace is shown the canary.
+    reader = mint_test_token(org=seed.org, namespaces=[home], roles=["viewer"], subject="rita")
+    shown = _post(control_plane_url, reader, "knowledge.source.list", at)
+    assert shown.status_code == 200 and nonce in shown.text, shown.text[:300]
+
+    secrets = (nonce, assign["name"], worker, trust)
+    for who in ("b_viewer", "b_writer", "b_admin", "other_org"):
+        for op, body in (
+            ("knowledge.source.list", at),
+            ("knowledge.source.inspect", named),
+            ("knowledge.source.worker_assign", {**assign, "generation": 2}),
+        ):
+            r = _post(control_plane_url, tokens[who], op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            # The body echoes the namespace the caller named; nothing of the row.
+            assert not any(s in r.text.replace(home, "") for s in secrets), f"{who} {op}"
+        # Its own namespace lists nothing of it.
+        own = {"org": seed.org, "namespace": seed.ns_b}
+        if who != "other_org":
+            r = _post(control_plane_url, tokens[who], "knowledge.source.list", own)
+            assert r.status_code == 200, f"{who}: {r.text[:200]}"
+            assert not any(s in r.text for s in secrets), who
+    # The refused assignments changed nothing.
+    after = _post(control_plane_url, reader, "knowledge.source.inspect", named)
+    assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
