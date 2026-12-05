@@ -5,6 +5,7 @@ and worker, and the sync hooks it wraps to time each worker request and turn."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import time
 from datetime import UTC, datetime, timedelta
@@ -18,7 +19,6 @@ import yaml
 import bench.source_worker_copies as swc
 from bench.source_worker_copies import (
     FAULT_KINDS,
-    PASS_BUDGET_SECONDS,
     SCHEMA,
     SETUP_ALLOWANCE_SECONDS,
     SETUP_OPS,
@@ -82,14 +82,19 @@ def test_config_defaults():
             "unavailable": 1,
             "slow": 2,
         },
+        registered=0,
+        setup_allowance=900.0,
     )
 
 
-def test_passes_fit_the_step_budget():
-    assert PASS_BUDGET_SECONDS == STEP_BUDGET_SECONDS - SETUP_ALLOWANCE_SECONDS == 3600
+def test_passes_and_setup_fit_the_step_budget():
+    assert STEP_BUDGET_SECONDS - SETUP_ALLOWANCE_SECONDS == 3600
     assert parse_config([*_REQUIRED, "--passes", "60", "--pass-interval", "60"]).passes == 60
     assert parse_config([*_REQUIRED, "--passes", "100", "--pass-interval", "0"]).passes == 100
     assert parse_config([*_REQUIRED, "--passes", "1", "--pass-interval", "3600"]).passes == 1
+    longer = [*_REQUIRED, "--setup-allowance", "3780", "--passes", "4", "--pass-interval", "180"]
+    assert parse_config(longer).setup_allowance == 3780.0  # 3780 + 720 is the whole step
+    assert parse_config([*_REQUIRED, "--registered", "20000"]).registered == 20_000
 
 
 @pytest.mark.parametrize(
@@ -105,6 +110,11 @@ def test_passes_fit_the_step_budget():
         ["--refresh-interval", "299"],
         ["--faults", "nope=1"],
         ["--sources", "1", "--resources", "2", "--faults", "denied=3"],
+        ["--registered", "-1"],
+        ["--registered", "20001"],
+        ["--setup-allowance", "59"],
+        ["--setup-allowance", "4501", "--passes", "1", "--pass-interval", "0"],
+        ["--setup-allowance", "3781", "--passes", "4", "--pass-interval", "180"],
     ],
 )
 def test_config_refuses_out_of_range_inputs(extra, capsys):
@@ -309,6 +319,18 @@ def test_an_unreadable_harness_file_is_a_recorded_harness_error(tmp_path, capsys
     assert "harness error" in capsys.readouterr().err
 
 
+_SEED = swc.seed_registrations  # the real one, which the autouse fixture stands in for
+
+
+@pytest.fixture(autouse=True)
+def _no_seeding(monkeypatch) -> None:
+    # Seeding writes to ClickHouse; the tests of it call `_SEED` against a recording client.
+    async def counted(config, _harness, plans):
+        return {"registered": len(plans) + config.registered, "eligible": len(plans)}
+
+    monkeypatch.setattr(swc, "seed_registrations", counted)
+
+
 @pytest.fixture(autouse=True)
 def _fixture_routes(tmp_path, monkeypatch) -> None:
     # The driver refuses to run on any routes file but the fixture's.
@@ -486,7 +508,9 @@ def test_the_document_is_written_before_and_after_setup(tmp_path, monkeypatch):
     asyncio.run(swc._run(config))
     (before_name, before), (after_name, after) = seen
     assert (before_name, before["setup"], before["passes"]) == ("setup", {}, [])
-    assert (after_name, after["setup"]) == ("passes", {"seconds": 0.0})
+    # Setup's report carries the counts seeding read back from the registry.
+    setup = {"seconds": 0.0, "registered": 2, "eligible": 2}
+    assert (after_name, after["setup"]) == ("passes", setup)
     assert validate_metrics(before) == [] and validate_metrics(after) == []
 
 
@@ -677,11 +701,10 @@ def test_setup_past_its_allowance_stops_the_run_with_a_record(tmp_path, monkeypa
     async def passes(*_args):
         ran.append("passes")
 
-    monkeypatch.setattr(swc, "SETUP_ALLOWANCE_SECONDS", 0.05)
     monkeypatch.setattr(swc, "_environment", _copies_on)
     monkeypatch.setattr(swc, "run_setup", slow_setup)
     monkeypatch.setattr(swc, "run_passes", passes)
-    metrics = asyncio.run(swc._run(config))
+    metrics = asyncio.run(swc._run(dataclasses.replace(config, setup_allowance=0.05)))
     assert ran == []
     assert metrics["run"]["stopped"] == "setup_time"
     assert metrics["harness_errors"] == ["HarnessError: setup ran past its 0.05 s allowance"]
@@ -1019,3 +1042,188 @@ def test_main_wires_the_composition_root_before_it_connects(tmp_path, monkeypatc
     monkeypatch.setattr(ch_module, "run_connected", connected)
     main(_paths(tmp_path))
     assert len(seen) == 1
+
+
+def _seeding(*extra: str) -> Config:
+    return parse_config(
+        [*_REQUIRED, "--sources", "2", "--resources", "2", "--faults", "none", *extra]
+    )
+
+
+@pytest.mark.parametrize(
+    ("sources", "registered", "collections", "quota", "refused"),
+    [
+        (2, 0, 4, 1, ""),  # nothing to seed, nothing to check
+        (4, 9000, 4, 2251, ""),  # 1 + 2250 in collection 0
+        (4, 9000, 4, 2250, "past its quota of 2250"),
+        (5, 9001, 4, 2253, ""),  # 2 + 2251: collection 0 holds the most of both
+        (5, 9001, 4, 2252, "past its quota of 2252"),
+        (3, 1, 4, 100, "at least one source per collection"),
+    ],
+)
+def test_seeding_stays_within_each_collections_quota(
+    sources, registered, collections, quota, refused
+):
+    argv = [*_REQUIRED, "--sources", str(sources), "--registered", str(registered)]
+    config = parse_config(argv)
+    if not refused:
+        swc.require_seed_room(config, collections, quota)
+        return
+    with pytest.raises(swc.HarnessError, match=refused):
+        swc.require_seed_room(config, collections, quota)
+
+
+def test_a_run_past_a_collections_quota_is_a_harness_error(tmp_path, monkeypatch):
+    from server.settings import settings
+
+    _harness(tmp_path)  # one collection
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(settings, "knowledge_connected_sources_max_per_namespace", 2000)
+    monkeypatch.setattr(settings, "knowledge_connected_sources_max_per_person", 3)
+    metrics = asyncio.run(swc._run(parse_config([*_paths(tmp_path), "--registered", "2"])))
+    assert validate_metrics(metrics) == []
+    assert metrics["harness_errors"] == [
+        "HarnessError: a collection would hold 4 sources, past its quota of 3"
+        " (LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE or _PER_PERSON)"
+    ]
+
+
+def _registry(monkeypatch, plans):
+    """A recording ClickHouse that holds `plans` as `knowledge.source.worker_register`
+    stores them and answers the reads seeding makes from the rows inserted so far."""
+    from server.knowledge.store import sources as store
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH()
+
+    def stored(*_args):
+        return ch.inserted("knowledge_sources")
+
+    def named(_sql, params):
+        return [
+            r for r in stored() if (r["namespace"], r["name"]) == (params["ns"], params["name"])
+        ]
+
+    ch.on("AND name = {name:String}", named)
+    ch.on("WHERE active ORDER BY org, namespace, name", stored)
+    ch.install(monkeypatch)
+    for plan in plans:
+        owner = f"owner-{plan.collection}"
+        row = dataclasses.replace(
+            _worker_source(monkeypatch),
+            org="o",
+            namespace=swc.collection_name(plan.collection),
+            name=plan.name,
+            owner_subject=owner,
+            created_by=owner,
+        )
+        asyncio.run(store.insert_worker_registration(row))
+    return ch
+
+
+def test_seeding_writes_live_registrations_through_the_store_writer(monkeypatch):
+    from server.knowledge.domain.mcp_worker_source import decode_worker_source, worker_copied
+    from server.knowledge.store import sources as store
+
+    plans = plan_sources(2, 2, 2)
+    ch = _registry(monkeypatch, plans)
+    written: list = []
+    real = store.insert_worker_registration
+
+    async def through_the_store(row, **kwargs):
+        written.append(row)
+        await real(row, **kwargs)
+
+    monkeypatch.setattr(store, "insert_worker_registration", through_the_store)
+    counts = asyncio.run(
+        _SEED(_seeding("--registered", "5"), {"org": "o", "collections": 2}, plans)
+    )
+    assert len(written) == 5
+    assert (counts["registered"], counts["eligible"]) == (7, 2)
+    assert (counts["ineligible"], counts["ineligible_mode"]) == (5, "live")
+    assert counts["seeding_seconds"] >= 0
+    # Every row as stored, read back by the registry's own row reader and decoder.
+    rows = [store._source(r) for r in ch.inserted("knowledge_sources")]
+    templates = {p.collection: decode_worker_source(rows[p.index])[0] for p in plans}
+    seeded = rows[len(plans) :]
+    assert [s.name for s in seeded] == [swc.registration_name(j) for j in range(5)]
+    assert len({s.source_id for s in seeded}) == 5
+    for j, source in enumerate(seeded):
+        bound, items = decode_worker_source(source)
+        assert source.namespace == swc.collection_name(j % 2) and source.active
+        assert source.owner_subject == f"owner-{j % 2}"
+        assert bound.mode == "live" and bound.interval_seconds is None
+        same = {"mode", "interval_seconds"}
+        assert bound.model_dump(exclude=same) == templates[j % 2].model_dump(exclude=same)
+        expected = [swc.resource_id(plans[j % 2].kind, 2 + j, r) for r in range(2)]
+        assert [i.id for i in items] == expected
+        assert not worker_copied(source)  # registered, and never copied
+
+
+def test_seeding_refuses_a_registry_that_holds_other_counts(monkeypatch):
+    from server.knowledge.store import sources as store
+
+    plans = plan_sources(2, 2, 2)
+    _registry(monkeypatch, plans)
+
+    async def dropped(_row, **_kwargs):
+        return None  # a write that never reached the registry
+
+    monkeypatch.setattr(store, "insert_worker_registration", dropped)
+    config = _seeding("--registered", "3")
+    with pytest.raises(swc.HarnessError, match="holds 2 registrations, 2 eligible; planned 5"):
+        asyncio.run(_SEED(config, {"org": "o", "collections": 2}, plans))
+
+
+def test_seeding_without_registrations_still_counts_the_registry(monkeypatch):
+    plans = plan_sources(2, 2, 2)
+    _registry(monkeypatch, plans)
+    counts = asyncio.run(_SEED(_seeding(), {"org": "o", "collections": 2}, plans))
+    assert (counts["registered"], counts["eligible"], counts["ineligible"]) == (2, 2, 0)
+
+
+def test_the_pass_records_its_source_scan_and_choice(monkeypatch):
+    from server.knowledge.app import source_sync
+    from server.knowledge.store import sources as store
+
+    async def scan():
+        return ["a", "b", "c"]
+
+    async def choose(found):
+        return found[:1]
+
+    monkeypatch.setattr(store, "all_active_sources", scan)
+    monkeypatch.setattr(source_sync, "_usable", choose)
+    recorder = swc._Recorder()
+    restore = recorder.install_scan()
+    try:
+        recorder.current = record = PassRecord(index=0, started_s=0.0, seconds=0.0, sources=1)
+        # Called as `run_sync` calls them.
+        found = asyncio.run(source_sync.store.all_active_sources())
+        assert asyncio.run(source_sync._usable(found)) == ["a"]
+    finally:
+        restore()
+    assert store.all_active_sources is scan and source_sync._usable is choose
+    assert (record.scan_rows, record.usable) == (3, 1)
+    assert record.scan_seconds >= 0 and record.select_seconds >= 0
+    metrics = build_metrics(config=_config(), environment={}, setup={}, passes=[record], errors=[])
+    assert validate_metrics(metrics) == []
+    assert metrics["passes"][0]["scan"]["rows"] == 3
+    assert metrics["passes"][0]["scan"]["usable"] == 1
+    assert metrics["totals"]["scan_seconds"]["count"] == 1
+
+
+def test_the_workflow_passes_registrations_and_the_setup_allowance_through_the_env() -> None:
+    workflow = yaml.safe_load(
+        (Path(__file__).parents[2] / ".github/workflows/mcp-source-worker-capacity.yml").read_text()
+    )
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    assert inputs["registered"]["default"] == 0
+    assert inputs["setup_allowance"]["default"] == SETUP_ALLOWANCE_SECONDS
+    [job] = workflow["jobs"].values()
+    assert job["env"]["REGISTERED"] == "${{ inputs.registered }}"
+    assert job["env"]["SETUP_ALLOWANCE"] == "${{ inputs.setup_allowance }}"
+    [measure] = [step for step in job["steps"] if step.get("name") == "Measure"]
+    assert '--registered "$REGISTERED"' in measure["run"]
+    assert '--setup-allowance "$SETUP_ALLOWANCE"' in measure["run"]
+    assert "inputs." not in measure["run"]
