@@ -195,19 +195,37 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         original_filename="runbook.md",
         blob_content_type="text/markdown",
     )
-    # Knowledge sources' copies: a file's, which its source writes again once registered,
-    # and a recording's transcript, which a source registered again never lists.
-    for uri, kind in (("synced.md", "gdrive"), ("meeting.md", "recording")):
+    # Knowledge sources' copies: a registered source's file, which it writes again once
+    # registered there, and a retiring source's; a removed source's file, which no source
+    # writes again; and a recording's transcript, which a source registered again never lists.
+    for name, active, retiring in (
+        ("drive", True, False),
+        ("old-drive", False, False),
+        ("gone", False, True),
+    ):
+        await ch.execute(
+            "INSERT INTO loom.knowledge_sources (org, namespace, name, kind, active, "
+            "pending_delete) VALUES ({org:String}, 'team', {name:String}, 'gdrive', "
+            "{active:Bool}, {retiring:Bool})",
+            {"org": src.org, "name": name, "active": active, "retiring": retiring},
+        )
+    for uri, kind, source in (
+        ("synced.md", "gdrive", "drive"),
+        ("retiring.md", "gdrive", "gone"),
+        ("kept.md", "gdrive", "old-drive"),
+        ("meeting.md", "recording", "drive"),
+    ):
         await ch.execute(
             "INSERT INTO loom.documents SELECT * REPLACE ({uri:String} AS source_uri, "
-            "{sync:String} AS actor, {meta:String} AS metadata) FROM (SELECT * FROM "
-            "loom.documents FINAL WHERE org = {org:String} AND namespace = 'team' "
-            "AND source_uri = 'runbook.md')",
+            "{sync:String} AS actor, {meta:String} AS metadata, {tags:Array(String)} AS tags) "
+            "FROM (SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = 'team' AND source_uri = 'runbook.md')",
             {
                 "org": src.org,
                 "sync": SYNC_WORKER_ACTOR,
                 "uri": uri,
                 "meta": json.dumps({"source_kind": kind}),
+                "tags": [f"source:{source}"],
             },
         )
     src.op("namespace.register", namespace="notes", owner_email="alice")
@@ -518,11 +536,20 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
             assert {r.pop(by).partition(":")[2] for r in both[0]} == {"test-suite"}, table
             assert {r.pop(by) for r in both[1]} == {""}, table
         assert both[0] and both[0] == both[1], table
-    synced = dst.op("knowledge.get", namespace="team-legacy", source_uri="synced.md")
-    meeting = dst.op("knowledge.get", namespace="team-legacy", source_uri="meeting.md")
-    assert not synced["found"] and meeting["found"] and meeting["content"] == doc["content"]
-    left = Bundle.open(bundle).manifest["left_behind"]["rows"]
-    assert [(r["kind"], r["n"]) for r in left] == [("documents_of_sources", 1)]
+    found = {
+        uri: dst.op("knowledge.get", namespace="team-legacy", source_uri=uri)
+        for uri in ("synced.md", "retiring.md", "kept.md", "meeting.md")
+    }
+    assert {uri: got["found"] for uri, got in found.items()} == {
+        "synced.md": False,
+        "retiring.md": False,
+        "kept.md": True,
+        "meeting.md": True,
+    }
+    assert found["meeting.md"]["content"] == found["kept.md"]["content"] == doc["content"]
+    left_behind = Bundle.open(bundle).manifest["left_behind"]
+    assert [(r["kind"], r["n"]) for r in left_behind["rows"]] == [("documents_of_sources", 2)]
+    assert [s["name"] for s in left_behind["knowledge_sources"]] == ["drive"]
     assert await resolve_identity_for_email(f"{CAROL}@src.test") is None
     state = await _state(ch, dst)
     created = ("alice-legacy", "bob-legacy", CAROL, "team-legacy")

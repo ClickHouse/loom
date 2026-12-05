@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from server.cli.instance_bundle import BundleWriter
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
 
 # SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
 _SCIM = "\\0scim:"
@@ -33,10 +33,15 @@ REVOKED = (
     "AND issued_before IS NULL AND expires_at > now()"
 )
 PG_PAGE = 5000  # Postgres heads per read, export and import alike
-# A knowledge source's copy that the source, registered again, writes again: it keeps only
-# its own copies up to date (`source_sync.ours`). A recording source lists its last weeks
-# only and its transcripts are settled when written, so its copies move.
-_RESYNCED = "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording'"
+# A knowledge source's copy that a source registered there writes again, or one removed
+# with its copies retires: it keeps only its own copies, those its `source:<name>` tag marks
+# (`source_sync.ours`), with `{sources}` from `_source_tags`. A recording source lists its
+# last weeks only and its transcripts are settled when written, so its copies move, as do
+# those of a source removed with its copies kept, which no source writes again.
+_RESYNCED = (
+    "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' "
+    "AND arrayExists(t -> has({sources:Array(String)}, concat(org, '/', namespace, '/', t)), tags)"
+)
 _STREAM_SETTINGS = {
     "max_execution_time": 0,
     # UTC with its zone: a plain DateTime would read in the source server's time zone.
@@ -308,8 +313,20 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
         yield r
 
 
+async def _source_tags(ch: Any, orgs: list[str]) -> list[str]:
+    """`<org>/<namespace>/source:<name>` of each knowledge source of `orgs` that writes its
+    copies again or retires them: one registered, or one removed with its copies to retire
+    (`_RESYNCED`)."""
+    rows = await ch.query_all(
+        "SELECT org, namespace, name FROM loom.knowledge_sources FINAL "
+        "WHERE org IN {orgs:Array(String)} AND (active OR pending_delete)",
+        params={"orgs": orgs},
+    )
+    return [f"{r['org']}/{r['namespace']}/{source_tag(str(r['name']))}" for r in rows]
+
+
 async def _documents(
-    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
+    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts, sources: list[str]
 ) -> None:
     """Each namespace's live documents and the originals they serve. An original the
     source cannot read back fails the export: a bundle that silently drops it would leave
@@ -328,7 +345,7 @@ async def _documents(
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
                     f"AND NOT ({_RESYNCED})",
-                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR},
+                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "sources": sources},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
                         originals.append((org, ns, str(d["blob_path"]), str(d["source_uri"])))
@@ -346,12 +363,12 @@ async def _documents(
 
 
 async def _left_behind(
-    ch: Any, orgs: list[str], only: dict[str, list[str]] | None
+    ch: Any, orgs: list[str], only: dict[str, list[str]] | None, sources: list[str]
 ) -> dict[str, Any]:
     """What the target rebuilds or its owners redo, named in the manifest for the plan: of
     the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
     keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in names]
-    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR}
+    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR, "sources": sources}
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
     )
@@ -425,8 +442,9 @@ async def export(
     _write(w, "grants", (g for g in grants if g["namespace"] in content.get(g["org"], ())))
     await _identity_sections(w, ch, orgs, selected)
     counts: Counts = {}
+    sources = await _source_tags(ch, orgs)
     await _memories(w, ch, content, counts)
-    await _documents(w, ch, content, counts)
+    await _documents(w, ch, content, counts, sources)
     return w.finish(
         {
             "source": {
@@ -438,6 +456,8 @@ async def export(
             "namespaces": selected,
             "content": content,  # the namespaces whose content moves; the rest are rows only
             "counts": counts,
-            "left_behind": await _left_behind(ch, orgs, None if namespaces is None else content),
+            "left_behind": await _left_behind(
+                ch, orgs, None if namespaces is None else content, sources
+            ),
         }
     )

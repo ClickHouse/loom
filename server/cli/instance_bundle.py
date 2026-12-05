@@ -44,9 +44,7 @@ def _default(v: Any) -> Any:
         return v.isoformat()
     if isinstance(v, UUID | Decimal):
         return str(v)
-    if isinstance(v, bytes):
-        return v.decode("utf-8", errors="replace")
-    if isinstance(v, set | frozenset | tuple):
+    if isinstance(v, set | frozenset):
         return list(v)
     raise TypeError(f"cannot write {type(v).__name__} to a bundle")
 

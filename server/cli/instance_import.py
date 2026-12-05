@@ -51,6 +51,8 @@ LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
 DONE = "instance.import.done"
 _BATCH = 500  # not a setting: rows per write call; each writer bounds its statements
+_KEYS_PER_READ = 1000  # bundle keys per held-key read, well inside a request's size
+_Ref = tuple[str, str, str]  # a source head: (source org, source namespace, memory id)
 # Settings that name the source's own services or rows: cleared, the target's owners set
 # them again.
 _CLEARED: dict[str, Any] = {
@@ -749,10 +751,10 @@ async def _memories(run: _Run) -> None:
     retires none with no user, so the rows with no user are written first and both land,
     as the source served them. The rows of one identity compete first: a namespace
     definition that wins, which no other write of its key retires, is written before them."""
-    Ref = tuple[str, str, str]  # (source org, source namespace, memory id)
+    await _load_held(run)
     batch: dict[tuple[str, str], list[Any]] = {}
-    exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], Ref, bool]] = {}
-    scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], Ref]] = {}
+    exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], _Ref, bool]] = {}
+    scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], _Ref]] = {}
     merged: Counter[tuple[str, str]] = Counter()  # merged rows kept, per source namespace
     for i, m in enumerate(run.bundle.records("memories")):
         if (got := await _kept(run, m)) is None:
@@ -769,14 +771,14 @@ async def _memories(run: _Run) -> None:
         identity = (t, key_in_namespace(row))
         if identity not in exact or rank > exact[identity][0]:
             exact[identity] = (rank, ref, is_namespace_definition(row))
-    alone: set[Ref] = set()  # under newest_wins, the definitions
-    for (t, (_, user, _, key)), (rank, ref, definition) in exact.items():
-        if t not in run.reach or definition:
-            alone.add(ref)
+    alone: set[_Ref] = set()  # under newest_wins, the definitions
+    for (target, (_, user, _, key)), (best, winner, definition) in exact.items():
+        if target not in run.reach or definition:
+            alone.add(winner)
             continue
-        group = (t, None if is_anonymous_user(user) else user, key)
-        if group not in scoped or rank > scoped[group][0]:
-            scoped[group] = (rank, ref)
+        group = (target, None if is_anonymous_user(user) else user, key)
+        if group not in scoped or best > scoped[group][0]:
+            scoped[group] = (best, winner)
     first = {ref for (_, user, _), (_, ref) in scoped.items() if user is None}
     then = {ref for (_, user, _), (_, ref) in scoped.items() if user is not None}
     won = Counter(ref[:2] for ref in alone | first | then)
@@ -833,7 +835,6 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     same user in any agent and session, and, for a row with no user, for anyone; a
     namespace definition, which no other write of its key retires, only for itself."""
     from server.memory.app import blacklist_guard
-    from server.memory.app.conflicts import namespace_conflict_policy
 
     if (d := run.by_source.get((m["org"], m["namespace"]))) is None:
         return None
@@ -844,10 +845,6 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
         run.count(d, "memories_not_live")
         return None
     t = (d.target_org, d.target)
-    if t not in run.held:  # once per target namespace
-        run.held[t] = await _held_keys(run.ch, *t)
-        if await namespace_conflict_policy(*t, ch=run.ch) == "newest_wins":
-            run.reach[t] = _reach(run.held[t])
     if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
         run.count(d, "memories_the_target_holds")
         return None
@@ -857,6 +854,26 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
         run.count(d, "memories_refused")
         return None
     return d, row
+
+
+async def _load_held(run: _Run) -> None:
+    """Per target namespace, those of the bundle's keys it holds or has held (`_held_keys`)
+    and, under `newest_wins`, how far they reach (`_reach`), read in chunks of the bundle's
+    own keys: what the run holds grows with the bundle, never with the target."""
+    from itertools import batched
+
+    from server.memory.app.conflicts import namespace_conflict_policy
+
+    keys: dict[tuple[str, str], set[str]] = {}
+    for m in run.bundle.records("memories"):
+        if (d := run.by_source.get((m["org"], m["namespace"]))) is not None:
+            keys.setdefault((d.target_org, d.target), set()).add(str(m["memory_key"]))
+    for t, of_t in keys.items():
+        run.held[t] = {}
+        for chunk in batched(sorted(of_t), _KEYS_PER_READ):
+            run.held[t].update(await _held_keys(run.ch, *t, keys=list(chunk)))
+        if await namespace_conflict_policy(*t, ch=run.ch) == "newest_wins":
+            run.reach[t] = _reach(run.held[t])
 
 
 def _reach(held: Mapping[KeyInNamespace, bool]) -> set[tuple[str | None, str]]:

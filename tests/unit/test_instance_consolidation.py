@@ -589,6 +589,51 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> None:
+    """A copy whose source is registered there, or retiring its copies, stays behind; one
+    of a source removed with its copies kept, which no source writes again, moves, as do a
+    recording's transcript and the copies no source of their own namespace marks."""
+    from server.cli import instance_export as exp
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+
+    sources = [
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, kind, active, "
+        f"pending_delete) VALUES ('o', 'n', '{name}', 'gdrive', {active}, {retiring})"
+        for name, active, retiring in (
+            ("drive", "true", "false"),
+            ("old-drive", "false", "false"),  # removed, its copies kept
+            ("gone", "false", "true"),  # removed, its copies retiring
+        )
+    ]
+    docs = [
+        "INSERT INTO loom.documents (org, namespace, source_uri, actor, tags, metadata) VALUES "
+        f"('o', '{ns}', '{uri}', '{actor}', ['{tag}'], '{{\"source_kind\": \"{kind}\"}}')"
+        for ns, uri, actor, tag, kind in (
+            ("n", "synced.md", SYNC_WORKER_ACTOR, "source:drive", "gdrive"),
+            ("n", "retiring.md", SYNC_WORKER_ACTOR, "source:gone", "gdrive"),
+            ("n", "kept.md", SYNC_WORKER_ACTOR, "source:old-drive", "gdrive"),
+            ("n", "meeting.md", SYNC_WORKER_ACTOR, "source:drive", "recording"),
+            ("n", "mine.md", "human:alice", "source:drive", "gdrive"),
+            ("other", "elsewhere.md", SYNC_WORKER_ACTOR, "source:drive", "gdrive"),
+        )
+    ]
+    setup = [ddl("knowledge_sources"), *sources, ddl("documents"), *docs]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+    tags = await exp._source_tags(Local(), ["o"])
+    assert sorted(tags) == ["o/n/source:drive", "o/n/source:gone"]
+    stays = run(
+        setup,
+        f"SELECT source_uri FROM loom.documents WHERE {exp._RESYNCED} ORDER BY source_uri",
+        {"sync": SYNC_WORKER_ACTOR, "sources": tags},
+    )
+    assert [r["source_uri"] for r in stays] == ["retiring.md", "synced.md"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_held_reads_run_on_the_production_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -779,7 +824,7 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     written: list[str] = []
     counted: list[str] = []
 
-    async def held_keys(ch: Any, org: str, ns: str) -> dict[tuple[str, str, str, str], bool]:
+    async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
         return {("a", "-", "-", "k1"): False}
 
     async def write(run: Any, d: Any, rows: list[Any]) -> None:
@@ -915,6 +960,8 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         ("n", "a", "-", "-", "k7", "2025", "active"),  # leaves the definition be
         ("n", "-", "-", "-", "k9", "2023", "active", "", "", "definition"),
         ("m", "-", "-", "-", "k9", "2024", "active"),  # its identity, newer: written over it
+        ("n", "-", "-", "-", "k10", "2023", "active"),  # older than the definition at its identity
+        ("m", "-", "-", "-", "k10", "2024", "active", "", "", "definition"),
     ]
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
@@ -932,8 +979,9 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
 
     held = {("a", "alice", "s1", "k1"): False}
 
-    async def held_keys(ch: Any, org: str, ns: str) -> dict[tuple[str, str, str, str], bool]:
-        return dict(held)
+    async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
+        assert keys is not None and len(keys) <= imp._KEYS_PER_READ  # the bundle's keys only
+        return {k: v for k, v in held.items() if k[3] in keys}
 
     async def current(*_: Any, **__: Any) -> str:
         return policy
@@ -954,13 +1002,13 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     for policy, expected, counts in (
         (
             "newest_wins",
-            [14, 5, 15, 17, 4, 7, 10, 12, 13, 8],  # the definition, no user, the rest
-            {"memories_the_target_holds": 2, "memories_not_live": 3, "memories_superseded": 3},
+            [14, 19, 5, 15, 17, 4, 7, 10, 12, 13, 8],  # the definitions, no user, the rest
+            {"memories_the_target_holds": 2, "memories_not_live": 3, "memories_superseded": 4},
         ),
         (
             "auto_reinforce",
-            [0, 2, 3, 4, 5, 7, 10, 12, 13, 14, 15, 8, 17],
-            {"memories_not_live": 3, "memories_superseded": 2},
+            [0, 2, 3, 4, 5, 7, 10, 12, 13, 14, 15, 8, 17, 19],
+            {"memories_not_live": 3, "memories_superseded": 3},
         ),
     ):
         written.clear()
@@ -989,7 +1037,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
-    assert written == [15, 17, 4, 7, 10, 12, 13, 8]
+    assert written == [19, 17, 15, 8, 4, 7, 10, 12, 13]  # m's batch began first
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
