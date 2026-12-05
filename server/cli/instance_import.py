@@ -33,7 +33,13 @@ from itertools import batched
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError
-from server.cli.instance_export import PG_PAGE, REFUSAL_COLUMNS, revoked_among, stream_rows
+from server.cli.instance_export import (
+    PG_PAGE,
+    REFUSAL_COLUMNS,
+    revocations,
+    revoked_among,
+    stream_rows,
+)
 from server.cli.instance_plan import (
     MapFile,
     NsDecision,
@@ -122,22 +128,23 @@ async def load_target(
         params=p,
     )
     lowered = sorted({str(r["name"]).lower() for r in landings})
-    gone = frozenset(str(r["subject"]) for r in await revoked_among(ch, lowered))
-    # A subject the target revoked outright signs no one in, like a deleted account.
+    # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
+    # revoked outright, in any case, and an address SCIM deactivated or whose account is
+    # revoked. A map names none of them, as it names no deleted account.
     named = (
-        {str(r["namespace"]) for r in rows if is_account(r)}
+        {str(r["namespace"]) for r in rows if r["active"] and is_account(r)}
         | {str(g["subject"]) for g in grants}
-        | {str(r["owner_email"]) for r in rows if r.get("owner_email")}
+        | {str(r["owner_email"]) for r in rows if r["active"] and r.get("owner_email")}
     )
-    barred = {
-        str(r["subject"]) for r in await revoked_among(ch, sorted({n.lower() for n in named}))
-    }
+    keys = sorted({n.lower() for n in named} | set(lowered))
+    barred = {str(r["subject"]) for r in await revocations(ch, keys)}
+    gone = frozenset(barred & set(lowered))
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
         live = [r for r in mine if r["active"]]
         # A deleted account signs no one in, whatever grants and namespaces it keeps, under
-        # any spelling the gate folds onto its handle; a revocation reaches any case.
+        # any spelling the gate folds onto its handle.
         deleted = {str(r["namespace"]) for r in mine if not r["active"] and is_account(r)}
         names: dict[str, Mapping[str, Any]] = {str(r["namespace"]): r for r in mine}
         for r in mine:  # a released alias still redirects to its account

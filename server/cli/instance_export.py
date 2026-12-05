@@ -34,7 +34,7 @@ REVOKED = (
     "AND issued_before IS NULL AND expires_at > now()"
 )
 # The registry rows naming one of {emails} (lower-cased) as their contact, in any org
-# and any state (a deleted row keeps it), for `_revocations`.
+# and any state (a deleted row keeps it), for `revocations`.
 _NAMING = (
     "SELECT lowerUTF8(contact_email) AS email, namespace, owner_email, active "
     "FROM loom.namespaces FINAL WHERE lowerUTF8(contact_email) IN {emails:Array(String)}"
@@ -204,15 +204,16 @@ async def _table(
                 sink.write(r)
 
 
-async def _revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
-    """The source's outright revocations of `keys` (`_revocation_keys`), and each email
+async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
+    """The deployment's outright revocations of `keys` (lower-cased), and each email
     among them its single sign-on refuses, revoked or deactivated by SCIM, read as its
     sign-in reads them (`server.auth.oauth._account_for`): one SCIM deactivated, whatever
     account it reaches; one whose active account, the row naming it as its contact, is
     revoked by its name or owner; and, with no active row naming it, one a revoked row
     (by its name or owner) names, deleted ones too (`jit._provision_jit`, which reads the
-    org it provisions in, one the export cannot know, so it reads all). The target would
-    refuse none of them, so no grant to one lands there."""
+    org it provisions in, one the export cannot know, so it reads all). The export carries
+    the source's (`_revocation_keys`): the target would refuse none of them, so no grant to
+    one lands there. The import reads the target's, so no map names one."""
     from server.auth.scim import user_id
     from server.cli.instance_plan import is_email
     from server.core.ch_params import chunks
@@ -617,7 +618,7 @@ async def export(
     await _deletion_refusals(w, ch, content)
     # No grant of a subject the source revoked lands, and an account it revoked lands with
     # no password (`instance_import._grants`, `_land`).
-    _write(w, "revoked", await _revocations(ch, _revocation_keys(rows, grants, users)))
+    _write(w, "revoked", await revocations(ch, _revocation_keys(rows, grants, users)))
     return w.finish(
         {
             "source": {

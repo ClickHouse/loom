@@ -437,7 +437,7 @@ async def test_an_email_the_source_refuses_for_a_revocation_or_scim_is_revoked()
         *("b/user:9", "c@x", "dan@x", "eve@x", "fay@x", "notes", "own@x"),
         *("p@x", "q@x", "team@x"),
     ]
-    assert await exp._revocations(Local(), keys) == [
+    assert await exp.revocations(Local(), keys) == [
         {"subject": "notes", "reason": ""},
         {"subject": "c@x", "reason": "the contact of a revoked row"},
         {"subject": "eve@x", "reason": "the contact of a revoked row"},
@@ -507,7 +507,7 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
         ("lowered", many, lambda: exp.revoked_among(ch, many)),
         ("keys", long_keys, lambda: imp._held_keys(ch, "o", "n", long_keys)),
         ("ids", ids, lambda: imp._stored(ch, ids)),
-        ("emails", emails, lambda: exp._revocations(ch, emails)),
+        ("emails", emails, lambda: exp.revocations(ch, emails)),
     ):
         parts.clear()
         got = await read()
@@ -750,7 +750,7 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
     assert any("the source revoked 'carol'" in s for s in mapped.problems)
     # No one signs in by its contact email on the source; with it not landing, a grant to
     # it would admit whoever proves it on the target. The bundle lists it as revoked
-    # (`instance_export._revocations`); any other address is an email grant.
+    # (`instance_export.revocations`); any other address is an email grant.
     gone = {"carol", "c@x"}
     p = _plan(rows, subjects={"C@x", "carol@y"}, revoked=gone)
     assert {s.subject: (s.action, s.note) for s in p.subjects if "@" in s.subject} == {
@@ -848,8 +848,10 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A deleted account signs no one in, whatever grants and namespaces it keeps, nor
-    does one the target revoked outright, and a deleted namespace's owner is no one by
-    it: none is a subject of the target org a map may name. A live grant's subject is."""
+    does a subject the target revoked outright, an address SCIM deactivated or one whose
+    account the target revoked, and a deleted namespace's owner is no one by it: none is
+    a subject of the target org a map may name. A live grant's subject is."""
+    from server.auth.scim import user_id
     from server.cli import instance_import as imp
     from tests.unit.clickhouse_local import KeptCH
 
@@ -859,9 +861,16 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         ddl("namespace_grants"),
         ddl("audit_log"),
         ddl("revoked_tokens"),
+        ddl("scim_users"),
     )
     await ch.execute(
-        "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', '2100-01-01')"
+        "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', '2100-01-01'), "
+        "('cy', '2100-01-01')"
+    )
+    await ch.execute(f"INSERT INTO loom.scim_users (id, active) VALUES ('{user_id('dan@x')}', 0)")
+    await ch.execute(
+        "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "
+        "password_hash, contact_email) VALUES ('t', 'cy', 'memory', 1, 'cy', 'h', 'cy@x')"
     )
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "
@@ -875,7 +884,9 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, version) "
         "VALUES ('t', 'team', 'bob', 'viewer', 'active', 1), "
         "('t', 'team', 'Bob', 'viewer', 'active', 1), "  # the gate folds it onto bob
-        "('t', 'team', 'eve@x', 'viewer', 'active', 1)"
+        "('t', 'team', 'eve@x', 'viewer', 'active', 1), "
+        "('t', 'team', 'dan@x', 'viewer', 'active', 1), "  # SCIM deactivated, no account
+        "('t', 'team', 'cy@x', 'viewer', 'active', 1)"  # the contact of a revoked account
     )
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
