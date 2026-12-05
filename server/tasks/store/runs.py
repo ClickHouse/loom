@@ -1,6 +1,6 @@
 """SQL for the run ledger: `loom.agent_runs` and the reads a run derives from
 the planes that carry its `run_id` / `session_id` (`loom.memory`,
-`loom.search_trace_log`, `loom.agent_turn_usage`).
+`loom.search_trace_log`, `loom.agent_turn_usage`, `loom.read_receipts`).
 
 `loom.agent_runs` is a ReplacingMergeTree on (org, namespace, run_id): every
 write is a whole version row (`run_row` fills the columns a partial row
@@ -16,17 +16,21 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import sequential_reads
+from server.core.ch import caller_shaped, sequential_reads
 from server.core.leases import key_exists
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.read_receipts import MEMORY
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.tasks.domain.reliance import Served
 from server.tasks.store.rows import RunLedgerRow
 
 log = logging.getLogger(__name__)
 
 # Cap on the keys a derived read returns.
 DERIVED_LIMIT = 500
+# The recorded (hash, version) pairs of one item an answer keeps.
+RECEIPT_PAIRS = 32
 
 RUN_COLUMNS = (
     "org",
@@ -227,6 +231,10 @@ RUN_TEXT_MATCH = (
     " OR positionCaseInsensitiveUTF8(agent, {q:String}) > 0)"
 )
 
+# Leaves out a curator pass's row, by the shape of its id (`is_pass_run_id`). The row is
+# the server's record of a pass: no agent's work, and owed no grade.
+NOT_A_PASS = "NOT match(run_id, '^cur-[0-9]{10}$')"
+
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
 # FINAL), so an OFFSET page boundary never repeats or skips a run.
 LIST_ORDERS: dict[str, str] = {
@@ -288,12 +296,13 @@ async def count_runs(
 async def run_tally(
     ch: Any, org: str, ns: str, *, scope: ReadFilters
 ) -> tuple[int, datetime | None]:
-    """The namespace's runs inside `scope`, and the newest start among them."""
+    """The namespace's runs inside `scope`, curator passes apart, and the newest start
+    among them."""
     params: dict[str, Any] = {"org": org, "ns": ns}
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(started_at)) AS latest "
         "FROM loom.agent_runs FINAL WHERE org = {org:String} AND namespace = {ns:String}"
-        + scope_and(scope, params),
+        f" AND {NOT_A_PASS}" + scope_and(scope, params),
         params=params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
@@ -303,8 +312,8 @@ async def recent_run_heads(
     ch: Any, org: str, ns: str, *, where: list[str], params: dict[str, Any], limit: int
 ) -> list[dict[str, Any]]:
     """Goal, status and timing of the namespace's newest runs matching the extra
-    `where` fragments, newest first."""
-    clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
+    `where` fragments, newest first, curator passes apart."""
+    clauses = ["org = {org:String}", "namespace = {ns:String}", NOT_A_PASS, *where]
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT run_id, session_id, goal, toString(status) AS status,
@@ -456,6 +465,58 @@ async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[st
     return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
 
 
+async def receipted_items(
+    ch: Any, org: str, ns: str, run_id: str, reported: list[str]
+) -> tuple[list[Served], bool]:
+    """The items the run's receipts name in the namespace, the reported ones first, then
+    last served first, each with its highest recorded (hash, version) pairs; and whether
+    the answer is cut (more than DERIVED_LIMIT items, or more than RECEIPT_PAIRS pairs of
+    one)."""
+    # One row an item, so the cap never splits one, and a report holds no more keys than
+    # the cap: a cut answer keeps every reported item's receipts. The pairs are sorted
+    # before they are cut, or which of them survive would differ between two calls.
+    # No time bound: a read can carry the run's id before its row is written and after
+    # it closes.
+    # A run id on a read is client input and the aggregate grows with the receipts that
+    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
+    with caller_shaped("one run id for each run"):
+        rows = await ch.query_all(
+            """
+            SELECT kind, item_key, max(ts) AS last_served,
+                   arraySlice(
+                       arrayReverseSort(p -> (p.2, p.1), groupUniqArray((content_sha256, version))),
+                       1, {pairs:UInt32}
+                   ) AS seen
+            FROM loom.read_receipts
+            WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
+            GROUP BY kind, item_key
+            ORDER BY (kind = {memory:String} AND has({reported:Array(String)}, item_key)) DESC,
+                     last_served DESC, kind, item_key
+            LIMIT {lim:UInt32}
+            """,
+            params={
+                "org": org,
+                "ns": ns,
+                "rid": run_id,
+                "reported": reported,
+                "memory": MEMORY,
+                "pairs": RECEIPT_PAIRS + 1,
+                "lim": DERIVED_LIMIT + 1,
+            },
+        )
+    cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
+    served = [
+        Served(
+            str(r["kind"]),
+            str(r["item_key"]),
+            [(str(sha256), int(version)) for sha256, version in r["seen"][:RECEIPT_PAIRS]],
+            r["last_served"],
+        )
+        for r in rows[:DERIVED_LIMIT]
+    ]
+    return served, cut
+
+
 async def run_cost(
     ch: Any, org: str, ns: str, session_id: str, since: datetime, until: datetime
 ) -> tuple[int, int, float]:
@@ -505,6 +566,8 @@ async def live_memories_by_key(
 __all__ = [
     "DERIVED_LIMIT",
     "LIST_ORDERS",
+    "NOT_A_PASS",
+    "RECEIPT_PAIRS",
     "RUN_COLUMNS",
     "RUN_TEXT_MATCH",
     "count_runs",
@@ -513,6 +576,7 @@ __all__ = [
     "list_runs",
     "live_memories_by_key",
     "observation_count",
+    "receipted_items",
     "run_cost",
     "run_row",
     "runs_to_grade",

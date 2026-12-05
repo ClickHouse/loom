@@ -31,8 +31,8 @@ class MemoryProposalsInput(BaseModel):
     memory_keys: list[Annotated[str, Field(min_length=1)]] = Field(
         default_factory=list, max_length=500
     )
-    # `ready` keeps only proposals the policy thresholds would decide now
-    # (accept or reject); "" lists every proposal.
+    # `ready` keeps only proposals with enough passes for a person to review
+    # (`accept`) or at the fail limit (`reject`); "" lists every proposal.
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
@@ -68,7 +68,8 @@ class MemoryProposal(BaseModel):
     # Self-reported usage (run.complete / memory.outcome counters).
     used_count: int = 0
     harm_count: int = 0
-    # What the namespace policy thresholds say now: accept / reject / "".
+    # What the policy thresholds say: `accept` = enough passes for a person to review,
+    # `reject` = at the fail limit, "" = neither.
     ready: Literal["", "accept", "reject"] = ""
     # A contradiction recorded on trial (surfaced when accepted).
     conflict_with: list[str] = Field(default_factory=list)

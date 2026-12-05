@@ -168,6 +168,7 @@ async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[W
                 grant_seconds=live_grant_seconds(settings.knowledge_source_worker_live_timeout_s),
                 max_response_bytes=_MAX_WORKER_RESPONSE_BYTES,
                 max_inflight=route.max_live_requests,
+                copy_slots=settings.knowledge_source_worker_copy_concurrency,
                 tls=route.tls,
             )
             stack.push_async_callback(channel.close)

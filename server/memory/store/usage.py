@@ -396,3 +396,24 @@ async def newest_key_ids(
     )
     # the same key in another namespace is not what was read
     return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+
+
+async def used_harm_totals(
+    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, int]]:
+    """(used, harm) per memory id: each row's own all-time totals, for the ids that have
+    any. No id, no statement. A failed read raises: the caller decides what an answer
+    without the counts is worth."""
+    if not memory_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm
+        FROM loom.memory_usage_totals
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_id IN {ids:Array(UUID)}
+        GROUP BY memory_id
+        """,
+        params={"org": org, "ns": namespace, "ids": memory_ids},
+    )
+    return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}

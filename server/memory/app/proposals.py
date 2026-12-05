@@ -26,6 +26,8 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
+from server.core.repo_base import query_all_sliced
+from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.app import webhooks
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
@@ -37,34 +39,19 @@ PROPOSED = "proposed"
 Decision = Literal["accept", "reject"]
 
 
-async def _reviewer_subjects(org: str, namespace: str, actor: str) -> set[str]:
-    """Acceptance needs an authenticated human admin, including internal callers."""
-    from server.auth.aliases import read_aliases
-    from server.auth.authz import CachedGate
-    from server.auth.context import current_auth
-    from server.memory.app.provenance import writer_actor
-    from server.operations.base import Role
-
-    auth = current_auth()
-    if (
-        auth is None
-        or not auth.subject
-        or auth.is_service_account
-        or actor != writer_actor()
-        or not await CachedGate(auth, org).admits(namespace, Role.ADMIN)
-    ):
+async def _accepting_reviewer(org: str, namespace: str, actor: str) -> set[str]:
+    """The subjects of the caller accepting a proposal (`reviewer_subjects`), internal
+    callers included. Every refusal is one answer: it does not say which test failed."""
+    try:
+        return await reviewer_subjects(org, namespace, actor)
+    except NotAReviewer as e:
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": "A human administrator must review the proposal.",
             },
-        )
-    from server.core.ch import sequential_reads
-
-    with sequential_reads():
-        aliases = await read_aliases(org, auth.subject, None)
-    return {s.casefold() for s in [auth.subject, *aliases]}
+        ) from e
 
 
 _POLICY_CACHE: dict[tuple[str, str], tuple[float, ProposalPolicy]] = {}
@@ -128,14 +115,15 @@ async def graded_counts(
     ch: Any, org: str, namespace: str, keys: list[str], scope: ReadFilters
 ) -> dict[str, GradedCounts]:
     """Graded runs inside `scope` that relied on each key: `memories_used` of every
-    such run with a pass / fail grade. One statement; a run counts once per key."""
+    such run with a pass / fail grade. A run counts once per key. The keys are bound a
+    slice at a time, so a full listing of long keys stays under the field limit; a key
+    is in one slice, which answers its whole count."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return {}
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": wanted}
-    rows = await ch.query_all(
-        f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key", params=params
-    )
+    sql = f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key"
+    rows = await query_all_sliced(ch, sql, params, "keys")
     return {
         str(r["key"]): GradedCounts(
             passes=int(r.get("passes") or 0),
@@ -189,7 +177,7 @@ async def decide(
     import server.memory.store as memory_repo
     from server.memory.domain.proposal_review import reviewed_changes
 
-    reviewers = await _reviewer_subjects(org, namespace, actor) if decision == "accept" else set()
+    reviewers = await _accepting_reviewer(org, namespace, actor) if decision == "accept" else set()
 
     if ch is None:
         from server.core.ch import get_client
@@ -269,7 +257,7 @@ def _approval_refusal(row: Any, decision: Decision, reviewers: set[str], approve
     if decision != "accept":
         return ""
     proposer = str(row.actor or "")
-    if not is_valid_actor(proposer) or subject_of(proposer).casefold() in reviewers:
+    if not is_valid_actor(proposer) or not independent(reviewers, {subject_of(proposer)}):
         return "an independent reviewer is required"
     if row.value_truncated or approved != sha256_value(row.value):
         return "proposal content must match approved_sha256"
@@ -344,9 +332,11 @@ async def _surface_conflicts(org: str, rows: list[Any]) -> None:
 async def apply_policy(
     org: str, namespace: str, keys: list[str], *, ch: Any = None
 ) -> list[tuple[str, Decision, GradedCounts]]:
-    """After a grade: under an owner-set `auto` mode, decide the proposals
-    among `keys` whose graded counts cross the owner's thresholds. Returns
-    what was decided; nothing under `manual`."""
+    """After a grade: under an owner-set `auto` mode, reject the proposals
+    among `keys` whose failed graded runs reach `reject_after_fails`
+    (0 = never). It accepts nothing: `decide` takes an acceptance only from
+    a human administrator who is not the proposer. Returns what was
+    rejected; nothing under `manual`."""
     if ch is None:
         from server.core.ch import get_client
 

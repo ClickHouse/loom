@@ -790,24 +790,17 @@ async def _land_revision(
     searchable: bool,
     high: bool,
     record: Callable[[], Awaitable[None]],
-    exact: bool,
     op: str,
 ) -> pg_lease.PublicationPending | None:
-    """Write the revision, record it (`record`: its audit row and announcement) and fence
-    a 'high' one. Under Postgres a committed revision whose publication failed returns its
-    PublicationPending, so the caller's follow-ups still run; any other failure raises.
-    `exact`: committed only over the very head read (`if_match_sha256`)."""
+    """Write the revision over `existing`, the head it was built from, record it
+    (`record`: its audit row and announcement) and fence a 'high' one. A head another
+    write moved since the read refuses it with nothing written (503
+    `ADMISSION_CONTENDED`). Under Postgres a committed revision whose publication failed
+    returns its PublicationPending, so the caller's follow-ups still run; any other
+    failure raises."""
     if pg.enabled():
         return await _land_committed(
-            existing,
-            memory_row,
-            emb_rows,
-            policy,
-            ch,
-            high=high,
-            record=record,
-            exact=exact,
-            op=op,
+            existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op
         )
     await _land_inserted(
         existing,
@@ -880,7 +873,6 @@ async def _land_committed(
     *,
     high: bool,
     record: Callable[[], Awaitable[None]],
-    exact: bool,
     op: str,
 ) -> pg_lease.PublicationPending | None:
     """Under Postgres: a commit refused before it ran raises with nothing in; a committed
@@ -892,7 +884,7 @@ async def _land_committed(
         return [(identity_key(existing), int(memory_row["version"]))] if high else []
 
     async with fenced_once_committed(_fence, op=op, ch=ch) as answer:
-        committed = await _commit_revision(existing, memory_row, emb_rows, policy, exact=exact)
+        committed = await _commit_revision(existing, memory_row, emb_rows, policy)
         answer.mark_committed()
         try:
             return await _publish_revision(committed, emb_rows, ch)
@@ -912,10 +904,18 @@ async def _insert_revision(
 ) -> list[Any]:
     """On ClickHouse: the version row, its search document and, for a row no longer
     searchable (`retire_vectors`), its vectors retired at its version: each one's
-    outcome. A refused memory insert publishes no search document."""
+    outcome. The version row goes in only over `existing`, the head it was built from:
+    every column it does not set is that head's, so over another head it would bury a
+    write or sit below one. A refused memory insert publishes no search document."""
     import server.memory.store as memory_repo
 
-    await insert_memory_versions([memory_row], ch=ch, on_send=on_send, on_inserted=on_inserted)
+    await insert_memory_versions(
+        [memory_row],
+        ch=ch,
+        expected_heads={identity_key(memory_row): existing},
+        on_send=on_send,
+        on_inserted=on_inserted,
+    )
     writes: list[Awaitable[Any]] = []
     if emb_rows:
         writes.append(memory_repo.insert_embedding_rows(emb_rows, ch=ch))
@@ -930,10 +930,9 @@ async def _commit_revision(
     memory_row: dict[str, Any],
     emb_rows: list[dict[str, Any]],
     policy: dict[tuple[str, str], int] | None,
-    *,
-    exact: bool,
 ) -> pg_memory.Committed:
-    """Under Postgres: the version row committed over the head the write read and the
+    """Under Postgres: the version row committed over the very head the write read
+    (`heads_unchanged(exact=True)`, as `_insert_revision` checks it on ClickHouse) and the
     policy its guard ran at, owing its document (the commit decides the old vectors'
     retirement from the head it replaces). Nothing reaches ClickHouse unless it commits."""
     from server.memory.app import pg_admission
@@ -946,9 +945,7 @@ async def _commit_revision(
             targets=pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | owed,
             admission=pg_memory.Admission(
                 generations=dict(policy or {}),
-                recheck=pg_memory.heads_unchanged(
-                    {identity_key(memory_row): existing}, exact=exact
-                ),
+                recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}, exact=True),
             ),
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
@@ -1123,7 +1120,6 @@ async def _write_revision(
             conflict_result=conflict_result,
             duplicate_of_id=duplicate_of_id,
         ),
-        exact=bool(input.if_match_sha256),
         op=op,
     )
     follows: list[Follow] = []

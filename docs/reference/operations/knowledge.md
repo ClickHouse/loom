@@ -78,6 +78,25 @@ Soft-delete multiple documents by source_uri, in one commit.
 | `deleted` | `list[_KnowledgeBulkDeleteResult]` | One result per input URI, in input order, with its tombstoned chunk count (0 if none). |
 | `total_chunks_tombstoned` | `int` | Sum of each source's count, a source named twice counted once (`deleted` repeats it). |
 
+## `knowledge.citations.check`
+
+Check, without a model, whether each quote is in the document revision it cites.
+
+`POST /v1/knowledge.citations.check` · MCP `loom_knowledge_citations_check` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
+| `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `citations` | `list[CitationAnswer]` | One answer per input citation, in the same order. |
+| `verdict_counts` | `dict[str, int]` | How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. |
+| `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
+| `note` | `str` | What the verdicts mean and do not mean; fixed text. |
+
 ## `knowledge.dataset_approve`
 
 Approve a dataset's schema, retyping the columns named: its rows are typed again from the stored extraction under a new snapshot.
@@ -640,6 +659,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the credential found. |
 | `dry_run` | `bool` | True when the call only probed. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 
 ## `knowledge.source.check`
 
@@ -667,7 +687,7 @@ Probe a registered document source with its stored credential or its owner's con
 
 ## `knowledge.source.inspect`
 
-One registered document source: its items, its sync state and the documents it wrote (the 200 most recently ingested).
+One document source: its items, sync state, documents and who reads its copies.
 
 `POST /v1/knowledge.source.inspect` · MCP `loom_knowledge_source_inspect` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -693,10 +713,11 @@ One registered document source: its items, its sync state and the documents it w
 | `created_at` | `str` | When it was added, ISO UTC. |
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 
 ## `knowledge.source.list`
 
-The document sources registered on a namespace, with each one's sync state.
+A namespace's document sources, each with its sync state and who reads its copies.
 
 `POST /v1/knowledge.source.list` · MCP `loom_knowledge_source_list` · role `viewer` · read · not listed under the MCP `all` toolset
 
