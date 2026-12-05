@@ -385,7 +385,7 @@ def not_reached(record: PassRecord) -> int:
 
 
 def pass_cut(record: PassRecord) -> bool:
-    """The pass bound stopped the pass: a source it did not reach, or a turn it cut."""
+    """A source the pass did not reach (see `not_reached`), or a turn the pass bound cut."""
     return not_reached(record) > 0 or any(t.cut for t in record.turns)
 
 
@@ -728,6 +728,9 @@ async def run_setup(
     setup = _Setup(client, org)
     admin = _bearer(_ADMIN, org, ["*"], "org_admin")
     worker_id, digests = harness["worker_id"], harness["profiles"]
+    owner_tokens = {
+        c: _bearer(owners[c], org, [collection_name(c)], "writer") for c in range(collections)
+    }
     for c in range(collections):
         ns = collection_name(c)
         await setup.call("collection.create", admin, {"namespace": ns})
@@ -751,11 +754,10 @@ async def run_setup(
                     "expected_generation": profile["approval_generation"],
                 },
             )
-        owner = _bearer(owners[c], org, [ns], "writer")
         for kind in KINDS:
             await setup.call(
                 "knowledge.source.worker_enroll",
-                owner,
+                owner_tokens[c],
                 {
                     "namespace": ns,
                     "worker_id": worker_id,
@@ -764,9 +766,6 @@ async def run_setup(
                     "connection_generation": "1",
                 },
             )
-    owner_tokens = {
-        c: _bearer(owners[c], org, [collection_name(c)], "writer") for c in range(collections)
-    }
     for plan in plans:
         body: dict[str, Any] = {
             "namespace": collection_name(plan.collection),

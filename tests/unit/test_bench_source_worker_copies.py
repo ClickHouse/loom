@@ -790,3 +790,14 @@ def test_a_routes_file_other_than_the_fixtures_is_a_harness_error(tmp_path, monk
     metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
     assert validate_metrics(metrics) == []
     assert any("ROUTES_FILE" in e for e in metrics["harness_errors"])
+
+
+def test_the_step_budget_is_the_workflows_measure_step() -> None:
+    # The driver stops in time only if its budget is the step's own limit.
+    import re
+    from pathlib import Path
+
+    workflow = Path(__file__).parents[2] / ".github/workflows/mcp-source-worker-capacity.yml"
+    limits = [int(m) for m in re.findall(r"timeout-minutes: (\d+)", workflow.read_text())]
+    assert swc.STEP_BUDGET_SECONDS // 60 in limits
+    assert max(limits) > swc.STEP_BUDGET_SECONDS // 60  # the job outlasts the step
