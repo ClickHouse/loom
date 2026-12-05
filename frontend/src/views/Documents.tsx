@@ -77,6 +77,7 @@ import { type DocumentDrop, expandedKey, LibraryTree } from "./LibraryTree";
 import type { ClaimCreateVersion } from "../flows/CreateCollectionDialog";
 import { useTreeHeight } from "../lib/useTreeHeight";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
+import { CheckQuote } from "./CheckQuote";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
 import { EmptyState } from "../components/EmptyState";
@@ -2022,6 +2023,16 @@ export function Documents() {
             <div className="text-xs text-text-muted px-1 pb-4">
               Document not found — it may have been deleted in another tab.
             </div>
+          )}
+          {previewEntry && previewDoc?.found && (
+            // Keyed by the document: another one opened starts with an empty form.
+            <CheckQuote
+              key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+              place={placeOf(previewEntry)}
+              sourceUri={previewEntry.source_uri}
+              revision={previewDoc.revision ?? 0}
+              text={previewDoc.content ?? ""}
+            />
           )}
         </div>
       </Modal>

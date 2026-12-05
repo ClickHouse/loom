@@ -85,7 +85,7 @@ Authentication, tokens and identity providers.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_PLATFORM_ADMINS` | `str` | `''` |  | Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no platform admins. |
+| `LOOM_PLATFORM_ADMINS` | `str` | `''` |  | Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role. |
 | `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected and the SPA synthesizes a local identity. identity_provider=single-user forces auth off regardless. |
 | `LOOM_DEFAULT_NAMESPACE` | `str` | `'local'` |  | The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected. |
 | `LOOM_OAUTH_ENABLED` | `bool` | `False` |  | MCP one-click connect: dynamic client registration and /oauth/authorize on top of the sign-in routes (device grant, token, revoke) every auth-on deployment serves. Opt-in: anyone can register a client. |
@@ -101,6 +101,7 @@ Authentication, tokens and identity providers.
 | `LOOM_OIDC_JIT_PROVISION` | `bool` | `False` |  | JIT provisioning: a first OIDC sign-in with no account creates a personal namespace in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains (comma-separated) restricts it; empty admits any verified email the IdP authenticates. |
 | `LOOM_OIDC_JIT_ORG` | `str` | `''` |  | Org that JIT-provisioned accounts are created in; required when `oidc_jit_provision` is on. |
 | `LOOM_OIDC_JIT_EMAIL_DOMAINS` | `str` | `''` |  | Comma-separated email domains JIT provisioning admits; empty admits any verified email. |
+| `LOOM_OIDC_PLATFORM_ADMIN_GROUP` | `str` | `''` |  | An IdP group whose members sign in as platform_admin (an exact `groups` entry in the verified ID token); a refresh keeps the role while listed, never adds it. Empty = none. |
 | `LOOM_IDENTITY_PROVIDER_TIMEOUT_S` | `float` | `10.0` | live | Seconds one call to an identity provider may take: OIDC discovery, the token and revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch. |
 | `LOOM_SCIM_TOKEN` | `str` | *(unset)* |  | Bearer tokens (comma-separated, any one accepted) an identity provider presents to deactivate and reactivate people over SCIM 2.0 (/scim/v2). Empty = off; needs auth on, oidc. With LOOM_CELL set, at most two entries, named for that cell; only the observed first cell also accepts unnamed tokens. Generate one with `loom cell scim-token new --cell NAME`. Enforced cells also require active provisioning for every nonexempt person. |
 | `LOOM_JWT_SECRET` | `str` | *(set)* |  | The root secret, and the one secret a deployment carries: it signs tokens as kid `default` and seals every stored credential and every signing key in loom.signing_keys (`loom signing-key rotate` adds those). Required when auth is on. The default is the checked-in DEV secret anyone can mint with: a deployment with auth on refuses to start with it, except the `make dev` stack (`loom doctor` warns everywhere else). A non-loopback bind refuses an HMAC secret under 32 bytes or an RSA key under 2048 bits. |
@@ -125,7 +126,7 @@ Authentication, tokens and identity providers.
 | `LOOM_JWT_AUDIENCE` | `str` | `'loom-platform'` |  | The `aud` claim stamped on minted tokens and required on every verified token. |
 | `LOOM_JWT_TRUSTED_ISSUERS` | `str` | `''` |  | Extra accepted `iss` values, for a gateway minting Loom-shaped JWTs with a key in `jwt_public_keys_json`. Loom's own tokens (iss = jwt_issuer) pass. |
 | `LOOM_JWT_PUBLIC_KEYS_JSON` | `str` | *(unset)* |  | JSON (or base64 JSON) map kid → PEM public key of a gateway whose RS256 tokens this deployment accepts (a non-loopback bind refuses an RSA key under 2048 bits). Loom's own keys live in loom.signing_keys. |
-| `LOOM_JWT_LEEWAY_SECONDS` | `int` | `30` |  | Clock-skew tolerance on iat/exp, seconds; small enough to give replay no useful post-exp window. |
+| `LOOM_JWT_LEEWAY_SECONDS` | `int` | `30` |  | Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; small enough to give replay no useful post-exp window. |
 | `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` | `float` | `30.0` |  | Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub against it, so a revocation takes effect on other processes within this TTL (at once on the one that wrote it). |
 | `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` | `float` | `600.0` |  | Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants are trusted as long when a re-read fails. |
 | `LOOM_GRANT_CACHE_TTL_SECONDS` | `float` | `10.0` |  | Seconds a subject's grant rows are cached for the namespace gate, which caps a token's claim at the grant it holds there. The backstop: a grant change reaches other processes through the per-org grant watermark (acl_watermark_poll_seconds), and this bounds one whose watermark row was never written. SCIM and bot final decisions use this TTL from read start. A complete enforced-cell SCIM check has a separate 30-second ceiling, so its cross-process observation bound is the larger of this TTL and that check's budget; a smaller positive read timeout reduces the latter. |
@@ -192,7 +193,7 @@ ClickHouse connection, query shaping and vector storage.
 
 ### Caller-shaped read ceilings
 
-Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or globs, memory.aggregate, memory.record.query). A ceiling only lowers the statement's own value, so no request can widen it; 0 = none. The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so none can be set to 0 even in the SQL. Raising a setting above its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
+Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or globs, memory.aggregate, memory.record.query, run.reliance). A ceiling only lowers the statement's own value, so no request can widen it; 0 = none. The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so none can be set to 0 even in the SQL. Raising a setting above its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
@@ -1063,6 +1064,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_PUBLICATION_TIMEOUT_S` | `float` | `2.0` |  | Seconds reserved after a live read for accounting and delivery. At most 2, the default: a value can only shorten it. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_FRAME_TIMEOUT_S` | `float` | `1.0` |  | Seconds one response frame may spend acquiring authority locks and sending. At most 1, the default; the remaining publication deadline can shorten it further. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` | `bool` | `False` |  | Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it. |
+| `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` | `int` | `1` |  | Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this plus room for live reads. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` | `int` | `3600` |  | Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` | `int` | `10000` |  | Maximum team and member rows read for one project's complete permission list. A larger list refuses publication rather than granting from a partial page. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | `bool` | `False` |  | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
@@ -1265,6 +1267,8 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_REFLECTION_DISTILL_MAX_CONTRASTS_PER_PASS` | `int` | `10` |  | Failed sessions one pass tries to pair and distil. |
 | `LOOM_REFLECTION_DISTILL_MIN_CONFIDENCE` | `float` | `0.7` |  | A judged label below this confidence neither pairs nor is paired with. |
 | `LOOM_REFLECTION_DISTILL_MIN_PAIR_SIMILARITY` | `float` | `0.55` |  | Cosine floor between the failed and the successful summary; below it the sessions were not about the same thing. |
+| `LOOM_REFLECTION_DISTILL_ACTIVE_RUN_WAIT_HOURS` | `int` | `24` |  | Hours the labeller waits on a session whose run is still active, so the label reads how the run ended; a run active longer is judged as it stands, and 0 never waits. |
+| `LOOM_REFLECTION_DISTILL_MAX_PAGES_PER_PASS` | `int` | `5` |  | Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads at most; a session waiting on its run is read but takes no judged slot. |
 
 ### Entity extraction
 
@@ -1401,7 +1405,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S` | `float` | `5.0` | live | Seconds the pending-extraction count a read discloses is cached. |
 | `LOOM_MEMORY_PROFILE_CAS_MAX_RETRIES` | `int` | `3` | live | Attempts a profile write makes when a concurrent write moved the profile under it. |
 | `LOOM_MEMORY_PROPOSALS_POLICY_TTL_S` | `float` | `60.0` | live | Seconds a namespace's proposal policy is cached; a change applies within it. |
-| `LOOM_MEMORY_PROPOSALS_SCAN_CAP` | `int` | `2000` | live | A listing reads at most this many proposals before `only` / `limit` — the graded counts are one statement over them; a namespace holding more on trial than this is a queue nobody is deciding, not a page. |
+| `LOOM_MEMORY_PROPOSALS_SCAN_CAP` | `int` | `2000` | live | A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page. |
 | `LOOM_MEMORY_SUMMARY_ENTITY_TTL_S` | `float` | `60.0` | live | Seconds the entity vocabulary of a namespace's summaries is cached for the summary read leg. |
 | `LOOM_MEMORY_CALIBRATION_NAMESPACE_MISS_TTL_S` | `float` | `60.0` | live | Seconds a namespace with no calibration row (or a failed read) is remembered as having none. |
 | `LOOM_MEMORY_CALIBRATION_NAMESPACE_TTL_S` | `float` | `60.0` | live | Seconds a namespace's calibration row is cached, so a row written on another replica serves here within it. |
@@ -1702,7 +1706,7 @@ Namespace registration, write marks and bench-namespace GC.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_NAMESPACE_AUDIT_INDEX_ROW_SCAN_CAP` | `int` | `20000` | live | Most live rows the namespace audit's value scan reads (it is O(total value bytes)); above it that check is skipped and says so. |
-| `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` | `int` | `65536` | live | Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read to cite a row's content hash; a larger row is cited with none. 0 = cite no hash. |
+| `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` | `int` | `65536` | live | Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash. |
 | `LOOM_NAMESPACE_TUNE_DOCUMENT_SAMPLE` | `int` | `50` | live | Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap. |
 | `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` | `float` | `60.0` | live | Seconds a namespace's relation cardinalities (one or many) are cached for the triple writer. |
 | `LOOM_NAMESPACE_TAXONOMY_TTL_S` | `float` | `300.0` | live | Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace (about 20 MB per open on a large namespace) and changes only when the namespace does. |

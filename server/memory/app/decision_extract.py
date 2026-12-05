@@ -68,6 +68,7 @@ from pydantic import ValidationError
 from server.auth.authz import row_in_scope
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
+from server.code.domain.index.repos import derived_once
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -467,65 +468,69 @@ async def extract_document(
     if error := no_model_error():
         report.error = error
         return report
-    t = await _target(org, namespace, repo, into, dry_run)
-    if isinstance(t, str):
-        report.error = t
-        return report
-    doc = await ordinary_get(KnowledgeGetInput(org=org, namespace=namespace, source_uri=source_uri))
-    if not doc.found:
-        report.error = f"no live document {source_uri!r} in {org}/{namespace}"
-        return report
-    chunks = await document_chunks(org, namespace, source_uri)
-    if not chunks:
-        report.error = (
-            f"{source_uri!r} has no chunks for the current embedding model; run "
-            f"`loom rechunk --org {org} --namespace {namespace} --source-uri {source_uri} "
-            "--apply` first"
+    # the document's namespace, the repository and each code name ask for their entry
+    with derived_once():
+        t = await _target(org, namespace, repo, into, dry_run)
+        if isinstance(t, str):
+            report.error = t
+            return report
+        doc = await ordinary_get(
+            KnowledgeGetInput(org=org, namespace=namespace, source_uri=source_uri)
         )
-        return report
-    from server.settings import settings
+        if not doc.found:
+            report.error = f"no live document {source_uri!r} in {org}/{namespace}"
+            return report
+        chunks = await document_chunks(org, namespace, source_uri)
+        if not chunks:
+            report.error = (
+                f"{source_uri!r} has no chunks for the current embedding model; run "
+                f"`loom rechunk --org {org} --namespace {namespace} --source-uri {source_uri} "
+                "--apply` first"
+            )
+            return report
+        from server.settings import settings
 
-    report.image_only = dx.image_only_sections(doc.content or "")
-    chars = window_chars or settings.memory_decision_extract_window_chars
-    wins = _windows(chunks, set(report.image_only), chars)
-    report.windows = len(wins)
-    # One scan of the extractor's rows on this document and their records, for the prompts
-    # and the retire step; rows this run writes are skipped by the retire step.
-    try:
-        own, report.error = await _read_own(org, t, source_uri)
-    except _REPORTED_ERRORS as e:
-        # Before any model call: a run that cannot see its own rows reads nothing.
-        report.error = f"could not read the extractor's rows: {_refusal(e)}"
-    if report.error:
-        return report
-    known = _known_decisions(own)
-    statements = {row.memory_key: dx.stored_statement(record) for row, record in own}
-    state, answered = await _candidates(
-        org,
-        t,
-        source_uri,
-        wins,
-        max_per_section,
-        report,
-        known,
-        statements,
-        doc.title or "",
-        read_deadline,
-    )
-    if wins and not answered and not report.error:
-        report.error = (
-            "no window was read: every model call failed, was answered by the fake model, "
-            "came back unreadable, or answered nothing and failed when read again"
+        report.image_only = dx.image_only_sections(doc.content or "")
+        chars = window_chars or settings.memory_decision_extract_window_chars
+        wins = _windows(chunks, set(report.image_only), chars)
+        report.windows = len(wins)
+        # One scan of the extractor's rows on this document and their records, for the prompts
+        # and the retire step; rows this run writes are skipped by the retire step.
+        try:
+            own, report.error = await _read_own(org, t, source_uri)
+        except _REPORTED_ERRORS as e:
+            # Before any model call: a run that cannot see its own rows reads nothing.
+            report.error = f"could not read the extractor's rows: {_refusal(e)}"
+        if report.error:
+            return report
+        known = _known_decisions(own)
+        statements = {row.memory_key: dx.stored_statement(record) for row, record in own}
+        state, answered = await _candidates(
+            org,
+            t,
+            source_uri,
+            wins,
+            max_per_section,
+            report,
+            known,
+            statements,
+            doc.title or "",
+            read_deadline,
         )
-    if report.error:
-        # Held, out of time or nothing read: such a run must not write or retire anything.
+        if wins and not answered and not report.error:
+            report.error = (
+                "no window was read: every model call failed, was answered by the fake model, "
+                "came back unreadable, or answered nothing and failed when read again"
+            )
+        if report.error:
+            # Held, out of time or nothing read: such a run must not write or retire anything.
+            return report
+        # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
+        units = TaskSet() if writes is None else writes
+        written = await _write_kept(org, t, source_uri, state, dry_run, report, may_write, units)
+        if written is not None:
+            await _retire(report, own, state, written, t.row_tag, may_write, units)
         return report
-    # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
-    units = TaskSet() if writes is None else writes
-    written = await _write_kept(org, t, source_uri, state, dry_run, report, may_write, units)
-    if written is not None:
-        await _retire(report, own, state, written, t.row_tag, may_write, units)
-    return report
 
 
 async def _write_kept(

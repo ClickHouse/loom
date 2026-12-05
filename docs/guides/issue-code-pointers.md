@@ -218,6 +218,10 @@ What the plugins do and the SDKs do not:
   `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
   An SDK's answer has no
   pick and so no sentence: its block ends with its last pointer.
+- **Count a first pick outside the definitions as a place.** The first result of an
+  answer the pick model words `high` or `medium` is a place also when it is module-level
+  code or the lines of a class outside its methods. An SDK's answer has no pick, so the
+  rule for its first result is the rule for every result.
 - **The install's options.** The test line under the pointers reads the checkout, and
   `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and
   no test line.

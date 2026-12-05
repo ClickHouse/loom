@@ -229,10 +229,12 @@ _CORE = {
     "facts.traverse",
     "knowledge.search",
     "knowledge.inspect",
+    "knowledge.citations.check",
     "namespace.snapshot",
     "namespace.get",
     "namespace.summary",
     "namespace.tune",
+    "namespace.worklist",
     "memory.record.query",
     "blacklist.list",
     "blacklist.remove",
@@ -247,6 +249,7 @@ _CORE = {
     "conversation.threads",
     "run.get",
     "run.list",
+    "run.reliance",
     "working_memory.get",
     "working_memory.render",
     "learnings.list",
@@ -305,6 +308,8 @@ class _Seed:
         # Canaries in the conversation, run, working-memory and policy planes.
         self.thread_id = ""
         self.run_id = ""
+        # The memory the canary run read: its key holds a nonce.
+        self.read_key = ""
         self.policy_id = ""
         # A session brief canary.
         self.brief_key = ""
@@ -318,6 +323,9 @@ class _Seed:
         # The saved-message canary's conversation and message.
         self.saved_conversation_id = ""
         self.saved_message_id = ""
+        # The knowledge canary's address and text, which a citation names and quotes.
+        self.document_uri = ""
+        self.document_text = ""
 
     def leaked(self, text: str) -> list[str]:
         """Nonces present anywhere in a response body EXCEPT in fields that
@@ -414,6 +422,13 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         # A worker account is named by the opaque id and generation its operator gave.
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
+        # A citation of tenant A's canary document, with the canary's own text as the quote.
+        "citations": [
+            {
+                "ref": {"namespace": seed.ns_a, "key": seed.document_uri or "canary", "version": 1},
+                "quote": seed.document_text or seed.value_text,
+            }
+        ],
         # A worker source names its exact resources, and its registration the preview's
         # fingerprint.
         "selection": [{"type": "resource", "id": "canary"}],
@@ -589,6 +604,8 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200, r.text
     # Knowledge plane too.
+    s.document_uri = f"canary://{uuid.uuid4().hex[:6]}"
+    s.document_text = f"Runbook: the rotation secret is {s.nonces[2]}."
     r = _post(
         control_plane_url,
         tok_a,
@@ -596,8 +613,8 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
         {
             "org": org,
             "namespace": s.ns_a,
-            "content": f"Runbook: the rotation secret is {s.nonces[2]}.",
-            "source_uri": f"canary://{uuid.uuid4().hex[:6]}",
+            "content": s.document_text,
+            "source_uri": s.document_uri,
             "title": "canary runbook",
         },
     )
@@ -741,6 +758,20 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200, r.text
     s.run_id = str(r.json().get("run_id") or "")
+    # One read under the run, left open, so run.reliance lists an item that holds a nonce.
+    n_read = _canary()
+    s.nonces.append(n_read)
+    s.read_key = f"canary_read_{n_read}"
+    body = {"org": org, "namespace": s.ns_a, "agent": "a", "memory_key": s.read_key}
+    r = _post(control_plane_url, tok_a, "memory.set", {**body, "value": "read by the canary run"})
+    assert r.status_code == 200, r.text
+    r = httpx.post(
+        f"{control_plane_url}/v1/memory.get",
+        json=body,
+        headers={"Authorization": f"Bearer {tok_a}", "X-Loom-Run-Id": s.run_id},
+        timeout=30.0,
+    )
+    assert r.status_code == 200 and r.json().get("found") is True, r.text
     n_wm = _canary()
     s.nonces.append(n_wm)
     r = _post(
@@ -961,6 +992,40 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
     assert not missing_core, (
         f"{who}: core surfaces not exercised (body shape moved?): {missing_core}; unbuildable={unbuildable}"
     )
+
+
+def _citation_check(base: str, token: str, seed: _Seed, namespace: str) -> httpx.Response:
+    """The walk's citation of tenant A's canary document, sent from `namespace`."""
+    from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
+
+    body = _synth_payload(KnowledgeCitationsCheckInput, seed=seed, namespace=namespace)
+    assert body is not None
+    return _post(base, token, "knowledge.citations.check", body)
+
+
+def test_positive_control_tenant_a_finds_its_canary_quote(control_plane_url, seed, tokens) -> None:
+    r = _citation_check(control_plane_url, tokens["a_writer"], seed, seed.ns_a)
+    assert r.status_code == 200, r.text
+    [answer] = r.json()["citations"]
+    assert answer["verdict"] == "found", "A cannot check its own canary: the walk is vacuous"
+    assert answer["recheck"] and answer["text_sha256"]
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """The request's namespace is B's own, so the transport admits it; the reference
+    names A's. The answer says only that B cannot read there: no token, no text hash,
+    and nothing that tells whether the quote is in A's document."""
+    r = _citation_check(control_plane_url, tokens[who], seed, seed.ns_b)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["citations"] == [
+        {"verdict": "unchecked", "reason": "unreadable", "recheck": "", "text_sha256": ""}
+    ]
+    assert out["reason_counts"] == {"unreadable": 1}
+    assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
 
 
 @pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
@@ -1472,6 +1537,16 @@ def test_positive_control_tenant_a_reads_its_canaries_in_the_tenant_text_planes(
     assert r.status_code == 200 and r.json().get("found") is True and seed.leaked(r.text), r.text[
         :300
     ]
+    # A receipt is written after its answer: the run's list holds the key once it lands.
+    reliance = {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id}
+    wait_until(
+        lambda: (
+            seed.read_key
+            in _post(control_plane_url, tokens["a_writer"], "run.reliance", reliance).text
+        ),
+        max_wait=15,
+        description="the canary run's read is listed",
+    )
     r = _post(
         control_plane_url,
         tokens["a_writer"],
@@ -1649,6 +1724,69 @@ def test_a_pending_join_request_reads_nothing(
         )
         assert r.status_code in _OK_STATUSES, f"{op} {r.status_code}: {r.text[:200]}"
         assert nonce not in r.text, f"{op}: a pending request read {ns_p}"
+
+
+def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_test_token) -> None:
+    """`context.pack` puts the guide and the pinned rows of other namespaces in a
+    session unasked (`other_namespaces`). Fails when a caller's pack carries a guide, a
+    pin or a name from a namespace the caller cannot read, or from one the caller was
+    granted and only another subject acknowledged."""
+    org = unique_org("pack-leak")
+    tag = uuid.uuid4().hex[:6]
+    team, ann_home, bob_home = f"team-{tag}", f"ann-{tag}", f"bob-{tag}"
+    cat_own = [f"cat-{n}-{tag}" for n in range(5)]
+    ann = mint_test_token(
+        org=org, namespaces=[team, ann_home], roles=["admin", "writer"], subject=f"ann-{tag}"
+    )
+    bob = mint_test_token(org=org, namespaces=[bob_home], roles=["writer"], subject=f"bob-{tag}")
+    cat = mint_test_token(org=org, namespaces=cat_own, roles=["writer"], subject=f"cat-{tag}")
+    guide_nonce, pin_nonce = _canary(), _canary()
+    scope = {"org": org, "namespace": team}
+
+    def ok(token: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, token, op, payload)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def pack(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "agent": "a", "mode": "startup"}
+        r = _post(control_plane_url, token, "context.pack", body)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    ok(ann, "namespace.register", {**scope, "owner_email": f"ann-{tag}"})
+    guide = {"content": f"The guide code is {guide_nonce}.", "expected_revision": 0}
+    ok(ann, "namespace.guide_set", {**scope, **guide})
+    pin = {"agent": "a", "memory_key": "rules/code", "value": f"The pin code is {pin_nonce}."}
+    ok(ann, "memory.pin", {**scope, **pin})
+    # cat holds a grant ann made and has not opened the namespace; bob holds none.
+    ok(ann, "grants.create", {**scope, "subject": f"cat-{tag}", "role": "viewer"})
+    acl_change_adopted()
+    for own in cat_own[1:]:
+        row = {"agent": "a", "memory_key": "rule", "value": f"A rule of {own}."}
+        ok(cat, "memory.pin", {"org": org, "namespace": own, **row})
+
+    # Positive control: ann's token names the namespace, so her pack elsewhere serves it.
+    def ann_is_served() -> bool:
+        text = pack(ann, ann_home).text
+        return guide_nonce in text and pin_nonce in text
+
+    wait_until(ann_is_served, description="the owner's pack to serve the namespace")
+    # cat reads the namespace when she asks: the grant is live.
+    listing = ok(cat, "memory.list", {**scope, "agent": "*"})
+    assert any(e["memory_key"] == "rules/code" for e in listing["entries"])
+
+    def cat_is_served_her_own() -> httpx.Response | None:
+        r = pack(cat, cat_own[0])
+        return r if "more: " in r.json()["sections"].get("other_namespaces", "") else None
+
+    # cat's pack serves three of her own namespaces and names the fourth.
+    cat_pack = wait_until(cat_is_served_her_own, description="cat's own namespaces in her pack")
+    assert cat_pack.json()["section_meta"]["other_namespaces"]["namespaces"] == cat_own[1:4]
+    assert f"(1 more: {cat_own[4]}; " in cat_pack.json()["sections"]["other_namespaces"]
+    for who, r in (("bob", pack(bob, bob_home)), ("cat", cat_pack)):
+        for leaked in (guide_nonce, pin_nonce, team):
+            assert leaked not in r.text, f"{who}'s pack carries {leaked}"
 
 
 def test_positive_control_tenant_a_reads_its_canaries_in_the_task_and_agent_planes(
@@ -1866,6 +2004,8 @@ def shared(control_plane_url: str, mint_test_token) -> _Shared:
         s.seed.nonces.append(nonce)
         content = f"{nonce} quarterly renewal plan"
         s.ok("owner", "knowledge.upsert", {"namespace": ns, "source_uri": uri, "content": content})
+        if ns == s.child:  # the document the walk's citation names
+            s.seed.document_uri, s.seed.document_text = uri, content
     # A saved message in the owner's `@me`; the walk also asks for it by the owner's id.
     nonce = _canary()
     s.seed.nonces.append(nonce)

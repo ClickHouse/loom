@@ -747,7 +747,7 @@ export function pytestOptions(root, testPath, python, { sessionId, env } = {}) {
   return { quiet, ...known };
 }
 
-function isFile(p) {
+export function isFile(p) {
   try {
     return fs.statSync(p).isFile();
   } catch {
@@ -1325,13 +1325,27 @@ function closesParen(text) {
 // head, grep and echo, with no backquote and no redirect but one between
 // descriptors or to /dev/null. Anything else may change a file, and the
 // command's result row is later than that change. Quotes are not read, so
-// a `|` or `;` inside one ends the simple command there.
+// a `|` or `;` inside one ends the simple command there. `runs` is how many
+// of the simple commands, from the first, may be a pytest run: `fileRun`
+// allows its own and no other, since `PYTEST` does not count a run written
+// straight after `;`, `&`, `|` or `(` (`-q;pytest <file>`).
 const OUTPUT = /^\s*(?:(?:tail|head|grep|echo)(?=\s|$)|$)/;
-const onlyRuns = (tail) =>
+const onlyRuns = (tail, runs = Infinity) =>
   tail
     .replace(/\d?>(?:&\d|\s*\/dev\/null(?=[\s;&|)]|$))/g, " ")
     .split(/[;&|()\n]/)
-    .every((part) => !/[<>`]/.test(part) && (OUTPUT.test(part) || part.match(PYTEST)));
+    .every((part, at) => !/[<>`]/.test(part) && (OUTPUT.test(part) || (at < runs && part.match(PYTEST))));
+// What a command may hold before the simple command of its pytest run: `cd`,
+// `export`, `source` and `.`, with no backquote. Anything else may start
+// pytest itself (`make test`, a script), and its last line and result file
+// are read as the run's where the run did not start (`make test || pytest
+// <file>`, an interpreter with no pytest).
+const SETS_UP = /^\s*(?:(?:cd|export|source|\.)\s[^`]*)?$/;
+const onlySetsUp = (head) =>
+  head
+    .split(/[;&|(\n]/)
+    .slice(0, -1)
+    .every((part) => SETS_UP.test(part));
 
 /** True when the output holds a whole pytest summary for each of `runs`
  *  and no other summary: `| tail -5; echo exit=$?` hides the exit status,
@@ -1350,6 +1364,137 @@ function allRan(output, runs) {
     lines.length >= runs.length &&
     lines.every((l) => WHOLE.test(l) && !(stops && /\d (?:failed|error)/.test(l)))
   );
+}
+
+// A name expression: the one option with which a run counts as a filtered run
+// of its file.
+const BY_NAME = /^-k/;
+// A cluster of short flags that may hold `-k` or `-m` (`-qk parse`).
+const CLUSTER = /^-[A-Za-z]+[km]/;
+// A run that names its own result file, or turns the result file off,
+// does not write the session's.
+const OWN_REPORT = /^(?:--junit-?xml\b|no:junitxml$)/;
+// A folder as `cd` is followed to it: letters, digits and `._/-`. A quoted
+// or escaped name is cut at its space, an option (`-P`) is no folder, and
+// the shell expands `$`, `~` and a pattern.
+const PLAIN_FOLDER = /^(?!-)[\w./-]+$/;
+// A Python file, or a test in one, as a word of a pytest command.
+const PYTHON_FILE = /\.py(?:::|$)/;
+// pytest's last line of a run that ended, whatever it counts: a run that
+// selected or ran nothing prints `8000 deselected in 1.20s`, `12 skipped in
+// 0.31s` or `no tests ran in 0.01s`.
+const LAST_LINE =
+  /\b(?:\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)|no tests ran)\b.* in [\d.]+s\b/;
+// The line pytest prints above the last line of a run it ended before its
+// last case, whatever ended it: a failure limit, an error at collection, an
+// interrupt, `pytest.exit`. The message stands between two runs of `!`, of
+// one each where the message is as wide as the terminal.
+const CUT_SHORT = /^!+ .+ !+$/;
+// What a pytest told to colour its output (`--color=yes`, `PY_COLORS`) writes
+// around each part of those two lines.
+const COLOURS = /\x1b\[[\d;]*m/g;
+/** The sum of the counts `line` gives for `kinds`, an alternation of the
+ *  words of pytest's last line. */
+const counted = (line, kinds) =>
+  [...line.matchAll(new RegExp(`\\b(\\d+) (?:${kinds})\\b`, "g"))].reduce((sum, found) => sum + Number(found[1]), 0);
+
+/**
+ * The pytest run of `command` when it is the command's one pytest run,
+ * started in this checkout (`ranHere`), and names one test file and nothing
+ * else to run: `{ path, dir, whole, seconds, cases, failed, skipped, values }`,
+ * else null. `path` is the file as the command spells it and `dir` the folder
+ * of the one `cd` before the run, "" for none. `whole` is false for a run
+ * filtered with `-k`. `seconds` is what pytest's last line in the visible
+ * `output` shows (`LAST_LINE`), read without its colours. `cases` is the
+ * cases that line counts, all but the deselected: the result file's `tests`,
+ * but for a case whose teardown raised an error, which the line counts twice
+ * and the file once.
+ * `failed` is the failures and errors among them and `skipped` the skipped
+ * ones, apart from the expected failures. All four are null where the output
+ * holds no such line: the run did not finish inside the call. A run with no
+ * `-k` whose last line counts deselected cases is none: a selection its words
+ * do not show left cases out (one in `PYTEST_ADDOPTS` or the settings
+ * file). Nor is a run pytest ended before its last case, which the line
+ * above its last one says (`CUT_SHORT`):
+ * its last line and its result file count the cases it got to. Nor is a run
+ * that anything follows in the command but `tail`, `head`, `grep` and `echo`
+ * (`onlyRuns`), a redirect to a file aside: a runner started after it
+ * (`&& make test`, `; tox`, a second pytest with no space before it, which
+ * `PYTEST` does not count) writes the session's result file and prints the
+ * last line. Quotes are not read there or in the run's words (`PYTEST`), so
+ * a run piped into `grep -E "passed|failed"` is none, and neither is one
+ * with `-k "parse and (empty or nested)"`. Nor is a run that anything stands
+ * before in the command but `cd`, `export`, `source` and `.` (`onlySetsUp`):
+ * a command before it may start pytest too (`make test || pytest <file>`),
+ * and where the run does not start, the last line and the result file are
+ * that command's.
+ *
+ * A run of another part of the file is none: a node id after the path, any
+ * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
+ * every case; the rest run none), or a cluster of short flags that may hold
+ * one. Nor is a run that does not write the session's result file
+ * (`OWN_REPORT`), or one after a move the reader cannot follow (a second
+ * `cd`, `pushd`, a `cd` in a subshell that closed, or to a folder that is
+ * not written plainly, `PLAIN_FOLDER`). The word after a flag that may take
+ * a value is that value and no path (`BARE`); a short flag written with its
+ * value (`-rf`, `-kparse`, `-n4`) takes none after it. A long flag may take
+ * none (`--no-header`), and
+ * the word after it is then a second path: a run with such a word that names
+ * a Python file is none, and the others are `values`. The caller drops a run
+ * where one of them names a folder (`--no-header tests`, and `--cov src`
+ * too): the flag may take no value.
+ */
+export function fileRun(command, output = "") {
+  // A redirect between descriptors is left out: `PYTEST` ends a run's words
+  // at its `&`, and a path or a `-k` may stand after it.
+  const text = String(command || "")
+    .replace(/\\\n/g, "")
+    .replace(/\d?>&\d/g, " ");
+  const runs = [...text.matchAll(PYTEST)];
+  const head = runs.length === 1 ? text.slice(0, runs[0].index) : "";
+  if (runs.length !== 1 || !ranHere(head) || !onlySetsUp(head)) return null;
+  // Only what reads the run's output may follow it. A redirect to a file is
+  // the run's own, and is left out of that reading.
+  if (!onlyRuns(text.slice(runs[0].index).replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
+  const cd = [...head.matchAll(CD)];
+  const followed =
+    cd.length < 2 &&
+    (head.match(MOVE) || []).length === cd.length &&
+    cd.every((m) => PLAIN_FOLDER.test(m[1]) && !closesParen(head.slice(m.index + m[0].length)));
+  const words = (runs[0][1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
+  const named = [];
+  const values = [];
+  // The flag before a word, where the word may be its value.
+  let flag = "";
+  for (const word of words) {
+    if (word.startsWith("-")) {
+      flag = !word.includes("=") && !BARE.test(word) && !/^-[^-]./.test(word) ? word : "";
+      continue;
+    }
+    if (!flag) named.push(word);
+    else if (flag.startsWith("--") || PYTHON_FILE.test(word)) values.push(word);
+    flag = "";
+  }
+  const other = (word) => !BY_NAME.test(word) && (PARTIAL.test(word) || CLUSTER.test(word) || OWN_REPORT.test(word));
+  if (!followed || named.length !== 1 || !/^[^\s:]+\.py$/.test(named[0]) || words.some(other)) return null;
+  if (values.some((word) => PYTHON_FILE.test(word))) return null;
+  const lines = String(output || "")
+    .replace(COLOURS, "")
+    .split(/\r?\n/);
+  if (lines.some((line) => CUT_SHORT.test(line.trim()))) return null;
+  const summary = lines.findLast((line) => line.length < 300 && LAST_LINE.test(line));
+  const whole = !words.some((word) => BY_NAME.test(word));
+  if (whole && summary && /\b\d+ deselected\b/.test(summary)) return null;
+  return {
+    path: named[0],
+    dir: cd.length ? cd[0][1] : "",
+    whole,
+    seconds: summary ? Number(/ in ([\d.]+)s\b/.exec(summary)[1]) : null,
+    cases: summary ? counted(summary, "passed|failed|errors?|skipped|xfailed|xpassed") : null,
+    failed: summary ? counted(summary, "failed|errors?") : null,
+    skipped: summary ? counted(summary, "skipped") : null,
+    values,
+  };
 }
 
 /**

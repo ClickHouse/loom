@@ -148,6 +148,7 @@ async def _add(
         config=domain.id_list_config(source) or {},
         probe=KnowledgeSourceProbe(checked=probe.checked, sampled=probe.sampled),
         dry_run=input.dry_run,
+        access_rule=source_ops._access_rule(source, items_shown=True),
     )
     if input.dry_run:
         return out
