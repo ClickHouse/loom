@@ -129,6 +129,7 @@ from server.knowledge.domain.sources import (
     json_object,
     mirror_synced,
     mirror_uri,
+    owner_only,
     served,
     source_key,
     source_tag,
@@ -1443,7 +1444,7 @@ async def write_document(
     another writer took the address while the item was fetched: the check before the
     fetch is seconds old by now."""
     namespace, tag = home(src)
-    if src.credential_mode == "connected" and src.kind == "notion":
+    if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):

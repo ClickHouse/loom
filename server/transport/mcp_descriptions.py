@@ -1967,6 +1967,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a real model and embedder serve the answering process. A section not counted says why "
         "(`complete: false`). `read_scope=own_user` with `user_id` counts one user."
     ),
+    "namespace.worklist": (
+        "The live memories of a namespace that wait for a person's decision, read-only, "
+        "by kind (conflicts, then proposals), each kind's most served key first. Items "
+        "name the row and its served reads over `window_days`, never its value; a kind "
+        "gives its total, why its rows wait, and the op and role that settle them "
+        "(`settle_op`, `settle_role`). `served_recorded: false`: the namespace recorded no "
+        "served read, so the order is by last write."
+    ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
         "recent writes and recalls, distinct agents, last activity."

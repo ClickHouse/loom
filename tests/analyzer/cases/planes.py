@@ -190,6 +190,8 @@ _FILL_INERT = frozenset(
         # The handler takes its scope from the admission binding, never its input's
         # fields; population_limit is a bound parameter.
         "_namespace_inventory",
+        # window_days and limit are bound parameters.
+        "_namespace_worklist",
     }
 )
 
@@ -220,6 +222,7 @@ HANDLER_MODULES = (
     ("_namespace_catalog", "server.identity.app.namespace_catalog"),
     ("namespace_validate", "server.identity.app.namespace_validate"),
     ("_namespace_inventory", "server.identity.app.namespace_inventory"),
+    ("_namespace_worklist", "server.identity.app.namespace_worklist"),
     ("namespace_ontology", "server.identity.app.namespace_ontology"),
     ("memory_records", "server.memory.app.records"),
     ("_memory_curation", "server.memory.app.curation"),
@@ -428,6 +431,27 @@ _HANDLER_ROWS = rows_by_substring(
         # and last turns, so the titles lookup after them renders too.
         "AS msg_count": [{"thread_id": "t1", "msg_count": 1, "first_seen": _DT, "last_seen": _DT}],
         "{tids:Array(String)}": [{"thread_id": "t1", "n": 1, "last_turn": ("a", "user", "x")}],
+        # namespace.worklist: one waiting row no read served, so the usage totals of the
+        # listed ids and the served probe render after the ranking read.
+        "LIMIT {lim:UInt32} BY kind": [
+            {
+                "kind": "conflict",
+                "id": _UUID,
+                "memory_key": "k1",
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "version": 1,
+                "redacted_at": None,
+                "source_class": "asserted",
+                "sensitivity": "",
+                "updated_at": _DT,
+                "served_count": 0,
+                "served_agents": 0,
+                "last_served_at": None,
+                "total": 1,
+            }
+        ],
         "count()": [{"n": 1}],
     }
 )

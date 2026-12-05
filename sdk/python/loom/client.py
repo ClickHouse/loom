@@ -2817,6 +2817,15 @@ class NamespaceOps:
             await self._agent.call("namespace.validate", body, **options),
         )
 
+    async def worklist(
+        self, body: _ops.NamespaceWorklistBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceWorklistOutput:
+        """`namespace.worklist`."""
+        return cast(
+            "_ops.NamespaceWorklistOutput",
+            await self._agent.call("namespace.worklist", body, **options),
+        )
+
 
 class ObserveOps:
     """The `observe.*` operations."""
