@@ -473,32 +473,46 @@ def test_registered_factory_defaults_match_server_values() -> None:
 
 
 def test_a_group_file_no_op_names_is_reported_by_check_and_removed_by_a_write(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     every = gen.selected_operations
-    monkeypatch.setattr(gen, "selected_operations", lambda selected=None: every(CONVENIENCE_OPS))
+    monkeypatch.setattr(
+        gen, "selected_operations", lambda selected=None: every(selected or CONVENIENCE_OPS)
+    )
     monkeypatch.setattr(gen, "build_client", lambda **_: "")
     monkeypatch.setattr(gen, "build_contract_tests", lambda *_: "")
     monkeypatch.setattr(gen, "rustfmt", lambda text: text)
     monkeypatch.setattr(gen, "ROOT", tmp_path)
     monkeypatch.setattr(gen, "TARGET", tmp_path / "wire_models")
-    gone = tmp_path / "wire_models" / "gone.rs"
-    gone.parent.mkdir()
-    gone.write_text("// a group no op names\n")
-    assert gen.main([]) == 0 and not gone.exists()
+    gone = [tmp_path / "wire_models" / f"{name}.rs" for name in ("gone", "left")]
+    gone[0].parent.mkdir()
+    for path in gone:
+        path.write_text("// a group no op names\n")
+    assert gen.main([]) == 0 and not any(p.exists() for p in gone)
     head = (tmp_path / "wire_models" / "mod.rs").read_text()
     declared = re.findall(r"^mod (\w+);$", head, flags=re.M)
-    assert declared == sorted(p.stem for p in gone.parent.glob("*.rs") if p.stem != "mod")
+    assert declared == sorted(p.stem for p in gone[0].parent.glob("*.rs") if p.stem != "mod")
     assert gen.main(["--check"]) == 0
-    gone.write_text("// a group no op names\n")
-    assert gen.main(["--check"]) == 1 and gone.exists()
+    capsys.readouterr()
+    for path in gone:
+        path.write_text("// a group no op names\n")
+    assert gen.main(["--check"]) == 1 and all(p.exists() for p in gone)
+    reported = capsys.readouterr().err
+    assert all(f"wire_models/{p.name} is stale" in reported for p in gone)
 
 
+@pytest.mark.parametrize("group", ["type", "Memory", "working-memory"])
 def test_an_op_group_that_is_no_rust_module_name_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, group: str
 ) -> None:
     em = gen.Emitter()
     em.declarations["Thing"] = "pub struct Thing;"
-    monkeypatch.setattr(gen, "emit", lambda selected=None: ("", em, {"Thing": "type"}))
+    monkeypatch.setattr(gen, "emit", lambda selected=None: ("", em, {"Thing": group}))
     with pytest.raises(ValueError, match="no Rust module name"):
         gen.build_modules()
+
+
+@pytest.mark.parametrize("name", sorted(gen.HEAD_NAMES))
+def test_a_model_named_as_a_type_the_head_names_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="invalid Rust type name"):
+        gen.Emitter().claim(name, {"type": "object"})

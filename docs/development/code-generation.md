@@ -114,12 +114,12 @@ python scripts/codegen/sdk_rust_gen.py --fixtures
 python scripts/codegen/sdk_rust_gen.py --fixtures --check
 ```
 
-`--out` writes a separate model artifact. `--ops` requires `--out` and selects registry operations for
-a preview; production generation covers the full registry. The generator owns
+`--out` writes the selected models as one file. `--ops` requires `--out` and selects registry
+operations for a preview; production generation covers the full registry. The generator owns
 `wire_models/`, `operations.rs`, `blocking_operations.rs` and `registry_contracts.rs`.
-`wire_models/mod.rs` holds the shared helpers and the policy tables, and each op group's
-models are a file of their own, so none nears the 2 MiB per file that
-`.github/workflows/codeql.yml` extracts; a group no op names any more is removed.
+`wire_models/mod.rs` holds the support code, the policy tables and the fields' default
+helpers, and each op group's models are a file of their own, so none nears the 2 MiB per
+file that `.github/workflows/codeql.yml` extracts; a group no op names any more is removed.
 The models include identity, idempotence and
 read-only policies for the full registry, used by the public generic client call.
 Caller and authorship inputs receive bound identity; reader filters remain explicit.

@@ -95,6 +95,9 @@ KEYWORDS = set(
     "unsafe use where while abstract become box do final macro override priv typeof unsized "
     "virtual yield try gen".split()
 )
+# Types wire_models/mod.rs names, which a group file's `use super::*` brings in: a model
+# of the same name would shadow one there instead of failing to compile.
+HEAD_NAMES = {"Value", "Integer", "Serialize", "Deserialize", "OperationPolicy"}
 
 
 def rust_ident(name: str) -> str:
@@ -275,7 +278,7 @@ class Emitter:
         self.ref_names: dict[str, str] = {}
 
     def claim(self, name: str, schema: dict[str, Any]) -> bool:
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in KEYWORDS:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in KEYWORDS | HEAD_NAMES:
             raise ValueError(f"invalid Rust type name {name}")
         shape = json.dumps({k: v for k, v in schema.items() if k != "$defs"}, sort_keys=True)
         if name in self.shapes:
@@ -946,10 +949,11 @@ def main(argv: list[str] | None = None) -> int:
             build_fixture(), check=args.check
         )
     selected = tuple(args.ops) if args.ops is not None else None
-    modules = build_modules() if args.out is None else {}
+    modules: dict[Path, str] = {}
     if args.out is not None:
         artifacts = [(args.out, build(selected))]
     else:
+        modules = build_modules()
         artifacts = [*modules.items()]
         artifacts += [
             (ROOT / "sdk/rust/src/operations.rs", build_client(selected=selected)),
@@ -964,7 +968,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     # A group no op names any more leaves a file nothing declares. Removed after the
     # writes, which refuse a foreign checkout first.
-    for path in sorted(set(TARGET.glob("*.rs")) - set(modules)) if modules else []:
+    stale = sorted(set(TARGET.glob("*.rs")) - modules.keys()) if args.out is None else []
+    for path in stale:
         if args.check:
             print(f"{path.relative_to(ROOT)} is stale: run {COMMAND}", file=sys.stderr)
             status = 1
