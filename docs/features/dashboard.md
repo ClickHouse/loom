@@ -496,7 +496,10 @@ proposals waiting and no open conflict, the queue opens on Proposals. The addres
 open tab (`?tab=proposals`), so a link, a reload and Back reopen it, and a tab the address
 names stays over what the count says. A proposal opens from its key in the list, and
 `/admin/review_queue?tab=proposals&key=<key>`, the key percent-encoded, opens the pending proposal under that
-key. Usage warns when the
+key. Under a proposal's text the tab shows the [advice](memory/writing.md#proposals) on it,
+**Ready to accept** or **Suggest rejecting**, and the reasons for it in the server's words;
+the review shows the same as **Advice**, below the graded runs. The advice decides nothing:
+both decisions stay in the review. A server that sends no advice shows none. Usage warns when the
 namespace is over its 24-hour cap, Agents counts clients new in the last 24 hours. The header
 carries a task bell (triage and blocked-on-person items) and a pending-approvals bell (grant
 requests the person can decide). The phone's More sheet lists the same admin entries with the same badges; a
