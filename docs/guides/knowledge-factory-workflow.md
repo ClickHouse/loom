@@ -157,13 +157,13 @@ explains when a definition is governed and how a query matches its term.
 5. A proposal is served only once it is accepted. The curator cannot read the
    reporter's namespace. The personal request it writes as a team proposal is listed,
    stays `proposed`, is in no result of a search for its text and is rejected by the
-   reviewer. A second proposal, a team note, is the control: the same search for its
+   reviewer with the hash of the entry it read in the list. A second proposal, a team note, is the control: the same search for its
    text does not return it while it is proposed and returns it once the reviewer
    accepted the hash of the entry it read in the list. A proposal's own writer cannot
    accept it: the reviewer proposes a note and accepts it with the hash its write
    answered. The call answers 200 with `decided: 0`, and the key's result reads
-   `decided: false` and `status: "proposed"`. The reviewer then rejects the note, which
-   takes no second person. The check reads these fields and not the reason text.
+   `decided: false` and `status: "proposed"`. The reviewer then rejects the note with
+   the same hash, which takes no second person. The check reads these fields and not the reason text.
 6. The fresh run is served the published text. Its first search result is governed,
    `term_leg` is `complete`, the served value equals the approved one, and the report
    equals the expected report for week 2.

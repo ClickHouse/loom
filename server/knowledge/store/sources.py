@@ -32,7 +32,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.assigned_source import decode_assigned_source
+from server.knowledge.domain.assigned_source import assigned_prefix, decode_assigned_source
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
@@ -924,6 +924,60 @@ async def count_documents(
     return int((row or {}).get("n") or 0)
 
 
+# An assigned source's live copies: its own key range of the documents table
+# (`assigned_prefix`) and the sync's actor. Never the `source:<name>` tag: a source
+# assigned again under the name owns no copy of the earlier one, and a document a member
+# wrote at a look-alike address is that member's.
+_ASSIGNED_COPIES = (
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String}) "
+    "AND actor = {actor:String} AND superseded_at IS NULL"
+)
+
+
+async def assigned_copies(
+    org: str,
+    namespace: str,
+    source_id: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The addresses of the live copies the assigned source `source_id` owns, in address
+    order past `after`, at most `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri {_ASSIGNED_COPIES} AND source_uri > {{after:String}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "after": after,
+            "limit": limit,
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def count_assigned_copies(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many live copies the assigned source `source_id` owns (`assigned_copies`)."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n {_ASSIGNED_COPIES}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+        },
+    )
+    return int((row or {}).get("n") or 0)
+
+
 __all__ = [
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
@@ -931,7 +985,9 @@ __all__ = [
     "TABLE",
     "active_count",
     "all_active_sources",
+    "assigned_copies",
     "copies_at",
+    "count_assigned_copies",
     "count_documents",
     "directory_row",
     "every_copy",

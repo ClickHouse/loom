@@ -20,6 +20,20 @@ when `i` is even and a `selected_refresh` one when odd, and reads through the re
 profile when `i // 2` is even and the mapped-tool profile otherwise; each selects
 `--resources` resources.
 
+`--registered` adds that many registrations beyond the sources, each the row
+`knowledge.source.worker_register` writes, through the same row encoder
+(`encode_worker_source`) and store writer (`sources.insert_worker_registration`) after its
+selection check, without the preview proof and the operation's other checks, for which
+`require_seed_room` stands in on quota. Registration `j` lives in collection
+`j % collections` and copies the binding (worker, profile, account and generations) that
+source `j % collections` was registered with, so it needs at least as many sources as
+collections. Each is a `live` registration: active and counted against the collection's
+quotas, but one the sync keeps no copy of (`worker_copied`), so a pass reads it in its
+source scan and drops it before any lease, state read or worker request. A live source is
+one a person can register through the same setup operations, which a paused one is not.
+After seeding, the driver reads the registry back as a pass does and refuses a run whose
+registered and eligible counts are not the planned ones.
+
 After setup the driver runs `--passes` sync passes in this process, each the pass the
 `knowledge_source_sync` worker runs (`run_sync()` over every source), `--pass-interval`
 seconds apart from start to start or back to back when a pass overruns. The server runs
@@ -31,11 +45,15 @@ resource holds a stored copy, so each fault reaches a copy the sync keeps: the u
 denial retires it, and an `unsupported` copy lapses. The document names that pass, or that
 the faults never went on.
 
-`passes * pass_interval` may be at most `PASS_BUDGET_SECONDS`, the workflow step's time
-less `SETUP_ALLOWANCE_SECONDS` for setup. Setup that runs past its allowance stops the run.
-A pass that runs past `knowledge_source_sync_max_pass_seconds` is cancelled and recorded as
-timed out, and no pass starts when one more such bound would end past the step, less
-`END_MARGIN_SECONDS`; the document says why the run stopped early. Per pass it records:
+`passes * pass_interval` plus `--setup-allowance` (setup and seeding together) may be at
+most `STEP_BUDGET_SECONDS`, the workflow step's time, and the allowance plus one pass bound
+(`knowledge_source_sync_max_pass_seconds`) and `PASS_START_MARGIN_SECONDS` at most that time
+less `END_MARGIN_SECONDS`, so a setup that uses its whole allowance still leaves the first
+pass room to start and run. Setup that runs past its allowance, or past the time that leaves
+that room, stops the run. A pass that runs past `knowledge_source_sync_max_pass_seconds` is
+cancelled and recorded as timed out, and no pass starts when one more such bound would end
+past the step, less `END_MARGIN_SECONDS`; the document says why the run stopped early. Per
+pass it records:
 
 - every worker request a turn makes, timed from its authority read to its last check
   (`copy` reads content, `check` confirms access), and its answer: confirmed, or the
@@ -47,7 +65,10 @@ timed out, and no pass starts when one more such bound would end past the step, 
 - listing lapses: a source is served while its recorded listing is younger than
   `knowledge_source_acl_stale_seconds` at the pass's end; a lapse is a source that was
   served and is not;
-- the worker's own request counts by route and HTTP status, and its request durations.
+- the worker's own request counts by route and HTTP status, and its request durations;
+- the pass's source scan (`sources.all_active_sources`, its time and rows) and its
+  choice of the sources it syncs (`source_sync._usable`, its time and the sources it
+  kept), which show what the registrations no pass serves cost each pass.
 
 It writes one JSON document of fixed shape (`SCHEMA`, checked by `validate_metrics`) to
 `--out` before setup, after setup and after every pass, replacing the last one whole, and
@@ -72,11 +93,11 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -98,12 +119,19 @@ _SETUP_ATTEMPTS = 5
 _ADMIN = "capacity-admin"
 # Every percentile summary has exactly these keys.
 SUMMARY_KEYS = ("count", "mean", "p50", "p90", "p99", "max")
-# The workflow's Measure step runs 75 minutes; setup gets 15 of them, the passes the rest.
+# The workflow's Measure step runs 75 minutes; setup gets `--setup-allowance` seconds of it
+# (900 by default), the passes the rest.
 STEP_BUDGET_SECONDS = 75 * 60
 SETUP_ALLOWANCE_SECONDS = 15 * 60
-PASS_BUDGET_SECONDS = STEP_BUDGET_SECONDS - SETUP_ALLOWANCE_SECONDS
+# The mode of every registration beyond `--sources`: active, and never copied by the sync.
+INELIGIBLE_MODE: Final = "live"
+# Writers that seed registrations at once.
+_SEED_CONCURRENCY = 8
 # Kept back from the step for the final document and the process's exit.
 END_MARGIN_SECONDS = 60
+# Kept between setup's end and the first pass's start: the setup document, the sync hooks,
+# the worker runtime and the first stats read.
+PASS_START_MARGIN_SECONDS = 30
 
 
 # --- pure parts ------------------------------------------------------------------------
@@ -120,6 +148,8 @@ class Config:
     pass_interval: float
     refresh_interval: int
     faults: dict[str, int]
+    registered: int = 0
+    setup_allowance: float = SETUP_ALLOWANCE_SECONDS
 
 
 def parse_faults(spec: str) -> dict[str, int]:
@@ -163,6 +193,19 @@ def parse_config(argv: list[str] | None = None) -> Config:
         default="denied=1,unsupported=1,timeout=1,unavailable=1,slow=2",
         help=f"Resources per fault kind ({', '.join(FAULT_KINDS)}), or 'none'",
     )
+    parser.add_argument(
+        "--registered",
+        type=int,
+        default=0,
+        help="Live registrations beyond the sources, which no pass copies, 0 to 20000",
+    )
+    parser.add_argument(
+        "--setup-allowance",
+        type=float,
+        default=float(SETUP_ALLOWANCE_SECONDS),
+        help="Seconds for setup and seeding, at least 60 and at most 4410 less the sync"
+        " max pass seconds (checked once the settings are read)",
+    )
     args = parser.parse_args(argv)
     try:
         faults = parse_faults(args.faults)
@@ -174,14 +217,16 @@ def parse_config(argv: list[str] | None = None) -> Config:
         (1 <= args.passes <= 100, "--passes must be 1 to 100"),
         (0 <= args.pass_interval <= 3600, "--pass-interval must be 0 to 3600"),
         (300 <= args.refresh_interval <= 86_400, "--refresh-interval must be 300 to 86400"),
+        (0 <= args.registered <= 20_000, "--registered must be 0 to 20000"),
+        (60 <= args.setup_allowance, "--setup-allowance must be at least 60"),
         (
             sum(faults.values()) <= args.sources * args.resources,
             "--faults names more resources than the sources select",
         ),
         (
-            args.passes * args.pass_interval <= PASS_BUDGET_SECONDS,
-            f"--passes times --pass-interval must be at most {PASS_BUDGET_SECONDS} seconds "
-            f"(the {STEP_BUDGET_SECONDS} s step less {SETUP_ALLOWANCE_SECONDS} s for setup)",
+            args.passes * args.pass_interval + args.setup_allowance <= STEP_BUDGET_SECONDS,
+            "--passes times --pass-interval plus --setup-allowance must be at most "
+            f"{STEP_BUDGET_SECONDS} seconds, the step's time",
         ),
     )
     for ok, message in checks:
@@ -197,6 +242,8 @@ def parse_config(argv: list[str] | None = None) -> Config:
         pass_interval=args.pass_interval,
         refresh_interval=args.refresh_interval,
         faults=faults,
+        registered=args.registered,
+        setup_allowance=args.setup_allowance,
     )
 
 
@@ -322,6 +369,12 @@ class PassRecord:
     timed_out: bool = False
     # The fixture's faults applied during the pass.
     faults_on: bool = False
+    # The pass's source scan: its time and the active rows it read.
+    scan_seconds: float = 0.0
+    scan_rows: int = 0
+    # Choosing the sources the pass syncs from those rows: its time and how many it kept.
+    select_seconds: float = 0.0
+    usable: int = 0
 
 
 @dataclass
@@ -386,6 +439,12 @@ def pass_metrics(record: PassRecord) -> dict[str, Any]:
         "sources_not_reached": not_reached(record),
         "timed_out": record.timed_out,
         "faults_on": record.faults_on,
+        "scan": {
+            "seconds": round(record.scan_seconds, 3),
+            "rows": record.scan_rows,
+            "select_seconds": round(record.select_seconds, 3),
+            "usable": record.usable,
+        },
         "errors": record.errors,
         "turns": len(record.turns),
         "turn_seconds": summarize(t.seconds for t in record.turns),
@@ -467,6 +526,8 @@ def build_metrics(
             "sources_not_reached": sum(not_reached(p) for p in passes),
             "turn_seconds": summarize(t.seconds for p in passes for t in p.turns),
             "lapses": sum(len(p.lapsed) for p in passes),
+            "scan_seconds": summarize(p.scan_seconds for p in passes),
+            "select_seconds": summarize(p.select_seconds for p in passes),
         },
         "harness_errors": list(errors),
     }
@@ -490,6 +551,7 @@ _PASS = {
     "sources_not_reached": int,
     "timed_out": bool,
     "faults_on": bool,
+    "scan": dict,
     "errors": int,
     "turns": int,
     "turn_seconds": dict,
@@ -521,6 +583,8 @@ _TOTALS = {
     "sources_not_reached": int,
     "turn_seconds": dict,
     "lapses": int,
+    "scan_seconds": dict,
+    "select_seconds": dict,
 }
 
 
@@ -587,7 +651,14 @@ def validate_metrics(doc: Any) -> list[str]:
     totals = doc["totals"]
     problems += _check_fields("totals", totals, _TOTALS)
     if not problems:
-        for name in ("copy_latency_ms", "check_latency_ms", "turn_seconds"):
+        names = (
+            "copy_latency_ms",
+            "check_latency_ms",
+            "turn_seconds",
+            "scan_seconds",
+            "select_seconds",
+        )
+        for name in names:
             problems += _check_summary(f"totals.{name}", totals[name])
         if totals["passes"] != len(doc["passes"]):
             problems.append("totals.passes: does not match the pass list")
@@ -775,6 +846,117 @@ async def run_setup(
     return setup
 
 
+def require_seed_room(config: Config, collections: int, quota: int) -> None:
+    """Refuse extra registrations the product would not have taken: each copies a source
+    of its own collection, and no collection may hold more than its owner's quota of
+    sources on a person's account (the lesser of the namespace and per-person bounds)."""
+    if not config.registered:
+        return
+    if config.sources < collections:
+        raise HarnessError(f"--registered needs at least one source per collection ({collections})")
+    most = math.ceil(config.sources / collections) + math.ceil(config.registered / collections)
+    if most > quota:
+        raise HarnessError(
+            f"a collection would hold {most} sources, past its quota of {quota}"
+            " (LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE or _PER_PERSON)"
+        )
+
+
+def registration_name(index: int) -> str:
+    return f"reg{index:05d}"
+
+
+def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]) -> Iterator[Any]:
+    """The `--registered` rows, in order: registration `j` copies the binding of the source
+    `templates[j % collections]` was registered as, in `INELIGIBLE_MODE`, through the row
+    encoder `knowledge.source.worker_register` uses."""
+    from server.knowledge.domain.mcp_identity import ResourceIdentity
+    from server.knowledge.domain.mcp_worker_setup import checked_worker_selection
+    from server.knowledge.domain.mcp_worker_source import (
+        WorkerSourceConfig,
+        decode_worker_source,
+        encode_worker_source,
+    )
+
+    collections = len(templates)
+    # Only the selection, name and id vary by row; each collection's config is built once.
+    settled = {
+        c: WorkerSourceConfig.model_validate(
+            {
+                **decode_worker_source(src)[0].model_dump(),
+                "mode": INELIGIBLE_MODE,
+                "interval_seconds": None,
+            }
+        )
+        for c, src in templates.items()
+    }
+    for j in range(config.registered):
+        c = j % collections
+        source = templates[c]
+        kind = plans[c].kind
+        # The selection check the registration makes of what it is sent.
+        selection = checked_worker_selection(
+            tuple(
+                ResourceIdentity(type="resource", id=resource_id(kind, config.sources + j, r))
+                for r in range(config.resources)
+            ),
+            INELIGIBLE_MODE,
+        )
+        yield encode_worker_source(
+            org=source.org,
+            namespace=source.namespace,
+            name=registration_name(j),
+            source_id=uuid.uuid4(),
+            owner=source.owner_subject,
+            config=settled[c],
+            selection=selection,
+        )
+
+
+async def seed_registrations(
+    config: Config, harness: dict[str, Any], plans: list[SourcePlan]
+) -> dict[str, Any]:
+    """Write the `--registered` rows with the store writer `knowledge.source.worker_register`
+    calls, then read the registry back as a pass does and count what it holds."""
+    from server.core.ch import set_query_tag
+    from server.knowledge.domain.mcp_worker_source import worker_copied
+    from server.knowledge.store import sources as store
+
+    set_query_tag("bench.source_worker_copies.seed")
+    org, collections = harness["org"], int(harness["collections"])
+    started = time.monotonic()
+    templates: dict[int, Any] = {}
+    if config.registered:
+        for c in range(collections):
+            found = await store.get_source(org, collection_name(c), plans[c].name)
+            if found is None:
+                raise HarnessError(f"{plans[c].name}: not registered, so nothing to copy")
+            templates[c] = found
+    # Each row is built only when a writer takes it, never all of them up front.
+    rows = seed_rows(config, plans, templates)
+
+    async def writer() -> None:
+        for row in rows:
+            await store.insert_worker_registration(row)
+
+    await asyncio.gather(*(writer() for _ in range(_SEED_CONCURRENCY)))
+    mine = [s for s in await store.all_active_sources() if s.org == org]
+    seconds = time.monotonic() - started
+    counts = {
+        "registered": len(mine),
+        "eligible": sum(worker_copied(s) for s in mine),
+        "ineligible": config.registered,
+        "ineligible_mode": INELIGIBLE_MODE,
+        "seeding_seconds": round(seconds, 3),
+    }
+    if (counts["registered"], counts["eligible"]) != (len(plans) + config.registered, len(plans)):
+        raise HarnessError(
+            f"the registry holds {counts['registered']} registrations, {counts['eligible']}"
+            f" eligible; planned {len(plans) + config.registered}, {len(plans)} eligible"
+        )
+    return counts
+
+
 class _Recorder:
     """Times each worker request and each turn the sync makes in this process, and keeps
     each source's last listing and stored copies as its turns report them."""
@@ -857,10 +1039,44 @@ class _Recorder:
 
         worker._Turn._exchange = timed_exchange
         worker.turn = self.timed_turn(turn, worker._LISTED, worker._COPIES)
+        restore_scan = self.install_scan()
 
         def restore() -> None:
             worker._Turn._exchange = exchange
             worker.turn = turn
+            restore_scan()
+
+        return restore
+
+    def install_scan(self) -> Callable[[], None]:
+        """Time the pass's source scan and its choice of the sources it syncs."""
+        from server.knowledge.app import source_sync as sync
+        from server.knowledge.store import sources as store
+
+        scan, choose, recorder = store.all_active_sources, sync._usable, self
+
+        async def timed_scan(*args: Any, **kwargs: Any) -> Any:
+            started = time.perf_counter()
+            found = await scan(*args, **kwargs)
+            if recorder.current is not None:
+                recorder.current.scan_seconds += time.perf_counter() - started
+                recorder.current.scan_rows += len(found)
+            return found
+
+        async def timed_choose(found: Any) -> Any:
+            started = time.perf_counter()
+            usable = await choose(found)
+            if recorder.current is not None:
+                recorder.current.select_seconds += time.perf_counter() - started
+                recorder.current.usable += len(usable)
+            return usable
+
+        store.all_active_sources = timed_scan
+        sync._usable = timed_choose
+
+        def restore() -> None:
+            store.all_active_sources = scan
+            sync._usable = choose
 
         return restore
 
@@ -1013,6 +1229,24 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def require_setup_room(setup_allowance: float, max_pass_seconds: float) -> None:
+    """Refuse a setup allowance that would leave no room for the first pass's start margin
+    and one pass bound before the step ends: such a run could start no pass, and its
+    allowance could outlast the step."""
+    room = STEP_BUDGET_SECONDS - END_MARGIN_SECONDS - max_pass_seconds - PASS_START_MARGIN_SECONDS
+    if setup_allowance > room:
+        raise HarnessError(
+            f"--setup-allowance {setup_allowance} s leaves no {max_pass_seconds} s pass"
+            f" before the step ends; at most {room} s"
+        )
+
+
+def setup_limit(allowance: float, deadline: float, now: float, max_pass_seconds: float) -> float:
+    """Seconds setup may run from `now`: its allowance, and no later than leaves the first
+    pass its start margin and one pass bound before `deadline`."""
+    return min(allowance, deadline - now - max_pass_seconds - PASS_START_MARGIN_SECONDS)
+
+
 def _require_worker_room(environment: dict[str, Any]) -> None:
     """Refuse a copy concurrency times the turn concurrency past the worker's per-org read
     limit: a pass with more requests in flight than that limit answers `overloaded`, which
@@ -1060,6 +1294,8 @@ async def _run(config: Config) -> dict[str, Any]:
         if not environment["loom"]["knowledge_source_worker_copies_enabled"]:
             raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off")
         _require_worker_room(environment)
+        max_pass = float(environment["loom"]["knowledge_source_sync_max_pass_seconds"])
+        require_setup_room(config.setup_allowance, max_pass)
         from server.settings import settings
 
         # Without the fixture's routes every turn answers unavailable, which would read as
@@ -1067,24 +1303,31 @@ async def _run(config: Config) -> dict[str, Any]:
         routes = str(settings.knowledge_source_worker_routes_file or "")
         if Path(routes).resolve() != Path(harness["routes_file"]).resolve():
             raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_ROUTES_FILE is not the fixture's")
-        plans = plan_sources(config.sources, config.resources, int(harness["collections"]))
+        collections = int(harness["collections"])
+        quota = min(
+            settings.knowledge_connected_sources_max_per_namespace,
+            settings.knowledge_connected_sources_max_per_person,
+        )
+        require_seed_room(config, collections, quota)
+        plans = plan_sources(config.sources, config.resources, collections)
         write_metrics(config.out, snapshot())  # a run stopped in setup still leaves a document
         async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:
             started = time.monotonic()
-            limit = asyncio.timeout(SETUP_ALLOWANCE_SECONDS)
+            allowed = setup_limit(config.setup_allowance, deadline, started, max_pass)
+            limit = asyncio.timeout(allowed)
             try:
                 async with limit:
                     setup = await run_setup(config, harness, plans, client)
+                    counts = await seed_registrations(config, harness, plans)
             except TimeoutError:
                 if not limit.expired():
                     raise  # a timeout inside setup, not its allowance running out
                 # No pass can run without every source, so the run measured nothing.
                 state.stopped = "setup_time"
-                raise HarnessError(
-                    f"setup ran past its {SETUP_ALLOWANCE_SECONDS} s allowance"
-                ) from None
-            setup_report = setup.report(
-                time.monotonic() - started, len(plans), len(plans) * config.resources
+                raise HarnessError(f"setup ran past its {round(allowed, 3)} s allowance") from None
+            setup_report = (
+                setup.report(time.monotonic() - started, len(plans), len(plans) * config.resources)
+                | counts
             )
             write_metrics(config.out, snapshot())  # a run stopped before a pass keeps setup
             await run_passes(

@@ -2680,6 +2680,17 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "curator_cadence_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due."
+        },
+        "curator_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass."
+        },
         "dashboard_redirect_url": {
           "default": "",
           "type": "string",
@@ -5187,7 +5198,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
+          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page. A decision whose keys hold more pending proposals than this is refused with a 422."
         },
         "memory_quality_actor_names": {
           "default": "",
