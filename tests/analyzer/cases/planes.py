@@ -189,6 +189,8 @@ _FILL_INERT = frozenset(
         # The handler takes its scope from the admission binding, never its input's
         # fields; population_limit is a bound parameter.
         "_namespace_inventory",
+        # window_days and limit are bound parameters.
+        "_namespace_worklist",
     }
 )
 
@@ -219,6 +221,7 @@ HANDLER_MODULES = (
     ("_namespace_catalog", "server.identity.app.namespace_catalog"),
     ("namespace_validate", "server.identity.app.namespace_validate"),
     ("_namespace_inventory", "server.identity.app.namespace_inventory"),
+    ("_namespace_worklist", "server.identity.app.namespace_worklist"),
     ("namespace_ontology", "server.identity.app.namespace_ontology"),
     ("memory_records", "server.memory.app.records"),
     ("_memory_curation", "server.memory.app.curation"),
@@ -426,6 +429,27 @@ _HANDLER_ROWS = rows_by_substring(
         # and last turns, so the titles lookup after them renders too.
         "AS msg_count": [{"thread_id": "t1", "msg_count": 1, "first_seen": _DT, "last_seen": _DT}],
         "{tids:Array(String)}": [{"thread_id": "t1", "n": 1, "last_turn": ("a", "user", "x")}],
+        # namespace.worklist: one waiting row no read served, so the usage totals of the
+        # listed ids and the served probe render after the ranking read.
+        "LIMIT {lim:UInt32} BY kind": [
+            {
+                "kind": "conflict",
+                "id": _UUID,
+                "memory_key": "k1",
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "version": 1,
+                "redacted_at": None,
+                "source_class": "asserted",
+                "sensitivity": "",
+                "updated_at": _DT,
+                "served_count": 0,
+                "served_agents": 0,
+                "last_served_at": None,
+                "total": 1,
+            }
+        ],
         "count()": [{"n": 1}],
     }
 )
@@ -916,6 +940,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
 
 
+async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads that leave a curator pass's row out and that no other drive reaches:
+    run.list's ungraded page and its count (a filled input takes the first value of
+    `grade`, which filters nothing), and the newest run heads of a context pack."""
+    from server.tasks.api.models_run import RunListInput
+    from server.tasks.app import run
+
+    await run.handle_run_list(RunListInput(org=ORG, namespace=NS, grade="ungraded"))
+    await run.recent_run_heads(ch, org=ORG, namespace=NS, agent="*", user_id="-", limit=10)
+
+
 async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import session_briefs
 
@@ -1223,6 +1258,16 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(
+        Case(
+            "runs.without_passes",
+            "server.tasks.store.runs",
+            _runs_without_passes,
+            {},
+            # The count reads its one row; the page and the heads are empty.
+            rows=lambda sql, params: [{"n": 0}] if "count() AS n" in sql else [],
+        )
+    )
     out.append(
         Case(
             "budget_warnings.events",

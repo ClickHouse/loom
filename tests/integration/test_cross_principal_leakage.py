@@ -234,6 +234,7 @@ _CORE = {
     "namespace.get",
     "namespace.summary",
     "namespace.tune",
+    "namespace.worklist",
     "memory.record.query",
     "blacklist.list",
     "blacklist.remove",
