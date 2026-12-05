@@ -139,6 +139,16 @@ signed in accepts it on Namespaces in your org, which then switches to the names
 collection opens in the Library. With sign-in on, **Settings** › **Tokens** links to
 Namespaces in your org for giving a person access: a token is for a tool, agent or script.
 
+**Settings** on a namespace you manage changes its description, visibility, spend caps,
+join rule and capture consent. On a memory namespace it also sets the
+[proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
+runs that mark a proposal ready to accept, and the count of failed graded runs that marks
+one ready to reject, which also rejects it when rejecting is automatic. Loom never accepts
+a proposal; an admin of the namespace who did not propose it does. The same dialog sets
+the extraction
+[coverage sweep](memory/extraction.md#operator-extraction-policy) to always, never, or
+left to Loom, which runs it only on fact-dense turns.
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows

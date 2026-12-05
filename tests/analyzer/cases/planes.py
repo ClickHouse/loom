@@ -918,6 +918,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
 
 
+async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads that leave a curator pass's row out and that no other drive reaches:
+    run.list's ungraded page and its count (a filled input takes the first value of
+    `grade`, which filters nothing), and the newest run heads of a context pack."""
+    from server.tasks.api.models_run import RunListInput
+    from server.tasks.app import run
+
+    await run.handle_run_list(RunListInput(org=ORG, namespace=NS, grade="ungraded"))
+    await run.recent_run_heads(ch, org=ORG, namespace=NS, agent="*", user_id="-", limit=10)
+
+
 async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import session_briefs
 
@@ -1147,17 +1158,23 @@ _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """`memory.proposals` lists or counts, each with and without its prefix, tags and keys:
-    the handlers case fills `count_only`, which leaves the filtered listing undriven."""
-    from server.memory.api.models_proposals import MemoryProposalsInput
-    from server.memory.app.proposals_ops import handle_memory_proposals
+    """The reads behind `memory.proposals`: the count, the locate and the preview fetch,
+    with and without the prefix, tags and keys, under the whole namespace or a narrowed
+    scope. The handlers case fills `count_only` and its stub locates no row, which leaves
+    the filtered locate and the fetch undriven."""
+    from server.memory.store import proposals as store
 
-    filters: dict[str, Any] = (
-        {"prefix": "k", "tags": ["billing"], "memory_keys": ["k1", "k2"]} if c["filters"] else {}
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     )
-    await handle_memory_proposals(
-        MemoryProposalsInput(org=ORG, namespace=NS, count_only=c["count_only"], **filters)
+    prefix, tags, keys = ("k", ["billing"], ["k1", "k2"]) if c["filters"] else ("", [], [])
+    await store.count_pending(ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    await store.locate_pending(
+        ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope, cap=2000
     )
+    await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1205,10 +1222,9 @@ def cases() -> list[Case]:
     out.append(
         Case(
             "memory_proposals",
-            "server.memory.app.proposals_ops",
+            "server.memory.store.proposals",
             _proposals,
-            {"count_only": (False, True), "filters": (False, True)},
-            rows=_HANDLER_ROWS,
+            {"filters": (False, True), "scope": ("namespace", "own_session")},
         )
     )
     out.append(
@@ -1220,6 +1236,16 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(
+        Case(
+            "runs.without_passes",
+            "server.tasks.store.runs",
+            _runs_without_passes,
+            {},
+            # The count reads its one row; the page and the heads are empty.
+            rows=lambda sql, params: [{"n": 0}] if "count() AS n" in sql else [],
+        )
+    )
     out.append(
         Case(
             "budget_warnings.events",

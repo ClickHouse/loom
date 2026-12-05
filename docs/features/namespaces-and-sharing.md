@@ -23,7 +23,8 @@ a live grant on the name.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
-`null` returns to the server default.
+`null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
+`proposal_policy` and `coverage_sweep` too.
 
 | Field                                                           | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

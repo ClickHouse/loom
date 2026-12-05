@@ -231,6 +231,10 @@ RUN_TEXT_MATCH = (
     " OR positionCaseInsensitiveUTF8(agent, {q:String}) > 0)"
 )
 
+# Leaves out a curator pass's row, by the shape of its id (`is_pass_run_id`). The row is
+# the server's record of a pass: no agent's work, and owed no grade.
+NOT_A_PASS = "NOT match(run_id, '^cur-[0-9]{10}$')"
+
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
 # FINAL), so an OFFSET page boundary never repeats or skips a run.
 LIST_ORDERS: dict[str, str] = {
@@ -292,12 +296,13 @@ async def count_runs(
 async def run_tally(
     ch: Any, org: str, ns: str, *, scope: ReadFilters
 ) -> tuple[int, datetime | None]:
-    """The namespace's runs inside `scope`, and the newest start among them."""
+    """The namespace's runs inside `scope`, curator passes apart, and the newest start
+    among them."""
     params: dict[str, Any] = {"org": org, "ns": ns}
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(started_at)) AS latest "
         "FROM loom.agent_runs FINAL WHERE org = {org:String} AND namespace = {ns:String}"
-        + scope_and(scope, params),
+        f" AND {NOT_A_PASS}" + scope_and(scope, params),
         params=params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
@@ -307,8 +312,8 @@ async def recent_run_heads(
     ch: Any, org: str, ns: str, *, where: list[str], params: dict[str, Any], limit: int
 ) -> list[dict[str, Any]]:
     """Goal, status and timing of the namespace's newest runs matching the extra
-    `where` fragments, newest first."""
-    clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
+    `where` fragments, newest first, curator passes apart."""
+    clauses = ["org = {org:String}", "namespace = {ns:String}", NOT_A_PASS, *where]
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT run_id, session_id, goal, toString(status) AS status,
@@ -561,6 +566,7 @@ async def live_memories_by_key(
 __all__ = [
     "DERIVED_LIMIT",
     "LIST_ORDERS",
+    "NOT_A_PASS",
     "RECEIPT_PAIRS",
     "RUN_COLUMNS",
     "RUN_TEXT_MATCH",
