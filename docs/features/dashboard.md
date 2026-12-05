@@ -113,6 +113,11 @@ Open **Namespaces in your org**
 a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
 an entity to see its connections. See [entity graph](entity-graph.md).
 
+In the Library, a document's preview has **Check a quote** (`knowledge.citations.check`):
+it says whether the words you paste stand in the document's text, exactly and on whole
+words, and shows the sentence they stand in. A document that a connected source serves
+is not checked. See [checking a quote](knowledge.md#checking-a-quote).
+
 **Documentation** opens the [Loom docs site](../index.md) in a new tab. The
 site describes the latest `main`, which can be ahead of the running release.
 

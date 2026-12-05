@@ -11,6 +11,10 @@ one's writes carry its own, and each one's DELETE completes only its own.
 A DELETE right after a call, on another connection, completes the run without
 freezing a count the ledger had not caught up with: every call is there by id.
 
+A token pinned to a user reads a document naming another user, on an op whose input
+takes no user: the read is served as the pin, begins the session's run under the pin,
+and its receipt and op ledger row name that run.
+
 Those need a server that enforces auth (the isolation step of CI) and skip otherwise.
 
 A read whose input has no `run_id` is filed under the session's run like any other
@@ -348,6 +352,76 @@ async def test_reads_with_no_run_id_field_are_filed_under_the_sessions_run(
     )
     assert (run_id, environment, row_session) == (label, "mcp", session)
     assert json.loads(metadata) == {"implicit": True, "transport": "mcp", "subject": subject}
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_tokens_document_read_naming_another_user_is_filed_under_its_run(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """`knowledge.get` takes no `user_id`, so the read scope gate serves a token pinned
+    to a user as that user, whatever user the call names. The session's run takes its
+    caller from the same input: the read begins the run, filed under the pin, and its
+    receipt and its op ledger row name it. A caller read from the call's arguments has
+    no run here, since the pin refuses the other user: the three would name none."""
+    from server.tasks.domain.session_runs import session_run_id
+
+    org, ns, session, subject = unique_org("mcp-pin"), "ns", uuid.uuid4().hex, _subject()
+    writer = _mint(org, ns)
+    reader = _mint(org, ns, subject, read_scope="own_user", read_user_id=USER)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        await _require_auth(c)
+        identity = {"org": org, "namespace": ns, "agent": "w"}
+        await _http(c, writer, "knowledge.add", **identity, source_uri=URI, content=FACT)
+
+        async def readable() -> bool:
+            stored = await _http(c, writer, "knowledge.get", org=org, namespace=ns, source_uri=URI)
+            return bool(stored["found"])
+
+        await eventually(readable, description="the document reads back")
+        document = await _op(
+            c, reader, session, "knowledge.get", namespace=ns, source_uri=URI, user_id="user-other"
+        )
+    assert document["found"]
+    label = session_run_id(org, subject, session)
+
+    async def receipts() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "SELECT operation, item_key, user_id, run_id FROM loom.read_receipts"
+                " WHERE org = {org:String} AND actor = {actor:String}",
+                parameters={"org": org, "actor": subject},
+            ).result_rows
+        )
+
+    assert await eventually(receipts, description="the pinned read's receipt lands") == [
+        ("knowledge.get", URI, USER, label)
+    ]
+
+    async def ledgered() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "SELECT operation, run_id FROM loom.agent_events"
+                " WHERE org = {org:String} AND transport = 'mcp'",
+                parameters={"org": org},
+            ).result_rows
+        )
+
+    assert await eventually(ledgered, description="the pinned read in the ledger") == [
+        ("knowledge.get", label)
+    ]
+
+    async def session_run() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "SELECT run_id, user_id, session_id FROM loom.agent_runs FINAL"
+                " WHERE org = {org:String}",
+                parameters={"org": org},
+            ).result_rows
+        )
+
+    assert await eventually(session_run, description="the session's run row lands") == [
+        (label, USER, session)
+    ]
 
 
 def _read_by_the_pages_statement(ch_client: Any, org: str, ns: str, run_id: str) -> list[Any]:
