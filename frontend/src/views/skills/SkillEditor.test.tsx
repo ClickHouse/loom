@@ -443,7 +443,8 @@ describe("The skill editor", () => {
   });
 
   // Fails if a latest revision the read does not answer is worded as a change made while
-  // the text was edited, or if the editor closes or drops the text.
+  // the text was edited, if the editor closes or drops the text, or if a cancel then
+  // leaves the page on the revision the conflict replaced.
   it("says which revision it could not read", async () => {
     vi.mocked(saveSkill).mockResolvedValueOnce({
       ...SAVED,
@@ -454,18 +455,32 @@ describe("The skill editor", () => {
     });
     vi.mocked(getSkill).mockResolvedValueOnce({ ...base, found: false, history: [] });
     const closed = vi.fn();
-    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const user = userEvent.setup();
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={closed} />
+        <ConfirmViewport />
+      </>,
+    );
     const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
     await waitFor(() => expect(field().value).toBe(TEXT));
     type(`${TEXT}Kept.\n`);
     await live();
-    await userEvent.click(saveButton());
+    await user.click(saveButton());
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       /^The draft was not saved\. The latest revision of deploy-notes is revision 3, and it could not be read\.$/,
     );
     expect(within(dialog).queryByTestId("skill-newer")).toBeNull();
     expect(field().value).toBe(`${TEXT}Kept.\n`);
     expect(closed).not.toHaveBeenCalled();
+
+    // The person cancels: revision 3 is still one the page has not read.
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Discard changes?" })).getByRole("button", { name: "Discard" }),
+    );
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+    expect(closed).toHaveBeenCalledWith(true);
   });
 
   // Fails if a save that stored nothing because the skill already holds this text, at a

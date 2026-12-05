@@ -98,6 +98,8 @@ export function SkillEditor({
   // After a conflict: the skill the save named. `base` is then its latest revision, shown
   // beside the text, or revision 0 when the namespace holds no such skill.
   const [conflict, setConflict] = useState<string | null>(null);
+  // A conflict named a revision the page has not read, whether or not it was read here.
+  const stale = useRef(false);
   const [busy, setBusy] = useState(false);
   const [refusals, setRefusals] = useState<SkillNote[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -165,7 +167,7 @@ export function SkillEditor({
       });
       if (!discard) return;
     }
-    onClose(conflict !== null);
+    onClose(stale.current);
   };
 
   // The answer for the text and the revision in the editor now; an older one says nothing.
@@ -183,6 +185,7 @@ export function SkillEditor({
       const answer = await saveSkill({ org, namespace }, filesOf(base, text), base.revision);
       if (!mounted.current) return;
       if (answer.conflict) {
+        stale.current = true;
         // The skill's latest revision is not the one this text was written on: a save or
         // a delete since it was read, or a new skill under a name the namespace holds.
         // The text stays, and the next save is on top of what the answer names.
@@ -216,7 +219,7 @@ export function SkillEditor({
       );
       // A conflict, or an answer at a revision the editor did not open, is a skill the page
       // has not read.
-      onClose(answer.written || conflict !== null || answer.revision !== base.revision);
+      onClose(answer.written || stale.current || answer.revision !== base.revision);
     } catch (e) {
       if (mounted.current) setSaveError(humanizeError(e));
     } finally {
