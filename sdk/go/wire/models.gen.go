@@ -3780,6 +3780,17 @@ type CuratorFindings struct {
 	Unavailable *string           `json:"unavailable,omitempty"`
 }
 
+// CuratorLastPass is a model used by Loom operations.
+type CuratorLastPass struct {
+	RunID      string            `json:"run_id"`
+	StartedAt  string            `json:"started_at"`
+	Status     string            `json:"status"`
+	Outcome    string            `json:"outcome"`
+	DurationMs int64             `json:"duration_ms"`
+	Mode       string            `json:"mode"`
+	Counts     *map[string]int64 `json:"counts,omitempty"`
+}
+
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer struct {
 	GuideTokens        int64   `json:"guide_tokens"`
@@ -3815,6 +3826,10 @@ type CuratorStatusOutput struct {
 	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
 	Mirrored    *bool                      `json:"mirrored,omitempty"`
 	Degraded    *[]string                  `json:"degraded,omitempty"`
+	Mode        *string                    `json:"mode,omitempty"`
+	State       Optional[string]           `json:"state,omitempty"`
+	NextDueAt   Optional[string]           `json:"next_due_at,omitempty"`
+	LastPass    Optional[CuratorLastPass]  `json:"last_pass,omitempty"`
 	Proposals   Optional[CuratorProposals] `json:"proposals,omitempty"`
 	Flagged     Optional[CuratorFindings]  `json:"flagged,omitempty"`
 	Stale       Optional[CuratorFindings]  `json:"stale,omitempty"`
@@ -12646,6 +12661,113 @@ type StackEntry struct {
 	LastRecalledAt Optional[string] `json:"last_recalled_at,omitempty"`
 	Actor          *string          `json:"actor,omitempty"`
 	Namespace      *string          `json:"namespace,omitempty"`
+}
+
+// StewardshipAssignInput is the request to stewardship.assign.
+type StewardshipAssignInput struct {
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	TargetKind      string           `json:"target_kind"`
+	TargetKey       *string          `json:"target_key,omitempty"`
+	Agent           *string          `json:"agent,omitempty"`
+	Steward         Optional[string] `json:"steward,omitempty"`
+	ReviewEveryDays Optional[int64]  `json:"review_every_days,omitempty"`
+}
+
+// StewardshipAssignOutput is the response from stewardship.assign.
+type StewardshipAssignOutput struct {
+	IgnoredArgs *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                     `json:"mirrored,omitempty"`
+	Degraded    *[]string                 `json:"degraded,omitempty"`
+	Changed     bool                      `json:"changed"`
+	Item        Optional[StewardshipItem] `json:"item,omitempty"`
+}
+
+// StewardshipCounts is a model used by Loom operations.
+type StewardshipCounts struct {
+	Total     *int64            `json:"total,omitempty"`
+	ByState   *map[string]int64 `json:"by_state,omitempty"`
+	ByProblem *map[string]int64 `json:"by_problem,omitempty"`
+}
+
+// StewardshipGetInput is the request to stewardship.get.
+type StewardshipGetInput struct {
+	Org        string  `json:"org"`
+	Namespace  string  `json:"namespace"`
+	TargetKind string  `json:"target_kind"`
+	TargetKey  *string `json:"target_key,omitempty"`
+	Agent      *string `json:"agent,omitempty"`
+}
+
+// StewardshipGetOutput is the response from stewardship.get.
+type StewardshipGetOutput struct {
+	IgnoredArgs *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                     `json:"mirrored,omitempty"`
+	Degraded    *[]string                 `json:"degraded,omitempty"`
+	Found       bool                      `json:"found"`
+	Item        Optional[StewardshipItem] `json:"item,omitempty"`
+	Reviews     *[]StewardshipReviewRow   `json:"reviews,omitempty"`
+}
+
+// StewardshipItem is a model used by Loom operations.
+type StewardshipItem struct {
+	TargetKind      *string                     `json:"target_kind,omitempty"`
+	TargetKey       *string                     `json:"target_key,omitempty"`
+	Agent           *string                     `json:"agent,omitempty"`
+	Steward         *string                     `json:"steward,omitempty"`
+	Responsible     *string                     `json:"responsible,omitempty"`
+	ReviewEveryDays *int64                      `json:"review_every_days,omitempty"`
+	AssignedBy      *string                     `json:"assigned_by,omitempty"`
+	AssignedAt      Optional[string]            `json:"assigned_at,omitempty"`
+	State           Optional[string]            `json:"state,omitempty"`
+	Problem         Optional[string]            `json:"problem,omitempty"`
+	NextReviewAt    Optional[string]            `json:"next_review_at,omitempty"`
+	LastReview      Optional[StewardshipReview] `json:"last_review,omitempty"`
+}
+
+// StewardshipListInput is the request to stewardship.list.
+type StewardshipListInput struct {
+	Org          string             `json:"org"`
+	Namespace    string             `json:"namespace"`
+	State        *[]string          `json:"state,omitempty"`
+	ProblemsOnly *bool              `json:"problems_only,omitempty"`
+	Mine         *bool              `json:"mine,omitempty"`
+	Limit        *int64             `json:"limit,omitempty"`
+	Fields       Optional[[]string] `json:"fields,omitempty"`
+}
+
+// StewardshipListOutput is the response from stewardship.list.
+type StewardshipListOutput struct {
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Items           *[]StewardshipItem `json:"items,omitempty"`
+	Truncated       *bool              `json:"truncated,omitempty"`
+	Counts          *StewardshipCounts `json:"counts,omitempty"`
+	FallbackSteward *string            `json:"fallback_steward,omitempty"`
+	FallbackProblem Optional[string]   `json:"fallback_problem,omitempty"`
+}
+
+// StewardshipReview is a model used by Loom operations.
+type StewardshipReview struct {
+	ReviewedBy        string `json:"reviewed_by"`
+	ReviewedAt        string `json:"reviewed_at"`
+	Result            string `json:"result"`
+	TargetVersion     int64  `json:"target_version"`
+	TargetVersionText string `json:"target_version_text"`
+}
+
+// StewardshipReviewRow is a model used by Loom operations.
+type StewardshipReviewRow struct {
+	ReviewedBy        string `json:"reviewed_by"`
+	ReviewedAt        string `json:"reviewed_at"`
+	Result            string `json:"result"`
+	TargetVersion     int64  `json:"target_version"`
+	TargetVersionText string `json:"target_version_text"`
+	OfCurrentContent  bool   `json:"of_current_content"`
 }
 
 // SuiteCase is a model used by Loom operations.

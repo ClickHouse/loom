@@ -857,6 +857,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorLastPass is a model used by Loom operations.
+type CuratorLastPass = wire.CuratorLastPass
+
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer
 
@@ -3092,6 +3095,36 @@ type SourceRef = wire.SourceRef
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
 
+// StewardshipAssignInput is the request to stewardship.assign.
+type StewardshipAssignInput = wire.StewardshipAssignInput
+
+// StewardshipAssignOutput is the response from stewardship.assign.
+type StewardshipAssignOutput = wire.StewardshipAssignOutput
+
+// StewardshipCounts is a model used by Loom operations.
+type StewardshipCounts = wire.StewardshipCounts
+
+// StewardshipGetInput is the request to stewardship.get.
+type StewardshipGetInput = wire.StewardshipGetInput
+
+// StewardshipGetOutput is the response from stewardship.get.
+type StewardshipGetOutput = wire.StewardshipGetOutput
+
+// StewardshipItem is a model used by Loom operations.
+type StewardshipItem = wire.StewardshipItem
+
+// StewardshipListInput is the request to stewardship.list.
+type StewardshipListInput = wire.StewardshipListInput
+
+// StewardshipListOutput is the response from stewardship.list.
+type StewardshipListOutput = wire.StewardshipListOutput
+
+// StewardshipReview is a model used by Loom operations.
+type StewardshipReview = wire.StewardshipReview
+
+// StewardshipReviewRow is a model used by Loom operations.
+type StewardshipReviewRow = wire.StewardshipReviewRow
+
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
 
@@ -3567,6 +3600,7 @@ type Client struct {
 	Run              RunService
 	Session          SessionService
 	Skill            SkillService
+	Stewardship      StewardshipService
 	Task             TaskService
 	Tracker          TrackerService
 	UI               UIService
@@ -3617,6 +3651,7 @@ func (c *Client) initServices() {
 	c.Run = RunService{client: &c.clientTransport}
 	c.Session = SessionService{client: &c.clientTransport}
 	c.Skill = SkillService{client: &c.clientTransport}
+	c.Stewardship = StewardshipService{client: &c.clientTransport}
 	c.Task = TaskService{client: &c.clientTransport}
 	c.Tracker = TrackerService{client: &c.clientTransport}
 	c.UI = UIService{client: &c.clientTransport}
@@ -3743,6 +3778,9 @@ type SessionService struct{ client *clientTransport }
 
 // SkillService provides the operations on Client.Skill.
 type SkillService struct{ client *clientTransport }
+
+// StewardshipService provides the operations on Client.Stewardship.
+type StewardshipService struct{ client *clientTransport }
 
 // TaskService provides the operations on Client.Task.
 type TaskService struct{ client *clientTransport }
@@ -8646,6 +8684,53 @@ func (s SkillService) Save(ctx context.Context, in SkillSaveInput) (*SkillSaveOu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillSaveOutput](s.client, ctx, "skill.save", in)
+}
+
+// Assign calls stewardship.assign.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Assign(ctx context.Context, targetKind string, opts ...Option[StewardshipAssignInput]) (*StewardshipAssignOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipAssignOutput](s.client, ctx, "stewardship.assign", in)
+}
+
+// Get calls stewardship.get.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Get(ctx context.Context, targetKind string, opts ...Option[StewardshipGetInput]) (*StewardshipGetOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipGetOutput](s.client, ctx, "stewardship.get", in)
+}
+
+// List calls stewardship.list.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) List(ctx context.Context, opts ...Option[StewardshipListInput]) (*StewardshipListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipListOutput](s.client, ctx, "stewardship.list", in)
 }
 
 // Accept calls task.accept.

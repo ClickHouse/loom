@@ -1341,6 +1341,34 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
     mixed-version gate does not.
 
+87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
+    N-1's erasure saga has no step for the table. So while any live replica's schema
+    version is below 132, or no heartbeat has been read, N refuses `stewardship.assign`
+    with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are
+    served, and N-1 serves none of the three. No row exists before the fleet is on N,
+    so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
+    erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
+    them; request it again once N serves alone
+    ([stewardship](stewardship.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
+    not.
+
+88. **An unknown key inside `memory.apply`'s `target` or an action block** (no
+    migration): N refuses it at validation with 422 `VALIDATION_FAILED` naming the
+    key's path, and the call does not run
+    ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
+    N-1 drops the key and runs the call on what is left: a filter that lost a predicate
+    selects more rows than the caller wrote, and a block that lost a key acts on its
+    defaults. While both builds serve, the same call is refused by one replica and run
+    by another, so a client sends only the documented keys of `target`,
+    `target.filter`, `target.search`, `expire`, `lock`, `label` and `demote`. Rule 12
+    does not hold inside these objects: a field a later build adds to one of them is
+    refused by the build before, not ignored. A field removed from one of them is
+    refused from then on, not served and named in `ignored_args`. No gate holds the
+    rollout, and a rollback leaves nothing behind. `tests/unit/test_memory_apply.py`
+    checks N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

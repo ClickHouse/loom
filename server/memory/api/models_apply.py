@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     model_validator,
 )
@@ -21,6 +22,8 @@ MAX_KEYS = 500
 
 class ApplyFilter(BaseModel):
     """Predicates over the identity's live rows. All given predicates AND."""
+
+    model_config = ConfigDict(extra="forbid")
 
     memory_type: str | None = None
     tags_any: list[str] = Field(default_factory=list, max_length=50)
@@ -53,6 +56,8 @@ class ApplyFilter(BaseModel):
 
 
 class ApplySearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     query: str = Field(..., min_length=1, max_length=2000)
     # the least `similarity` (1 - cosine distance) a hit needs to be acted on
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -60,6 +65,8 @@ class ApplySearch(BaseModel):
 
 class ApplyTarget(BaseModel):
     """Exactly one of keys | filter | search."""
+
+    model_config = ConfigDict(extra="forbid")
 
     keys: list[str] | None = Field(default=None, min_length=1, max_length=MAX_KEYS)
     filter: ApplyFilter | None = None
@@ -84,6 +91,8 @@ class ApplyTarget(BaseModel):
 
 
 class ApplyExpire(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     ttl_seconds: int | None = Field(default=None, ge=1)
     until: datetime | None = None
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
@@ -96,12 +105,16 @@ class ApplyExpire(BaseModel):
 
 
 class ApplyLock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     mode: Literal["read_only", "no_delete"] = "read_only"
     until: datetime | None = None
     ttl_seconds: int | None = Field(default=None, ge=1)
 
 
 class ApplyLabel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     tags: list[str] = Field(..., min_length=1, max_length=50)
     mode: Literal["add", "replace", "remove"] = "add"
 
@@ -109,6 +122,8 @@ class ApplyLabel(BaseModel):
 class ApplyDemote(BaseModel):
     """Exactly one of `confidence_delta` (added, usually negative) or
     `confidence_factor` (multiplied). The result is clamped to [floor, 1]."""
+
+    model_config = ConfigDict(extra="forbid")
 
     confidence_delta: float | None = Field(default=None, ge=-1.0, le=1.0)
     confidence_factor: float | None = Field(default=None, gt=0.0, le=1.0)

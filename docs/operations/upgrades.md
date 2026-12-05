@@ -460,6 +460,11 @@ build's erasure has no step for the table
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
 newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
+An erasure a build without stewardship runs leaves the namespace's rows in
+`loom.stewardship_events`, or the user as steward and actor on them: that build's
+erasure has no step for the table. Run again each erasure that completed while it
+served, once the newer build serves alone
+([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

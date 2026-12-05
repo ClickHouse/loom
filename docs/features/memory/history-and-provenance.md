@@ -283,6 +283,75 @@ holds data or grants, unless the caller already administers it) or one the calle
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
 
+## Stewardship
+
+A shared memory can have a steward: the account or group that answers for it, and an
+interval in days at which it is reviewed. A namespace admin assigns one, and every
+viewer reads who maintains what. A state says whether a memory's review is current; it
+changes nothing about how the memory is served, ranked or expired.
+
+| Operation            | Role   | Answers                                                                             |
+| -------------------- | ------ | ----------------------------------------------------------------------------------- |
+| `stewardship.assign` | admin  | Name the steward and the interval of a shared memory, or the namespace's fallback.  |
+| `stewardship.list`   | viewer | The namespace's items under stewardship, those needing attention first, and counts. |
+| `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                  |
+
+```bash
+loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossary/sla \
+  agent=<agent> steward=ana@example.com review_every_days:=90
+loom call stewardship.list namespace=<ns>
+```
+
+A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
+the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the
+caller's own agent on a call that leaves `agent` out, which names another row, and an
+assignment of a key that agent does not hold answers 404. The namespace target is one
+row whatever `agent` the call carries.
+
+A steward is a Loom account that holds a direct grant of writer or above on the
+namespace, or `group:<id>` of a live group with a member. A role carried only by a token
+is not a grant: give the account one with `grants.create` first. `target_kind=namespace`
+names the fallback steward, a person who answers for every item whose own steward cannot
+act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
+item. A namespace holds at most 500 items under stewardship.
+
+Each item carries a `state`, the first of these that holds, and a `problem` when its
+steward cannot act:
+
+| `state`                | Meaning                                                     |
+| ---------------------- | ----------------------------------------------------------- |
+| `missing`              | The memory has no head a steward can review.                |
+| `never_reviewed`       | Nobody has reviewed it.                                     |
+| `out_of_date`          | The memory changed after its newest review.                 |
+| `correction_requested` | The newest review asked for a correction.                   |
+| `needs_evidence`       | The newest review asked for evidence.                       |
+| `overdue`              | The interval has passed since the newest confirming review. |
+| `due`                  | The interval passes within 14 days.                         |
+| `current`              | Reviewed, unchanged and inside the interval.                |
+
+| `problem`          | Meaning                                                                |
+| ------------------ | ---------------------------------------------------------------------- |
+| `unassigned`       | The item has no steward.                                               |
+| `steward_revoked`  | The steward can no longer sign in.                                     |
+| `steward_no_grant` | The steward holds no direct grant of writer or above on the namespace. |
+| `group_inactive`   | The steward is a group that no longer exists or has no member.         |
+
+`responsible` names who should act: the steward, or the fallback steward when the
+steward is a group or has a problem. `stewardship.list` takes `state`, `problems_only`
+and `mine` (the items the caller is responsible for) as filters; its `counts` cover
+every item whatever the filters.
+
+An item reads `missing` when its memory was deleted or renamed, was superseded,
+rejected or left as a proposal, is a duplicate of another row, is of high sensitivity,
+or is longer than 16,384 bytes; store a longer text as a document. A rename detaches the
+steward, because the assignment names the key: assign the steward to the renamed key and
+end the old item. No operation records a review, so an item with a reviewable head reads
+`never_reviewed`.
+
+The three operations are not MCP tools of the default listings; call them by name through
+`loom_op`. How the state is derived, and what erasure removes, is in
+[stewardship](../../architecture/stewardship.md).
+
 ## The audit log
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
