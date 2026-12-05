@@ -155,6 +155,8 @@ async def test_anthropic_client_passes_the_split_to_the_ledger(
         # A gateway that drops the split: the write has the lifetime the request asked for.
         ({}, "1h", 4.0),
         ({}, "5m", 2.5),
+        # A gateway that keeps the object and drops its counts: the same.
+        ({"cache_creation": {}}, "1h", 4.0),
         # The provider kept the prefix five minutes whatever was asked: billed as it reports.
         ({"cache_creation": {"ephemeral_5m_input_tokens": 1_000_000}}, "1h", 2.5),
     ],
