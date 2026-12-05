@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 399
+      OP_COUNT = 400
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -216,6 +216,7 @@ module ClickHouse
         "memory.dedup_collapse" => OpSpec.new("memory.dedup_collapse", "memory", "dedup_collapse", true, false, "writer", "experimental", %w[org namespace prefix dry_run limit sample].freeze, %w[org namespace].freeze),
         "memory.dedup_list" => OpSpec.new("memory.dedup_list", "memory", "dedup_list", true, false, "admin", "stable", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "memory.dedup_resolve" => OpSpec.new("memory.dedup_resolve", "memory", "dedup_resolve", true, false, "admin", "stable", %w[org namespace canonical_id duplicate_id decision confirm_canonical_key canonical_key duplicate_key].freeze, %w[org namespace canonical_id duplicate_id decision confirm_canonical_key].freeze),
+        "memory.definitions.disputes" => OpSpec.new("memory.definitions.disputes", "memory", "definitions_disputes", true, true, "viewer", "experimental", %w[org namespace term].freeze, %w[org namespace].freeze),
         "memory.definitions.list" => OpSpec.new("memory.definitions.list", "memory", "definitions_list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "memory.delete" => OpSpec.new("memory.delete", "memory", "delete", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
         "memory.delete_version" => OpSpec.new("memory.delete_version", "memory", "delete_version", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key version].freeze, %w[org namespace agent memory_key version].freeze),
@@ -1815,6 +1816,13 @@ module ClickHouse
         # Required: org, namespace, canonical_id, duplicate_id, decision, confirm_canonical_key.
         def dedup_resolve(body = nil, request_options: nil, **fields)
           call_op("memory.dedup_resolve", body, fields, request_options)
+        end
+
+        # `memory.definitions.disputes` (viewer, read-only, experimental).
+        # Names whose current definitions differ; none is preferred, so show both or ask which applies.
+        # Required: org, namespace.
+        def definitions_disputes(body = nil, request_options: nil, **fields)
+          call_op("memory.definitions.disputes", body, fields, request_options)
         end
 
         # `memory.definitions.list` (admin, writes, Idempotency-Key, experimental).

@@ -442,6 +442,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryDefinitionsListOutput>, crate::CallFailure> {
         self.call("memory.definitions.list", &request, options)
     }
+    /// Call `memory.definitions.disputes`.
+    pub fn memory_definitions_disputes(
+        &self,
+        request: crate::MemoryDefinitionsDisputesInput,
+    ) -> Result<crate::MemoryDefinitionsDisputesOutput, crate::Error> {
+        self.memory_definitions_disputes_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.definitions.disputes` with per-request options and metadata.
+    pub fn memory_definitions_disputes_with_options(
+        &self,
+        request: crate::MemoryDefinitionsDisputesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryDefinitionsDisputesOutput>, crate::CallFailure> {
+        self.call("memory.definitions.disputes", &request, options)
+    }
     /// Call `memory.bulk_set`.
     pub fn memory_bulk_set(
         &self,

@@ -1590,9 +1590,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.review_brief": (
         "A merged PR's review brief, built once at merge and read as a "
         "point. `verdict` answers first: gaps (`verdict_causes` names each) "
-        "| no_source_change | nothing_to_check | covered_no_gaps, each only "
+        "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
+        "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
-        "(`verdict_causes` names each check that did not). "
+        "(`verdict_causes` names each check that did not, and "
+        "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
         "test_only | no_src | src), symbols (touched functions with hop-1 "
         "callers and fan-in; the registrations, factories, constructors and "

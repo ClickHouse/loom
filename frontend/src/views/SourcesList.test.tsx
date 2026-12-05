@@ -10,6 +10,7 @@ import { SourcesList } from "./SourcesList";
 // reads them again; a reader who cannot manage the sources gets no section at all.
 
 const sources = vi.hoisted(() => ({
+  inspectKnowledgeSource: vi.fn(),
   listKnowledgeSources: vi.fn(),
   updateKnowledgeSource: vi.fn(),
   checkKnowledgeSource: vi.fn(),
@@ -868,5 +869,26 @@ describe("SourcesList", () => {
       "own-selection",
       { remove_items: [{ type: "file", id: "remaining-file" }] },
     );
+  });
+
+  it("words a source's details and the add dialog for the place the list belongs to", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const listed = LISTED.sources[0]!;
+    const access_rule = { reader_policy: "collection_wide", stores_copy: true, later_matches: true };
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...listed, access_rule, documents: [] });
+    render(
+      <SourcesList org="acme" namespace="col-research" place={{ label: "Research", noun: "collection" }} manageable />,
+    );
+    // A collection's copy never calls it a namespace or a repository.
+    const rule =
+      "Everyone who can see this collection can read the copies. The provider's permissions are not checked.";
+    await userEvent.click(await screen.findByRole("button", { name: "design-docs" }));
+    expect(await screen.findByText(rule)).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Add a source" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Shared credential" }));
+    expect(screen.getByText(rule)).toBeInTheDocument();
   });
 });

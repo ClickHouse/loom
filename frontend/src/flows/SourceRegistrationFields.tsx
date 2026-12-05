@@ -4,11 +4,13 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import {
+  accessRuleWords,
   credentialLabel,
   INCLUDE_OPTIONS,
   KIND_OPTIONS,
   MAX_GDRIVE_ITEMS,
   toggleInclude,
+  type PlaceNoun,
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
@@ -100,6 +102,7 @@ export function SourceRegistrationFields({
   form,
   set,
   label,
+  noun,
   account,
   busy,
   allowShared,
@@ -107,6 +110,8 @@ export function SourceRegistrationFields({
   form: SourceForm;
   set: SetField;
   label: string;
+  /** What the copy calls the place the source is added to. */
+  noun: PlaceNoun;
   account: ReturnType<typeof useSourceAccount>;
   busy: boolean;
   allowShared: boolean;
@@ -158,10 +163,12 @@ export function SourceRegistrationFields({
             onChange={(v) => set("credential", v)}
           />
         )}
+        {/* A shared credential has one rule, whatever is added; a connected account's rule
+            follows the provider and the account, so only Check's answer states it. */}
         <p className="text-xs text-text-muted">
           {connected
-            ? "Only readers whose access Loom can verify with the provider can read connected content. If access cannot be verified, it stays hidden."
-            : "Everyone who can read this destination can read content imported with this shared credential. Provider permissions are not mirrored."}
+            ? "Who can read the copies depends on the provider and on this account. Check states it."
+            : accessRuleWords({ reader_policy: "collection_wide" }, noun).policy}
         </p>
         {form.kind !== "recording" && (
           <ChoiceGroup

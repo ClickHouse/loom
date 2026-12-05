@@ -923,6 +923,12 @@ type DedupCollapsePair = wire.DedupCollapsePair
 // DedupDuplicate is a model used by Loom operations.
 type DedupDuplicate = wire.DedupDuplicate
 
+// DefinitionClaim is a model used by Loom operations.
+type DefinitionClaim = wire.DefinitionClaim
+
+// DefinitionDispute is a model used by Loom operations.
+type DefinitionDispute = wire.DefinitionDispute
+
 // DefinitionEntry is a model used by Loom operations.
 type DefinitionEntry = wire.DefinitionEntry
 
@@ -1771,6 +1777,12 @@ type MemoryDedupResolveInput = wire.MemoryDedupResolveInput
 
 // MemoryDedupResolveOutput is the response from memory.dedup_resolve.
 type MemoryDedupResolveOutput = wire.MemoryDedupResolveOutput
+
+// MemoryDefinitionsDisputesInput is the request to memory.definitions.disputes.
+type MemoryDefinitionsDisputesInput = wire.MemoryDefinitionsDisputesInput
+
+// MemoryDefinitionsDisputesOutput is the response from memory.definitions.disputes.
+type MemoryDefinitionsDisputesOutput = wire.MemoryDefinitionsDisputesOutput
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.
 type MemoryDefinitionsListInput = wire.MemoryDefinitionsListInput
@@ -6571,6 +6583,19 @@ func (s MemoryService) DedupResolve(ctx context.Context, in MemoryDedupResolveIn
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryDedupResolveOutput](s.client, ctx, "memory.dedup_resolve", in)
+}
+
+// DefinitionsDisputes calls memory.definitions.disputes.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) DefinitionsDisputes(ctx context.Context, opts ...Option[MemoryDefinitionsDisputesInput]) (*MemoryDefinitionsDisputesOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryDefinitionsDisputesOutput](s.client, ctx, "memory.definitions.disputes", in)
 }
 
 // DefinitionsList calls memory.definitions.list.
