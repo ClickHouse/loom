@@ -305,8 +305,8 @@ def old_blobs(diff: str) -> dict[str, tuple[str, bool]]:
     <old>..<new>` line, all zeros for a file the diff adds, and '' for a file git names
     with no `index` line and no hunk (a rename, a copy or a mode change that leaves the
     text as it was). A file arrives at the path of an add (its blob all zeros) and at
-    the new path of a rename or a copy. A file with hunks and no `index` line, as a diff
-    not made by git has, is absent, and so is a path two sections own (a series of
+    the new path of a rename or a copy. A file with hunks and no `index` line, as in a
+    diff not made by git, is absent, and so is a path two sections own (a series of
     patches), whatever another section says of it."""
     out: dict[str, tuple[str, bool]] = {}
     owned: set[str] = set()
@@ -323,7 +323,8 @@ def old_blobs(diff: str) -> dict[str, tuple[str, bool]]:
         if path in owned:
             unplaced.add(path)
         owned.add(path)
-        out[path] = (blob, (bool(new) and new != old) or (bool(blob) and not blob.strip("0")))
+        added = bool(blob) and not blob.strip("0")
+        out[path] = (blob, (bool(new) and new != old) or added)
         if old and new and old != new:
             out.setdefault(old, (blob, False))
 

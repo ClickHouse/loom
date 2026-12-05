@@ -2216,12 +2216,12 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
 async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An open PR's brief built from the diff its caller sent reads no base: the caller's
-    may be blank or a commit the mirror lacks. A changed file drifted when the blob its
-    `index` line names is not the file at its path at the indexed head, and one the
-    diff adds when the head holds it; one with hunks and no `index` line cannot be placed
-    and drifted too, but a mode change git names has no line to place, nor do files sent
-    with no diff. A failed `ls-tree` is a failed read."""
+    """An open PR's brief built from the diff its caller sent reads no base: the
+    caller's may be blank or a commit the mirror lacks. A changed file is drifted when
+    the blob its `index` line names is not the file at its path at the indexed head, and
+    one the diff adds when the head holds it; one with hunks and no `index` line cannot
+    be placed and is drifted too, but a mode change git names has no line to place, nor
+    do files sent with no diff. A failed `ls-tree` is a failed read."""
     from server.code.app.index import gitrepo
 
     old = "abc1234"
