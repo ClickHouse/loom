@@ -191,6 +191,10 @@ def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
     target = TargetOrg({}, frozenset({"x"}))
     p = _plan(rows, subjects={"x", "user:a", "user:b"}, target=target, rules=rules)
     assert any("an end user maps to an end user" in s for s in p.problems)
+    for nobody in ("user:-", "user:"):  # beside the rows with no user
+        rules["subjects"]["acme/user:b"] = nobody
+        p = _plan(rows, subjects={"x", "user:a", "user:b"}, rules=rules)
+        assert any("an end user maps to an end user" in s for s in p.problems), nobody
 
 
 def test_a_namespace_anyone_could_join_asks_for_approval_in_a_shared_org() -> None:
@@ -766,13 +770,16 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         ("m", "a", "bob", "s1", "k1", "2025", "active"),  # the second namespace's is newer
         ("n", "a", "erin", "s1", "k5", "2026", "active", "2026-01-01T00:00:00"),  # expired
         ("n", "a", "erin", "s2", "k5", "2024", "active", "2026-06-01T00:00:00"),
+        ("n", "a", "fay", "s1", "k6", "2025", "active", "", "2025-06-01T00:00:00"),  # redacted
+        ("n", "a", "fay", "s2", "k6", "2024", "active"),
     ]
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
-        for i, (ns, agent, user, session, key, year, status, *expiry) in enumerate(heads):
+        for i, (ns, agent, user, session, key, year, status, *more) in enumerate(heads):
             identity = {"agent": agent, "user_id": user, "session_id": session}
             at = f"{year}-01-01T00:00:00" if year else None
-            row = {"valid_at": at, "status": status, "expires_at": next(iter(expiry), None)}
+            row = {"valid_at": at, "status": status}
+            row |= {k: v or None for k, v in zip(("expires_at", "redacted_at"), more, strict=False)}
             sink.write(_head(ns, key, memory_id=str(uuid.UUID(int=i)), **row, **identity))
     w.finish({"source": {"deployment_id": SOURCE}})
     policy = ""
@@ -803,13 +810,13 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     for policy, expected, counts in (
         (
             "newest_wins",
-            [5, 4, 7, 10, 8],  # the row with no user first
-            {"memories_the_target_holds": 2, "memories_not_live": 2, "memories_superseded": 2},
+            [5, 4, 7, 10, 12, 8],  # the row with no user first
+            {"memories_the_target_holds": 2, "memories_not_live": 3, "memories_superseded": 2},
         ),
         (
             "auto_reinforce",
-            [0, 2, 3, 4, 5, 7, 10, 8],
-            {"memories_not_live": 2, "memories_superseded": 1},
+            [0, 2, 3, 4, 5, 7, 10, 12, 8],
+            {"memories_not_live": 3, "memories_superseded": 1},
         ),
     ):
         written.clear()
@@ -835,7 +842,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
-    assert written == [4, 7, 10, 8]
+    assert written == [4, 7, 10, 12, 8]
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -871,7 +878,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00"),
         )
     ]
-    run: Any = SimpleNamespace(now=datetime(2026, 2, 1), count=count)
+    run: Any = SimpleNamespace(now=datetime(2026, 1, 1), count=count)  # k-new live then
     await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
     [(body, kw)] = calls
     assert [e.memory_key for e in body.entries] == ["k-old", "k-new", "k-undated"]

@@ -34,12 +34,14 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal
 
 from server.auth.sharing import PERSONAL_ALIAS, is_collection
+from server.core.datetimes import as_aware_utc
 from server.core.naming import (
     SSO_NAMESPACE_PREFIX,
+    is_anonymous_user,
     is_reserved_name,
     is_sso_namespace_name,
     validate_namespace_name,
@@ -243,8 +245,7 @@ def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
     and its owners have not deleted it."""
 
     def at(v: Any) -> Any:  # the bundle's ISO text or the target's naive UTC
-        t = datetime.fromisoformat(v) if isinstance(v, str) else v
-        return t.replace(tzinfo=UTC) if isinstance(t, datetime) and t.tzinfo is None else t
+        return as_aware_utc(datetime.fromisoformat(v) if isinstance(v, str) else v)
 
     return (
         bool(created_at)
@@ -534,7 +535,9 @@ def _plan_subject(o: _Org, subject: str) -> None:
         return
     if rule is not None and rule.action == "map":
         user = subject.startswith(USER)
-        if user != rule.target.startswith(USER):
+        # An id, so two end users never land as one through the rows with no user.
+        to_user = rule.target.startswith(USER) and not is_anonymous_user(rule.target[len(USER) :])
+        if user != to_user:
             o.problem(f"subjects.{key}: an end user maps to an end user (user:<id>)")
         elif _collection_only(rule.target):
             o.problem(f"subjects.{key}: {rule.target!r} holds grants on collections only")

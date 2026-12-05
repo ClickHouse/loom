@@ -122,8 +122,9 @@ subjects: # "<org>/<subject>": rule
   row is the older statement by `valid_at`, and, with the conflict resolver on, one it
   judges the merged row updates. The source's refusals that reach the source namespace
   refuse the rows it brings, and none is stored on the target's namespace. It writes
-  live facts only: a row in another state, or past its expiry when the run starts, is
-  left out, and pins and locks are not carried. A merged row's `created_at` is the
+  live facts only: a row in another state, redacted, or past its expiry when the run
+  starts, is left out (one that expires before its write lands with a one-second
+  expiry), and pins and locks are not carried. A merged row's `created_at` is the
   import's; its validity, expiry, sensitivity and evidence are the source's. A document
   whose `source_uri` the target namespace holds or has held is left as it is, and of two
   namespaces merged into one, the first in the bundle brings an address both hold.

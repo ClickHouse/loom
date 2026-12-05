@@ -773,7 +773,7 @@ def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
 
 async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     """The landing and row of source head `m`; None, counted, when the run leaves it out:
-    a dropped user's, one a merge does not carry (`_bulk_entry`), one whose key the target
+    a dropped user's, one a merge does not carry (`_live`), one whose key the target
     namespace holds or has held, one a refusal refuses. So a resumed run writes nothing
     back over what someone wrote there since, nor a merge over the target's own: under
     `newest_wins` a merged key counts as held as far as a same-key write reaches, for the
@@ -868,9 +868,14 @@ async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, s
 
 
 def _live(m: Any, now: datetime) -> bool:
-    """Whether a merge carries source head `m`: an active row, not past its expiry at
-    `now`, the run's start, so every pass of a run decides it alike."""
-    return m.status == _MERGED_STATUS and (m.expires_at is None or to_naive_utc(m.expires_at) > now)
+    """Whether a merge carries source head `m`: an active row, not redacted (its value is
+    the placeholder, which no read serves), and not past its expiry at `now`, the run's
+    start, so every pass of a run decides it alike."""
+    return (
+        m.status == _MERGED_STATUS
+        and m.redacted_at is None
+        and (m.expires_at is None or to_naive_utc(m.expires_at) > now)
+    )
 
 
 def _bulk_entry(m: Any) -> dict[str, Any]:
