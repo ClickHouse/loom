@@ -330,9 +330,11 @@ async def _surface_conflicts(org: str, rows: list[Any]) -> None:
 async def apply_policy(
     org: str, namespace: str, keys: list[str], *, ch: Any = None
 ) -> list[tuple[str, Decision, GradedCounts]]:
-    """After a grade: under an owner-set `auto` mode, decide the proposals
-    among `keys` whose graded counts cross the owner's thresholds. Returns
-    what was decided; nothing under `manual`."""
+    """After a grade: under an owner-set `auto` mode, reject the proposals
+    among `keys` whose failed graded runs reach `reject_after_fails`
+    (0 = never). It accepts nothing: `decide` takes an acceptance only from
+    a human administrator who is not the proposer. Returns what was
+    rejected; nothing under `manual`."""
     if ch is None:
         from server.core.ch import get_client
 
