@@ -143,10 +143,11 @@ def embed_cost_usd(model: str, tokens: int) -> float:
 
 # Prompt-cache pricing relative to the input rate: a 5-minute cache write is
 # 1.25x, a 1-hour write 2.0x, a read 0.1x. Fable/Mythos 5.1 read at a flat
-# $0.25 per M ($0.00025 per 1k) rather than 0.1x. OpenAI's automatic prefix
-# cache bills a cached prompt token at 0.5x and has no write charge. Pricing
-# cached tokens at the full input rate overstates spend (opus by ~9%,
-# gpt-4o-mini by ~34% over a week).
+# $0.25 per M ($0.00025 per 1k) rather than 0.1x, and Opus 5.5 and Sonnet 5.5
+# at 0.05x ($0.20 and $0.10 per M). OpenAI's automatic prefix cache bills a
+# cached prompt token at 0.5x and has no write charge. Pricing cached tokens
+# at the full input rate overstates spend (opus by ~9%, gpt-4o-mini by ~34%
+# over a week).
 CACHE_WRITE_5M_MULT = 1.25
 CACHE_WRITE_1H_MULT = 2.0
 CACHE_READ_MULT = 0.1
@@ -154,8 +155,6 @@ OPENAI_CACHE_READ_MULT = 0.5
 CACHE_READ_PER_1K_OVERRIDE: dict[str, float] = {
     "claude-fable-5-1": 0.00025,
     "claude-mythos-5-1": 0.00025,
-    # Opus 5.5 and Sonnet 5.5 read at 0.05x of the input rate: $0.20 and
-    # $0.10 per M.
     "claude-opus-5-5": 0.0002,
     "claude-sonnet-5-5": 0.0001,
     # OpenAI's 0.5x cached-input rate holds for gpt-4o(-mini) only: the 4.1

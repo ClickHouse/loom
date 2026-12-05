@@ -286,8 +286,8 @@ class AnthropicLLMClient:
             # The token total folds all of them so `LLMResult.tokens_in`, the
             # ledger's input_tokens and the prompt_cache_hit_ratio gauge see
             # the same shape the OpenAI client reports (total prompt, cached
-            # subset); the DOLLARS are computed from the split
-            # (reads 0.1x, 5-minute writes 1.25x, 1-hour writes 2x).
+            # subset); the DOLLARS are computed from the split, at the cache
+            # rates of `cost_accumulator.turn_cost_usd`.
             cache_read = max(0, int(usage.get("cache_read_input_tokens", 0) or 0))
             cache_write = max(0, int(usage.get("cache_creation_input_tokens", 0) or 0))
             cache_write_1h, cache_write_5m = _split_cache_writes(usage, cache_write)
