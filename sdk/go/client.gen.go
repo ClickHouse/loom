@@ -3113,6 +3113,9 @@ type SessionBriefStats = wire.SessionBriefStats
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary = wire.SessionBriefSummary
 
+// SkillBinding is a model used by Loom operations.
+type SkillBinding = wire.SkillBinding
+
 // SkillCheckInput is the request to skill.check.
 type SkillCheckInput = wire.SkillCheckInput
 

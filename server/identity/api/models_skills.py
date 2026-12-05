@@ -33,6 +33,8 @@ class SkillCheckInput(BaseModel):
     Nothing is stored, no file is run and no model is called."""
 
     org: str
+    # The namespace the folder is checked for. Its own name written out in the text is
+    # the finding `literal_namespace`.
     namespace: str
     # Every file of the folder: `SKILL.md` at the root and the text files beside it.
     files: list[SkillFile] = Field(max_length=256)
@@ -263,6 +265,15 @@ class SkillHistoryEntry(BaseModel):
     note: str = ""
 
 
+class SkillBinding(BaseModel):
+    # The namespace `{{loom.skill_namespace}}` names in the skill's text: the one that
+    # holds the skill. Empty for a built-in and for a skill that does not exist.
+    namespace: str = ""
+    # Whether the caller may write to that namespace. It says nothing while `namespace`
+    # is empty.
+    writable: bool = False
+
+
 class SkillGetOutput(BaseModel):
     # Whether the skill exists and the caller may read it; when false, every other
     # field is empty.
@@ -279,8 +290,14 @@ class SkillGetOutput(BaseModel):
     frontmatter: dict[str, Any] = Field(default_factory=dict)
     # What to know before reading the text: for a built-in, the server's version and how
     # this server serves the skill (`mentor.guide`, the MCP skills extension, or not at
-    # all while `mcp_skills_enabled` is off), never what a client loaded.
+    # all while `mcp_skills_enabled` is off), never what a client loaded. For a
+    # namespace's skill, the answered revision's state, and when its text holds
+    # `{{loom.skill_namespace}}`, the namespace the token names and whether the caller
+    # may write there.
     notice: str = ""
+    # What `{{loom.skill_namespace}}` means for this caller, as `{namespace, writable}`.
+    # The text below is served as stored, with the token in it.
+    binding: SkillBinding = Field(default_factory=SkillBinding)
     # `SKILL.md`, as stored.
     content: str = ""
     # Every other file of the skill, by path, each as `{path, bytes, sha256, text}`;

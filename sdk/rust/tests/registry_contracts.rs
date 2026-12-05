@@ -13779,6 +13779,12 @@ fn skill_get() {
         "skill.get:notice"
     );
     assert_eq!(
+        encoded["binding"],
+        serde_json::from_str::<serde_json::Value>("{\"namespace\":\"\",\"writable\":false}")
+            .unwrap(),
+        "skill.get:binding"
+    );
+    assert_eq!(
         encoded["content"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.get:content"
