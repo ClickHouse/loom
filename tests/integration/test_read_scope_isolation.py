@@ -73,6 +73,11 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
     "cases": {list: []},
+    # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
+    # and the gate refuses a result set before any rule on it.
+    "content_sha256": {str: "a" * 64},
+    "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
+    "config": {dict: {"model": "canary"}},
 }
 
 

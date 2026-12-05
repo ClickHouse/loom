@@ -10,7 +10,7 @@ injected clock of `test_ratelimit_clock.py` so no wall time is involved.
 Knowledge reads get the same split: `knowledge.search`, `knowledge.query` and
 `knowledge.citations.check` have their own buckets, the other read-only knowledge ops
 but `knowledge.inspect` (a whole-namespace report) draw on `knowledge.read`, as do the
-two suite reads at the admin floor, and a burst of them leaves `knowledge.add` full.
+three suite reads at the admin floor, and a burst of them leaves `knowledge.add` full.
 """
 
 from __future__ import annotations
@@ -178,16 +178,18 @@ def test_knowledge_query_draws_from_its_own_read_bucket() -> None:
 
 
 # Reads at the admin floor: `read_only` is false for them by the floor alone.
-_ADMIN_FLOOR_READS = frozenset({"knowledge.suites.get", "knowledge.suites.list"})
+_ADMIN_FLOOR_READS = frozenset(
+    {"knowledge.suites.get", "knowledge.suites.list", "knowledge.suites.results"}
+)
 
 
 def test_knowledge_reads_draw_from_their_own_bucket() -> None:
     """Every read-only knowledge op but search, query and the citation check (their own
     buckets) and inspect (a whole-namespace report, kept in the tight bucket) draws on
-    knowledge.read, and so do knowledge.suites.get and knowledge.suites.list, which read
-    at the admin floor and so are not `read_only`. Every other knowledge op stays in
-    knowledge.add: a new read the set does not name fails here, not in production as a
-    read that spends the write bucket."""
+    knowledge.read, and so do knowledge.suites.get, knowledge.suites.list and
+    knowledge.suites.results, which read at the admin floor and so are not `read_only`.
+    Every other knowledge op stays in knowledge.add: a new read the set does not name
+    fails here, not in production as a read that spends the write bucket."""
     for op in ALL_OPERATIONS:
         if not op.name.startswith("knowledge.") or op.name in (
             "knowledge.search",
