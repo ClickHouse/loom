@@ -88,6 +88,7 @@ are on `agent.account` and `agent.deployment`.
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                 | `agent.cost.summary(...)`                                                                                                               |
 | Runs                              | `run.list`, `run.get`, `run.reliance`                                                                                                                | `agent.run.*`                                                                                                                           |
 | Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))                                    | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                                              |
+| Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                    | `agent.client.skill.save(...)`, `.delete(...)`                                                                                          |
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                              | `agent.code.*`                                                                                                                          |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                | `agent.erasure.*`                                                                                                                       |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                | `agent.tasks.*`                                                                                                                         |
@@ -158,9 +159,14 @@ are. In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
-administer: `off`, or `findings`, under which the pass reports what `loom curator status`
-reports and calls no model. It reads the namespace, prints the row it would send and
-sends nothing until you add `--apply`:
+administer: `off`, `findings`, under which the pass reports what `loom curator status`
+reports and calls no model, or `assist`, under which it also asks a model whether each
+pending proposal fits the namespace's guide. In `assist` mode the curator sends content
+of this namespace to the deployment's model provider: the guide and the text of each
+pending proposal of its shared scope that is not marked `high`
+([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
+The command reads the namespace, prints the row it would send and sends nothing until
+you add `--apply`:
 
 ```console
 $ loom curator mode --namespace support findings

@@ -3,12 +3,16 @@ mode is `findings` gets one pass a cadence, recorded as a row `run.list` serves;
 namespace whose mode is `off` gets none; two ticks at once over a namespace whose
 last pass died leave one completed pass and the dead one closed; and `curator.status`
 says whether the pass runs in the namespace, when the next is due and how the newest
-ended.
+ended. A namespace whose mode is `assist` also gets a model's opinion on each pending
+proposal a model may be sent, stored in the pass row and served by `curator.status`
+while the proposal's content is the one the model read, and the calls are recorded as
+the namespace's spend.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
 test asserts on its own org. The mode is set over HTTP; a dead pass's row is planted
-through `ch_client`, since no op writes one.
+through `ch_client`, since no op writes one. An `assist` tick asks a scripted model in
+place of the deployment's, so no test calls a provider.
 
 The state depends on the deployment's switch, which a server reads at start and CI's
 runs without. `curator.status` is therefore read twice: in-process with the switch on,
@@ -23,15 +27,18 @@ import asyncio
 import time
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
 from server.memory.api.models_curator import CuratorStatusInput
-from server.memory.app import curator_status
+from server.memory.app import curator_opinions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.workers import curator as worker
+from server.observability import cost_accumulator
+from server.observability.events import get_emitter
 from server.settings import settings
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
@@ -45,6 +52,8 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 OWNER = "owner@example.com"
+# What `last_pass` says of the model work of a pass that called no model.
+NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0}
 
 
 class _Org:
@@ -285,6 +294,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         "duration_ms": row["duration_ms"],
         "mode": "findings",
         "counts": dict.fromkeys(codes.SECTIONS, 0),
+        **NO_MODEL_WORK,
     }
     due = _at(int(row["run_id"].removeprefix("cur-")) + int(settings.curator_cadence_seconds))
     ok = await _with_the_switch_on(org, team, monkeypatch)
@@ -340,6 +350,7 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
         "duration_ms": 0,
         "mode": "findings",
         "counts": {},
+        **NO_MODEL_WORK,
     }
     failed = await _with_the_switch_on(org, team, monkeypatch)
     assert (failed["state"], failed["last_pass"]) == ("failed", last)
@@ -353,3 +364,195 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
     assert after["state"] == "ok"
     assert (after["last_pass"]["status"], after["last_pass"]["outcome"]) == ("completed", "ok")
     assert after["last_pass"]["run_id"] > closed
+
+
+GUIDE = "GUIDE-MARK This namespace holds how the team deploys."
+
+
+class _Model:
+    """A model in place of the deployment's: it answers every call with one object,
+    charges `cost_usd` for it and keeps each prompt it was sent."""
+
+    def __init__(self, answer: str, cost_usd: float = 0.0) -> None:
+        self.answer = answer
+        self.cost_usd = cost_usd
+        self.prompts: list[str] = []
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.prompts.append(user)
+        if self.cost_usd:
+            cost_accumulator.report_charge("scripted-1", self.cost_usd)
+        return SimpleNamespace(text=self.answer)
+
+
+def _asks(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
+    """The tick asks `model`, as a deployment with a provider asks its own."""
+    monkeypatch.setattr(curator_opinions, "no_model_error", lambda: "")
+    monkeypatch.setattr(curator_opinions.llm_client, "get_llm_client", lambda: model)
+
+
+async def _propose(org: _Org, namespace: str, key: str, value: Any, **more: Any) -> dict[str, Any]:
+    filed = await org.call(
+        "memory.set",
+        namespace=namespace,
+        agent="bot",
+        memory_key=key,
+        value=value,
+        proposed=True,
+        **more,
+    )
+    assert filed["status"] == "proposed", filed
+    return filed
+
+
+async def _advice(org: _Org, namespace: str) -> dict[str, Any]:
+    """What `memory.proposals` advises for each pending proposal, by key."""
+    listed = await org.call("memory.proposals", namespace=namespace)
+    return {p["memory_key"]: (p["advice"], p["advice_reasons"]) for p in listed["proposals"]}
+
+
+async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an opinion on a since-edited proposal is served, when a proposal a
+    model may not be sent reaches a prompt, when the pass row holds a value, or when
+    `advice` changes with an opinion."""
+    model = _Model('{"verdict": "does_not_fit", "reason": "not_durable"}')
+    _asks(monkeypatch, model)
+    team = await org.namespace("assist")
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    kept = await _propose(org, team, "deploy-window", "KEPT-MARK Deploys wait for a second review.")
+    await _propose(org, team, "lunch-order", "EDITED-MARK The team orders lunch at noon.")
+    await _propose(org, team, "rollback-rule", {"rule": "OBJECT-MARK roll back first"})
+    # Two a model may not be sent: a `high` row, and a row of one user's scope.
+    await _propose(org, team, "payroll-note", "SECRET-MARK payroll.", sensitivity="high")
+    await _propose(org, team, "own-note", "PRIVATE-MARK a note.", user_id="alice")
+    # And one whose label lets it through: its writer called a credential `low`.
+    labelled = await _propose(
+        org, team, "db-login", "LOW-MARK the deploy password=hunter2xyzzy42", sensitivity="low"
+    )
+    advice = await _advice(org, team)
+
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = await org.passes(team)
+    meta = row["metadata"]
+    assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
+    assert (meta["model"], meta["llm_calls"], meta["spend_usd"]) == ("ok", 3, 0.0)
+    assert meta["prompt_version"] == 1
+    sent = "\n".join(model.prompts)
+    assert all(mark in sent for mark in ("GUIDE-MARK", "KEPT-MARK", "EDITED-MARK", "OBJECT-MARK"))
+    assert "SECRET-MARK" not in sent and "PRIVATE-MARK" not in sent
+    # The text is read, whatever the row is marked: the row says the proposal got no opinion.
+    assert "LOW-MARK" not in sent and "hunter2" not in sent
+    (passed_over,) = meta["unanswered"]
+    assert set(passed_over) == {"memory_id", "hash_prefix", "guide_revision"}
+    assert (passed_over["memory_id"], passed_over["guide_revision"]) == (labelled["memory_id"], 1)
+    # The row holds ids and codes: no value, and no word of the model's.
+    assert all(
+        set(o) == {"memory_id", "hash_prefix", "verdict", "reason", "guide_revision"}
+        and (o["verdict"], o["reason"], o["guide_revision"]) == ("does_not_fit", "not_durable", 1)
+        for o in meta["opinions"]
+    ), meta["opinions"]
+    assert "MARK" not in str(meta) and "hunter2" not in str(meta)
+
+    served = await org.call("curator.status", namespace=team, sections=["proposals", "opinions"])
+    # The newest proposal first.
+    assert [o["memory_key"] for o in served["opinions"]["items"]] == [
+        "rollback-rule",
+        "lunch-order",
+        "deploy-window",
+    ]
+    assert served["opinions"]["items"][2] == {
+        "memory_id": kept["memory_id"],
+        "memory_key": "deploy-window",
+        "verdict": {"code": "does_not_fit", "title": "Does not fit the guide"},
+        "reason": {
+            "code": "not_durable",
+            "title": "True for a moment, a task or one person only",
+        },
+        "guide_revision": 1,
+        "prompt_version": 1,
+        "earlier_guide": False,
+    }
+    assert served["proposals"]["with_opinion"] == 3
+    last = served["last_pass"]
+    assert (last["mode"], last["model"], last["llm_calls"], last["spend_usd"]) == (
+        "assist",
+        "ok",
+        3,
+        0.0,
+    )
+    named = await org.call(
+        "curator.status", namespace=team, sections=["opinions"], memory_ids=[kept["memory_id"]]
+    )
+    assert [o["memory_key"] for o in named["opinions"]["items"]] == ["deploy-window"]
+
+    # An opinion changes no advice: the listing reads as it did before the pass.
+    assert await _advice(org, team) == advice
+    # The proposal is edited: the model read other content, so its opinion is not served.
+    await _propose(org, team, "lunch-order", "The team orders lunch at one.")
+    after = await org.call("curator.status", namespace=team, sections=["proposals", "opinions"])
+    assert [o["memory_key"] for o in after["opinions"]["items"]] == [
+        "rollback-rule",
+        "deploy-window",
+    ]
+    assert after["proposals"]["with_opinion"] == 2
+    # A newer guide: each opinion stays, marked as made on an earlier revision.
+    await org.call(
+        "namespace.guide_set", namespace=team, content=GUIDE + " Two.", expected_revision=1
+    )
+    newer = await org.call("curator.status", namespace=team, sections=["opinions"])
+    assert [o["earlier_guide"] for o in newer["opinions"]["items"]] == [True, True]
+    # `findings` again: the namespace no longer asks a model, and no opinion is served.
+    await org.call("namespace.register", namespace=team, owner_email=OWNER, curator_mode="findings")
+    off = await org.call("curator.status", namespace=team, sections=["proposals", "opinions"])
+    assert off["opinions"] == {"items": [], "unavailable": ""}
+    assert off["proposals"]["with_opinion"] == 0
+
+
+async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call's cost is missing from the namespace's spend or recorded under
+    another operation, or when the calls go on more than one call past the curator's
+    share of the namespace's daily cost cap."""
+    cap, per_call, filed = 0.40, 0.04, 6
+    share = float(settings.curator_cap_share)
+    model = _Model('{"verdict": "fits", "reason": "in_scope"}', cost_usd=per_call)
+    _asks(monkeypatch, model)
+    team = f"team-{uuid.uuid4().hex[:8]}"
+    await org.call(
+        "namespace.register",
+        namespace=team,
+        owner_email=OWNER,
+        curator_mode="assist",
+        daily_cost_cap_usd=cap,
+    )
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    for i in range(filed):
+        await _propose(org, team, f"rule-{i}", f"Rule {i} of the deploy checklist.")
+
+    await get_emitter().start()
+    try:
+        assert (await worker.run_pass())["failed"] == 0
+    finally:
+        await get_emitter().flush_now()
+    (row,) = await org.passes(team)
+    meta = row["metadata"]
+    # The share ends the model work and leaves the pass completed.
+    assert (row["status"], meta["outcome"], meta["model"]) == ("completed", "ok", "over_cap")
+    calls = meta["llm_calls"]
+    assert calls == len(model.prompts) == len(meta["opinions"]) < filed
+    # The calls stop at the first read that finds the share spent: at most one call past it.
+    assert share * cap <= calls * per_call < share * cap + per_call + 1e-9
+    assert meta["spend_usd"] == pytest.approx(calls * per_call)
+
+    spent = ch_client.query(
+        "SELECT operation, agent, user_id, session_id, toFloat64(sum(upstream_cost_usd)) AS usd, "
+        "sum(llm_calls) AS calls FROM loom.agent_events WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND upstream_cost_usd > 0 "
+        "GROUP BY operation, agent, user_id, session_id",
+        parameters={"org": org.org, "ns": team},
+    ).result_rows
+    assert [r[:4] for r in spent] == [("worker.curator", PASS_AGENT, "-", "-")], spent
+    assert (spent[0][4], spent[0][5]) == (pytest.approx(calls * per_call), calls)
