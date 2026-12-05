@@ -135,8 +135,9 @@ const grant = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
 });
 
 /** memory.update_by_id as the server answers it for the row whose live hash is `head`: a
- *  write naming another hash is refused and one naming none is taken, as on the server. */
-function serve(head: string, state: { refusal?: [number, string]; gone?: boolean } = {}) {
+ *  write naming another hash is refused and one naming none is taken, as on the server.
+ *  `unwritten`: the id reaches no one live row the caller can write, so nothing is written. */
+function serve(head: string, state: { refusal?: [number, string]; unwritten?: boolean } = {}) {
   const writes: Record<string, unknown>[] = [];
   const written: { content_sha256: string }[] = [];
   const refuse = (status: number, code: string) =>
@@ -147,7 +148,7 @@ function serve(head: string, state: { refusal?: [number, string]; gone?: boolean
       if (!String(url).endsWith("/v1/memory.update_by_id")) return Response.json({});
       const body = JSON.parse(String(init?.body));
       writes.push(body);
-      if (state.gone) return Response.json({ updated: false });
+      if (state.unwritten) return Response.json({ updated: false });
       if (state.refusal) return refuse(...state.refusal);
       if (body.if_match_sha256 && body.if_match_sha256 !== head) return refuse(409, "PRECONDITION_FAILED");
       const answer = { updated: true, new_version: 4, content_sha256: sha(body.value) };
@@ -266,12 +267,28 @@ describe("MemoryInspector history restore", () => {
     expect(locked.writes).toHaveLength(1);
     cleanup();
 
-    // A value deleted since: no live row takes the write.
-    const gone = serve(HEAD.content_sha256 ?? "", { gone: true });
+    // A value deleted since: no live row takes the write, and the re-read finds none.
+    const gone = serve(HEAD.content_sha256 ?? "", { unwritten: true });
     await openVersion(/"team"/);
+    vi.mocked(getMemory).mockImplementation(async () => ({ ...HEAD, found: false }));
     await confirmRestore();
     await waitFor(() => expect(toast).toHaveBeenCalledWith("This memory is no longer live", "info"));
     expect(gone.writes).toHaveLength(1);
+    expect(toast).not.toHaveBeenCalledWith("Restored v2 as a new version", "ok");
+    cleanup();
+
+    // A live row whose id a second namespace the caller writes also holds (a restored copy
+    // keeps the ids): the write by id is taken by neither, and an edit writes it by its key.
+    vi.mocked(toast).mockClear();
+    const held = serve(HEAD.content_sha256 ?? "", { unwritten: true });
+    await openVersion(/"team"/);
+    await confirmRestore();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Nothing was restored. Use Edit to save the text of v2 instead.", "info"),
+    );
+    expect(held.writes).toHaveLength(1);
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
+    expect(toast).not.toHaveBeenCalledWith("This memory is no longer live", "info");
     expect(toast).not.toHaveBeenCalledWith("Restored v2 as a new version", "ok");
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { toast, toastError } from "../components/Toast";
 import { Alert, Loading, Unavailable } from "../components/ui";
+import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { RestoreVersionDialog } from "./RestoreVersionDialog";
 import { relativeTime } from "../lib/format";
@@ -86,6 +87,10 @@ export function GuideDialog({
   const [busy, setBusy] = useState(false);
   // The earlier revision being brought back, read whole and confirmed over this dialog.
   const [restoring, setRestoring] = useState<NamespaceGuide | null>(null);
+  // A revision's text is being read for that: Restore takes no press meanwhile.
+  const [reading, setReading] = useState(false);
+  // Counts those reads and what drops one: only the newest's answer opens a confirmation.
+  const restoreRead = useRef(0);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -109,7 +114,15 @@ export function GuideDialog({
     [org, namespace],
   );
 
+  // A revision still being read for a restore is dropped: its confirmation would open over
+  // the editor, or after the caller lost the role to save it.
+  function dropRestoreRead() {
+    restoreRead.current += 1;
+    setReading(false);
+  }
+
   function startEdit(g: NamespaceGuide, draft?: string) {
+    dropRestoreRead();
     setContent(draft ?? (g.found ? g.content : STARTER));
     setSummary(g.summary);
     setNote(draft === undefined ? "" : (initialNote ?? ""));
@@ -127,17 +140,25 @@ export function GuideDialog({
     if (!canEdit || editReason) {
       setEditing(false);
       setRestoring(null);
+      dropRestoreRead();
     }
   }, [canEdit, editReason]);
 
   // The history lists a revision without its text: read it, then confirm it.
   const startRestore = async (revision: number) => {
+    if (reading) return;
+    restoreRead.current += 1;
+    const mine = restoreRead.current;
+    setReading(true);
     try {
       const earlier = await getNamespaceGuide(org, namespace, { revision });
+      if (restoreRead.current !== mine) return;
       if (earlier.found) setRestoring(earlier);
       else toast(`Revision ${revision} holds no text to restore`, "info");
     } catch (e) {
-      toastError(`Couldn't read revision ${revision}`, e, { read: true });
+      if (restoreRead.current === mine) toastError(`Couldn't read revision ${revision}`, e, { read: true });
+    } finally {
+      if (restoreRead.current === mine) setReading(false);
     }
   };
 
@@ -158,6 +179,15 @@ export function GuideDialog({
       return;
     }
     if (!r.written) {
+      // The text is the guide's own. At another revision than the one read, someone saved
+      // it since: that guide is shown, and its history is read again.
+      if (r.revision !== guide.revision) {
+        try {
+          setGuide(await getNamespaceGuide(org, namespace));
+        } catch (e) {
+          toastError("Couldn't read the guide again", e, { read: true });
+        }
+      }
       toast(`The guide already reads as revision ${earlier.revision}`, "info");
       return;
     }
@@ -226,6 +256,7 @@ export function GuideDialog({
                   current={guide.revision}
                   restore={canEdit || editReason ? startRestore : undefined}
                   restoreReason={canEdit ? null : editReason}
+                  restoreBusy={reading}
                 />
               )}
             </>
@@ -322,19 +353,22 @@ function byline(g: { revision: number; updated_by: string; updated_at: string | 
 
 /** The guide's earlier revisions, read when opened: who changed it, when and why. The
  *  newest one is the guide shown above, so the list starts below it. `restore` brings one
- *  back; with a `restoreReason` it stays in view, unavailable. */
+ *  back; with a `restoreReason` it stays in view, unavailable, and while `restoreBusy` (a
+ *  revision's text is being read for a restore) it takes no press. */
 function GuideHistory({
   org,
   namespace,
   current,
   restore,
   restoreReason,
+  restoreBusy = false,
 }: {
   org: string;
   namespace: string;
   current: number;
   restore?: (revision: number) => void;
   restoreReason?: string | null;
+  restoreBusy?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [revisions, setRevisions] = useState<GuideRevision[] | null>(null);
@@ -386,14 +420,15 @@ function GuideHistory({
                   {/* A revision that cleared the guide holds no text to bring back. */}
                   {restore && r.chars > 0 && (
                     <Unavailable reason={restoreReason}>
-                      <Button
+                      <BusyButton
                         type="empty"
                         htmlType="button"
+                        busy={restoreBusy}
                         aria-label={`Restore revision ${r.revision}`}
                         onClick={() => restore(r.revision)}
                       >
                         Restore
-                      </Button>
+                      </BusyButton>
                     </Unavailable>
                   )}
                 </li>

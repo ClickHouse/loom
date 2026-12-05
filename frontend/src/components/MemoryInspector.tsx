@@ -659,14 +659,14 @@ export function MemoryInspector({
   // hash goes with the write, so a value the drawer never showed is not written over.
   const bringBack = async (h: MemoryHistoryEntry, label: string) => {
     if (!detail?.memory_id || !detail.content_sha256) return;
+    let unwritten = false;
     try {
       const r = await reviseMemoryById(identity.org, detail.memory_id, h.value, {
         ifMatchSha256: detail.content_sha256,
         charLimit: detail.char_limit,
       });
-      // Not updated: no live row the caller can write carries the id (deleted since).
       if (r.updated) toast(`Restored ${label} as a new version`, "ok");
-      else toast("This memory is no longer live", "info");
+      else unwritten = true;
     } catch (e) {
       const refusal = restoreRefusal(e);
       // A refusal that leaves the row as shown stays in the confirmation, as a failure does.
@@ -677,26 +677,39 @@ export function MemoryInspector({
     }
     // The row is no longer what the drawer shows: read it and its versions again.
     rereadHistory();
-    await reread();
+    const row = await reread();
+    if (!unwritten) return;
+    // Nothing written: the id reaches no one live row the caller can write. The row was
+    // deleted since, or a second namespace the caller writes holds the id too (a restored
+    // copy keeps the ids), and then an edit, which writes by the key, takes the text.
+    if (row?.found === false) toast("This memory is no longer live", "info");
+    else
+      toast(
+        row ? `Nothing was restored. Use Edit to save the text of ${label} instead.` : "Nothing was restored",
+        "info",
+      );
   };
 
   // A write changes the row: read it again, unless the drawer moved off the key this
-  // closure was made for; a failed re-read leaves the drawer as it was.
+  // closure was made for; a failed re-read leaves the drawer as it was. Answers the row it
+  // read, or null when it read none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
-  const reread = async () => {
+  const reread = async (): Promise<MemoryDetail | null> => {
     onChanged();
-    if (!showing()) return;
+    if (!showing()) return null;
     try {
       const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
-      if (!showing()) return;
+      if (!showing()) return null;
       setDetail(row);
       // A row the write took away leaves no form open behind "not found".
       if (!row.found) {
         setEditing(false);
         setRenaming(false);
       }
+      return row;
     } catch (e) {
       if (showing()) toastError("Couldn't read the memory again", e, { read: true });
+      return null;
     }
   };
 

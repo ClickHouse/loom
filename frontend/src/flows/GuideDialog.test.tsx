@@ -2,7 +2,7 @@
  *  save someone else got in first shows their text and saves again on top of it. */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { render, screen, fireEvent, waitFor, within } from "../test/rtl";
+import { act, render, screen, fireEvent, waitFor, within } from "../test/rtl";
 import { GuideDialog } from "./GuideDialog";
 import * as api from "../api";
 import { toast } from "../components/Toast";
@@ -54,6 +54,15 @@ async function openHistory(onSaved = () => {}, revisions = [listed(3), listed(2)
   );
   open(true, onSaved);
   await userEvent.click(await screen.findByRole("button", { name: "History" }));
+}
+
+/** A read the test answers when it chooses. */
+function held<T>() {
+  let answer: (value: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => {
+    answer = resolve;
+  });
+  return { promise, answer };
 }
 
 async function confirmRestore() {
@@ -284,6 +293,63 @@ describe("GuideDialog", () => {
     await confirmRestore();
     await waitFor(() => expect(toast).toHaveBeenCalledWith("The guide already reads as revision 2", "info"));
     expect(onSaved).not.toHaveBeenCalled();
+    // The guide is the one the dialog read: it is not read again.
+    expect(api.getNamespaceGuide).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the guide someone else saved with the earlier text, and writes nothing", async () => {
+    // The same text was saved after the dialog read the guide: the save answers unwritten
+    // at the newer revision, not a conflict.
+    vi.mocked(api.saveNamespaceGuide).mockResolvedValue({
+      written: false,
+      conflict: false,
+      revision: 4,
+      current: null,
+    });
+    const onSaved = vi.fn();
+    await openHistory(onSaved);
+    const newer = { ...GUIDE, revision: 4, content: EARLIER.content, updated_by: "human:bob" };
+    vi.mocked(api.getNamespaceGuide).mockImplementation(async (_org, _namespace, opts) =>
+      opts?.revision === 2 ? EARLIER : newer,
+    );
+    await confirmRestore();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("The guide already reads as revision 2", "info"));
+    expect(await screen.findByText(/Revision 4 by human:bob/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Restore revision 2" })).toBeNull();
+    expect(onSaved).not.toHaveBeenCalled();
+    // The list is read again, so the revision that holds the text is in it.
+    await waitFor(() => expect(api.guideHistory).toHaveBeenCalledTimes(2));
+  });
+
+  it("holds Restore busy while its revision is read, and reads no second one", async () => {
+    await openHistory();
+    const read = held<api.NamespaceGuide>();
+    vi.mocked(api.getNamespaceGuide).mockImplementation(() => read.promise);
+    const second = await screen.findByRole("button", { name: "Restore revision 2" });
+    await userEvent.click(second);
+    await waitFor(() => expect(second).toHaveAttribute("aria-busy", "true"));
+    // A press on another revision while that one is read asks for nothing.
+    await userEvent.click(screen.getByRole("button", { name: "Restore revision 1" }));
+    expect(api.getNamespaceGuide).toHaveBeenCalledTimes(2);
+    expect(api.getNamespaceGuide).toHaveBeenLastCalledWith("o", "billing", { revision: 2 });
+    read.answer(EARLIER);
+    expect(await screen.findByRole("dialog", { name: "Restore revision 2" })).toHaveTextContent("Keys: account/<id>");
+    expect(second).not.toHaveAttribute("aria-busy");
+  });
+
+  it("drops a revision read for a restore once the editor opened", async () => {
+    await openHistory();
+    const read = held<api.NamespaceGuide>();
+    vi.mocked(api.getNamespaceGuide).mockImplementation(() => read.promise);
+    await userEvent.click(await screen.findByRole("button", { name: "Restore revision 2" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await act(async () => {
+      read.answer(EARLIER);
+      await read.promise;
+    });
+    // No confirmation opens over the draft, which confirming would close unsaved.
+    expect(screen.queryByRole("dialog", { name: "Restore revision 2" })).toBeNull();
+    expect(screen.getByLabelText("Guide (Markdown)")).toHaveValue("Keys: acct/<id>/plan");
   });
 
   it("offers no restore of a revision that cleared the guide", async () => {

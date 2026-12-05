@@ -94,7 +94,8 @@ export async function recordMemoryOutcome(
 /** POST /v1/memory.update_by_id: `value` as a new version of the row whose live content
  *  hashes to `ifMatchSha256` (409 PRECONDITION_FAILED once it moved). The row keeps its
  *  tags, pin, files and expiry; `charLimit` is the row's cap, which a write that leaves it
- *  out drops. `updated: false` means no live row the caller can write carries the id. */
+ *  out drops. `updated: false` means the id reaches no one live row the caller can write:
+ *  none carries it, or two namespaces the caller writes both do. */
 export async function reviseMemoryById(
   org: string,
   memoryId: string,
