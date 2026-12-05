@@ -534,7 +534,7 @@ export function MembersDialog({
             scope={{ org, namespace }}
             version={invited}
             onJoined={load}
-            onClosed={(id) => setSent((s) => (s?.result.invite_id === id ? null : s))}
+            onClosed={(inviteId) => setSent((s) => (s?.result.invite_id === inviteId ? null : s))}
           />
         )}
         {pendingRows.length > 0 && (
