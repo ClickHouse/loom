@@ -415,7 +415,8 @@ class _Turn:
             # A request in flight beside it already ended the turn: that refusal stands, the
             # copy stays unconfirmed for the next turn, and nothing is retired.
             if not copy.stored:
-                self._retry_later(copy, asked, resource_word=False)
+                resource_word = reason == "unsupported" or refusal.upstream_access
+                self._retry_later(copy, asked, resource_word=resource_word)
             return False
         if reason == "denied":
             # Only the worker's report of the upstream's denial, under authority read again
@@ -427,7 +428,8 @@ class _Turn:
                 # source's copies stay unserved until it answers or the source is removed.
                 if not copy.stored:
                     self._retry_later(copy, asked, resource_word=False)
-                result.fail("denied", "denied")
+                if result.status == "ok":  # a peer may have ended the turn during the read
+                    result.fail("denied", "denied")
                 return False
             if copy.stored and result.status != "ok":
                 # The turn ended while this denial's authority was read again: keep the copy.
