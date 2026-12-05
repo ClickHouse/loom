@@ -87,7 +87,8 @@ it on the host that served the call; every other host's sweep removes its own co
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A lookup of one entry (its classification, its trunk, whether it is a
 repository) derives them all. These calls and passes make one for every entry, memory,
-search hit or directory row, and run that loop inside `repos.derived_once()`:
+search hit, directory row, grant, changed file or namespace a token names, and run that
+loop inside `repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
 - `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
@@ -112,7 +113,25 @@ search hit or directory row, and run that loop inside `repos.derived_once()`:
   configuration errors of its own derivation;
 - the failing-tier read on the registry's refresh timer (`tier_health.refresh_failing`)
   and the health problem's read of it (`tier_health.problem_rows`), which ask each
-  failing tier's entry whether it is restricted.
+  failing tier's entry whether it is restricted;
+- a token mint (`service_accounts.create`, `personal_tokens.create`, `admin/token.mint`),
+  which asks each namespace the token names whether it is restricted, for the tracker
+  bound to it and whether it is a repository;
+- `namespace.list_mine`, which asks each grant a token inherits from its creator whether
+  its entry is restricted;
+- `memory.for_file`, which asks each extra namespace and the request's `repo:` tag for
+  their trunk, each link for the trunk its memory names, and the gate for each of them;
+- the link recheck that `code.refresh` asks for (`code_link_recheck.recheck_repository`),
+  which asks for the repository's entry at each git read and file read, and each link it
+  moves for the trunk its memory names;
+- the risk refit of the graph statistics pass (`graph_stats._refit_jit_risk`), which asks
+  each entry for the tracker bound to it and that tracker whether it is restricted;
+- the backport-gap pass (`code/workers/backport_gaps.py`), which asks each trunk for the
+  tracker bound to it and each fix for its trunk's release branches;
+- a document's decision extraction (`decision_extract.extract_document`), which asks the
+  document's namespace and the repository for their trunk and their gate, and looks up
+  each code name the document mentions. A write it leaves running when it ends derives
+  the entries itself.
 
 Within the block the task derives the entries once. A registry snapshot that replaces
 the one the block read is read at the next call, so a branch added from the page or a
