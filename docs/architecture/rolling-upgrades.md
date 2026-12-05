@@ -1261,6 +1261,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     first exclusion; it is not the fence, because a previous build whose clock trails the
     head's is invisible to it. Without the mirror, the two git legs are left out and the
     digest and head checks stand.
+    The fence has two limits. A previous build that publishes during a rollout sets no
+    slice cursor, so a deletion it has started, with the symbol and chunk tombstones
+    written and the file row still live, on a clock behind the head's can read as stable
+    until it completes; this build's own publishes are fenced by the cursor
+    (`_published_heads`). And when the head's tree cannot be listed within the divergence
+    budget, as a very large tree cannot, the tree leg is left out, as it is without a
+    mirror, and the fence keeps its other checks: the heads, the cursor, the definition
+    capture and the ancestry.
     `tests/unit/test_code_branch_diff.py` replays N-1's write order on both sides of the
     read; `tests/integration/test_code_branch_diff.py` runs its slower-clock apply against a
     real head and reads the capture off the store. The mixed-version gate does not check
