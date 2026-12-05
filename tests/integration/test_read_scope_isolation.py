@@ -60,11 +60,13 @@ _UNBUILDABLE = {
 
 
 # Required fields whose name other ops use for another shape: filled only when the
-# required field has this container type (a schema's fields, a policy's rule).
+# required field has this container type (a schema's fields, a policy's rule, a
+# report's evidence references).
 _SHAPED_HINTS: dict[str, tuple[type, Any]] = {
     "fields": (list, [{"name": "canary"}]),
     "actions": (list, ["memory.set"]),
     "condition": (dict, {"op": "formerly", "within": "1h", "operation": "memory.set"}),
+    "evidence": (list, ["run:canary"]),
 }
 
 

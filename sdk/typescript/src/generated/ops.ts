@@ -4520,6 +4520,139 @@ export interface KnowledgeReadsOutput {
   reads?: Array<Record<string, unknown>>;
 }
 
+export interface KnowledgeReportsEvidenceInput {
+  org: string;
+  namespace: string;
+  report_id: string;
+  /** References only, never copied text: gap:<id>, reflection:<id> or run:<id>. */
+  evidence: string[];
+}
+
+export interface KnowledgeReportsEvidenceOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  version: number;
+}
+
+export interface KnowledgeReportsGetInput {
+  org: string;
+  namespace: string;
+  report_id: string;
+}
+
+export interface KnowledgeReportDetail {
+  report_id: string;
+  version: number;
+  kind: "missing" | "incorrect" | "outdated";
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  target_kind?: "" | "memory" | "document";
+  target_key?: string;
+  target_version?: number;
+  target_version_text?: string;
+  reporter: string;
+  assignee?: string;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+  target_changed?: boolean;
+  problem: string;
+  suggested_correction?: string;
+  run_id?: string;
+  evidence?: string[];
+  related?: string[];
+  reason?: string;
+  resolution_revision?: string;
+  target_readable?: boolean;
+}
+
+export interface KnowledgeReportsGetOutput {
+  found: boolean;
+  report?: KnowledgeReportDetail | null;
+}
+
+export interface KnowledgeReportsListInput {
+  org: string;
+  namespace: string;
+  states?: Array<"open" | "taken" | "needs_evidence" | "resolved" | "dismissed">;
+  kinds?: Array<"missing" | "incorrect" | "outdated">;
+  target_kind?: "" | "memory" | "document";
+  target_key?: string;
+  assignee?: string;
+  reporter?: string;
+  limit?: number;
+}
+
+export interface KnowledgeReport {
+  report_id: string;
+  version: number;
+  kind: "missing" | "incorrect" | "outdated";
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  target_kind?: "" | "memory" | "document";
+  target_key?: string;
+  target_version?: number;
+  target_version_text?: string;
+  reporter: string;
+  assignee?: string;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+}
+
+export interface KnowledgeReportsListOutput {
+  reports?: KnowledgeReport[];
+}
+
+export interface KnowledgeReportsSubmitInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  /** The run that hit the problem. */
+  run_id?: string;
+  kind: "missing" | "incorrect" | "outdated";
+  /** memory or document; empty for a missing-knowledge report. */
+  target_kind?: "" | "memory" | "document";
+  /** The memory key, or the document's source URI. */
+  target_key?: string;
+  /** The memory version or document revision you read; a decimal string keeps a memory version exact in JavaScript. */
+  target_version?: number | string;
+  /** The content_sha256 an op returned for the target, empty when you have none: memory.get's for a memory, the document row's for a document. */
+  target_sha256?: string;
+  /** For a document: the doc_id knowledge.get returned for the copy you read; required for a document. */
+  target_doc_id?: string;
+  /** What is wrong or missing. */
+  problem: string;
+  suggested_correction?: string;
+  /** References only, never copied text: gap:<id>, reflection:<id> or run:<id>. */
+  evidence?: string[];
+  /** Other report ids about the same problem. */
+  related?: string[];
+}
+
+export interface KnowledgeReportsSubmitOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  version: number;
+}
+
+export interface KnowledgeReportsUpdateInput {
+  org: string;
+  namespace: string;
+  report_id: string;
+  action?: "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | null;
+  reason?: string;
+  resolution_revision?: string;
+  /** Report ids to link. */
+  related?: string[];
+  /** Refuse when the report changed since this version. */
+  expected_version?: number | null;
+}
+
+export interface KnowledgeReportsUpdateOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  version: number;
+}
+
 export interface KnowledgeRestoreInput {
   org: string;
   namespace: string;
@@ -11391,6 +11524,11 @@ export type OpName =
   | "knowledge.query_history.list"
   | "knowledge.query_history.remove"
   | "knowledge.reads"
+  | "knowledge.reports.evidence"
+  | "knowledge.reports.get"
+  | "knowledge.reports.list"
+  | "knowledge.reports.submit"
+  | "knowledge.reports.update"
   | "knowledge.restore"
   | "knowledge.search"
   | "knowledge.source.add"
@@ -11785,6 +11923,11 @@ export interface OpMap {
   "knowledge.query_history.list": { input: KnowledgeQueryHistoryListInput; output: KnowledgeQueryHistoryListOutput };
   "knowledge.query_history.remove": { input: KnowledgeQueryHistoryRemoveInput; output: KnowledgeQueryHistoryRemoveOutput };
   "knowledge.reads": { input: KnowledgeReadsInput; output: KnowledgeReadsOutput };
+  "knowledge.reports.evidence": { input: KnowledgeReportsEvidenceInput; output: KnowledgeReportsEvidenceOutput };
+  "knowledge.reports.get": { input: KnowledgeReportsGetInput; output: KnowledgeReportsGetOutput };
+  "knowledge.reports.list": { input: KnowledgeReportsListInput; output: KnowledgeReportsListOutput };
+  "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
+  "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
@@ -12179,6 +12322,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.query_history.list", group: "knowledge", method: "queryHistoryList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "knowledge.query_history.remove", group: "knowledge", method: "queryHistoryRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.reads", group: "knowledge", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
+  { name: "knowledge.reports.evidence", group: "knowledge", method: "reportsEvidence", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "knowledge.reports.get", group: "knowledge", method: "reportsGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
+  { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
@@ -12420,4 +12568,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 391;
+export const GENERATED_OP_COUNT = 396;

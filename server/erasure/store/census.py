@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import object_store, pg
-from server.core.ch import class_timeout_s, statement_timeout
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import (
     namespaces_of,
@@ -36,6 +36,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     RECEIPT_READER_UP_TO,
+    REPORT_PERSON,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -95,6 +96,9 @@ class Substrate:
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
     # asked in the namespace or quoting its memory; None → the namespace predicate.
     ns_pred: str | None = None
+    # Counted with sequential consistency: a replica behind an acknowledged write would
+    # count zero and pass the census with the row live.
+    sequential: bool = False
 
     def counted_in(self, scope_type: str) -> bool:
         return scope_type == "namespace" or self.user_pred is not None
@@ -364,6 +368,16 @@ _CENSUS: tuple[Substrate, ...] = (
     # A gap names no user, so the census counts it in the namespace scope only; the
     # user's search_misses.delete step also deletes the builds of the user's namespaces.
     Substrate("loom.knowledge_gaps", "1", None, "knowledge_gaps.delete", None),
+    # A report holds its reporter's words; the user scope also counts the reports the user
+    # took, until the step clears their name from them.
+    Substrate(
+        "loom.knowledge_reports",
+        "1",
+        REPORT_PERSON,
+        "knowledge_reports.delete",
+        "knowledge_reports.delete",
+        sequential=True,
+    ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate(
         "loom.knowledge_source_listings", "1", None, "knowledge_source_listings.delete", None
@@ -1048,7 +1062,10 @@ async def table_residue(
         if purge:
             live = "1"
         final = " FINAL" if live != "1" and sub.final else ""
-        with _count_deadline(scope_type):
+        with (
+            _count_deadline(scope_type),
+            sequential_reads() if sub.sequential else contextlib.nullcontext(),
+        ):
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {table}{final} "
                 f"WHERE org = {{org:String}} AND {pred} AND {live}",

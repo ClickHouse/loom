@@ -116,3 +116,18 @@ def test_check_reports_stale_client_without_rewriting(
     assert sdk_go_gen.main(["--check"]) == 1
     assert wire.read_bytes() == wire_bytes
     assert client.read_bytes() == stale_client
+
+
+def test_a_uint64_that_also_takes_a_decimal_string_stays_uint64_in_go() -> None:
+    generated = build_source()
+
+    def field(struct: str, name: str) -> str:
+        body = generated.split(f"type {struct} struct {{", 1)[1].split("\n}", 1)[0]
+        line = re.search(rf"^\s*{name}\s+(\S+)", body, re.M)
+        assert line is not None, body
+        return line[1]
+
+    # JavaScript sends a report's target version as a string; Go's uint64 holds it exactly.
+    assert field("KnowledgeReportsSubmitInput", "TargetVersion") == "*uint64"
+    # A number-or-string field without the UInt64 mark keeps the raw JSON.
+    assert field("MemoryDeleteVersionInput", "Version") == "json.RawMessage"
