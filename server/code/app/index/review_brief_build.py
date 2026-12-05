@@ -61,6 +61,7 @@ from server.code.app.index.review_brief import (
     wiring_kind,
 )
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
+from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
 from server.code.domain.index.test_gate import is_test_path
 from server.observability import degradations
@@ -139,7 +140,7 @@ async def build_brief(
         claimed_rows,
         key=lambda r: (-int(r.get("callers_hop1") or 0), str(r.get("qualified_name") or "")),
     )
-    # A claim and a record are read by name: overloads and C++ registrations share one
+    # A claim is about a name: overloads and C++ registrations share one.
     names = list(dict.fromkeys(str(r["qualified_name"]) for r in ranked))
     stems = source_stems(paths)
     setting_names = [n for n, _ in facts.settings][:MAX_SETTINGS]
@@ -149,7 +150,8 @@ async def build_brief(
 
     tests_t = _tests_section(call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems)
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
-    history_t = _history_section(call, inp, names[:MAX_HISTORY_SYMBOLS])
+    defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
+    history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
     qa_t = _tracker_section(inp, touched, tracker_rows)
     risk_t = _risk_section(inp, paths, repo, now=now)
@@ -161,7 +163,7 @@ async def build_brief(
         len(facts.settings), MAX_COVERAGE_SETTINGS
     )
     _cut(sections["tests"], NOT_CLAIMED, len(names) + len(facts.settings) - claimed)
-    _cut(sections["history"], NOT_READ, len(names) - MAX_HISTORY_SYMBOLS)
+    _cut(sections["history"], NOT_READ, len(defs) - MAX_HISTORY_SYMBOLS)
     _cut(sections["settings"], NOT_READ, len(facts.settings) - MAX_SETTINGS)
     sections["do_not_flag"] = section(
         NOT_BUILT,
@@ -877,15 +879,39 @@ async def _settings_section(
     return out
 
 
-async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> dict[str, Any]:
-    if not names:
+# not a setting: code.symbol_history's `name` bound, written out (no server.code.api here)
+HISTORY_NAME_MAX = 300
+
+
+def _history_name(name: str, path: str) -> str:
+    """`path:name` when that form parses back to them and fits the op's name bound, else
+    the bare name."""
+    form = f"{path}:{name}"
+    carried = len(form) <= HISTORY_NAME_MAX and _parse_file_symbol(form) == (path, name)
+    return form if carried else name
+
+
+async def _history_section(
+    call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
+) -> dict[str, Any]:
+    """The regression record of each touched definition, `defs` as (qualified name,
+    path). A name many files define, such as a C++ registration's, alone reads one of
+    their records, so it is read as `path:name` (`_history_name`). A record whose
+    `symbol.path` is another file is `unknown`."""
+    if not defs:
         return section(EMPTY, verdict="no_symbols", epistemic="lower_bound")
     results = await asyncio.gather(
         *(
             call(
-                "code.symbol_history", {"org": inp.org, "namespace": inp.ns, "name": n, "limit": 5}
+                "code.symbol_history",
+                {
+                    "org": inp.org,
+                    "namespace": inp.ns,
+                    "name": _history_name(name, path),
+                    "limit": 5,
+                },
             )
-            for n in names
+            for name, path in defs
         ),
         return_exceptions=True,
     )
@@ -893,7 +919,7 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
-    for name, res in zip(names, results, strict=True):
+    for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):
                 left += 1
@@ -901,10 +927,14 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
                 degradations.partial("code.review_brief", "symbol_history_failed", res)
                 causes.append(failure_cause("symbol_history", res))
             continue
+        resolved = str((res.get("symbol") or {}).get("path") or "")
+        if resolved and resolved != path:
+            res = {"verdict": "unknown"}
         s = dict(res.get("summary") or {})
         rows.append(
             {
                 "qualified_name": name,
+                "path": path,
                 "verdict": str(res.get("verdict") or "unknown"),
                 "prs_total": int(s.get("prs_total") or 0),
                 "fix_prs": int(s.get("fix_prs") or 0),

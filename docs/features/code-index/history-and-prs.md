@@ -197,7 +197,12 @@ so.
 
 `code.review_brief` reads the brief the ingest built when the PR merged: the class of
 every changed file, the touched functions with their callers and fan-in, the tests that
-cover them, and what reviewers said.
+cover them, and what reviewers said. The `history` section reads each touched function's
+record by its file and name (`path:name`), so a name many files define, such as a C++
+`REGISTER_FUNCTION`, reads the record of the PR's own definition. A path or name the
+`path:symbol` form does not parse, such as a path without an extension or with `[`, or
+a name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
+op's 300-character name bound; a record of another file's definition is `unknown`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
@@ -259,26 +264,26 @@ values are tried in this order:
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four
-settings, regression records for the first six functions, facts for the first eight
-settings, and the first 30 touched functions. Each cap that leaves a subject out is a
-cause of its section, so the verdict stays `unsettled`; so is a subject an op refuses to
-read, such as a compiler-tier name past a field's 300 characters, since every build
-refuses it the same way. The paths section stores its first 200 changed paths as rows;
-its `rows_total`, verdict and causes count every changed path. The `rationale` section
-is never stored, so a read that does not serve it (the trivial tier, or `sections`
-without it) answers `gaps`, `unsettled` with `rationale:unread`, or `no_source_change`.
-A brief one of whose reads raised is served and not stored, and the next read builds it
-again (the test home is advice: a read of it that raised or was refused decides no
-verdict, though one that raised still keeps the brief unstored); so is an open PR's
-brief built without its diff, or from an overlay that was off (`overlay:error` when git
-could not read its diff), left a changed file unreached when its parse time was spent
-or its parse could not run here, or parsed another head. A parse of a file that
-raised or ran past its limits does the same on every build of that file, at an open
-PR's head and at a merged PR's parent alike, so that brief is stored, `unsettled`:
-`code.impact` names `new_side_unread` for the file, and an open PR's `overlay_note`
-counts it. A stored brief is served as it was built: one of an older payload version
-(`v` in the payload) records no cap or failed read, so its verdict is `gaps` or
-`unsettled`.
+settings, regression records for the first six touched definitions (a name in two files
+is two), facts for the first eight settings, and the first 30 touched functions. Each
+cap that leaves a subject out is a cause of its section, so the verdict stays
+`unsettled`; so is a subject an op refuses to read, such as a compiler-tier name past a
+field's 300 characters, since every build refuses it the same way. The paths section
+stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
+every changed path. The `rationale` section is never stored, so a read that does not
+serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
+`rationale:unread`, or `no_source_change`. A brief one of whose reads raised is served
+and not stored, and the next read builds it again (the test home is advice: a read of it
+that raised or was refused decides no verdict, though one that raised still keeps the
+brief unstored); so is an open PR's brief built without its diff, or from an overlay
+that was off (`overlay:error` when git could not read its diff), left a changed file
+unreached when its parse time was spent or its parse could not run here, or parsed
+another head. A parse of a file that raised or ran past its limits does the same on
+every build of that file, at an open PR's head and at a merged PR's parent alike, so
+that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the file,
+and an open PR's `overlay_note` counts it. A stored brief is served as it was built: one
+of an older payload version (`v` in the payload) records no cap or failed read, so its
+verdict is `gaps` or `unsettled`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves the
