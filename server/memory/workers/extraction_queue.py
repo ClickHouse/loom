@@ -31,7 +31,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -65,6 +65,8 @@ class ExtractionQueueConfig:
     # four-way concurrent ingest of the same sessions). Across namespaces
     # nothing links, so they run in parallel for throughput.
     namespace_concurrency: int = 4
+    # Cache lifetime an Anthropic model is asked for on a replay's system prompt.
+    prompt_cache_ttl: Literal["5m", "1h"] = "1h"
 
 
 @dataclass
@@ -194,6 +196,7 @@ def _config_from_settings() -> ExtractionQueueConfig:
         lease_seconds=max(settings.extraction_queue_lease_seconds, int(deadline) + 60),
         max_attempts=settings.extraction_queue_max_attempts,
         namespace_concurrency=settings.extraction_queue_namespace_concurrency,
+        prompt_cache_ttl=settings.extraction_queue_prompt_cache_ttl,
     )
 
 
@@ -202,7 +205,6 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
     `extraction_queue_*` settings at pass time."""
     from server.core.ch import get_client
     from server.llm import customer
-    from server.settings import settings
 
     cfg = cfg or _config_from_settings()
     result = ExtractionQueueResult()
@@ -275,8 +277,9 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
         # Serial inside the namespace: the linking dependency runs this way.
         async with sem:
             for row in group:
-                # Replays that send the same system prompts start minutes apart.
-                with _billed_to(row), cache_ttl(settings.extraction_queue_prompt_cache_ttl):
+                # The next replay with the same system prompts can start more than
+                # five minutes later.
+                with _billed_to(row), cache_ttl(cfg.prompt_cache_ttl):
                     await _replay_one(row)
 
     with record_pass("extraction_queue") as rec:
@@ -284,6 +287,8 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
         # on, or until they have waited LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS
         # since the org was switched off.
         off = await customer.switched_off_orgs()
+        from server.settings import settings
+
         result.dropped = await q.drop_waiting(
             off,
             older_than_days=settings.model_calls_off_max_wait_days,

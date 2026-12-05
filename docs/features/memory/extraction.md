@@ -705,17 +705,17 @@ On an Anthropic model, a replay's calls ask the provider to keep their cached sy
 prompt for one hour instead of its default five minutes
 (`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`). The provider reads a cached
 system prompt only when all of it matches: the instructions, the namespace's categories,
-the request's `extraction_instructions` and the operator policy. Replays that send the
-same system prompt start minutes apart, so with five minutes most of them write it
-again. A one-hour write costs 2x the input rate against 1.25x, and a call that finds the
-prompt reads it at 0.1x or less: `1h` costs less once about four in ten of the calls
-that would write again find it inside the hour. Set `5m` when calls with the same system
-prompt start less than five minutes apart, or more than an hour apart: a namespace with
-its own categories or policy that is replayed less than once an hour, or requests that
-each send different `extraction_instructions`, write at 2x and read nothing. A model or
-gateway that refuses the lifetime is answered on the default: the call is re-sent
-without it, and the worker stops asking that model until the process restarts. Inline
-extraction and every other caller keep five minutes.
+the request's `extraction_instructions` and the operator policy. With five minutes, a
+replay that starts more than five minutes after the last one with the same system prompt
+writes it again. A one-hour write costs 2x the input rate against 1.25x, and a call that
+finds the prompt reads it at 0.1x or less: `1h` costs less once about four in ten of the
+calls that would write again find it inside the hour. Set `5m` when calls with the same
+system prompt start less than five minutes apart, or more than an hour apart: a
+namespace with its own categories or policy that is replayed less than once an hour, or
+requests that each send different `extraction_instructions`, write at 2x and read
+nothing. A model or gateway that refuses the lifetime is answered on the default: the
+call is re-sent without it, and the worker stops asking that model until the process
+restarts. Inline extraction and every other caller keep five minutes.
 
 `memory.extraction_status` is an HTTP and SDK view, hidden from MCP. An agent follows up
 on its own batches over MCP, through `loom_op`, with two ops that take the `queue_id`s

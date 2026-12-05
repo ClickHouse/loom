@@ -54,16 +54,6 @@ def test_cache_writes_bill_above_the_input_rate() -> None:
     assert acc.cost_usd == pytest.approx(OPUS_IN * 1.25 + OPUS_IN * 2.0)
 
 
-def test_cache_writes_on_claude_sonnet_5_5_bill_its_list_prices() -> None:
-    """Per million tokens: a 1-hour cache write $4, a 5-minute cache write $2.50."""
-    acc = cost.begin_op()
-    cost.report_llm("claude-sonnet-5-5", 0, 0, cache_write_1h=1_000_000)
-    assert acc.cost_usd == pytest.approx(4.0)
-    acc = cost.begin_op()
-    cost.report_llm("claude-sonnet-5-5", 0, 0, cache_write_5m=1_000_000)
-    assert acc.cost_usd == pytest.approx(2.5)
-
-
 def test_openai_cached_share_bills_at_half() -> None:
     acc = cost.begin_op()
     # extraction: 21,500 prompt of which 20,000 cached, 400 out

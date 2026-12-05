@@ -829,8 +829,13 @@ def test_the_supervisor_pass_reads_its_config_from_settings(
     monkeypatch.setattr(settings, "extraction_queue_lease_seconds", 120)
     monkeypatch.setattr(settings, "extraction_queue_max_attempts", 2)
     monkeypatch.setattr(settings, "extraction_queue_namespace_concurrency", 1)
+    monkeypatch.setattr(settings, "extraction_queue_prompt_cache_ttl", "5m")
     assert worker._config_from_settings() == worker.ExtractionQueueConfig(
-        max_batches_per_pass=5, lease_seconds=120, max_attempts=2, namespace_concurrency=1
+        max_batches_per_pass=5,
+        lease_seconds=120,
+        max_attempts=2,
+        namespace_concurrency=1,
+        prompt_cache_ttl="5m",
     )
 
 
@@ -992,10 +997,10 @@ class _Messages:
 
 
 async def _replayed_and_inline_cache_controls(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cfg: worker.ExtractionQueueConfig
 ) -> list[dict[str, str]]:
-    """The cache breakpoint of a model call one replay makes, then of the same call made
-    outside the worker."""
+    """The cache breakpoint of a model call one replay of a pass under `cfg` makes, then
+    of the same call made outside the worker."""
     from server.llm import anthropic as anthropic_mod
     from server.llm import traits
     from server.memory.app.extract import handler as extract_handler_mod
@@ -1015,7 +1020,7 @@ async def _replayed_and_inline_cache_controls(
         return SimpleNamespace(written=[1])
 
     monkeypatch.setattr(extract_handler_mod, "handle_memory_set_from_messages", _extracts)
-    assert (await worker.run_pass(worker.ExtractionQueueConfig())).done_count == 1
+    assert (await worker.run_pass(cfg)).done_count == 1
     await client.complete("extraction instructions", "an inline call")
     return [body["system"][0]["cache_control"] for body in http.sent]
 
@@ -1024,22 +1029,22 @@ async def _replayed_and_inline_cache_controls(
 async def test_a_replays_model_call_asks_for_the_one_hour_cache_and_a_call_outside_does_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Replays of different sessions share the prompt prefix and start minutes apart, past
-    the provider's five-minute default; every other caller keeps that default."""
-    assert await _replayed_and_inline_cache_controls(monkeypatch) == [
+    """A replay that starts more than five minutes after the last one with the same prompt
+    prefix would write it again on the provider's five-minute default; every other caller
+    keeps that default."""
+    cfg = worker.ExtractionQueueConfig()
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
         {"type": "ephemeral", "ttl": "1h"},
         {"type": "ephemeral"},
     ]
 
 
 @pytest.mark.asyncio
-async def test_the_setting_puts_the_worker_back_on_the_five_minute_cache(
+async def test_a_pass_configured_for_five_minutes_sends_no_lifetime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "extraction_queue_prompt_cache_ttl", "5m")
-    assert await _replayed_and_inline_cache_controls(monkeypatch) == [
+    cfg = worker.ExtractionQueueConfig(prompt_cache_ttl="5m")
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
         {"type": "ephemeral"},
         {"type": "ephemeral"},
     ]
