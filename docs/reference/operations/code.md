@@ -1454,7 +1454,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `verdict` | `Literal['', 'gaps', 'no_source_change', 'nothing_to_check', 'covered_no_gaps', 'unsettled']` | The brief's answer, read off its sections before any of them: gaps (act on `verdict_causes`) \| no_source_change \| nothing_to_check (its source lines are all blank lines in no function) \| covered_no_gaps, each only when every check it rests… |
+| `verdict` | `Literal['', 'gaps', 'no_source_change', 'nothing_to_check', 'covered_no_gaps', 'unsettled']` | The brief's answer, read off its sections before any of them: gaps (act on `verdict_causes`) \| no_source_change \| nothing_to_check (its source lines are all blank lines in no function) \| covered_no_gaps (never on a coverage claim that… |
 | `verdict_causes` | `list[str]` | The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`, `rationale_check`), or each check that did not run in full or decide, as `<section>:<verdict or cause>` (`tests:not_claimed:3`, `tests:cooccurrence_only:2`… |
 | `pr_number` | `int` | The PR the brief is of (from the stored brief when the request named only `merge_sha`). |
 | `merge_sha` | `str` | The PR's merge commit; '' on an open brief or when no brief was found. |

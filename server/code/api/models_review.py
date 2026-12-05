@@ -119,9 +119,9 @@ class CodeReviewBriefOutput(BaseModel):
 
     # The brief's answer, read off its sections before any of them: gaps (act on
     # `verdict_causes`) | no_source_change | nothing_to_check (its source lines are all
-    # blank lines in no function) | covered_no_gaps, each only when every
-    # check it rests on ran in full, and covered_no_gaps only when no coverage claim rests
-    # on a co-changed test alone | unsettled; '' when no brief was found.
+    # blank lines in no function) | covered_no_gaps (never on a coverage claim that rests
+    # on a co-changed test alone), each only when every check it rests on ran in full |
+    # unsettled; '' when no brief was found.
     verdict: Literal[
         "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
     ] = ""

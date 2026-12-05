@@ -1594,7 +1594,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
         "(`verdict_causes` names each check that did not, and "
-        "`tests:cooccurrence_only:<n>`). "
+        "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
         "test_only | no_src | src), symbols (touched functions with hop-1 "
         "callers and fan-in; the registrations, factories, constructors and "

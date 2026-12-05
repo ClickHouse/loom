@@ -213,6 +213,11 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
     brief = secs()
     brief["tests"]["rows"] = [*claims, home]
     assert rb.brief_verdict(brief) == ("unsettled", ["tests:cooccurrence_only:2"])
+    # a claim that did not decide keeps its tier, and its section verdict names it instead
+    undecided = {"kind": "symbol", "verdict": "unknown", "strongest_tier": "pr_cooccurrence"}
+    brief = secs(tests="partly_covered")
+    brief["tests"]["rows"] = [claims[0], undecided]
+    assert rb.brief_verdict(brief) == ("unsettled", ["tests:partly_covered"])
     brief = secs(tests=("covered", ["not_claimed:1"]), history=("clean", ["not_read:1"]))
     brief["rationale"]["verdict"] = ""
     brief["tests"]["rows"] = claims
