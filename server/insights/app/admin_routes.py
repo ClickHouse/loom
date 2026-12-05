@@ -902,7 +902,8 @@ async def admin_token_mint(
     asked = asked_saves_to(input.saves_to, everything="*" in requested)
 
     jti = new_jti()
-    # each namespace is asked whether it is restricted and whether it is a repository
+    # each namespace is asked whether it is restricted and whether it is a repository,
+    # and the one named before `*` for its kind
     with derived_once():
         async with service_account_change(input.org, name):
             await tokens.refuse_taken_name(input.org, name, creator)
@@ -957,16 +958,18 @@ async def admin_token_mint(
         await note_restricted_grants(
             info, op="admin.token.mint", org=input.org, namespaces=granted, granted_to=sa_subject
         )
-    if info is not None:
-        await _audit_mint(info, input, delegated, sa_subject, jti)
+        if info is not None:
+            await _audit_mint(info, input, delegated, sa_subject, jti)
+        # The token's recorded target: a list token's saves_to, else its writable memory
+        # home before `*` (`caller_home.minted_home`), else "" (it only reads, or follows
+        # its owner's pick).
+        home = minted_home(delegated.as_auth(sa_subject))
+        if home and not (
+            is_memory_home(await kind_map(input.org), home) and delegated.writes(home)
+        ):
+            home = ""
     # Retired: the token's subject is its own, and it is always a service account.
     ignored = sorted({"subject", "is_service_account"} & set(body))
-    # The token's recorded target: a list token's saves_to, else its writable memory home
-    # before `*` (`caller_home.minted_home`), else "" (it only reads, or follows its
-    # owner's pick).
-    home = minted_home(delegated.as_auth(sa_subject))
-    if home and not (is_memory_home(await kind_map(input.org), home) and delegated.writes(home)):
-        home = ""
     saves_to = delegated.saves_to or home
     return TokenMintOutput.model_validate(
         {

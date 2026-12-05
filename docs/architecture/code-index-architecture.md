@@ -87,8 +87,8 @@ it on the host that served the call; every other host's sweep removes its own co
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A lookup of one entry (its classification, its trunk, whether it is a
 repository) derives them all. These calls and passes make one for every entry, memory,
-search hit, directory row, grant, changed file or namespace a token names, and run that
-loop inside `repos.derived_once()`:
+search hit, directory row, grant, changed file, fix, namespace a token names or code name
+a document mentions, and run that loop inside `repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
 - `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
@@ -115,8 +115,8 @@ loop inside `repos.derived_once()`:
   and the health problem's read of it (`tier_health.problem_rows`), which ask each
   failing tier's entry whether it is restricted;
 - a token mint (`service_accounts.create`, `personal_tokens.create`, `admin/token.mint`),
-  which asks each namespace the token names whether it is restricted, for the tracker
-  bound to it and whether it is a repository;
+  which asks each namespace the token names whether it is restricted and whether it is a
+  repository, and the first two for the tracker bound to it;
 - `namespace.list_mine`, which asks each grant a token inherits from its creator whether
   its entry is restricted;
 - `memory.for_file`, which asks each extra namespace and the request's `repo:` tag for
