@@ -40,6 +40,8 @@ import { readSessionState, removeFile, sessionStatePath, writeSessionState } fro
 
 // A whole run shorter than this is not worth a line in a prompt.
 const MIN_WHOLE_SECONDS = 60;
+// A file of one case has no -k selection smaller than itself.
+const MIN_WHOLE_TESTS = 2;
 // The default timeout of one shell call under Claude Code.
 const CALL_TIMEOUT_SECONDS = 120;
 // A run that skipped a larger share of its cases did not run them.
@@ -58,7 +60,10 @@ const RUNS = "test-cost";
 // The repository's row as the session read it last, in the checkout at
 // `root`: `{ read, root, repo, asked, row }`, with the repository's id and
 // the identity the read named (`identity`), which the session's end writes
-// to. It is one row: a read in another checkout takes its place.
+// to. It is one row: a read in another checkout takes its place. It is
+// written at that read alone, and the sweep of day-old state files
+// (`sweepStaleStateFiles`) removes it like any other: a session with no
+// bug report after that stores nothing.
 const ROW = "test-cost-row";
 
 /** `file`, a path in the checkout, when it may be sent, else "". */
@@ -93,16 +98,17 @@ const ofFile = (run, cost) => Boolean(cost.file) && run.file.split(path.sep).joi
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
  *  report it wrote. A report whose first case is in another file is another
  *  run's (`ofFile`). A run counts when no more than `MAX_SKIPPED_SHARE` of
- *  its cases were skipped, and a whole run when no case failed either: one
- *  that ran where its cases skip, or stopped at a failure, took less. The
- *  file is put last, and the bound drops the one least recently run that is
- *  not the one with the costliest whole run: that run is what the session's
- *  end stores. */
+ *  its cases were skipped, and a whole run when no case failed either and
+ *  it ran `MIN_WHOLE_TESTS` cases or more: one that ran where its cases
+ *  skip, or stopped at a failure, took less. The file is put last, and the
+ *  bound drops the one least recently run that is not the one with the
+ *  costliest whole run: that run is what the session's end stores. */
 function add(state, run, cost) {
   if (!ofFile(run, cost)) return;
   const { [run.file]: seen = {}, ...files } = state.files || {};
   const ran = cost.skipped <= cost.tests * MAX_SKIPPED_SHARE;
-  const whole = run.whole && ran && !cost.failed && cost.seconds > (seen.whole?.seconds ?? -1);
+  const counts = run.whole && ran && !cost.failed && cost.tests >= MIN_WHOLE_TESTS;
+  const whole = counts && cost.seconds > (seen.whole?.seconds ?? -1);
   const next = {
     ...seen,
     ...(whole ? { whole: { tests: cost.tests, seconds: cost.seconds } } : {}),
@@ -329,11 +335,11 @@ function median(samples, tests) {
  * whole run then replaces.
  *
  * The row's own file is revised by the session's runs of it: its whole run,
- * where that is more than a quarter away from the stored seconds, down as
- * well as up, and the middle of its filtered runs, where the row has none or
- * one more than a quarter away. Another file takes the row with a whole run
- * of `MIN_WHOLE_SECONDS` or more that is over a quarter longer than the
- * row's file takes.
+ * where that is more than a quarter and two seconds away from the stored
+ * seconds (`apart`), down as well as up, and the middle of its filtered
+ * runs, where the row has none or one that far away. Another file takes the
+ * row with a whole run of `MIN_WHOLE_SECONDS` or more that is over a quarter
+ * longer than the row's file takes.
  */
 export function revised(runs, row) {
   if (row && !row.path) return null;

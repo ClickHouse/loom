@@ -459,6 +459,11 @@ test("a report is the command's whose output shows the summary with the report's
   inTmp(t, (cwd, file) => {
     const note = (command, output, xml) => noteCommand(SESSION, { command, output, report: read(xml), cwd });
     const whole = (seconds) => ({ tests: 8000, seconds });
+    // A file of one case has no selection smaller than itself: its whole run is not kept.
+    note(WHOLE_COMMAND, "1 passed in 300.00s", report({ tests: 1, time: "300.0" }));
+    assert.deepEqual(runs(), { files: {} });
+    note(WHOLE_COMMAND, "2 passed in 61.00s", report({ tests: 2, time: "61.0" }));
+    assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 2, seconds: 61 } } } });
     note(WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
     assert.deepEqual(runs(), { files: { [file]: { whole: whole(140) } } });
     note(FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED);
@@ -1055,7 +1060,7 @@ test("the launcher at an agent's SessionEnd reads the pending run's report and e
   assert.equal(fs.existsSync(box.runs), false);
 });
 
-test("nothing is stored for a whole run under 60 s, a command of two runs, two paths or a command before the run, or with session memory off", {
+test("nothing is stored for a whole run under 60 s or of one case, a command of two runs, two paths or a command before the run, or with session memory off", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t);
@@ -1063,6 +1068,8 @@ test("nothing is stored for a whole run under 60 s, a command of two runs, two p
   const cases = [
     // Under 60 s: noted, and no first row.
     [`python -m pytest ${FILE} -q`, "8000 passed in 59.40s", report({ tests: 8000, time: "59.4" }), {}, whole(59)],
+    // One case: no -k selection is smaller than the file, and its whole run is not kept.
+    [`python -m pytest ${FILE} -q`, "1 passed in 300.00s", report({ tests: 1, time: "300.0" }), {}, {}],
     // Two runs, two paths, and a selection that is not by name: nothing is noted.
     [`pytest ${FILE} -q; pytest ${FILE} -k parse -q`, WHOLE_OUTPUT, WHOLE, {}, null],
     [`pytest ${FILE} tests/test_small.py -q`, WHOLE_OUTPUT, WHOLE, {}, null],
@@ -1078,7 +1085,8 @@ test("nothing is stored for a whole run under 60 s, a command of two runs, two p
     // The session's prompt read the row, a miss: its end may store a first one.
     assert.equal(server.sent("memory.get").length, at + 1, command);
     await afterCommand(box, command, output, xml, extra);
-    assert.deepEqual(readJsonFile(box.runs, null), seen && { files: { [box.file]: seen } }, command);
+    const files = seen?.whole ? { [box.file]: seen } : {};
+    assert.deepEqual(readJsonFile(box.runs, null), seen && { files }, command);
     assert.equal(readJsonFile(box.row, {}).row, null, command);
     await endSession(box, extra);
     await settled(box);

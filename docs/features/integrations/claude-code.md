@@ -1699,7 +1699,8 @@ checkout, that names one test file and nothing else to run, the hook reads the n
 cases and the seconds pytest writes at the head of the result file, and keeps them in the
 session's private state, by the file:
 
-- a whole run counts when no case failed, and the costliest one of each file is kept;
+- a whole run of two cases or more counts when no case failed, and the costliest one of
+  each file is kept. A file of one case has no `-k` selection smaller than itself;
 - a run filtered with `-k` counts as filtered, and a file's filtered time is the middle
   of the session's last 15 filtered runs of it that ran fewer cases than the whole file;
 - a run that skipped more than a tenth of its cases counts as neither: a run on a machine
@@ -1767,8 +1768,9 @@ bug report read the row writes, a miss included, so it knows what it replaces:
 
 - with no row, the session's costliest whole run is stored when it took 60 s or more;
 - the row's own file is revised by the session's whole run of it when that is more than
-  a quarter away from the stored seconds, down as well as up, and by its filtered time
-  when the row has none or the session's is more than a quarter and two seconds away;
+  a quarter and two seconds away from the stored seconds, down as well as up, and by its
+  filtered time when the row has none or the session's is more than a quarter and two
+  seconds away;
 - another file takes the row with a whole run of 60 s or more that is over a quarter
   longer than the row's file takes, and any such run takes a row whose file the checkout
   no longer holds.
@@ -1823,6 +1825,13 @@ What it does not do:
 - a session stores only where it ends in the checkout of the row it read last: one that
   ends in a checkout whose row it read before a bug report in another checkout stores
   nothing;
+- a session that stays open for more than a day loses what it keeps for this: any
+  session's start removes the state files untouched for a day. The row is written when a
+  bug report reads it and not again: once it is removed, the session stores nothing
+  unless a later bug report reads the row again. What the session noted of its runs goes
+  a day after the last run it noted. A session that runs no pytest for a day has no test
+  report after that: its bug reports read no row and print no line, and its runs are not
+  noted;
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not;
 - the session keeps one run that outlives its call. A later one of another test file
@@ -1870,7 +1879,8 @@ What it does not do:
 
 `LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
 and the write, and [`code` mode](#modes) all three. What a session noted and the row it
-read are removed from its private state when it ends, whatever it stores.
+read are removed from its private state when it ends, whatever it stores, and a day after
+their last write where it has not ended by then.
 `memory.delete` on the row's key removes the row.
 
 ## The code shunt

@@ -984,9 +984,11 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   named and the checkout it was read in. The state keeps one row, the one
   read last: a later bug report in that checkout asks nothing, one in
   another checkout reads that repository's row in its place, and the
-  session's end writes to the key of the row kept; a read that failed or
-  came late is asked again at the next bug report. namespace.audit leaves
-  reads of the row's key out of its exact-key count (`exact_key_store`
+  session's end writes to the key of the row kept. A read that failed, or
+  had not answered when the process exited, is asked again at the next bug
+  report; one that answered after the search and before the exit is kept,
+  and the next bug report prints its line with no read. namespace.audit
+  leaves reads of the row's key out of its exact-key count (`exact_key_store`
   from rule version 3) and the mentor out of the agent's exact-key reads
   (`HOOK_READ_KEYS` in server/memory/domain/namespace_shapes.py), so the
   read brings neither the namespace-health line nor the mentor's
@@ -1420,9 +1422,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     the report's first `testsuite` (`runCost`, read from the file's first
     4,096 bytes, also for a file over the 2 MB bound). The session's
     private state keeps, for each of eight files, the costliest whole run
-    in which no case failed, and the case count and seconds of its last 15
-    runs filtered with `-k`. The eight are the file with the costliest
-    whole run, which is what the session's end stores, and the seven
+    of two cases or more in which no case failed (a file of one case has
+    no selection smaller than itself), and the case count and seconds of
+    its last 15 runs filtered with `-k`. The eight are the file with the
+    costliest whole run, which is what the session's end stores, and the seven
     others run last. A run that skipped more than a tenth of its cases is not kept: it
     ran where the cases skip, and took less. The skipped cases are the ones
     pytest's last line counts, where the command's output shows it. The
@@ -1522,12 +1525,12 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`revised`). With no row, the costliest whole run is stored when it
     took 60 s or more. The row's own
     file is revised by the session's whole run of it when that is more than
-    a quarter away from the stored seconds, down as well as up, and by the
-    middle of its filtered runs that ran fewer cases than the whole file,
-    when the row has no such time or one more than a quarter and two seconds
-    away. Another file takes the row with a whole run of 60 s or more that
-    is over a quarter longer than the row's file takes, and any such run
-    takes a row whose file the checkout no longer holds. The key is
+    a quarter and two seconds away from the stored seconds, down as well as
+    up, and by the middle of its filtered runs that ran fewer cases than the
+    whole file, when the row has no such time or one more than a quarter and
+    two seconds away. Another file takes the row with a whole run of 60 s
+    or more that is over a quarter longer than the row's file takes, and
+    any such run takes a row whose file the checkout no longer holds. The key is
     `repo:<id>/test-cost/pytest`, one row a repository in the session's
     namespace, tagged `repo:<id>`, `source:<client>` and `test-cost`, with
     `files: []`, so that no file's memory serves it, and
@@ -1559,7 +1562,13 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     the write, and a session in code-only mode notes, stores and prints
     nothing. At SessionEnd `loom-session-memory` removes what the session
     noted and the row it read from the session's state, whatever it
-    stores.
+    stores. In a session that stays open they go with the other state
+    files, at any session's start a day after their last write. The row
+    is written when a bug report reads it and not again: once it is gone,
+    the session stores nothing unless a later bug report reads the row
+    again. The runs go a day after the last one was noted. A session
+    whose report state went that way (**The file's end**, above) reads no
+    row, prints no line and notes no run.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops
     all of it from the session's next start.
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
