@@ -842,6 +842,21 @@ type CostSummaryOutput = wire.CostSummaryOutput
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
 
+// CuratorFinding is a model used by Loom operations.
+type CuratorFinding = wire.CuratorFinding
+
+// CuratorFindings is a model used by Loom operations.
+type CuratorFindings = wire.CuratorFindings
+
+// CuratorProposals is a model used by Loom operations.
+type CuratorProposals = wire.CuratorProposals
+
+// CuratorStatusInput is the request to curator.status.
+type CuratorStatusInput = wire.CuratorStatusInput
+
+// CuratorStatusOutput is the response from curator.status.
+type CuratorStatusOutput = wire.CuratorStatusOutput
+
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
 
@@ -3358,6 +3373,7 @@ type Client struct {
 	Context          ContextService
 	Conversation     ConversationService
 	Cost             CostService
+	Curator          CuratorService
 	Decision         DecisionService
 	Erasure          ErasureService
 	ExtractionPolicy ExtractionPolicyService
@@ -3406,6 +3422,7 @@ func (c *Client) initServices() {
 	c.Context = ContextService{client: &c.clientTransport}
 	c.Conversation = ConversationService{client: &c.clientTransport}
 	c.Cost = CostService{client: &c.clientTransport}
+	c.Curator = CuratorService{client: &c.clientTransport}
 	c.Decision = DecisionService{client: &c.clientTransport}
 	c.Erasure = ErasureService{client: &c.clientTransport}
 	c.ExtractionPolicy = ExtractionPolicyService{client: &c.clientTransport}
@@ -3478,6 +3495,9 @@ type ConversationService struct{ client *clientTransport }
 
 // CostService provides the operations on Client.Cost.
 type CostService struct{ client *clientTransport }
+
+// CuratorService provides the operations on Client.Curator.
+type CuratorService struct{ client *clientTransport }
 
 // DecisionService provides the operations on Client.Decision.
 type DecisionService struct{ client *clientTransport }
@@ -5028,6 +5048,19 @@ func (s CostService) Summary(ctx context.Context, in CostSummaryInput) (*CostSum
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CostSummaryOutput](s.client, ctx, "cost.summary", in)
+}
+
+// Status calls curator.status.
+// Use WithInput to supply additional request fields.
+func (s CuratorService) Status(ctx context.Context, opts ...Option[CuratorStatusInput]) (*CuratorStatusOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CuratorStatusOutput](s.client, ctx, "curator.status", in)
 }
 
 // Chain calls decision.chain.

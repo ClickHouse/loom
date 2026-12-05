@@ -137,6 +137,7 @@ OpName = Literal[
     "cost.budget_status",
     "cost.record_turns",
     "cost.summary",
+    "curator.status",
     "decision.chain",
     "decision.outcome",
     "decision.precedents",
@@ -528,6 +529,7 @@ OP_NAMES: tuple[str, ...] = (
     "cost.budget_status",
     "cost.record_turns",
     "cost.summary",
+    "curator.status",
     "decision.chain",
     "decision.outcome",
     "decision.precedents",
@@ -1996,6 +1998,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "curator.status": OpSpec(
+        "curator.status",
+        "CuratorStatusInput",
+        "CuratorStatusBody",
+        "CuratorStatusOutput",
+        True,
+        "admin",
+        "experimental",
+        1500,
+        False,
+        False,
     ),
     "decision.chain": OpSpec(
         "decision.chain",
@@ -9826,6 +9840,73 @@ class CostSummaryRow(TypedDict, total=False):
     latency_p99_ms: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+
+
+class CuratorStatusInput(TypedDict, total=False):
+    "Report a namespace's proposal queue and the facts that need a second look."
+
+    org: Required[str]
+    namespace: Required[str]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    limit: NotRequired[int]
+
+
+class CuratorStatusBody(TypedDict, total=False):
+    "Report a namespace's proposal queue and the facts that need a second look."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    limit: NotRequired[int]
+
+
+class CuratorStatusOutput(TypedDict, total=False):
+    "Each section asked for; a section not asked for is null."
+
+    proposals: NotRequired[Optional["CuratorProposals"]]
+    flagged: NotRequired[Optional["CuratorFindings"]]
+    stale: NotRequired[Optional["CuratorFindings"]]
+
+
+class CuratorProposals(TypedDict, total=False):
+    "The proposal queue in counts; no proposal's value is read."
+
+    pending: NotRequired[int]
+    oldest_days: NotRequired[int]
+    filed_7d: NotRequired[int]
+    decided_7d: NotRequired[int]
+    over_scan_cap: NotRequired[bool]
+    unavailable: NotRequired[str]
+
+
+class CuratorFindings(TypedDict, total=False):
+    "One section's findings, or why it has none to show."
+
+    items: NotRequired[list["CuratorFinding"]]
+    unavailable: NotRequired[str]
+
+
+class CuratorFinding(TypedDict, total=False):
+    "One fact that needs a second look, and the write that fixes it."
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+    code: Required[str]
+    title: Required[str]
+    count: NotRequired[int]
+    ref: NotRequired[str]
+    apply: NotRequired[Optional["TuneApply"]]
+
+
+class TuneApply(TypedDict, total=False):
+    "The ordinary write that would apply a proposal, for a person to approve."
+
+    op: Required[str]
+    via: NotRequired[Literal["op", "admin_route", "environment"]]
+    args: Required[dict[str, Any]]
+    args_complete: NotRequired[bool]
+    required_role: Required[str]
+    guard: Required[str]
 
 
 class DecisionChainInput(TypedDict, total=False):
@@ -18597,17 +18678,6 @@ class TuneEvidence(TypedDict, total=False):
     supporting: NotRequired[list["FindingEvidence"]]
     counter_count: NotRequired[Optional[int]]
     documents: NotRequired[list[str]]
-
-
-class TuneApply(TypedDict, total=False):
-    "The ordinary write that would apply a proposal, for a person to approve."
-
-    op: Required[str]
-    via: NotRequired[Literal["op", "admin_route", "environment"]]
-    args: Required[dict[str, Any]]
-    args_complete: NotRequired[bool]
-    required_role: Required[str]
-    guard: Required[str]
 
 
 class ChunkingPreview(TypedDict, total=False):

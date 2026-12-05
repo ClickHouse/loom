@@ -696,6 +696,15 @@
             ]
           }
         },
+        "curator": {
+          "class": "CuratorOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "decision": {
           "class": "DecisionOps",
           "methods": {
