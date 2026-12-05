@@ -126,6 +126,7 @@ async def load_target(
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
+        live = [r for r in mine if r["active"]]  # a deleted account signs no one in
         names: dict[str, Mapping[str, Any]] = {str(r["namespace"]): r for r in mine}
         for r in mine:  # a released alias still redirects to its account
             for alias in r.get("released_aliases") or []:
@@ -141,9 +142,9 @@ async def load_target(
         out[org] = TargetOrg(
             namespaces=names,
             subjects=frozenset(
-                {str(r["namespace"]) for r in mine if is_account(r)}
+                {str(r["namespace"]) for r in live if is_account(r)}
                 | {str(g["subject"]) for g in grants if g["org"] == org}
-                | {str(r["owner_email"]) for r in mine if r.get("owner_email")}
+                | {str(r["owner_email"]) for r in live if r.get("owner_email")}
             ),
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])
@@ -1142,7 +1143,9 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
 
     t = (d.target_org, d.target)
     groups: dict[tuple[str, str, str], list[Any]] = {}
-    for m in memories:  # each live at the run's start (`_kept`); at most _BATCH, one call
+    # Each live at the run's start (`_kept`); at most _BATCH, one call per agent, user and
+    # session.
+    for m in memories:
         groups.setdefault((m.agent, m.user_id, m.session_id), []).append(m)
     for (agent, user_id, session_id), rows in groups.items():
         # Read again just before the call: a key the target's owners wrote since `_kept`
@@ -1386,5 +1389,5 @@ async def apply(
             s: [r for r in bundle.records(s) if r["org"] in p.orgs]
             for s in ("service_accounts", "bots", "connected_accounts")
         },
-        "left_behind": bundle.manifest.get("left_behind", {}),
+        "left_behind": bundle.manifest["left_behind"],
     }

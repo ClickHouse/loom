@@ -4,6 +4,7 @@ lands a source name or subject on someone else's."""
 from __future__ import annotations
 
 import gzip
+import json
 import re
 import stat
 import uuid
@@ -85,12 +86,14 @@ def _plan(
 
 
 def _finish(w: BundleWriter, meta: dict[str, Any]) -> dict[str, Any]:
-    """`w` finished with every section, as an export finishes one: those the test does not
-    write are empty."""
-    for name in sorted(SECTIONS - set(w._sections)):
-        with w.section(name):
-            pass
-    return w.finish(meta)
+    """`w` finished as an export finishes one: with every section, those the test does
+    not write empty, and with nothing left behind unless the test says so."""
+    for name in sorted(SECTIONS):
+        if not (w.out / f"{name}.jsonl.gz").exists():
+            with w.section(name):
+                pass
+    nothing = {"code_repos": [], "knowledge_sources": [], "rows": []}
+    return w.finish({"left_behind": nothing, **meta})
 
 
 def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
@@ -119,14 +122,18 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         fh.write(b'{"memory_id":"m2"}\n')
     with pytest.raises(BundleError, match="differs from the manifest"):
         Bundle.open(out)
-    # A manifest no export wrote, missing a section, is refused, not read as empty.
-    partial = tmp_path / "partial"
-    w = BundleWriter(partial)
+    # A bundle missing a section is refused, never read as empty: no export finishes one,
+    # and a manifest that lacks one is no export's.
+    w = BundleWriter(tmp_path / "partial")
     with w.section("memories"):
         pass
-    w.finish({"source": {"deployment_id": SOURCE}})
-    with pytest.raises(BundleError, match="has no blacklist, .*, revoked, .* section: no export"):
-        Bundle.open(partial)
+    with pytest.raises(BundleError, match="lacks sections an export writes: blacklist, bots"):
+        w.finish({"source": {"deployment_id": SOURCE}})
+    manifest = json.loads((out / "manifest.json").read_text())
+    del manifest["sections"]["revoked"]
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(BundleError, match="lacks sections an export writes: revoked$"):
+        Bundle.open(out)
     (out / "manifest.json").unlink()
     with pytest.raises(BundleError, match="did not finish"):
         Bundle.open(out)
@@ -278,7 +285,11 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
     rows = [_ns("acme", "team", "sa:ci"), _ns("acme", "notes", "bob@x")]
     p = _plan(rows, subjects={"sa:ci", "bob@x"})
     bundle = SimpleNamespace(
-        manifest={"content": {"acme": ["team", "notes"]}, "source": {"deployment_id": SOURCE}},
+        manifest={
+            "content": {"acme": ["team", "notes"]},
+            "source": {"deployment_id": SOURCE},
+            "left_behind": {"code_repos": [], "knowledge_sources": [], "rows": []},
+        },
         records=lambda name: rows if name == "namespaces" else [],
         rows=lambda name: 0,
     )
@@ -822,6 +833,32 @@ def test_the_map_names_only_what_the_bundle_holds_and_whom_a_namespace_can_name(
         assert len(p.problems) == 1 and repr(named) in p.problems[0], p.problems
     fine = {"subjects": {"acme/bob@x": "carla"}}
     assert _plan(rows, subjects={"bob@x"}, target=target, rules=fine).problems == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted account signs no one in, and a deleted namespace's owner is no one by it:
+    neither is a subject of the target org a map may name."""
+    from server.cli import instance_import as imp
+    from tests.unit.clickhouse_local import KeptCH
+
+    ch = KeptCH(tmp_path, ddl("namespaces"), ddl("namespace_grants"), ddl("audit_log"))
+    await ch.execute(
+        "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "
+        "password_hash) VALUES ('t', 'alice', 'memory', 1, 'alice', 'h'), "
+        "('t', 'bob', 'memory', 0, 'bob', 'h'), ('t', 'team', 'memory', 1, 'dave', ''), "
+        "('t', 'old', 'memory', 0, 'carol', '')"
+    )
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in await ch.query_all(sql, params):
+            yield r
+
+    monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    targets, _ = await imp.load_target(ch, ["t"])
+    assert targets["t"].subjects == {"alice", "dave"}
 
 
 async def test_a_resume_counts_what_the_postgres_authority_holds(

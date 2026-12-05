@@ -118,6 +118,8 @@ class BundleWriter:
 
     def finish(self, meta: Mapping[str, Any]) -> dict[str, Any]:
         """Write the manifest, which marks the bundle complete, and return it."""
+        if missing := sorted(SECTIONS - set(self._sections)):
+            raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
         sections = {}
         for name, s in sorted(self._sections.items()):
             sha, size = _sha256_file(self.out / s.file)
@@ -194,8 +196,8 @@ class Bundle:
                 f"{path} is bundle version {manifest.get('version')}; this build reads {VERSION}"
             )
         if missing := sorted(SECTIONS - set(manifest.get("sections", {}))):
-            raise BundleError(f"{path} has no {', '.join(missing)} section: no export wrote it")
-        for name, s in manifest.get("sections", {}).items():
+            raise BundleError(f"{path} lacks sections an export writes: {', '.join(missing)}")
+        for name, s in manifest["sections"].items():
             file = Path(s["file"])
             if file.name != s["file"] or file.suffixes[-2:] != [".jsonl", ".gz"]:
                 raise BundleError(f"section {name!r} names a file outside the bundle")

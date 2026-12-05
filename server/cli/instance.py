@@ -127,12 +127,12 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     for section in ("service_accounts", "bots", "connected_accounts"):
         if n := bundle.rows(section):
             print(f"  {section}: {n} to set up again on the target (listed by --apply)")
-    left = bundle.manifest.get("left_behind") or {}
+    left = bundle.manifest["left_behind"]
     counted: dict[str, int] = {}
-    for r in left.get("rows") or []:
+    for r in left["rows"]:
         counted[r["kind"]] = counted.get(r["kind"], 0) + int(r["n"])
     for kind in ("code_repos", "knowledge_sources"):
-        if n := len(left.get(kind) or []):
+        if n := len(left[kind]):
             print(f"  left behind: {kind}: {n} to register again")
     for kind, n in sorted(counted.items()):
         print(f"  left behind: {kind}: {n} row(s)")
