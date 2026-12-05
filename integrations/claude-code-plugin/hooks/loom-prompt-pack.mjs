@@ -219,9 +219,9 @@ function renderLookup(lookup, body, response, repo) {
 
 /** The test line for the pointers of a search answer that were sent, or "":
  *  for the file `checkPointer` reads from them, inside what is left of the
- *  prompt's bound, which ends at `until`. The test gate's library is loaded only
- *  for a prompt that has such a file, and the test is noted so the gate does not
- *  name it again. */
+ *  prompt's bound, which ends at `until`. It loads the test gate's library only
+ *  for a prompt that has such a file (a bug report's cost line loads it too:
+ *  `costNote`), and the test is noted so the gate does not name it again. */
 async function testLine(pointers, prompt, root, payload, until) {
   const rel = checkPointer(pointers, prompt);
   const left = until - Date.now();
@@ -234,7 +234,9 @@ async function testLine(pointers, prompt, root, payload, until) {
 }
 
 /** The test cost line of the session's repository, or "" (`costLine` in
- *  lib/test-cost.mjs, loaded only for a bug report). Never rejects. `main`
+ *  lib/test-cost.mjs, loaded only for a bug report, with the test gate's and
+ *  the test report's libraries it imports, whether or not the session has a
+ *  test report). Never rejects. `main`
  *  does not wait for it when the search answers first, and neither does the
  *  launcher, which exits with the answer; a script started on its own stays
  *  until the read has settled or the exit grace has passed (`scheduleExit`). */
