@@ -1410,7 +1410,7 @@ async def test_a_registration_reads_the_history_of_its_own_file() -> None:
         path = path or own.get(body["name"], "")
         return {
             "verdict": "history",
-            "symbol": {"path": path or "src/other/elsewhere.cpp"},  # a bare name: another file
+            "symbol": {"path": path or "src/other/elsewhere.cpp"},  # a bare name: elsewhere
             "summary": {"prs_total": 3, "fix_prs": 1, "reverts": int(not path)},
         }
 
