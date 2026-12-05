@@ -224,7 +224,8 @@ kept as a grant for whoever signs up under that handle later.
 Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
 provider verifies every account's email, so an email no account holds is granted as typed
 through `grants.create` instead, and reaches that person at their first sign-in. There is
-no link to pass on.
+no link to pass on. The address is checked as for a link: a list, a display name or a
+domain without a dot is refused, since no identity provider signs anyone in as it.
 
 For a person whose tokens Loom does not mint at sign-in (an upstream gateway's,
 `loom mint-token`'s, or a trusted caller's on their behalf), an email gets a link too,

@@ -18,8 +18,7 @@ from server.identity.domain.invites import Invite
 
 TABLE = "loom.namespace_invites"
 _COLUMNS = (
-    "org, namespace, invite_id, email, role, created_by, created_at, expires_at, state, "
-    "accepted_by, changed_at"
+    "org, namespace, invite_id, email, role, created_by, created_at, expires_at, state, accepted_by"
 )
 
 

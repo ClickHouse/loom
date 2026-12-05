@@ -65,6 +65,24 @@ async def test_the_authenticated_caller_is_the_granter(inserted: list[dict[str, 
 
 
 @pytest.mark.asyncio
+async def test_an_accepted_invitation_is_granted_by_its_maker(
+    inserted: list[dict[str, Any]],
+) -> None:
+    """The accepter signs in and calls; the row names the invitation's maker."""
+    set_current_auth(
+        AuthInfo(
+            subject="bob",
+            org="o",
+            namespaces=("home",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    await grants_mod.create_grant(_create(granted_by="the-ceo"), issuer="ann")
+    assert [(r["subject"], r["granted_by"]) for r in inserted] == [("bob", "ann")]
+
+
+@pytest.mark.asyncio
 async def test_auth_off_keeps_the_body_value(inserted: list[dict[str, Any]]) -> None:
     set_current_auth(None)
     await grants_mod.handle_grants_create(_create(granted_by="ops"))

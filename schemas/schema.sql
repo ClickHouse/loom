@@ -3426,7 +3426,6 @@ CREATE TABLE IF NOT EXISTS loom.namespace_invites
     `expires_at` UInt32,
     `state` LowCardinality(String) DEFAULT 'open',
     `accepted_by` String DEFAULT '',
-    `changed_at` DateTime64(3, 'UTC'),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
 )
 ENGINE = ReplacingMergeTree(version)

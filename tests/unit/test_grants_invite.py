@@ -880,6 +880,10 @@ async def test_where_sign_in_is_single_sign_on_only_an_email_is_granted_as_typed
     assert (out.outcome, out.subject, out.link_path) == ("granted", "New@Example.com", "")
     assert [(g.subject, g.role) for g, _ in world.grants] == [("New@Example.com", "writer")]
     assert world.invites == {} and world.mail == []
+    # The address is checked as for a link: one no identity provider signs in as is refused.
+    with pytest.raises(ValidationError, match="not an email address"):
+        await invite("alice@corp")
+    assert len(world.grants) == 1
 
 
 def test_a_state_this_build_does_not_know_is_closed() -> None:
@@ -1142,8 +1146,8 @@ async def test_every_write_of_an_invitation_carries_every_column() -> None:
         expires_at=1,
     )
     await invites_repo.put(invite, ch=ch)  # type: ignore[arg-type]
-    await invites_repo.put(invite.accepted("lee", made), ch=ch)  # type: ignore[arg-type]
-    await invites_repo.put(invite.forgotten(made), ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(invite.accepted("lee"), ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(invite.forgotten(), ch=ch)  # type: ignore[arg-type]
     assert [sorted(r) for r in ch.rows] == [sorted(column_names("namespace_invites"))] * 3
     assert [(r["state"], r["accepted_by"], r["version"]) for r in ch.rows] == [
         ("open", "", 1),

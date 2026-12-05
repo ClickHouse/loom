@@ -43,30 +43,27 @@ class Invite:
     expires_at: int
     state: str = "open"
     accepted_by: str = ""
-    changed_at: datetime | None = None
 
     def is_open(self, now: int) -> bool:
         return self.state == "open" and now < self.expires_at
 
-    def accepted(self, by: str, at: datetime) -> Invite:
-        return replace(self, state="accepted", accepted_by=by, changed_at=at)
+    def accepted(self, by: str) -> Invite:
+        return replace(self, state="accepted", accepted_by=by)
 
-    def cancelled(self, at: datetime) -> Invite:
-        return replace(self, state="cancelled", changed_at=at)
+    def cancelled(self) -> Invite:
+        return replace(self, state="cancelled")
 
-    def unclaimed(self, at: datetime) -> Invite:
+    def unclaimed(self) -> Invite:
         """Naming no accepter: one whose grant never landed, on a link closed meanwhile."""
-        return replace(self, accepted_by="", changed_at=at)
+        return replace(self, accepted_by="")
 
-    def forgotten(self, at: datetime) -> Invite:
+    def forgotten(self) -> Invite:
         """Its maker's name taken off, and closed if it was open."""
         state = "cancelled" if self.state == "open" else self.state
-        return replace(self, created_by="", state=state, changed_at=at)
+        return replace(self, created_by="", state=state)
 
     def row(self) -> dict[str, Any]:
-        out = asdict(self)
-        out["changed_at"] = self.changed_at or self.created_at
-        return out
+        return asdict(self)
 
     @classmethod
     def from_row(cls, r: dict[str, Any]) -> Invite:
@@ -81,5 +78,4 @@ class Invite:
             expires_at=int(r["expires_at"]),
             state=str(r["state"]),
             accepted_by=str(r["accepted_by"]),
-            changed_at=as_aware_utc(r["changed_at"]),
         )

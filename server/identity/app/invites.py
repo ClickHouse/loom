@@ -316,7 +316,7 @@ async def handle_grants_cancel_invite(input: GrantsCancelInviteInput) -> GrantsC
         # An accepted one is closed too, so an accept whose grant then fails leaves it
         # closed rather than open again after the cancel.
         if was_open or invite.state == "accepted":
-            await invites_repo.put(invite.cancelled(datetime.now(UTC)))
+            await invites_repo.put(invite.cancelled())
     return GrantsCancelInviteOutput(cancelled=was_open)
 
 
@@ -368,7 +368,7 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
             # Spent under the claim, before the grant: a link never lets two people in. The
             # grant takes its own claims after this one, as `grant_claims` orders them.
             spent = invite
-            await invites_repo.put(invite.accepted(subject, datetime.now(UTC)))
+            await invites_repo.put(invite.accepted(subject))
         held = await _grant(invite, role, subject)
     except BaseException:
         if spent is not None:
@@ -418,7 +418,7 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
         else:
             # Closed meanwhile (a cancel, or an erasure that took the maker off): it stays
             # closed, and names no accepter, since no grant landed.
-            await invites_repo.put(current.unclaimed(datetime.now(UTC)))
+            await invites_repo.put(current.unclaimed())
 
 
 def invite_audit_subject(input: GrantsInviteInput, response: dict[str, Any]) -> dict[str, Any]:
@@ -473,6 +473,6 @@ async def forget_maker(org: str, maker: str) -> int:
         async with invite_change(org, found.namespace, found.invite_id):
             invite = await invites_repo.get(org, found.namespace, found.invite_id)
             if invite is not None and invite.created_by == maker:
-                await invites_repo.put(invite.forgotten(datetime.now(UTC)))
+                await invites_repo.put(invite.forgotten())
                 changed += 1
     return changed

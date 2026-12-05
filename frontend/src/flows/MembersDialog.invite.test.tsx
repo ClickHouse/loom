@@ -73,8 +73,8 @@ describe("MembersDialog invites a person", () => {
       });
     await add("pat@example.com");
     expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "pat@example.com", "writer");
-    const status = await screen.findByRole("status");
-    expect(status).toHaveTextContent("Emailed an invitation to pat@example.com.");
+    const notice = await screen.findByText(/Emailed an invitation to pat@example\.com\./);
+    const status = notice.closest('[role="status"]') as HTMLElement;
     expect(within(status).getByText(invited.url)).toBeInTheDocument();
     const open = await screen.findByRole("region", { name: "Open invitations" });
     expect(open).toHaveTextContent("pat@example.com");
@@ -86,7 +86,7 @@ describe("MembersDialog invites a person", () => {
     await add("Robin");
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer", "ok"));
     expect(invites.invite).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/send them this link/)).toBeNull();
     expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
   });
 
@@ -100,7 +100,7 @@ describe("MembersDialog invites a person", () => {
     await user.type(field, "pat@example.com{Enter}");
     await user.type(field, "{Enter}");
     answer(invited);
-    await screen.findByRole("status");
+    await screen.findByText(/Emailed an invitation/);
     expect(invites.invite).toHaveBeenCalledTimes(1);
   });
 

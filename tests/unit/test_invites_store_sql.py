@@ -48,7 +48,7 @@ async def test_the_newest_state_wins_and_each_read_finds_what_it_promises(
 ) -> None:
     ch = KeptCH(tmp_path, ddl("namespace_invites"))
     await invites_repo.put(_invite("a"), ch=ch)  # type: ignore[arg-type]
-    await invites_repo.put(_invite("a").accepted("lee", MADE), ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(_invite("a").accepted("lee"), ch=ch)  # type: ignore[arg-type]
     await invites_repo.put(_invite("b"), ch=ch)  # type: ignore[arg-type]
     soon = int(time.time()) + 3600  # past it for the open list, short of the table's TTL
     await invites_repo.put(_invite("c", expires_at=soon), ch=ch)  # type: ignore[arg-type]
@@ -57,7 +57,7 @@ async def test_the_newest_state_wins_and_each_read_finds_what_it_promises(
     await invites_repo.put(newer, ch=ch)  # type: ignore[arg-type]
 
     got = await invites_repo.get("acme", "team", "a", ch=ch)  # type: ignore[arg-type]
-    assert got == _invite("a").accepted("lee", MADE)
+    assert got == _invite("a").accepted("lee")
     assert await invites_repo.get("acme", "other", "a", ch=ch) is None  # type: ignore[arg-type]
     listed = await invites_repo.open_on("acme", "team", soon + 1, 10, ch=ch)  # type: ignore[arg-type]
     assert [i.invite_id for i in listed] == ["e", "b"]  # newest first
