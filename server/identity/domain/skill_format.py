@@ -330,11 +330,12 @@ _HIDDEN_RULE = (
 
 
 class _Shape(Exception):
-    """A frontmatter the shape rule refuses; carries the rule's words and the YAML line."""
+    """A frontmatter the shape rule refuses; carries the refusal's sentence and the YAML
+    line. Only this module raises it, so the sentence holds no text from a parser."""
 
-    def __init__(self, rule: str, line: int) -> None:
-        super().__init__(rule)
-        self.rule = rule
+    def __init__(self, holds: str, line: int) -> None:
+        self.rule = f"the frontmatter holds {holds}"
+        super().__init__(self.rule)
         self.line = line
 
 
@@ -369,7 +370,7 @@ def _check_nodes(root: yaml.Node | None) -> yaml.MappingNode:
     """Refuse a root that is no mapping, a key that is no string and a repeated key at any
     depth, on the composed nodes: the built mapping has already merged such keys."""
     if not isinstance(root, yaml.MappingNode):
-        raise _Shape("the frontmatter is not a mapping", 0)
+        raise _Shape("no mapping at its root", 0)
     faults: list[tuple[int, str]] = []
     stack: list[yaml.Node] = [root]
     while stack:
@@ -491,7 +492,7 @@ def _load_frontmatter(text: str, notes: _Notes) -> tuple[yaml.MappingNode, dict[
         finally:
             loader.dispose()
     except _Shape as e:
-        notes.refuse("frontmatter_shape", SKILL_FILE, e.line + 2, f"the frontmatter holds {e.rule}")
+        notes.refuse("frontmatter_shape", SKILL_FILE, e.line + 2, e.rule)
         return None
     except Exception as e:  # noqa: BLE001 — a frontmatter that does not load is a refusal, whatever the parser raises
         mark = getattr(e, "problem_mark", None)

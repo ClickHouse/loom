@@ -87,6 +87,15 @@ def test_more_than_one_document_and_a_root_that_is_no_mapping_are_refused() -> N
     assert _codes("") == {"frontmatter_shape"}
 
 
+def test_a_shape_refusal_says_once_what_the_frontmatter_holds() -> None:
+    def message(frontmatter: str) -> str:
+        (refusal,) = sf.check_package([("SKILL.md", f"---\n{frontmatter}---\n")]).refusals
+        return refusal.message
+
+    assert message("- name\n") == "SKILL.md line 2: the frontmatter holds no mapping at its root"
+    assert message(HEAD + "license: &l MIT\n") == "SKILL.md line 4: the frontmatter holds an anchor"
+
+
 def test_an_unquoted_colon_reports_its_line_and_says_to_quote() -> None:
     report = sf.check_package(
         [("SKILL.md", "---\nname: deploy-notes\ndescription: Use when: deploying\n---\n")]
