@@ -197,6 +197,21 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         "covered_no_gaps",
         [],
     )
+    # a claim covered by a co-changed test file alone is a lead the brief does not settle on
+    claims = [
+        {"kind": "symbol", "verdict": "covered_by", "strongest_tier": tier}
+        for tier in ("executed", "exact_scoped", "pr_cooccurrence", "pr_cooccurrence")
+    ]
+    home = {"kind": "home", "verdict": "add_case_to", "strongest_tier": "pr_cooccurrence"}
+    tests = secs()
+    tests["tests"]["rows"] = [*claims, home]
+    assert rb.brief_verdict(tests) == ("unsettled", ["tests:cooccurrence_only:2"])
+    tests["tests"]["rows"] = [*claims[:2], home]
+    assert rb.brief_verdict(tests) == ("covered_no_gaps", [])
+    # a gap still answers first
+    tests = secs(tests="uncovered")
+    tests["tests"]["rows"] = claims
+    assert rb.brief_verdict(tests) == ("gaps", ["uncovered_symbol"])
     # every gap is named, and a gap answers before anything else
     assert rb.brief_verdict(
         secs(

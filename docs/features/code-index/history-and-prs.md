@@ -260,7 +260,11 @@ values are tried in this order:
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
   `unsettled`.
 - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
-  file-level, every setting is known and the rationale `clear` or `none`.
+  file-level, every setting is known and the rationale `clear` or `none`. A claim settles
+  only on a coverage run or a test that names its subject: one whose strongest evidence
+  is a test file that changed in the same PRs as the source (`pr_cooccurrence`) leaves
+  the brief `unsettled` with `tests:cooccurrence_only:<n>`, though its row and the tests
+  section still say `covered_by` and `covered`.
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four

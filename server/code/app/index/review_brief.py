@@ -66,6 +66,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
+from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
 from server.memory.domain import code_change
@@ -606,6 +607,9 @@ BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
 # coverage claim was read for), `not_read:<n>` on `symbols` (touched functions past
 # `MAX_SYMBOL_ROWS`), `history`, `settings` and `blame`.
 NOT_CLAIMED = "not_claimed"
+# The tests cause for claims whose strongest evidence is a co-changed test file
+# (`cooccurrence_only:<n>`)
+COOCCURRENCE_ONLY = "cooccurrence_only"
 NOT_READ = "not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
 # differ between the commit the diff's old side is and the one the index rows are at
@@ -653,13 +657,16 @@ def brief_verdict(
       outside the index;
     - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
       `settings` that raised or was cut (`<section>:<cause>`), `rationale` not served on
-      this call (`rationale:not_requested`) or `unknown`, or a claim, record or setting
-      that did not decide (`<section>:<verdict>`);
+      this call (`rationale:not_requested`) or `unknown`, a claim, record or setting
+      that did not decide (`<section>:<verdict>`), or a `covered_by` claim whose
+      strongest evidence is a test file that changed in the same PRs
+      (`tests:cooccurrence_only:<n>`);
     - `nothing_to_check`: the PR's source lines are all in no function and leave no
       cause (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
       language the call graph is not built for, `symbols:<verdict>`) is `unsettled`;
-    - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
-      or file-level, every setting is known and the rationale clear.
+    - `covered_no_gaps`: every claim says `covered_by` on a coverage run or a test that
+      names its subject, the regression record is clean or file-level, every setting is
+      known and the rationale clear.
 
     `rationale` is never stored: it counts where this read served it, so a read without
     it (the trivial tier, or `sections` that leave it out) answers `gaps`, `unsettled` or
@@ -708,6 +715,17 @@ def brief_verdict(
         for n in ("tests", "history", "settings")
         for c in (sections.get(n) or {}).get("causes") or []
     ]
+    # A test file that only changed in the same PRs as the source is a lead, not proof:
+    # the claim op says `covered_by` for it, the brief does not settle on it
+    co_changed = sum(
+        1
+        for r in (sections.get("tests") or {}).get("rows") or []
+        if r.get("kind") in ("symbol", "setting")
+        and r.get("verdict") == COVERED_BY
+        and r.get("strongest_tier") == PR_COOCCURRENCE
+    )
+    if co_changed:
+        checks.append(f"tests:{COOCCURRENCE_ONLY}:{co_changed}")
     if v[RATIONALE] not in _SETTLED_RATIONALE:
         checks.append(f"rationale:{v[RATIONALE] or 'not_requested'}")
     if v["tests"] not in ("covered", "no_subjects"):
