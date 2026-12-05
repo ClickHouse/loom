@@ -696,7 +696,8 @@ async def _grants(run: _Run) -> None:
     that role or higher, one a target admin revoked from them. The person is matched as
     the gate matches them (`gate_fold`): a grant under a verified spelling admits, and a
     revocation under any spelling the directory ties to the subject reaches them, as
-    does the row the import would write, whatever its case. A grant is written as
+    does the row the import would write, in any case of its ASCII letters. A grant is
+    written as
     `grants.create` writes one: under its subject for the target (a verified email's
     handle), with a request on that row to raise a grant the person holds past the new
     role still pending; it answers any other request on the row, a request to join
@@ -1218,7 +1219,7 @@ async def _deletion_refusals(run: _Run) -> None:
     for (org, _), d in run.by_source.items():
         firsts.setdefault(org, d)
     # Hashes of the refusals this run wrote, for the counts only: a collision miscounts one.
-    # ponytail: grows with the refusals a run lands, about 70 bytes each.
+    # Grows with the refusals a run lands, about 70 bytes each.
     written: set[int] = set()
     taken = (_deletion_refusal(run, firsts, r) for r in run.bundle.records("memory_refusals"))
     for part in batched((t for t in taken if t is not None), _BATCH):

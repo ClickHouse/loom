@@ -688,6 +688,10 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     # A grant to an email brings the account whose contact it is.
     by_email = [{"org": "acme", "namespace": "team", "subject": "C@x"}]
     assert select_namespaces(rows, by_email, ["team"]) == {"acme": ["alice", "carol", "team"]}
+    # A subject the gate folds onto no account brings none: it folds ASCII letters only.
+    kelvin = [{"org": "acme", "namespace": "team", "subject": "\u212aATE"}]
+    kate = [*rows, _account("acme", "kate", "k@x")]
+    assert select_namespaces(kate, kelvin, ["team"]) == {"acme": ["alice", "team"]}
 
 
 def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
@@ -1920,8 +1924,9 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     """As `grants.create` writes one: a request the grant's role meets is answered, one
     for a higher role stays pending, and one under another spelling is left alone. Each
     row outranks the one it read and the run's own earlier write of it. Case folds as
-    the gate folds it: a revocation of the row it would write holds whatever its case,
-    and a live row the gate matches to no one does not hold the grant back."""
+    the gate folds it: a revocation under the subject it would write holds in any case
+    of its ASCII letters, and a live row the gate matches to no one does not hold the
+    grant back."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1943,7 +1948,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     )
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, "
-        "revoked_at, version) VALUES ('t', 'team', 'Émile@X.test', 'writer', 'active', "
+        "revoked_at, version) VALUES ('t', 'team', 'ÉMILE@X.TEST', 'writer', 'active', "
         f"'{since}', 1), ('t', 'team', 'ÉMILE@Y.TEST', 'writer', 'active', NULL, 1)"
     )
     written: list[dict[str, Any]] = []
