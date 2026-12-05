@@ -109,7 +109,7 @@ def canonical(cases: Sequence[Case]) -> str:
 
 def parse_cases(document: str) -> list[Case]:
     """The cases of a stored revision."""
-    cases: list[Case] = json.loads(document) if document else []
+    cases: list[Case] = json.loads(document)
     return cases
 
 

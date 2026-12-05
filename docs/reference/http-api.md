@@ -489,7 +489,8 @@ Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` and
-`knowledge.citations.check` aside), `knowledge.citations.check`, `knowledge.add`,
+`knowledge.citations.check` aside, and the admin reads `knowledge.suites.get` and
+`knowledge.suites.list`), `knowledge.citations.check`, `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too) and `default`
 (`server/core/ratelimit.py`, `DEFAULT_LIMITS`). Three tiers must all admit it:
 

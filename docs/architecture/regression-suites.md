@@ -24,14 +24,14 @@ the token (`writer_actor`).
 `loom.knowledge_suites` is a plain `MergeTree` ordered by
 `(org, namespace, suite, revision)`, insert only, with no partition and no TTL.
 
-| Column                               | Holds                                                                                |
-| ------------------------------------ | ------------------------------------------------------------------------------------ |
-| `org`, `namespace`, `suite`          | The suite.                                                                           |
-| `revision`                           | Counts from 1.                                                                       |
-| `memory_keys`, `memory_key_prefixes` | What the revision covers, sorted and without duplicates.                             |
-| `case_ids`, `case_kinds`             | The cases' ids and kinds, in id order.                                               |
-| `cases`                              | The cases as canonical JSON: sorted by id, sorted keys, compact. The only case text. |
-| `written_by`, `written_at`           | The publishing actor and the time.                                                   |
+| Column                               | Holds                                                                            |
+| ------------------------------------ | -------------------------------------------------------------------------------- |
+| `org`, `namespace`, `suite`          | The suite.                                                                       |
+| `revision`                           | Counts from 1.                                                                   |
+| `memory_keys`, `memory_key_prefixes` | What the revision covers, sorted and without duplicates.                         |
+| `case_ids`, `case_kinds`             | The cases' ids and kinds, in id order.                                           |
+| `cases`                              | The cases, text included, as canonical JSON: sorted by id, sorted keys, compact. |
+| `written_by`, `written_at`           | The publishing actor and the time.                                               |
 
 A revision is one row and is never rewritten, so a merge has nothing to collapse and a
 read needs no `FINAL`. The current revisions of a namespace are one aggregate: per suite,
@@ -126,9 +126,11 @@ read it:
 - A token narrowed below the namespace (to a user or a session) is refused at the gate:
   a suite row carries no user to filter by.
 - The ops are hidden from MCP, under every toolset.
-- Case text is written to `loom.knowledge_suites` and nowhere else: no memory row,
-  record, embedding or text index. Search, recall, context packs and exports cannot
-  return it.
+- Case text is stored in `loom.knowledge_suites` and reaches no memory row, record,
+  embedding or text index. Search, recall, context packs and exports cannot return it.
+- An answer of `knowledge.suites.get` sent with an `Idempotency-Key` is kept for 24
+  hours in the replay cache (`loom.idempotency`). It is served to the same caller only
+  and removed by the namespace's erasure.
 - The audit row of a publish holds the suite's name, the revisions, the outcome, the
   number of keys, prefixes and cases by kind, the length of the canonical cases and a
   keyed hash prefix of them. It holds no case id and no text. The hash is keyed with

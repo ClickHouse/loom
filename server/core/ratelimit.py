@@ -89,7 +89,9 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # job's status. A dashboard page or an agent polling an ingest issues several in a row,
 # which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
 # would then refuse the namespace's next write. knowledge.inspect stays in knowledge.add:
-# it reports on the whole namespace, so the tight bucket bounds it.
+# it reports on the whole namespace, so the tight bucket bounds it. Every op named here is
+# `read_only` except knowledge.suites.get and knowledge.suites.list: they change nothing,
+# and `read_only` is false for them only because they read at the admin floor.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.dataset_get",
