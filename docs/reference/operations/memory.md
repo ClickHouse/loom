@@ -1555,7 +1555,7 @@ Promote a single source memory to the namespace's shared layer.
 
 ## `memory.proposal_decide`
 
-Accept (→ active, served by default) or reject a list of proposals.
+Accept (→ active, served by default) or reject one pending proposal per key.
 
 `POST /v1/memory.proposal_decide` · MCP `loom_memory_proposal_decide` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -1563,15 +1563,15 @@ Accept (→ active, served by default) or reject a list of proposals.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `memory_keys` | `list[str]` | required | Keys of the proposals to decide; a key that is not a proposal is left as is and reported. |
+| `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Acceptance binds the content the reviewer saw, one canonical hash per key. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds either decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject. |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `decided` | `int` | How many keys were decided. |
-| `results` | `list[MemoryProposalDecision]` | One entry per key: decided or not, its status after, and why not. |
+| `results` | `list[MemoryProposalDecision]` | One entry per key: decided or not, its status after, why not, and the row. |
 
 ## `memory.proposals`
 

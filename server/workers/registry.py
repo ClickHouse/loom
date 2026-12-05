@@ -292,6 +292,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "usage_fold_enabled",
         "usage_fold_interval_seconds",
     ),
+    # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
+    _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",

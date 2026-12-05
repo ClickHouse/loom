@@ -8222,6 +8222,8 @@ type MemoryProposalDecision struct {
 	Decided   bool    `json:"decided"`
 	Status    *string `json:"status,omitempty"`
 	Reason    *string `json:"reason,omitempty"`
+	Code      *string `json:"code,omitempty"`
+	MemoryID  *string `json:"memory_id,omitempty"`
 }
 
 // MemoryProposalsInput is the request to memory.proposals.

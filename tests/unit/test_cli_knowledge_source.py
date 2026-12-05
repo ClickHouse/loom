@@ -3,6 +3,7 @@ refusals it answers on its own, before any request."""
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -228,3 +229,32 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
     args.max_documents = 50
     assert cli._cmd_assign(args) == 0
     assert calls[-1][1]["max_documents"] == 50
+
+
+def _run(argv: list[str]) -> int:
+    """The exit status of `loom knowledge source <argv>`, as the parser dispatches it."""
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    args = parser.parse_args(["source", *argv, "--server-url", "http://x", "--token", "t"])
+    return int(args.func(args))
+
+
+def test_remove_without_confirm_sends_nothing(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    named = ["remove", "--namespace", "fleet-scout", "--name", "notes"]
+    with pytest.raises(SystemExit) as refused:
+        _run(named)
+    assert refused.value.code == 2 and calls == []
+    assert "--confirm" in capsys.readouterr().err
+    # With the name typed again the op gets it as `confirm`, to compare for itself.
+    assert _run([*named, "--confirm", "notes"]) == 0
+    assert calls == [
+        (
+            "knowledge.source.remove",
+            {"name": "notes", "confirm": "notes", "delete_documents": False},
+        )
+    ]
+    # A mismatch is the op's to refuse, and --delete-documents is sent as given.
+    assert _run([*named, "--confirm", "other", "--delete-documents"]) == 0
+    assert calls[-1][1] == {"name": "notes", "confirm": "other", "delete_documents": True}
