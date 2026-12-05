@@ -1365,13 +1365,13 @@ mean turn by 37% and 15%. Per-request latency rose in both pairs (copy p50 by 27
 60%), since two requests in flight share the runner and the worker. In pair A at
 concurrency 1, the seventh pass spent its 45 s mirrored phase before five sources' turns
 started; every other pass reached every source. The two committed concurrency-1 runs, on
-different builds and runners, differ by 23% in pass time and 21% in copy p50, the same
-order as the pass-time effect but less than the latency rise; the two concurrency-2 runs
-differ by under 1% in pass time. This is one run per
-arm in each pair, and there is no interval. The p99 turn in every run is the stalled
-read's turn, about 6 s. Every run wrote all 240 copies, retired two and lapsed the same
-source, the one whose upstream answers 503. Most marks fall in the first five passes,
-while the 40-copy bound spreads the 240 initial copies over six passes.
+different builds and runners, differ by 23% in pass time and by 26% in copy p50 (164 to
+207 ms): the same order as the pass-time effect and as pair A's latency rise, below pair
+B's; the two concurrency-2 runs differ by under 1% in pass time. This is one run per arm
+in each pair, and there is no interval. The p99 turn in every run is the stalled read's
+turn, about 6 s. Every run wrote all 240 copies, retired two and lapsed the same source,
+the one whose upstream answers 503. Most marks fall in the first five passes, while the
+40-copy bound spreads the 240 initial copies over six passes.
 
 **2,000 resources**, at concurrency 2: 100 sources of 20 resources, 5 passes, a 600 s pass
 bound (150 s mirrored phase), a 600 s stale window and 2,000 copies a pass. The first
@@ -1390,17 +1390,17 @@ turns are the 503 source's and the 8 failed requests are the injected faults.
 **Document bound**, at concurrency 2: 100 sources of 20 resources, 4 passes, a 600 s pass
 bound, a 1,200 s stale window and 400 copies a pass. Every pass wrote 400 copies and
 stopped at the document bound (80, 60, 40 and 20 marked turns), so 80 sources were served
-after the fourth pass and 20 never were. No check fell due within the 429 s of passes,
-and the faults never went on. Copy latency was 304 ms p50 and 407 ms p99, higher than in
-the 2,000-resource run, on another runner; the cause was not isolated.
+after the fourth pass and 20 never were. No check fell due within the 429 s of passes, and
+the faults never went on. Copy latency was 304 ms p50 and 407 ms p99, higher than in the
+2,000-resource run, on another runner and build; the cause was not isolated.
 
 Exclusions: a run on a build whose capacity driver did not yet wire the composition root;
 an earlier concurrency-1 run on a build that predated the copy concurrency setting and
 other sync-path changes, and the concurrency-2 run first compared with it, on the build
-that added the setting; and a concurrency-1 run on the defaults whose concurrency-2 partner
-ran on the next build, which leaves it without a same-build pair (its copy p50, 200 ms,
-lies between the two committed concurrency-1 runs). The same-build pairs above replace
-those comparisons.
+that added the setting; and a concurrency-1 run on the defaults whose concurrency-2
+partner ran on the next build, which leaves it without a same-build pair (its copy p50,
+200 ms, lies between the two committed concurrency-1 runs). The same-build pairs above
+replace those comparisons.
 
 Limits: the errors and the lapse in every run come from the injected faults, and a lapse
 is the fail-closed result the [stored copies
