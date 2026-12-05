@@ -1,6 +1,5 @@
-"""The cost ledger prices cached tokens at the provider's cache
-rates — Anthropic reads 0.1x / 5-minute writes 1.25x / 1-hour writes 2x,
-OpenAI reads 0.5x — while the token columns keep counting the whole prompt."""
+"""The cost ledger prices cached tokens at each model's cache rates, the ones
+`cost_accumulator` holds, while the token columns keep counting the whole prompt."""
 
 from __future__ import annotations
 
