@@ -13,6 +13,8 @@ import {
   type PlaceNoun,
   type SourceForm,
 } from "../lib/knowledgeSources";
+import { needsRole } from "../lib/namespaceRole";
+import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
@@ -106,6 +108,7 @@ export function SourceRegistrationFields({
   account,
   busy,
   allowShared,
+  destination,
 }: {
   form: SourceForm;
   set: SetField;
@@ -115,18 +118,27 @@ export function SourceRegistrationFields({
   account: ReturnType<typeof useSourceAccount>;
   busy: boolean;
   allowShared: boolean;
+  /** The person picks the place: its field stands where the fixed lines do. */
+  destination?: SourceDestination;
 }) {
   const connected = form.credentialMode === "connected";
+  // Where the place is picked, what its admins alone add stays listed, with why it is unavailable.
+  const adminOnly = destination && !allowShared ? needsRole("admin", destination.title) : undefined;
   return (
     <>
-      <p className="text-sm">
-        Destination: <strong>{label}</strong>
-      </p>
-      <p className="text-xs text-text-muted">
-        The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.
-      </p>
+      {!destination && (
+        <>
+          <p className="text-sm">
+            Destination: <strong>{label}</strong>
+          </p>
+          <p className="text-xs text-text-muted">
+            The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.
+          </p>
+        </>
+      )}
       {/* Locked while a call runs, so its answer lands on the form it was sent for. */}
       <fieldset disabled={busy} aria-label="Source details" className="space-y-4">
+        {destination?.field}
         <TextField
           label="Name (2-32 lower-case letters, digits, - or _, starting with a letter)"
           value={form.name}
@@ -140,7 +152,13 @@ export function SourceRegistrationFields({
           inline
           value={form.kind}
           onChange={(v) => set("kind", v)}
-          options={KIND_OPTIONS.filter((option) => allowShared || option.value !== "recording")}
+          options={
+            destination
+              ? KIND_OPTIONS.map((option) =>
+                  option.value === "recording" && adminOnly ? { ...option, disabled: true, hint: adminOnly } : option,
+                )
+              : KIND_OPTIONS.filter((option) => allowShared || option.value !== "recording")
+          }
         />
         {form.kind !== "recording" && (
           <ChoiceGroup
@@ -149,12 +167,17 @@ export function SourceRegistrationFields({
             onChange={(value) => set("credentialMode", value)}
             options={[
               { value: "connected", label: "My connected account" },
-              ...(allowShared ? [{ value: "shared" as const, label: "Shared credential" }] : []),
+              ...(allowShared || destination
+                ? [{ value: "shared" as const, label: "Shared credential", disabled: !allowShared, hint: adminOnly }]
+                : []),
             ]}
           />
         )}
         {connected && form.kind !== "recording" ? (
-          <SourceAccountField kind={form.kind} account={account} />
+          <>
+            <SourceAccountField kind={form.kind} account={account} />
+            {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
+          </>
         ) : (
           <PasswordField
             label={credentialLabel(form.kind)}

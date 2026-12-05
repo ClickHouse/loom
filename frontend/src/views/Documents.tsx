@@ -1518,6 +1518,8 @@ export function Documents() {
                   connectedManageable={sourcesConnected}
                   section="Sources"
                   panel={sourcesPanel}
+                  // The add dialog lists the Library's collections as destinations.
+                  destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
                 />
               </Suspense>
             )}

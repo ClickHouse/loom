@@ -348,16 +348,20 @@ kept documents, which `add` of the same name refuses to take over
 
 A source has a `credential_mode`:
 
-| Mode        | Credential                                                                                                 | Registers it                                                               | Writes to                                            |
-| ----------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `shared`    | Today's: a service-account key, an integration token, an API key                                           | an `admin` of the namespace                                                | the namespace, or its mirror when `access: mirrored` |
-| `connected` | The registering person's own connected account for the kind's store                                        | a person with `writer` on the namespace; the source is theirs              | that namespace's mirror                              |
-| `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who also holds `org_admin` or `platform_admin` | the namespace's mirror                               |
+| Mode        | Credential                                                                                                 | Registers it                                                                        | Writes to                                            |
+| ----------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `shared`    | Today's: a service-account key, an integration token, an API key                                           | an `admin` of the namespace                                                         | the namespace, or its mirror when `access: mirrored` |
+| `connected` | The registering person's own connected account for the kind's store                                        | a person named as `writer` or `admin` on the namespace itself; the source is theirs | that namespace's mirror                              |
+| `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who also holds `org_admin` or `platform_admin`          | the namespace's mirror                               |
 
 The gate of `add`, `update`, `check`, `sync_now` and `remove` drops from `admin` to
 `writer`. The handler then requires `admin` for a `shared` source, and for a `crawl`
 source `admin` of the namespace with `org_admin` or `platform_admin` on every one of
-those ops. On a `connected` source only its owner adds items or changes `include`, since
+those ops. A `connected` source's owner is named as `writer` or `admin` on the namespace itself: a
+grant held through a group, or on a collection above the place, admits the person at the
+gate but is not the owner's standing, which is read from the grants of the place under
+the person's own spellings. Without it `add` answers `CONNECTION_UNAVAILABLE`, and a
+source whose owner loses it stops. On a `connected` source only its owner adds items or changes `include`, since
 the items read with the owner's account; its owner or an admin of the namespace may
 `check`, `sync_now` and `remove` it, and only its owner, who sees them, removes its
 items. `rotate` stays `admin` (for a crawl, also the org-wide role) and is refused for a
@@ -1339,7 +1343,13 @@ requests. That design has to answer what this page found:
 - **Dashboard.** The Library's Sources section: paste many links, a preview of what each
   resolves to and which could not be read, Check, Add, edit items, who reads a source's
   copies in the words of its `access_rule` (Add waits for a check that states one), and
-  each source's last sync (a mirrored source's status code only). Settings → Connected
+  each source's last sync (a mirrored source's status code only). Its add dialog picks
+  the destination among the place in view and the collections the person writes, says
+  who can see the pick from `grants.list` on it and on each collection above it, sends
+  every call to the pick, and reads that audience again before Add, adding nothing when
+  it changed or could not be read. It calls `collection.list`, `grants.list`,
+  `knowledge.source.list` and `knowledge.source.add` only, and each is authorized on the
+  place it names. Settings → Connected
   accounts: connect, see, disconnect. The repository card keeps its own sources.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`

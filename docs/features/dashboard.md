@@ -119,6 +119,14 @@ it says whether the words you paste stand in the document's text, exactly and on
 words, and shows the sentence they stand in. A document that a connected source serves
 is not checked. See [checking a quote](knowledge.md#checking-a-quote).
 
+The Library's **Sources** section adds a source to a destination picked in the dialog:
+the place in view, or a collection you write. Under the pick the dialog says who can see
+it, from its grants and those of each collection above it. Check and Add go to the pick,
+a change of pick asks for a new check, and Add reads who can see it once more and adds
+nothing when that changed or could not be read. A source added elsewhere than the place
+in view is reported with that place's title and an **Open** action. See
+[document sources](knowledge.md#document-sources).
+
 **Documentation** opens the [Loom docs site](../index.md) in a new tab. The
 site describes the latest `main`, which can be ahead of the running release.
 
