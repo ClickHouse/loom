@@ -21,7 +21,7 @@ from server.core.leases import LeaseBusy
 from server.memory.app import curator_status
 from server.memory.domain import curator as codes
 from server.memory.workers import curator as worker
-from server.settings import settings
+from server.settings import Settings, settings
 from server.tasks.app import run
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
@@ -30,7 +30,10 @@ from server.tasks.domain.session_runs import (
     pass_run_id,
 )
 from server.tasks.store import runs as runs_store
+from server.workers import pass_context
+from server.workers.registry import enabled_worker_names
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clock_fake import ManualClock
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -41,19 +44,6 @@ ORG = "o"
 NOW = 1_800_000_000
 DAY = 86_400
 COUNTS = {"proposals": 3, "flagged": 2, "stale": 1, "pin": 4, "primer": 0, "unpin": 5}
-
-
-class _Clock:
-    """The worker's clock: wall and monotonic time move together, by hand."""
-
-    def __init__(self) -> None:
-        self.now = float(NOW)
-
-    def time(self) -> float:
-        return self.now
-
-    def monotonic(self) -> float:
-        return self.now
 
 
 class _Ledger:
@@ -116,7 +106,8 @@ class _World:
     """What a tick reads besides the ledger, set by the test."""
 
     def __init__(self) -> None:
-        self.clock = _Clock()
+        # The worker's clock: wall and monotonic time move together, by hand.
+        self.clock = ManualClock(float(NOW))
         self.ledger = _Ledger()
         self.fleet = True
         # namespace -> the mode its registry row holds
@@ -126,6 +117,8 @@ class _World:
         self.busy: set[str] = set()
         self.erasing: set[str] = set()
         self.failing: set[str] = set()
+        # section -> the code it answers in place of a count
+        self.unavailable: dict[str, str] = {}
         # Seconds one step of a pass takes on the clock.
         self.step_s = 0.0
         # Called before each step of a pass with its namespace.
@@ -187,10 +180,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert limit == codes.PASS_SECTION_LIMIT
         w.before_step(namespace)
         w.events.append(("step", namespace))
-        w.clock.now += w.step_s
+        w.clock.advance(w.step_s)
         if namespace in w.failing:
             raise RuntimeError("a section read failed")
-        return {s: (COUNTS[s], "") for s in sections}
+        return {
+            s: (0, w.unavailable[s]) if s in w.unavailable else (COUNTS[s], "") for s in sections
+        }
 
     from server.observability import audit
 
@@ -210,6 +205,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
     monkeypatch.setattr(settings, "restricted_serve", True)
     return w
+
+
+def test_the_worker_runs_only_with_the_deployments_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace's mode is its admin's choice and the switch is the operator's: a
+    worker on without it would read namespaces on a deployment whose operator never
+    chose to run passes."""
+    assert Settings.model_fields["curator_enabled"].default is False
+    monkeypatch.setattr(settings, "curator_enabled", False)
+    assert worker.WORKER not in enabled_worker_names()
+    monkeypatch.setattr(settings, "curator_enabled", True)
+    assert worker.WORKER in enabled_worker_names()
 
 
 @pytest.mark.asyncio
@@ -258,19 +266,15 @@ async def test_due_namespaces_run_oldest_first_and_none_starts_after_the_bound(
 
     # Each pass now runs to its own bound, 120 s: the tick starts one at 0, 120, ...
     # 720 s and none after.
-    _later(world, DAY + 1)
+    world.clock.advance(DAY + 1)
     world.modes = {f"n{i:02d}": "findings" for i in range(10)}
     world.step_s = 60.0
     world.events.clear()
-    began = world.clock.now
+    began = world.clock.t
     done = await worker.run_pass()
     assert world.started() == [f"n{i:02d}" for i in range(7)]
     assert (done["due"], done["passes"]) == (10, 7)
-    assert world.clock.now - began == 7 * 120
-
-
-def _later(world: _World, seconds: int) -> None:
-    world.clock.now += seconds
+    assert world.clock.t - began == 7 * 120
 
 
 @pytest.mark.asyncio
@@ -279,9 +283,9 @@ async def test_a_second_tick_inside_the_cadence_writes_nothing(world: _World) ->
     write one every 300 s."""
     world.modes = {"team": "findings"}
     await worker.run_pass()
-    _later(world, 300)
+    world.clock.advance(300)
     assert (await worker.run_pass())["due"] == 0
-    _later(world, DAY)
+    world.clock.advance(DAY)
     assert (await worker.run_pass())["passes"] == 1
     assert len(world.ledger.passes("team")) == 2
 
@@ -359,11 +363,25 @@ async def test_the_pass_row_is_the_servers_own(world: _World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_section_that_cannot_be_computed_stores_its_code_and_no_count(
+    world: _World,
+) -> None:
+    """A 0 under `counts` reads as nothing to find: stored for a section over its scan
+    cap, it would report a namespace with too many findings to list as clean."""
+    world.modes = {"team": "findings"}
+    world.unavailable = {"flagged": codes.TOO_LARGE}
+    await worker.run_pass()
+    (row,) = world.ledger.passes("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
+    assert row["metadata"]["unavailable"] == {"flagged": codes.TOO_LARGE}
+    assert row["metadata"]["counts"] == {k: v for k, v in COUNTS.items() if k != "flagged"}
+
+
+@pytest.mark.asyncio
 async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The row is readable by every viewer of the namespace through `run.get`, and the
-    ledger cuts a metadata over 8,000 characters to a marker: a key, an id or a link of
-    a finding in it would show a viewer what the admin's report holds, and a metadata
-    that grows with the findings would be cut."""
+    """The row is readable by every viewer of the namespace through `run.get`: a key,
+    an id or a link of a finding in it would show a viewer what the admin's report
+    holds. It stays small, counts and codes only, however many findings there are."""
     limit = 50  # the most a section lists
     secret = "customer-key-1"
     listed = tuple(
@@ -373,6 +391,9 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
 
     async def section(org: str, ns: str, limit: int) -> curator_status._Section:
         return curator_status._Section(listed)
+
+    async def too_large(org: str, ns: str, limit: int) -> curator_status._Section:
+        return curator_status._Section(unavailable=codes.TOO_LARGE)
 
     async def proposals(org: str, ns: str) -> Any:
         return curator_status.CuratorProposals(pending=2**32, oldest_days=9999)
@@ -389,24 +410,26 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         return (over if primer else None), (curator_status._Section(listed) if unpin else None)
 
     monkeypatch.setattr(curator_status, "_proposals", proposals)
-    for name in ("_flagged", "_stale", "_pin"):
+    for name in ("_flagged", "_pin"):
         monkeypatch.setattr(curator_status, name, section)
+    monkeypatch.setattr(curator_status, "_stale", too_large)
     monkeypatch.setattr(curator_status, "_pinned", pinned)
 
-    counts: dict[str, int] = {}
+    counted: dict[str, tuple[int, str]] = {}
     for sections in codes.PASS_STEPS:
-        counted = await curator_status.count_sections(ORG, "team", sections, limit)
-        counts |= {name: count for name, (count, _) in counted.items()}
-    assert counts == {
-        "proposals": 2**32,
-        "flagged": limit,
-        "stale": limit,
-        "pin": limit,
-        "primer": 1,
-        "unpin": limit,
+        counted |= await curator_status.count_sections(ORG, "team", sections, limit)
+    assert counted == {
+        "proposals": (2**32, ""),
+        "flagged": (limit, ""),
+        # A section that cannot be computed answers its code, which the pass stores.
+        "stale": (0, codes.TOO_LARGE),
+        "pin": (limit, ""),
+        "primer": (1, ""),
+        "unpin": (limit, ""),
     }
     # The largest row: every count at its most, and every section unavailable under
     # the longest code a section answers.
+    counts = {name: count for name, (count, _) in counted.items()} | {"stale": limit}
     longest = max((codes.TOO_LARGE, codes.NO_USAGE_LABELS), key=len)
     unavailable = dict.fromkeys(codes.SECTIONS, longest)
     for outcome in (
@@ -445,7 +468,7 @@ async def test_an_unavailable_classification_skips_and_a_restricted_namespace_is
     assert len(world.ledger.passes("secret")) == len(world.ledger.passes("plain")) == 1
 
     # With restricted namespaces not served, the restricted one is not read or audited.
-    _later(world, DAY + 1)
+    world.clock.advance(DAY + 1)
     world.events.clear()
     monkeypatch.setattr(settings, "restricted_serve", False)
     done = await worker.run_pass()
@@ -514,8 +537,33 @@ async def test_a_failed_read_closes_the_pass_as_failed_and_the_tick_goes_on(
     assert broken["metadata"]["counts"] == {}
     assert world.ledger.passes("fine")[0]["metadata"]["outcome"] == "ok"
     # The failed pass is the namespace's pass of this cadence.
-    _later(world, 300)
+    world.clock.advance(300)
     assert (await worker.run_pass())["due"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_pass_writes_nothing_more(world: _World) -> None:
+    """The supervisor stops a pass, or its replica's lease went stale and another
+    replica may hold the namespace by now: a closing row from the stopped pass would be
+    written beside the new holder's."""
+    world.modes = {"team": "findings"}
+
+    def stop(namespace: str) -> None:
+        raise pass_context.PassStopped
+
+    world.before_step = stop
+    with pytest.raises(pass_context.PassStopped):
+        await worker.run_pass()
+    (opened,) = world.ledger.versions
+    assert (opened["status"], json.loads(opened["metadata"])["outcome"]) == ("active", "")
+
+    # The row is closed as any dead pass's is, by a later tick.
+    world.before_step = lambda namespace: None
+    world.clock.advance(codes.PASS_ABANDONED_SECONDS + 1)
+    assert (await worker.run_pass())["passes"] == 1
+    closed, again = world.ledger.passes("team")
+    assert (closed["status"], closed["metadata"]["outcome"]) == ("failed", "abandoned")
+    assert (again["status"], again["metadata"]["outcome"]) == ("completed", "ok")
 
 
 @pytest.mark.asyncio
@@ -535,6 +583,55 @@ async def test_an_abandoned_pass_is_closed_and_the_namespace_is_due(world: _Worl
     # A pass young enough to be alive is left alone.
     (alive,) = world.ledger.passes("running")
     assert (alive["run_id"], alive["status"]) == (running, "active")
+
+
+@pytest.mark.asyncio
+async def test_a_dead_pass_older_than_the_lookback_is_closed(world: _World) -> None:
+    """The dueness read looks two cadences back. A pass that died before a longer time
+    without a tick over its namespace (the switch off, the mode `off`) is outside it:
+    the namespace reads as never passed, and the dead row would stay active for good."""
+    world.modes = {"dead": "findings", "done": "findings"}
+    dead = world.ledger.plant("dead", 3 * DAY, status="active")
+    done = world.ledger.plant("done", 3 * DAY)
+    assert (await worker.run_pass())["passes"] == 2
+    closed, again = world.ledger.passes("dead")
+    assert (closed["run_id"], closed["status"]) == (dead, "failed")
+    assert closed["metadata"]["outcome"] == "abandoned"
+    assert (again["status"], again["metadata"]["outcome"]) == ("completed", "ok")
+    # A closed pass of that age is left as it is.
+    old, _ = world.ledger.passes("done")
+    assert (old["run_id"], old["status"], old["metadata"]) == (done, "completed", {})
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_that_opens_no_row_leaves_the_namespace_due(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing the dead row and opening the next pass's are two writes. When the second
+    fails, the closed row is the namespace's newest: held to the cadence, it would keep
+    the namespace without a pass for a cadence after one that counted nothing."""
+    world.modes = {"dead": "findings"}
+    dead = world.ledger.plant("dead", codes.PASS_ABANDONED_SECONDS + 1, status="active")
+
+    async def no_insert(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the insert failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(run, "open_pass", no_insert)
+        done = await worker.run_pass()
+    assert (done["passes"], done["failed"]) == (0, 1)
+    (closed,) = world.ledger.passes("dead")
+    assert (closed["run_id"], closed["status"]) == (dead, "failed")
+    assert closed["metadata"]["outcome"] == "abandoned"
+
+    world.clock.advance(300)
+    done = await worker.run_pass()
+    assert (done["due"], done["passes"]) == (1, 1)
+    _, again = world.ledger.passes("dead")
+    assert (again["status"], again["metadata"]["outcome"]) == ("completed", "ok")
+    # The pass that ran is the namespace's pass of this cadence.
+    world.clock.advance(300)
+    assert (await worker.run_pass())["due"] == 0
 
 
 @pytest.mark.asyncio

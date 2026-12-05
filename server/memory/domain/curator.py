@@ -145,12 +145,14 @@ OUTCOME_ERROR = "error"
 # not a setting: the lease, the abandon rule and the tick's bound are derived from it
 PASS_SECONDS = 120
 # not a setting: twice PASS_SECONDS, so a pass that still holds its lease is never closed
-PASS_ABANDONED_SECONDS = 240
-# not a setting: the supervisor cuts a tick at 900 s, which leaves the last pass its 120 s
-TICK_START_SECONDS = 720
+PASS_ABANDONED_SECONDS = 2 * PASS_SECONDS
+# The supervisor cuts a tick at 900 s: the last pass has its PASS_SECONDS, and a minute
+# more to end the step it is in and close its row.
+# not a setting: derived from the supervisor's deadline and PASS_SECONDS
+TICK_START_SECONDS = 900 - PASS_SECONDS - 60
 # not a setting: `curator.status` lists this many findings a section by default
 PASS_SECTION_LIMIT = 20
-# The most characters a pass row's metadata holds. The run ledger replaces a metadata
-# over 8,000 characters with a marker, so a pass never writes one near it.
+# The most characters a pass row's metadata holds. Every viewer of the namespace reads
+# the row, so it stays small and holds counts and codes only.
 # not a setting: bounds what a row stores, checked by a test at the largest pass
 PASS_METADATA_MAX = 6000

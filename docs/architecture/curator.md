@@ -223,7 +223,7 @@ For each due namespace the tick:
 
 1. Reads the namespace's classification. A namespace whose classification cannot be read is skipped, and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. Neither gets a row.
 2. Takes the lease `curator:<org>:<namespace>` for 120 s, renewed while the pass runs. A lease another replica holds skips the namespace.
-3. Reads the mode and the newest pass again under the lease, as of every write that landed. A namespace whose mode changed, or whose newest pass is no longer the one the tick selected it by, is skipped: another replica ran its pass, or an admin turned it off.
+3. Reads the mode again and the namespace's newest pass, of any age, under the lease, as of every write that landed. A namespace whose mode changed, or whose newest pass is no longer the one the tick selected it by, is skipped: another replica ran its pass, or an admin turned it off.
 4. Writes one `namespace.restricted_access` audit row when the namespace is restricted, under the actor `worker:curator`, before it counts a section. A row that cannot be written stops the pass.
 5. Writes the pass row as `active`.
 6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
@@ -261,6 +261,10 @@ Every read of pass rows is one statement (`pass_rows` in `server/tasks/store/run
 ### An abandoned pass
 
 A worker that dies in a pass leaves the row `active`, and its lease lapses 120 s after the last renewal. A tick treats a namespace whose newest pass is `active` and started more than 240 s ago as due. Under the namespace's lease, which a live pass would hold, it closes that row as `failed` with the outcome `abandoned` and runs the pass again in the same turn. An `active` pass younger than 240 s is left alone.
+
+The read under the lease is not bound to the last two cadences. A pass can die before a longer time without a tick over its namespace, because the switch or the mode was off or the namespace was restricted and not served. Its row is older than the dueness read looks back, and the first pass after that time closes it the same way.
+
+A namespace whose newest pass is closed as `abandoned` is due whatever the row's age. That is the state a tick leaves when it closes the dead row and fails before it writes the row of the pass that follows, and the next tick runs that pass.
 
 A pass the supervisor stops, or one that loses its lease, writes nothing more. Its row is closed the same way.
 

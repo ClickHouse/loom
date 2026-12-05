@@ -106,12 +106,15 @@ async def _tick() -> dict[str, int]:
 def _is_due(newest: Any, now_s: int, cadence_s: int) -> bool:
     """Whether a namespace whose newest pass row is `newest` (None for none) is due. A
     pass still `active` is due once it is old enough to be closed as abandoned, since no
-    live pass is that old."""
+    live pass is that old. One closed as abandoned is due whatever its age: the pass
+    that was to follow the close wrote no row."""
     if newest is None:
         return True
     age = now_s - pass_started_s(str(newest["run_id"]))
     if str(newest["status"]) == "active":
         return age > codes.PASS_ABANDONED_SECONDS
+    if run.pass_metadata(newest).get("outcome") == codes.OUTCOME_ABANDONED:
+        return True
     return age > cadence_s
 
 
@@ -178,9 +181,13 @@ async def _pass(due: _Due) -> bool:
         # As of every write that landed: a pass another replica just closed is seen.
         with sequential_reads():
             mode = await store.pass_mode(org, namespace)
-            rows = await run.pass_rows(org, [namespace], due.lower, 1)
+            # The newest pass of any age: a dead pass's row can be older than the
+            # selection's lookback.
+            rows = await run.pass_rows(org, [namespace], 0, 1)
         newest = rows[0] if rows else None
-        if mode != due.mode or _key(newest) != due.newest:
+        # To the selection, a pass that started before its lookback was no pass.
+        in_lookback = newest is not None and pass_started_s(str(newest["run_id"])) >= due.lower
+        if mode != due.mode or _key(newest if in_lookback else None) != due.newest:
             return False
         now_s = int(time.time())
         if newest is not None and str(newest["status"]) == "active":

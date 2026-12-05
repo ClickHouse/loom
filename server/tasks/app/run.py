@@ -1343,6 +1343,12 @@ async def pass_rows(
     return await runs_store.pass_rows(get_client(), org, namespaces, lower, limit)
 
 
+def pass_metadata(row: RunLedgerRow) -> dict[str, Any]:
+    """What the pass row `row` says of its pass, as `open_pass` or `close_pass` stored
+    it; empty for a metadata that is no JSON object."""
+    return _parse_metadata(row.get("metadata"))
+
+
 async def open_pass(
     org: str, namespace: str, started_s: int, metadata: dict[str, Any]
 ) -> RunLedgerRow:
