@@ -175,6 +175,8 @@ async def _store_turn_embedding(
     msg_id: str,
     msg_ts: datetime,
     embedded: EmbeddedTurn,
+    *,
+    guard_existing_vector: bool = False,
 ) -> ConversationAppendOutput:
     """Persist `embedded` under the thread lock unless the message was deleted mid-embed."""
     async with conversation_repo.saved_message_write_lock(
@@ -191,7 +193,21 @@ async def _store_turn_embedding(
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
-        await _store_embedding(msg_row, embedded)
+        should_store = True
+        if guard_existing_vector:
+            with traced("ch.query.conversation_embedding_state"):
+                existing = await conversation_repo.embedding_state(
+                    input.org,
+                    input.namespace,
+                    input.agent,
+                    input.thread_id,
+                    msg_id,
+                    user_id=msg_row.user_id,
+                    embedding_model=embedded.model,
+                )
+            should_store = existing.current == 0
+        if should_store:
+            await _store_embedding(msg_row, embedded)
         # A save can finish while embedding runs. Copy its saved state onto
         # this embedding, which may replace the save's version under FINAL.
         with traced("ch.query.conversation_saved_owner"):
@@ -215,19 +231,20 @@ async def _replay_import_turn(
 ) -> ConversationAppendOutput:
     """Finish any missing embedding when an imported turn already landed (e.g.
     cancelled between message insert and embedding write), using stored content
-    and preserving deletion and sensitivity checks."""
+    and ownership while preserving deletion and sensitivity checks."""
     with traced("ch.query.conversation_message_state"):
         stored = await conversation_repo.message_state(
             input.org, input.namespace, input.agent, input.thread_id, msg_id, user_id=input.user_id
         )
     if stored is None:
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+    stored_ts = to_naive_utc(stored.ts)
     if stored.tombstoned:
-        return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, stored=False, reason="deleted")
+        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, stored=False, reason="deleted")
     if stored.role not in ("user", "assistant") or await asyncio.to_thread(
         reads_high, stored.content
     ):
-        return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, reason="duplicate")
+        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
     with traced("ch.query.conversation_embedding_state"):
         emb = await conversation_repo.embedding_state(
             input.org,
@@ -235,11 +252,11 @@ async def _replay_import_turn(
             input.agent,
             input.thread_id,
             msg_id,
-            user_id=input.user_id,
+            user_id=stored.user_id,
             embedding_model=get_embedder().model_name,
         )
     if emb.current > 0:
-        return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, reason="duplicate")
+        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
 
     embedded = await _embed_turn(
         stored.content,
@@ -247,6 +264,9 @@ async def _replay_import_turn(
         namespace=input.namespace,
         thread_id=input.thread_id,
         msg_id=msg_id,
+    )
+    emb_ts = (
+        max(stored_ts, to_naive_utc(emb.version_ts)) if emb.version_ts is not None else stored_ts
     )
     replay_row = conversation_repo.MessageInsert(
         org=input.org,
@@ -256,16 +276,22 @@ async def _replay_import_turn(
         msg_id=msg_id,
         role=stored.role,
         content=stored.content,
-        user_id=input.user_id,
+        user_id=stored.user_id,
         run_id=stored.run_id,
-        ts=max(stored.ts, emb.version_ts or stored.ts),
+        ts=emb_ts,
     )
     out = await _store_turn_embedding(
-        conversation_repo, replay_row, input, msg_id, stored.ts, embedded
+        conversation_repo,
+        replay_row,
+        input,
+        msg_id,
+        stored_ts,
+        embedded,
+        guard_existing_vector=True,
     )
     if not out.stored:
         return out
-    return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, reason="duplicate")
+    return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
 
 
 async def _append_turn(
@@ -378,7 +404,15 @@ async def _append_turn(
                 msg_id=msg_id,
             ),
         )
-    return await _store_turn_embedding(conversation_repo, msg_row, input, msg_id, msg_ts, embedded)
+    return await _store_turn_embedding(
+        conversation_repo,
+        msg_row,
+        input,
+        msg_id,
+        msg_ts,
+        embedded,
+        guard_existing_vector=once_per_identity,
+    )
 
 
 async def handle_conversation_append(

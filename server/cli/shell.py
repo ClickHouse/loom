@@ -149,7 +149,7 @@ def _http_error_line(e: urllib.error.HTTPError) -> str:
 
 
 def _check_export_append_support(base: str, headers: dict[str, str]) -> int:
-    """Verify via `ops.capabilities` that `conversation.append` accepts `ts` and `source_class`."""
+    """Verify via `ops.capabilities` that the server supports `conversation.import`."""
     import json as _json
     import urllib.request
 
@@ -382,7 +382,7 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
             ignored = {str(x) for x in (resp.get("ignored_args") or [])}
             if ignored & {"ts", "source_class"}:
                 print(
-                    "ERROR: server ignored ts/source_class on conversation.append; aborting import",
+                    "ERROR: server ignored ts/source_class on conversation.import; aborting import",
                     file=sys.stderr,
                 )
                 return 4

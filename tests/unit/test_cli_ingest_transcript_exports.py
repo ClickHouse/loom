@@ -841,7 +841,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
 
     stored_msgs: dict[str, dict[str, Any]] = {}
-    stored_embs: dict[str, h.EmbeddedTurn] = {}
+    stored_embs: dict[str, tuple[str, h.EmbeddedTurn]] = {}
     cancel_next_embed = True
 
     @asynccontextmanager
@@ -863,6 +863,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         stored_msgs[msg.msg_id] = {
             "role": msg.role,
             "content": msg.content,
+            "user_id": msg.user_id,
             "run_id": msg.run_id,
             "ts": msg.ts,
             "tombstoned": False,
@@ -877,16 +878,20 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         return StoredMessage(
             role=rec["role"],
             content=rec["content"],
+            user_id=rec["user_id"],
             run_id=rec["run_id"],
             ts=rec["ts"],
-            owners=(user_id,),
+            owners=(rec["user_id"],),
             tombstoned=rec["tombstoned"],
             unsaved=0,
         )
 
     async def fake_emb_state(*a: Any, **k: Any) -> StoredEmbedding:
         msg_id = a[4]
-        return StoredEmbedding(current=1 if msg_id in stored_embs else 0, unsaved=0, foreign=0)
+        entry = stored_embs.get(msg_id)
+        return StoredEmbedding(
+            current=1 if (entry is not None and entry[1].dim > 0) else 0, unsaved=0, foreign=0
+        )
 
     async def fake_embed(
         content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
@@ -896,7 +901,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         return h.EmbeddedTurn(content[:50], [0.1, 0.2], 2, "fake-model", "")
 
     async def fake_store_emb(msg: Any, embedded: h.EmbeddedTurn) -> None:
-        stored_embs[msg.msg_id] = embedded
+        stored_embs[msg.msg_id] = (msg.user_id, embedded)
 
     async def no_owner(*a: Any, **k: Any) -> None:
         return None
@@ -930,6 +935,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         msg_id="m-cancel",
         role="user",
         content="stored historical prose",
+        user_id="alice",
         ts=recent,
         source_class="imported",
     )
@@ -937,16 +943,46 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         await h.handle_conversation_import(req)
     assert "m-cancel" in stored_msgs and "m-cancel" not in stored_embs
 
-    # Replay finishes the missing embedding using stored content even if replay sends other text.
+    # Replay finishes the missing embedding using stored content & stored user_id
+    # even if the retry arrives from a different caller/text.
     cancel_next_embed = False
-    out = await h.handle_conversation_import(req.model_copy(update={"content": "benign replay"}))
+    out = await h.handle_conversation_import(
+        req.model_copy(update={"user_id": "bob", "content": "benign replay"})
+    )
     assert out.stored is True and out.reason == "duplicate"
-    assert stored_embs["m-cancel"].excerpt == "stored historical prose"
+    assert stored_embs["m-cancel"][0] == "alice"
+    assert stored_embs["m-cancel"][1].excerpt == "stored historical prose"
+
+    # A late failed embed (dim=0) never overwrites an existing live vector (dim>0).
+    from server.knowledge.store.conversations import MessageInsert
+
+    await h._store_turn_embedding(
+        conversation_repo,
+        MessageInsert(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="thr-cancel",
+            msg_id="m-cancel",
+            role="user",
+            content="stored historical prose",
+            user_id="alice",
+            run_id="-",
+            ts=recent.replace(tzinfo=None),
+        ),
+        req,
+        "m-cancel",
+        recent.replace(tzinfo=None),
+        h.EmbeddedTurn("stored historical prose", [], 0, "fake-model", "timeout"),
+        guard_existing_vector=True,
+    )
+    assert stored_embs["m-cancel"][1].dim == 2
 
     # Sensitivity check on stored content blocks embedding on replay.
     stored_msgs["m-sens"] = {
         "role": "user",
         "content": "contains TOPSECRET",
+        "user_id": "alice",
         "run_id": "-",
         "ts": recent.replace(tzinfo=None),
         "tombstoned": False,
@@ -961,6 +997,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     stored_msgs["m-del"] = {
         "role": "user",
         "content": "normal deleted turn",
+        "user_id": "alice",
         "run_id": "-",
         "ts": recent.replace(tzinfo=None),
         "tombstoned": True,
@@ -968,3 +1005,18 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     out_del = await h.handle_conversation_import(req.model_copy(update={"msg_id": "m-del"}))
     assert out_del.stored is False and out_del.reason == "deleted"
     assert "m-del" not in stored_embs
+
+    # Pre-1900 timestamps are rejected at validation instead of hitting ClickHouse DateTime64 range errors.
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="1900"):
+        ConversationImportInput(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="thr-old",
+            msg_id="m-old",
+            role="user",
+            content="ancient",
+            ts=datetime(1899, 12, 31, tzinfo=UTC),
+        )
