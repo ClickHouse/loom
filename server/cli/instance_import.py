@@ -7,7 +7,8 @@ changed since, or a different bundle. Each namespace the plan lands is one landi
 its first row, and an `instance.import.done` row once its grants, memories, documents and
 the source's deletion refusals are written. A rerun skips a finished landing whole, so
 nothing the target's owners changed since comes back; an unfinished one resumes, writing
-nothing the target holds in any state.
+no memory key, document or setting the target holds in any state, and no grant the person
+holds at that role or higher or was revoked from.
 
 A created namespace receives its memories as a restore does (every column,
 `source_class=imported`, the importing command as `actor`); a merged one through
@@ -410,7 +411,7 @@ async def _stored(ch: Any, ids: list[str]) -> set[str]:
     }
 
 
-def refusals(patterns: Iterable[Mapping[str, Any]], d: NsDecision) -> list[Any]:
+def merge_patterns(patterns: Iterable[Mapping[str, Any]], d: NsDecision) -> list[Any]:
     """The source refusals that reach a merged namespace, for the guard's `match_value`: a
     merge applies them to the rows it brings and stores none, since the target namespace
     is not the source's to refuse for."""
@@ -1001,9 +1002,37 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
             )
         )
         run.version += len(rows)
-        if rows:
+        if rows := await _not_forgotten(run, d, rows, rows):
             await snap.insert_version_rows(rows, ch=run.ch)
         run.count(d, "memories", len(rows))
+
+
+async def _not_forgotten(run: _Run, d: NsDecision, items: list[Any], rows: list[Any]) -> list[Any]:
+    """`items` less those whose row in `rows`, as its writer's fence checks it, holds a
+    value the target's writers deleted, counted as `memories_forgotten`: the fence refuses
+    a whole call for one such value, and the deletion is the target's decision. One
+    policy read for the call, then one per row only when it matches, as extraction does
+    (`drop_deleted_values`). The fence still checks what is written: a deletion after
+    this read stops the run there, and the next run leaves the row out."""
+    if not items or not await _forgotten(run.ch, rows):
+        return items
+    # ponytail: one read per row of a call that matches; halve the call if that is slow.
+    kept = [i for i, r in zip(items, rows, strict=True) if not await _forgotten(run.ch, [r])]
+    run.count(d, "memories_forgotten", len(items) - len(kept))
+    return kept
+
+
+async def _forgotten(ch: Any, rows: list[Any]) -> bool:
+    from server.core.errors import ValidationError
+    from server.memory.store import refusals
+
+    try:
+        await refusals.check_rows(ch, rows)
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        return True
+    return False
 
 
 async def _held_keys(
@@ -1096,6 +1125,7 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     from server.core.pg_lease import PublicationPending
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app.bulk_set import handle_memory_bulk_set
+    from server.memory.store.refusals import content_policy_row
 
     t = (d.target_org, d.target)
     groups: dict[tuple[str, str, str], list[Any]] = {}
@@ -1109,21 +1139,16 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
         entries = [_bulk_entry(m) for m in rows if not _holds(held, reach, m)]
         if n := len(rows) - len(entries):
             run.count(d, "memories_the_target_holds", n)
-        if not entries:
+        scope = {"org": d.target_org, "namespace": d.target, "agent": agent}
+        scope |= {"user_id": user_id, "session_id": session_id}
+        policy = [content_policy_row(scope, e["value"]) for e in entries]
+        if not (entries := await _not_forgotten(run, d, entries, policy)):
             continue
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
         try:
             out = await handle_memory_bulk_set(
                 MemoryBulkSetInput.model_validate(
-                    {
-                        "org": d.target_org,
-                        "namespace": d.target,
-                        "agent": agent,
-                        "user_id": user_id,
-                        "session_id": session_id,
-                        "detect_updates": False,
-                        "entries": entries,
-                    }
+                    {**scope, "detect_updates": False, "entries": entries}
                 ),
                 conflict_check_cap=len(entries),
                 reinforce=False,
@@ -1244,7 +1269,7 @@ async def _held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[
 
 async def _write_refusals(ch: Any, rows: list[dict[str, Any]]) -> None:
     from server.core import pg
-    from server.memory.store import refusals as consent
+    from server.memory.store import refusals
 
     if not rows:
         return
@@ -1252,7 +1277,7 @@ async def _write_refusals(ch: Any, rows: list[dict[str, Any]]) -> None:
         for row in rows:
             row["created_at"] = as_aware_utc(datetime.fromisoformat(str(row["created_at"])))
         async with pg.transaction() as conn:
-            await consent.insert_postgres(conn, rows)
+            await refusals.insert_postgres(conn, rows)
         return
     await ch.insert(
         "loom.memory_refusals",
@@ -1330,7 +1355,7 @@ async def apply(
                 await _carry(run, d)
                 await _blacklist(run, d, patterns)
             else:
-                run.refusals[(d.source_org, d.source)] = refusals(patterns, d)
+                run.refusals[(d.source_org, d.source)] = merge_patterns(patterns, d)
     await _grants(run)
     if p.sso_same_issuer:
         await _links(run)

@@ -15,7 +15,7 @@ import pytest
 
 from server.cli.instance_bundle import ORIGINALS, Bundle, BundleError, BundleWriter
 from server.cli.instance_export import select_namespaces
-from server.cli.instance_import import refusals
+from server.cli.instance_import import merge_patterns
 from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
 from server.core.naming import new_mirror_name
 from server.memory.app.blacklist_guard import match_value
@@ -727,7 +727,7 @@ def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
         {"org": "acme", "namespace": "vault", "pattern": "deploys", "pattern_type": "substring"},
         {"org": "other", "namespace": "*", "pattern": "x", "pattern_type": "substring"},
     ]
-    held = refusals([{**b, "pattern_id": str(uuid.uuid4())} for b in patterns], d)
+    held = merge_patterns([{**b, "pattern_id": str(uuid.uuid4())} for b in patterns], d)
     assert len(held) == 2  # its org's and the deployment's; not another namespace's
     assert match_value(held, '"the tok-1234 key"') and match_value(held, '"a SECRET"')
     assert match_value(held, '"a secret on deploys, tok-12"') is None
@@ -1679,7 +1679,8 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every entry checked, oldest first, with no update detection, no reinforcement and
-    no pin; an entry admission declines is counted."""
+    no pin; an entry admission declines is counted, and one whose value the target's
+    writers deleted is left out, counted, so the fence does not refuse the call."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -1690,6 +1691,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
 
     calls: list[tuple[Any, dict[str, Any]]] = []
     counts: dict[str, int] = {}
+    checked = _deleted_on_target(monkeypatch)
 
     async def bulk(body: Any, **kw: Any) -> Any:
         if body.agent == "c":
@@ -1724,6 +1726,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00"),
         )
     ]
+    rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-gone", value=f'"{DELETED}"')))
     rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-late", agent="b", session_id="s2")))
     rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-pending", agent="c")))
     # k-new live at the run's start; the target uses newest_wins, where a write with no
@@ -1733,7 +1736,9 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     )
     await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
     assert imp._BATCH <= MAX_BULK_ENTRIES  # so a group of a batch is one call
-    assert asked == [["k-new", "k-old", "k-undated"], ["k-late"], ["k-pending"]]  # each call
+    assert asked == [["k-gone", "k-new", "k-old", "k-undated"], ["k-late"], ["k-pending"]]
+    # One policy read per call, then one per entry of the call that matched.
+    assert checked == [3, 1, 1, 1, 1]
     [(body, kw)] = calls
     assert [e.memory_key for e in body.entries] == ["k-old", "k-new"]
     assert kw == {"conflict_check_cap": 2, "reinforce": False}
@@ -1744,7 +1749,68 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
         "memories_not_admitted": 1,
         "memories_the_target_holds": 2,
         "memories_publication_pending": 1,
+        "memories_forgotten": 1,
     }
+
+
+DELETED = "deploys go through Jenkins"
+
+
+def _deleted_on_target(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The target refuses DELETED as its writers' fence does; the sizes of the checks."""
+    from server.core.hashing import served_row_value
+    from server.memory.store import refusals
+
+    checked: list[int] = []
+
+    async def check_rows(ch: Any, rows: list[Any]) -> None:
+        checked.append(len(rows))
+        if any(served_row_value(r) == DELETED for r in rows):
+            raise refusals._refused()
+
+    monkeypatch.setattr(refusals, "check_rows", check_rows)
+    return checked
+
+
+async def test_a_created_namespace_leaves_out_a_value_the_target_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fence refuses a whole batch for one value the target's writers deleted, such
+    as an erased end user's across a shared org: the landing writes the rest and counts
+    that row."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.core import pg
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import snapshot_rows as snap
+
+    checked = _deleted_on_target(monkeypatch)
+    inserted: list[str] = []
+    counts: dict[str, int] = {}
+
+    async def insert(rows: list[Any], *, ch: Any) -> bool:
+        inserted.extend(r["memory_key"] for r in rows)
+        return False
+
+    def count(d: Any, what: str, n: int = 1) -> None:
+        counts[what] = counts.get(what, 0) + n
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(snap, "insert_version_rows", insert)
+    monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
+    rows = [
+        _SnapshotMemoryRow.model_validate(_head("n", key, user_id="u7", value=f'"{value}"'))
+        for key, value in (("k1", "v"), ("k2", DELETED), ("k3", "w"))
+    ]
+    run: Any = SimpleNamespace(
+        ch=None, version=0, next_version=lambda: 1, actor="process:cli:instance", count=count
+    )
+    await imp._write_memories(run, NsDecision("acme", "n", "acme", "team", "create"), rows)
+    assert inserted == ["k1", "k3"]
+    assert checked == [3, 1, 1, 1]
+    assert counts == {"memories_erased": 0, "memories_forgotten": 1, "memories": 2}
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(

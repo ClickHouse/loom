@@ -78,6 +78,7 @@ POLICY = {
 HOME = "the team lead lives at 12 Main Street"
 PIN = "the badge PIN of the release manager is 4711"
 GATE = "the side gate code is 2580"
+LUNCH = "the team lunch is on Thursdays at the canteen"  # the target's writers deleted it
 # A created namespace's own rows, each compared field for field but for its org and name.
 CARRIED = ("namespace_types", "namespace_policies", "namespace_guides")
 
@@ -265,6 +266,7 @@ async def _seed_source(ch: Any, src: _Api) -> None:
     src.op("memory.set", namespace="notes", agent="a", user_id="u7", memory_key="pin", value=PIN)
     src.op("memory.delete", namespace="notes", agent="a", user_id="u7", memory_key="pin")
     src.set("notes", "gate", GATE)  # with no user, which a merge's target shares
+    src.set("notes", "lunch", LUNCH)
     src.op("memory.delete", namespace="notes", agent="a", memory_key="gate")
     # One key in two sessions, values far apart so the source's admission marks neither,
     # and a key the target's team holds in another session.
@@ -391,6 +393,8 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     await _account(ch, dst_org, "frank", "frank@src.test")
     dst.op("grants.create", namespace="team", subject="frank@src.test", role="writer")
     dst.set("team", KEYS[0], "the target's own rule")
+    dst.set("team", "meal", LUNCH)
+    dst.op("memory.delete", namespace="team", agent="a", memory_key="meal")
     dst.op(
         "memory.set",
         namespace="team",
@@ -477,6 +481,8 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert dst.get("team", KEYS[0])["value"] == "the target's own rule"
     assert not dst.get("team", KEYS[1])["found"]
     assert not dst.get("team", "token")["found"]  # the source's refusal, applied in process
+    assert not dst.get("team", "lunch")["found"]  # the target's own deletion holds
+    assert receipt["counts"][f"{dst_org}/team"]["memories_forgotten"] == 1
 
     # Under the target's newest_wins a write of a key reaches its other sessions: of the
     # source's two only the newer lands, and the target's own row of a key it holds stays
@@ -636,7 +642,9 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         dst.op("memory.set", namespace="team", agent="b", memory_key=f"k-{value[-4:]}", value=value)
     assert receipt["counts"][f"{dst_org}/team"]["deletion_refusals_left_out"] > 0
     assert {r[1] for r in state["deletion_refusals"]} == {"identity"}
-    assert {r[6] for r in state["deletion_refusals"]} == {"process:cli:instance"}
+    # The import's, and the target's own deletion of LUNCH.
+    actors = {r[6] for r in state["deletion_refusals"]}
+    assert actors == {"process:cli:instance", "process:test-suite"}
 
 
 async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(

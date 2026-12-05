@@ -565,13 +565,17 @@ def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
 async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> None:
     """Refuse content its writer deleted before any of it is stored. Each value is checked
     as the write fence checks one row, in one policy read."""
-    policy = [content_policy_row(row, value) for value in values]
+    await check_rows(ch, [content_policy_row(row, value) for value in values])
+
+
+async def check_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse `rows` as the write fence would, before any of them is stored."""
     if pg.enabled():
         async with pg.transaction() as conn:
-            await lock_postgres(conn, policy)
-            await check_postgres(conn, policy)
+            await lock_postgres(conn, rows)
+            await check_postgres(conn, rows)
     else:
-        await check_clickhouse(ch, policy)
+        await check_clickhouse(ch, rows)
 
 
 def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:
