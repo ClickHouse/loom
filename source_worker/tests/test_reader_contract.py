@@ -306,7 +306,7 @@ async def test_a_time_in_the_future_never_moves_the_next_listing_past_the_clock(
     assert json.loads(last.checkpoint)["since"] == "2026-01-06T12:59:00Z"
 
 
-async def test_a_selected_source_reports_gone_only_while_a_document_it_read_still_reads() -> None:
+async def test_a_selected_source_reports_gone_only_while_its_last_read_document_reads() -> None:
     raw = _raw()
     del raw["list"]
     upstream = _Upstream()
@@ -321,6 +321,14 @@ async def test_a_selected_source_reports_gone_only_while_a_document_it_read_stil
     assert await reader.removed("page-9", deadline=_soon()) == "gone"
     upstream.readable = False
     assert await reader.removed("page-9", deadline=_soon()) == "unknown"
+
+    # The document read last is the one asked about: page-2, which this reader read
+    # before it and which still reads, is not tried.
+    upstream.readable = True
+    await reader.fetch("page-2", deadline=_soon())
+    await reader.fetch("page-3", deadline=_soon())
+    del upstream.documents["page-3"]
+    assert await reader.removed("page-3", deadline=_soon()) == "unknown"
 
 
 async def test_a_fetched_document_echoes_the_requested_id_and_keeps_only_an_approved_link() -> None:

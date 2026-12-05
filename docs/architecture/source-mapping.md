@@ -167,12 +167,13 @@ the scope already gave it:
 
 - When its listing named an item, it calls the listing again, without a cursor or a
   time, and the first page must name an item.
-- Otherwise, or when that fails, it fetches the last document it read, other than the
-  one asked about, and that document must still read.
+- Otherwise, or when that fails, it fetches the document it read last, through `fetch`
+  or a `present` answer, and that document must still read. When that is the document
+  asked about, the answer is `unknown`: the reader tries no earlier document.
 
-A reader that has neither listed an item nor read another document answers `unknown`,
-and so does one whose evidence no longer reads. A `gone` answer takes at least one call
-after the fetch.
+A reader that has neither listed an item nor read a document answers `unknown`, and so
+does one whose evidence no longer reads. A `gone` answer takes at least one call after
+the fetch.
 
 ## Failure codes
 

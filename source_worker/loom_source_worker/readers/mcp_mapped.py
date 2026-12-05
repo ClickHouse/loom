@@ -374,8 +374,9 @@ class MappedReader:
 
     async def _still_reads(self, document_id: str, deadline: float) -> bool:
         """Whether the scope answers now as it answered this reader before: its listing
-        names an item again, or another document this reader read reads again. An
-        empty page is no evidence: a lost connection may list nothing."""
+        names an item again, or the document this reader read last reads again. That
+        document is no evidence when it is the one asked about, and no earlier one is
+        tried. An empty page is no evidence: a lost connection may list nothing."""
         listing = self._mapping.listing
         if listing is not None and self._listed:
             try:
