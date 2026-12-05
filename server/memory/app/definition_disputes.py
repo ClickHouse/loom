@@ -51,6 +51,13 @@ async def handle_memory_definitions_disputes(
     statement reads sequentially, so a caller's own edit is compared."""
     only = None
     if input.term is not None:
+        # Folding walks the text on the loop, and no compared definition writes a name
+        # longer than this.
+        if len(input.term) > ON_LOOP_CHARS:
+            raise ValidationError(
+                f"term is longer than {ON_LOOP_CHARS} characters ({len(input.term)}); "
+                "pass a definition's term or an alias"
+            )
         only = fold_name(input.term)
         if not only:
             raise ValidationError("term is empty once folded; pass a definition's term or an alias")
@@ -148,7 +155,14 @@ async def _claims(org: str, namespace: str, keys: list[str], now: Any) -> list[C
         strong=True,
         exclude_high_sensitivity=True,
     )
-    return [c for c in (_claim(h, now) for h in heads) if c is not None]
+    claims = []
+    for head in heads:
+        # A claim folds its head's body and hashes its value: a turn before each.
+        await asyncio.sleep(0)
+        claim = _claim(head, now)
+        if claim is not None:
+            claims.append(claim)
+    return claims
 
 
 def _claim(head: MemoryRow, now: Any) -> Claim | None:

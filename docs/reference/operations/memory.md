@@ -576,7 +576,7 @@ Resolve one duplicate pair.
 
 ## `memory.definitions.disputes`
 
-Names whose current definitions differ, each with the definitions that disagree; none is preferred, so show both or ask which applies.
+Names whose current definitions differ; none is preferred, so show both or ask which applies.
 
 `POST /v1/memory.definitions.disputes` · MCP `loom_memory_definitions_disputes` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -590,9 +590,9 @@ Names whose current definitions differ, each with the definitions that disagree;
 | --- | --- | --- |
 | `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
 | `compared` | `int` | Live namespace-wide definitions whose names were compared. |
-| `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, or labelled `high`. |
+| `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
 | `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
-| `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it. |
+| `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
 
 ## `memory.definitions.list`
 

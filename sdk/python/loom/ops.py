@@ -14524,7 +14524,7 @@ class MemoryDedupResolveOutput(TypedDict, total=False):
 
 
 class MemoryDefinitionsDisputesInput(TypedDict, total=False):
-    "Names whose current definitions differ, each with the definitions that disagree;"
+    "Names whose current definitions differ; none is preferred, so show both or ask which applies."
 
     org: Required[str]
     namespace: Required[str]
@@ -14532,7 +14532,7 @@ class MemoryDefinitionsDisputesInput(TypedDict, total=False):
 
 
 class MemoryDefinitionsDisputesBody(TypedDict, total=False):
-    "Names whose current definitions differ, each with the definitions that disagree;"
+    "Names whose current definitions differ; none is preferred, so show both or ask which applies."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

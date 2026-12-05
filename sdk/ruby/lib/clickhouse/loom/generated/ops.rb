@@ -1803,7 +1803,7 @@ module ClickHouse
         end
 
         # `memory.definitions.disputes` (viewer, read-only, experimental).
-        # Names whose current definitions differ, each with the definitions that disagree;
+        # Names whose current definitions differ; none is preferred, so show both or ask which applies.
         # Required: org, namespace.
         def definitions_disputes(body = nil, request_options: nil, **fields)
           call_op("memory.definitions.disputes", body, fields, request_options)

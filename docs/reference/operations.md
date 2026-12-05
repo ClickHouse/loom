@@ -513,7 +513,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.dedup_collapse`](operations/memory.md#memorydedup_collapse) | Collapse every duplicate pair of a namespace onto its canonical — no LLM, every key kept, nothing tombstoned. | writer | idempotent | no | yes |
 | [`memory.dedup_list`](operations/memory.md#memorydedup_list) | List clusters of status='duplicate' rows in a namespace. | admin | idempotent | no |  |
 | [`memory.dedup_resolve`](operations/memory.md#memorydedup_resolve) | Resolve one duplicate pair. | admin | idempotent | no | yes |
-| [`memory.definitions.disputes`](operations/memory.md#memorydefinitionsdisputes) | Names whose current definitions differ, each with the definitions that disagree; none is preferred, so show both or ask which applies. | viewer | read | no |  |
+| [`memory.definitions.disputes`](operations/memory.md#memorydefinitionsdisputes) | Names whose current definitions differ; none is preferred, so show both or ask which applies. | viewer | read | no |  |
 | [`memory.definitions.list`](operations/memory.md#memorydefinitionslist) | The namespace's shared definitions and whether each is governed. | admin | idempotent | no |  |
 | [`memory.delete`](operations/memory.md#memorydelete) | WHAT: Tombstone a memory by key (14-day recovery in the dashboard). | writer | idempotent | yes | yes |
 | [`memory.delete_version`](operations/memory.md#memorydelete_version) | Tombstone one version of a key under this exact identity, or nothing when the row under it has moved on. | writer | idempotent | no | yes |

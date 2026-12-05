@@ -127,11 +127,11 @@ class MemoryDefinitionsListOutput(BaseModel):
 
 
 class MemoryDefinitionsDisputesInput(BaseModel):
-    """Names whose current definitions differ, each with the definitions that disagree;
-    none is preferred, so show both or ask which applies.
+    """Names whose current definitions differ; none is preferred, so show both or ask which applies.
 
-    Only live definitions saved for the whole namespace (agent, user and session `-`)
-    under a `definition/` key are compared. The read writes nothing."""
+    Each name comes with the definitions that disagree. Only live definitions saved for
+    the whole namespace (agent, user and session `-`) under a `definition/` key are
+    compared. The read writes nothing."""
 
     org: str
     namespace: str
@@ -169,13 +169,15 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
     # Live namespace-wide definitions whose names were compared.
     compared: int
     # Live rows under `definition/` that were not compared: no valid term or aliases,
-    # names past the per-definition bound, or labelled `high`.
+    # names past the per-definition bound, labelled `high`, or one that changed before
+    # it was read.
     skipped: int
     # Definitions exist that were not reached: more than `memory_shared_definitions_max`
     # of them, or names past the request's bound.
     capped: bool
     # Folded names two or more compared definitions hold whose text was not read (the
-    # request's text bound); a call with `term` set to one reads it.
+    # request's text bound); a call with `term` set to one reads it when its definitions
+    # fit the bound.
     unread_names: list[str] = Field(default_factory=list)
 
 

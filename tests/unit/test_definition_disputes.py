@@ -4,6 +4,7 @@ compares and what it serves."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -449,7 +450,7 @@ async def test_a_key_in_two_disputes_is_charged_twice(
 
 
 async def test_the_term_filter_folds_a_non_ascii_name_and_refuses_an_empty_one(
-    namespace: dict[str, Any],
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(
         namespace,
@@ -466,7 +467,16 @@ async def test_the_term_filter_folds_a_non_ascii_name_and_refuses_an_empty_one(
     for empty in ("", "  ", "​﻿"):
         with pytest.raises(ValidationError, match="term is empty once folded"):
             await _read(empty)
-    assert namespace["order"].count("barrier") == 3, "a refused term reads nothing"
+    # A term at the bound of a definition's written names is folded; one past it is
+    # refused before it is, whatever it would fold to.
+    assert (await _read("x" * ON_LOOP_CHARS)).disputes == []
+    folded: list[int] = []
+    fold = disputes.fold_name
+    monkeypatch.setattr(disputes, "fold_name", lambda name: folded.append(len(name)) or fold(name))
+    with pytest.raises(ValidationError, match=f"term is longer than {ON_LOOP_CHARS} characters"):
+        await _read(" " * ON_LOOP_CHARS + "x")
+    assert folded == [], "a term past the bound is not folded"
+    assert namespace["order"].count("barrier") == 4, "a refused term reads nothing"
 
 
 def test_claims_sort_by_key_and_disputes_by_first_name() -> None:
@@ -557,6 +567,34 @@ async def test_the_read_waits_at_the_authority_barrier(namespace: dict[str, Any]
     assert not core_ch.sequential_reads_var.get()
 
 
+async def test_another_task_runs_before_each_head_is_claimed(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A claim folds its head's body and hashes its value on the loop."""
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY), ("definition/c", NINETY))
+    turns = [0]
+    done = asyncio.Event()
+
+    async def other() -> None:
+        while not done.is_set():
+            turns[0] += 1
+            await asyncio.sleep(0)
+
+    seen: list[int] = []
+    claim = disputes._claim
+    monkeypatch.setattr(
+        disputes, "_claim", lambda head, now: seen.append(turns[0]) or claim(head, now)
+    )
+    task = asyncio.create_task(other())
+    try:
+        out = await _read()
+    finally:
+        done.set()
+        await task
+    assert len(out.disputes[0].claims) == 3
+    assert len(seen) == 3 and seen == sorted(set(seen)), "a turn before each head"
+
+
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
     """The store functions themselves, on a recording client: two reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
@@ -572,6 +610,18 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
     assert len(out.disputes) == 1
     assert [s.kind for s in ch.calls] == ["query_all", "query_all"]
     assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
+
+
+def test_the_help_row_and_the_sdk_docstrings_keep_the_whole_summary() -> None:
+    """`loom_op` help and the generated SDK docstrings keep a docstring's first line, so
+    the sentence that says what to do with an answer is one source line."""
+    from server.operations.registry import ALL_OPERATIONS
+    from server.transport.mcp_op import _purpose
+
+    (op,) = [o for o in ALL_OPERATIONS if o.name == "memory.definitions.disputes"]
+    first = (MemoryDefinitionsDisputesInput.__doc__ or "").split("\n")[0]
+    assert first.endswith("none is preferred, so show both or ask which applies.")
+    assert _purpose(op) == first
 
 
 def test_the_ledger_keeps_no_name_of_a_definition() -> None:

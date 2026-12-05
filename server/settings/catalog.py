@@ -6758,12 +6758,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.dedup_list": 300,
     # 1-2 ALTER UPDATEs; mutations_sync=2.
     "memory.dedup_resolve": 400,
-    # A namespace at the ceiling of 500 definitions: one shared read, one bulk head read
-    # and a grade of each value (p95 225 ms on one server).
     # A namespace at four times the ceiling of 500 definitions of 4 KB: one locate over
     # key columns and the names of the first 501, then the heads of those that share a
     # name (p99 498 ms on one busy server; 933 ms when each definition holds 64 KB).
     "memory.definitions.disputes": 500,
+    # A namespace at the ceiling of 500 definitions: one shared read, one bulk head read
+    # and a grade of each value (p95 225 ms on one server).
     "memory.definitions.list": 400,
     "memory.delete": 30,
     # memory.delete's work plus two committed check inserts and the read after the
