@@ -1008,11 +1008,13 @@ read-only scope, lists any tenancy row the directory does not place.
 
 - **It runs after verification, before anything is written for the org.** The op gate
   (`gates.authorize`) checks the org the transport resolves (`gates.resolve_org`, with
-  its caller defaults and plane orgs) first, before `check_acted_for` and
+  its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
-  cell's org answers `isError`, so a batch keeps its other answers, and a call in the
+  cell's org answers `isError`, so a batch keeps its other answers; a call in the
   token's own org, as `gates.resolve_org` resolves it, is checked before the caller's
-  defaults are read, since they live in that org). The routes outside the registry check
+  defaults are read, since they live in that org, and a `loom_search` naming another
+  org and no namespace before its fan-out there, since that org's grants live in its
+  cell). The routes outside the registry check
   through `check_authorized`, `admit_org` or the check itself, and a middleware checks
   the verified bearer's own org on those that act in it (the routes the census marks
   `token`; for an org-wide or org-less token on the caller's routes that fall back to

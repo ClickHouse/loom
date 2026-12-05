@@ -235,10 +235,12 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
         err = (
             e
             if isinstance(e, LoomServerError)
-            else BackendUnavailableError("namespaces could not be read", operation="fanout")
+            else BackendUnavailableError(
+                "the org's cell or namespaces could not be read", operation="fanout"
+            )
         )
         if err.status_code >= 500:
-            log.warning("loom_search namespaces could not be read: %s", log_value(e))
+            log.warning("loom_search in another org could not be addressed: %s", log_value(e))
         emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
         if err is e:
             raise
@@ -356,8 +358,8 @@ async def _call_tool(
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (WrongCellError, LoomValidationError) as e:
-        # The caller's to fix, as the gate answers it (a search's fan-out in another
-        # org, `_address_away`, ledgered it).
+        # The caller's to fix, as the gate answers it (a search's tenancy check or
+        # fan-out in another org, `_address_away`, ledgered it).
         return _ok(req_id, refusal_result(e))
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)

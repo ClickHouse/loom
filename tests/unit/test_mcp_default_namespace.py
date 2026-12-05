@@ -637,31 +637,32 @@ def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_sea
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a cell, another cell's org reads no namespaces here: the search answers
-    WRONG_CELL, as the gate would, before an empty fan-out could refuse it as having
-    nothing to search."""
+    WRONG_CELL naming the org's cell, as the gate would, before an empty fan-out could
+    refuse it as having nothing to search. A padded org is that org."""
     from types import SimpleNamespace
 
     import server.auth.fanout as fanout_mod
     import server.auth.tenancy as tenancy
     import server.transport.mcp_call as mcp_call
     from server.core.errors import WrongCellError
+    from server.settings import settings
 
     async def _empty(org: str, *a: Any, **k: Any) -> Any:
         return SimpleNamespace(namespaces=())
 
-    async def _elsewhere(org: str | None, auth: Any) -> None:
-        raise WrongCellError(str(org))
-
     rows: list[str] = []
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(tenancy, "_elsewhere", {"acme": "us-1"})
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _empty)
-    monkeypatch.setattr(tenancy, "ensure_held", _elsewhere)
     monkeypatch.setattr(
         mcp_call,
         "emit_token_refusal",
         lambda op, auth, *, error_code, request_id="", **k: rows.append(error_code),
     )
-    with pytest.raises(WrongCellError):
-        _bind(monkeypatch, "search.query", {"org": "acme", "query": "q"}, _platform_admin())
+    args = {"org": " acme ", "query": "q"}
+    with pytest.raises(WrongCellError) as refused:
+        _bind(monkeypatch, "search.query", args, _platform_admin())
+    assert "'acme'" in str(refused.value) and "'us-1'" in str(refused.value)
     assert rows == ["WRONG_CELL"]
 
 
