@@ -215,6 +215,9 @@ OpName = Literal[
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.suites.get",
+    "knowledge.suites.list",
+    "knowledge.suites.publish",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -608,6 +611,9 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.suites.get",
+    "knowledge.suites.list",
+    "knowledge.suites.publish",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -2934,6 +2940,42 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         1000,
+        True,
+        False,
+    ),
+    "knowledge.suites.get": OpSpec(
+        "knowledge.suites.get",
+        "KnowledgeSuitesGetInput",
+        "KnowledgeSuitesGetBody",
+        "KnowledgeSuitesGetOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
+    "knowledge.suites.list": OpSpec(
+        "knowledge.suites.list",
+        "KnowledgeSuitesListInput",
+        "KnowledgeSuitesListBody",
+        "KnowledgeSuitesListOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
+    "knowledge.suites.publish": OpSpec(
+        "knowledge.suites.publish",
+        "KnowledgeSuitesPublishInput",
+        "KnowledgeSuitesPublishBody",
+        "KnowledgeSuitesPublishOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
         True,
         False,
     ),
@@ -12927,6 +12969,98 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]]
     source_id: NotRequired[Optional[str]]
     name: NotRequired[Optional[str]]
+
+
+class KnowledgeSuitesGetInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    suite: Required[str]
+    revision: NotRequired[int]
+
+
+class KnowledgeSuitesGetBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    suite: Required[str]
+    revision: NotRequired[int]
+
+
+class KnowledgeSuitesGetOutput(TypedDict, total=False):
+    found: Required[bool]
+    revision: NotRequired[int]
+    memory_keys: NotRequired[list[str]]
+    memory_key_prefixes: NotRequired[list[str]]
+    cases: NotRequired[list["SuiteCase"]]
+    written_by: NotRequired[str]
+    written_at: NotRequired[Optional[str]]
+
+
+class SuiteCase(TypedDict, total=False):
+    case_id: Required[str]
+    kind: Required[Literal["expect", "decline", "must_not_state"]]
+    prompt: Required[str]
+    expectation: NotRequired[str]
+    withdrawn: NotRequired[str]
+    origin: NotRequired[list["SuiteOrigin"]]
+
+
+class SuiteOrigin(TypedDict, total=False):
+    namespace: Required[str]
+    run_id: Required[str]
+
+
+class KnowledgeSuitesListInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+
+
+class KnowledgeSuitesListBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class KnowledgeSuitesListOutput(TypedDict, total=False):
+    suites: NotRequired[list["SuiteHead"]]
+
+
+class SuiteHead(TypedDict, total=False):
+    suite: Required[str]
+    revision: Required[int]
+    memory_keys: Required[list[str]]
+    memory_key_prefixes: Required[list[str]]
+    case_counts: Required[dict[str, int]]
+    written_by: Required[str]
+    written_at: Required[str]  # date-time as ISO-8601 text
+
+
+class KnowledgeSuitesPublishInput(TypedDict, total=False):
+    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+
+    org: Required[str]
+    namespace: Required[str]
+    suite: Required[str]
+    expected_revision: Required[int]
+    memory_keys: Required[list[str]]
+    memory_key_prefixes: Required[list[str]]
+    cases: Required[list["SuiteCase"]]
+
+
+class KnowledgeSuitesPublishBody(TypedDict, total=False):
+    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    suite: Required[str]
+    expected_revision: Required[int]
+    memory_keys: Required[list[str]]
+    memory_key_prefixes: Required[list[str]]
+    cases: Required[list["SuiteCase"]]
+
+
+class KnowledgeSuitesPublishOutput(TypedDict, total=False):
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    revision: Required[int]
 
 
 class KnowledgeSynthesizeInput(TypedDict, total=False):

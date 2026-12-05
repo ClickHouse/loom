@@ -32,6 +32,7 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 - [Namespaces and sharing](namespaces-and-sharing.md) explains what readers and writers can access.
 - [History and provenance](memory/history-and-provenance.md) shows who wrote a memory and how it changed.
 - [Retention and erasure](memory/retention-and-erasure.md) covers expiry and scoped deletion.
+- [Regression suites](regression-suites.md) keep the cases a change to selected memory keys must not break, for administrators only.
 - [Audit](observability/audit.md), [cost and usage](observability/cost-and-usage.md), and [telemetry](observability/telemetry.md) show what the server did and what model calls cost.
 
 Connect via an [integration](integrations/index.md) or review activity and records in the [dashboard](dashboard.md).

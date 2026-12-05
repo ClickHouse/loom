@@ -108,6 +108,19 @@ async def insert_runs(ch: Any, rows: list[RunLedgerRow]) -> None:
     await ch.insert("loom.agent_runs", [run_row(r) for r in rows], settings=_SYNC_INSERT)
 
 
+async def existing_run_ids(ch: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The `(namespace, run_id)` pairs of `pairs` the ledger holds a row for. Any version
+    of a run's row shows the run exists, so the read takes no FINAL."""
+    if not pairs:
+        return set()
+    rows = await ch.query_all(
+        "SELECT DISTINCT namespace, run_id FROM loom.agent_runs WHERE org = {org:String} "
+        "AND (namespace, run_id) IN {pairs:Array(Tuple(String, String))}",
+        params={"org": org, "pairs": pairs},
+    )
+    return {(str(r["namespace"]), str(r["run_id"])) for r in rows}
+
+
 # ---------------------------------------------------------------- run id claims
 
 # A Keeper error is logged once per kind of failure, then only noted.

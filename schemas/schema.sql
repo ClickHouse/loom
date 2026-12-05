@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 198 tables + 5 views + 19 materialized views.
+-- Counts: 199 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (198)
+-- Tables (199)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2332,6 +2332,25 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_sources
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.knowledge_suites
+CREATE TABLE IF NOT EXISTS loom.knowledge_suites
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `suite` String,
+    `revision` UInt32,
+    `memory_keys` Array(String),
+    `memory_key_prefixes` Array(String),
+    `case_ids` Array(String),
+    `case_kinds` Array(LowCardinality(String)),
+    `cases` String,
+    `written_by` String,
+    `written_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, suite, revision)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_uploads
 CREATE TABLE IF NOT EXISTS loom.knowledge_uploads

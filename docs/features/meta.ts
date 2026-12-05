@@ -7,6 +7,7 @@ export default {
     "entity-graph",
     "runs",
     "tasks-and-decisions",
+    "regression-suites",
     "dashboard",
     "memory",
     "code-index",

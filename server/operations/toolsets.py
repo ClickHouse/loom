@@ -120,6 +120,11 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # A regression suite holds the answers an agent is graded against: an agent on
+        # its developer's admin token must not pull them into its context.
+        "knowledge.suites.publish",
+        "knowledge.suites.get",
+        "knowledge.suites.list",
     }
 )
 
