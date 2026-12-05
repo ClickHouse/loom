@@ -716,3 +716,32 @@ def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_ther
     ]
     note = f"A call naming an org other than `{defaults['org']}` gets no default namespace."
     assert [note in line for line in lines] == [crosses] * 4
+
+
+def test_a_default_the_registry_could_not_check_is_a_retry_never_another_namespace(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's saved pick that only platform authority reaches is checked at
+    writer against the repository registry. With the registry unreadable the default is a
+    503 to retry, never the next candidate (the claim's `alice`), where writes would land."""
+    from server.code.app.index import repo_registry
+    from server.core import grant_cache
+
+    async def _no_grants(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={})
+
+    async def _unprovisioned(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(grant_cache, "_read", _no_grants)
+    monkeypatch.setattr(home, "_provisioned", _unprovisioned)
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["saved"] = "team"
+    assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == "team"
+
+    async def _down(org: str, namespace: str) -> bool:
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(repo_registry, "registered", _down)
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(home.default_namespace(_platform_admin(), "o"))

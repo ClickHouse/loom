@@ -150,14 +150,19 @@ async def test_a_code_kind_row_alone_makes_no_repository(repository, monkeypatch
     await authz.check_authorized(_admin(), role, ORG, STANDARD)
 
 
-async def test_an_unreadable_registry_covers_no_write_and_the_refusal_is_unverified(
-    repository, monkeypatch
-):
+async def test_an_unreadable_registry_covers_no_write_and_answers_a_retry(repository, monkeypatch):
+    """Reads need no registry read. A write only platform authority could admit is a
+    503 to retry, never a refusal a default pick or a listing would pass over; a grant
+    that admits the write still does."""
+    from server.core.errors import BackendUnavailableError
+
     monkeypatch.setattr(repo_registry, "registered", AsyncMock(side_effect=OSError("down")))
     await authz.check_authorized(_admin(), Role.VIEWER, ORG, STANDARD)
-    with pytest.raises(PermissionError) as refused:
+    with pytest.raises(BackendUnavailableError):
         await authz.check_authorized(_admin(), Role.ADMIN, ORG, STANDARD)
-    assert getattr(refused.value, "unverified", False)
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=Role.ADMIN))
+    monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=Role.ADMIN))
+    await authz.check_authorized(_admin(), Role.ADMIN, ORG, STANDARD)
 
 
 async def test_a_write_the_claim_covers_reads_no_registry(repository, monkeypatch):

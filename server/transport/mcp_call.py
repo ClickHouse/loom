@@ -245,13 +245,10 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
         )
         emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
         raise err
-    arguments["namespace"] = home_namespace(list(fanout.namespaces), _subject(auth), "")
+    subject = str(getattr(auth, "subject", "") or "")
+    arguments["namespace"] = home_namespace(list(fanout.namespaces), subject, "")
     # No default filled it: the note says when it is not the caller's own.
     note_default_namespace(True, arguments["namespace"], auth)
-
-
-def _subject(auth: Any) -> str:
-    return str(getattr(auth, "subject", "") or "") if auth is not None else ""
 
 
 def _in_home_org(arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any) -> bool:

@@ -368,6 +368,7 @@ async def _check_authorized_claims(
     # Reads check the readable set; writes (WRITER+) check the narrower
     # writable set, so a token can read an inherited parent namespace
     # without being able to write into it (absent a writer grant below).
+    registry_unread = False
     if org is not None and namespace is not None:
         covered = (
             auth.can_write(org, namespace)
@@ -379,10 +380,11 @@ async def _check_authorized_claims(
             covered = covered and live is not None and live >= required_role
         # Platform authority covers what the claim does not: no grant caps it, as none
         # caps `*`. A known grant that admits the call below leaves it unasked.
-        covered = covered or (
-            not _grant_admits(cap, known_grant, required_role)
-            and await _platform_covers(auth, required_role, org, namespace)
-        )
+        if not covered and not _grant_admits(cap, known_grant, required_role):
+            try:
+                covered = await _platform_covers(auth, required_role, org, namespace)
+            except ClassificationUnavailable:
+                registry_unread = True  # the grant may still admit it; else a retry, below
     else:
         covered = False
 
@@ -414,6 +416,15 @@ async def _check_authorized_claims(
     grant_role = await _grant_role(auth, org, namespace, cap, known_grant)
     if grant_role is not None and grant_role.value >= required_role.value:
         return
+    if registry_unread:
+        # Only platform authority could admit it, and the read it needs has no cache: a
+        # retry, as for a grant map past its stale window, so a default pick or a listing
+        # never passes the namespace over as refused.
+        from server.core.errors import BackendUnavailableError
+
+        raise BackendUnavailableError(
+            "the repository registry could not be read", operation="code_repos"
+        )
 
     # Be specific so the failing gate is visible to debug clients.
     if capped:
@@ -663,8 +674,9 @@ async def _platform_covers(
 
     For a read, a repository is a configured or snapshot entry (`code_entry`), so the
     read check of a member write (`member_writes`) stays the grant's. A write also reads
-    the registry row at the call, and is not covered when that read fails (the refusal
-    is unverified) or falls outside the token's `ns_write` claim. A blank, `-` or `*` org
+    the registry row at the call, and is not covered when it falls outside the token's
+    `ns_write` claim; a read that fails raises `ClassificationUnavailable`, which the gate
+    answers with a 503 to retry unless a grant admits the call. A blank, `-` or `*` org
     is no tenant. A third-party client's sign-in session gets none of it: an admin reach
     over every org would let it grant lasting access anywhere."""
     if org in ORG_FREE or not is_own_platform_admin(auth):
@@ -675,11 +687,7 @@ async def _platform_covers(
         return not _is_code_namespace(org, namespace)
     if auth.write_namespaces and not auth.can_write(org, namespace):
         return False
-    try:
-        return not await directory().is_repository(org, namespace)
-    except ClassificationUnavailable:
-        note_unreadable()
-        return False
+    return not await directory().is_repository(org, namespace)
 
 
 def _code_namespace_read(required_role: Role, org: str, namespace: str) -> bool:
