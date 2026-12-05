@@ -254,12 +254,10 @@ def test_shared_repair_checks_the_selected_builds_copy(
         assert scenario.failures == []
 
 
-@pytest.mark.parametrize(
-    ("kept", "replayed", "status"),
-    [(True, True, 200), (False, True, 200), (True, False, 200), (True, False, 409)],
-)
-def test_idempotency_receipt_check_reads_the_preceding_builds_replay(
-    monkeypatch: pytest.MonkeyPatch, kept: bool, replayed: bool, status: int
+@pytest.mark.parametrize("reader", ["N", "N-1"])
+@pytest.mark.parametrize("fault", ["none", "feedback", "replay", "conflict", "version"])
+def test_idempotency_receipt_check_reads_both_builds_replays(
+    monkeypatch: pytest.MonkeyPatch, reader: str, fault: str
 ) -> None:
     from types import SimpleNamespace
 
@@ -268,24 +266,40 @@ def test_idempotency_receipt_check_reads_the_preceding_builds_replay(
     old = SimpleNamespace(url="http://n-1")
     scenario = mixed_version.Scenario(old, new, new, 1)
     monkeypatch.setattr(scenario, "call", lambda *args: {"stored": True})
-    posts: list[str] = []
+    posts: list[tuple[str, dict, dict]] = []
+    stored: set[str] = set()
     receipt = {"version": 7, "unpinned": True, "ignored_args": ["zzzz"]}
 
     def post(url, json=None, headers=None, timeout=None):
-        posts.append(url)
-        if url == f"{new.url}/v1/memory.unpin":
+        posts.append((url, json, headers))
+        key = headers["Idempotency-Key"]
+        if key not in stored:
+            stored.add(key)
             return SimpleNamespace(status_code=200, json=lambda: receipt)
-        answer = {**receipt, "ignored_args": ["zzzz"] if kept else []}
+        broken = url == f"{scenario.builds[reader].url}/v1/memory.unpin"
+        answer = {
+            **receipt,
+            "ignored_args": [] if broken and fault == "feedback" else ["zzzz"],
+            "version": 8 if broken and fault == "version" else 7,
+        }
         return SimpleNamespace(
-            status_code=status,
-            headers={"X-Idempotent-Replay": "true" if replayed else "false"},
+            status_code=409 if broken and fault == "conflict" else 200,
+            headers={"X-Idempotent-Replay": "false" if broken and fault == "replay" else "true"},
             json=lambda: answer,
         )
 
     monkeypatch.setattr(mixed_version.httpx, "post", post)
     scenario.idempotency_receipt_across()
-    assert posts == [f"{new.url}/v1/memory.unpin", f"{old.url}/v1/memory.unpin"]
-    assert bool(scenario.failures) is (not kept or not replayed or status != 200)
+    assert [url for url, _, _ in posts] == [
+        f"{new.url}/v1/memory.unpin",
+        f"{old.url}/v1/memory.unpin",
+        f"{old.url}/v1/memory.unpin",
+        f"{new.url}/v1/memory.unpin",
+    ]
+    assert len(stored) == 2
+    assert posts[0][1:] == posts[1][1:]
+    assert posts[2][1:] == posts[3][1:]
+    assert bool(scenario.failures) is (fault != "none")
 
 
 def test_ci_requires_previous_published_and_pinned_builds() -> None:

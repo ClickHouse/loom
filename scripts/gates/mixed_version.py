@@ -499,9 +499,13 @@ class Scenario:
         return ids
 
     def idempotency_receipt_across(self) -> None:
-        """N-1 replays N's first receipt without executing another write."""
+        """Each build replays the other's first receipt without another write."""
+        for writer, reader in (("N", "N-1"), ("N-1", "N")):
+            self._idempotency_receipt(writer, reader)
+
+    def _idempotency_receipt(self, writer: str, reader: str) -> None:
         key = "receipt/" + uuid.uuid4().hex
-        self.call("N", "memory.pin", {**self.ident, "memory_key": key, "value": "receipt"})
+        self.call(writer, "memory.pin", {**self.ident, "memory_key": key, "value": "receipt"})
         body = {
             **self.ident,
             "memory_key": key,
@@ -512,23 +516,23 @@ class Scenario:
         # Unpin's input is unchanged across the pinned builds; set's added defaults
         # change its idempotency hash before a replay can be exercised.
         stored = httpx.post(
-            f"{self.builds['N'].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
+            f"{self.builds[writer].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
         )
-        self.check(stored.status_code == 200, "N stores the first receipt")
+        self.check(stored.status_code == 200, f"{writer} stores the first receipt")
         if stored.status_code != 200:
             return
         replayed = httpx.post(
-            f"{self.builds['N-1'].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
+            f"{self.builds[reader].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
         )
-        self.check(replayed.status_code == 200, "N-1 replays the stored receipt")
+        self.check(replayed.status_code == 200, f"{reader} replays the stored receipt")
         self.check(
             replayed.headers.get("X-Idempotent-Replay") == "true",
-            "N-1 confirms an idempotency replay",
+            f"{reader} confirms an idempotency replay",
         )
         answer = replayed.json() if replayed.status_code == 200 else {}
         self.check(
             answer == stored.json(),
-            "N-1 returns the identical first receipt including ignored arguments",
+            f"{reader} returns the identical first receipt including ignored arguments",
         )
         self.check(
             int(answer.get("version") or 0) == int(stored.json().get("version") or 0),
