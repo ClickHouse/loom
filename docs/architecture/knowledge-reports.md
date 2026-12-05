@@ -21,14 +21,20 @@ flowchart LR
 A report has a kind (`missing`, `incorrect` or `outdated`), the problem in the reporter's
 words, an optional suggested correction and, except for missing knowledge, a target:
 
-| Target     | `target_key`   | `target_version`   | `target_sha256`         |
-| ---------- | -------------- | ------------------ | ----------------------- |
-| `memory`   | the memory key | the memory version | the served content hash |
-| `document` | the source URI | the revision       | SHA-256 of its content  |
+| Target     | `target_key`   | `target_version`   | `target_sha256`                          |
+| ---------- | -------------- | ------------------ | ---------------------------------------- |
+| `memory`   | the memory key | the memory version | the `content_sha256` `memory.get` serves |
+| `document` | the source URI | the revision       | the `content_sha256` its row stores      |
 
 A document report also names `target_doc_id`, the `doc_id` `knowledge.get` returned,
 which says which copy at the address the reporter read (below). A revision or hash the
-reporter did not say they read is stamped with what is there at submit. A memory version
+reporter did not say they read is stamped with what is there at submit. A client sends
+only a hash an op returned, never one it computes. A document's is the hash its row
+stores on every write, over its title and text in the form `knowledge.add` dedups on
+(`sha256_document_text` in `server/core/hashing.py`), so an edit of the title alone also
+marks the target changed. `knowledge.get` does not serve it, so a document report
+usually sends none and submit stamps the row's. A row with no stored hash gives the
+report none, and its revision alone says whether it changed. A memory version
 is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.

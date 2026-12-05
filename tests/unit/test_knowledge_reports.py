@@ -32,6 +32,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.hashing import sha256_document_text
 from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_reports import (
     KnowledgeReport,
@@ -705,36 +706,33 @@ class _Copies:
         monkeypatch.setattr(documents, "get_one", self.get_one)
         monkeypatch.setattr(documents, "get_many_by_uris", self.get_many)
 
-    def _row(self, namespace: str, uri: str, content: str, revision: int) -> Any:
+    def _row(self, namespace: str, uri: str, content: str, revision: int, title: str = "") -> Any:
         return documents.DocumentRow(
             org=ORG,
             namespace=namespace,
             source_uri=uri,
             doc_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{uri}@{revision}")),
+            title=title,
             content=content,
             tags=[f"source-id:{uri.rpartition('#')[2]}"] if namespace == MIRROR else [],
             version=10,
             revision=revision,
             ingested_at=datetime(2026, 1, revision, tzinfo=UTC),
+            content_sha256=sha256_document_text(f"{title}\n{content}"),
         )
 
     def mirror(self, uri: str, sid: str, content: str, revision: int, readers: set[str]) -> None:
         copy = f"{uri}#{sid}"
         self.mirrored[(MIRROR, copy)] = (self._row(MIRROR, copy, content, revision), readers)
 
-    def own(self, uri: str, content: str, revision: int) -> None:
-        self.ordinary[uri] = self._row(NS, uri, content, revision)
+    def own(self, uri: str, content: str, revision: int, title: str = "") -> None:
+        self.ordinary[uri] = self._row(NS, uri, content, revision, title)
 
     def read(self, uri: str) -> dict[str, Any]:
         """What `knowledge.get` serves the reader at `uri`, as a report names it."""
         found = asyncio.run(document_reads.document_copy(ORG, NS, uri, publish=False))
         assert found is not None
-        doc = found[0]
-        return {
-            "target_doc_id": doc.doc_id,
-            "target_version": doc.revision,
-            "target_sha256": hashlib.sha256(doc.content.encode()).hexdigest(),
-        }
+        return {"target_doc_id": found[0].doc_id, "target_version": found[0].revision}
 
     async def discover(self, plan: Any, pairs: list[tuple[str, str]]) -> list[dict[str, str]]:
         return [{"namespace": m, "source_uri": u} for m, u in pairs if (m, u) in self.mirrored]
@@ -880,6 +878,49 @@ def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
     _as(monkeypatch, "maria", Role.ADMIN)
     report = _get(rid).report
     assert report.target_readable and report.problem != "" and report.target_key == uri
+
+
+def test_a_document_report_holds_the_document_s_stored_content_sha256(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "kb:plan"
+    copies = _Copies(monkeypatch)
+    copies.own(uri, "Q3 price: $10", 2, title="Q3 plan")
+    stored = copies.ordinary[uri].content_sha256
+    _as(monkeypatch, "alice")
+    body = {"target_kind": "document", "target_key": uri, **copies.read(uri)}
+    # A hash of the text is not the document's content_sha256: a client hashes nothing.
+    with pytest.raises(PreconditionFailedError, match="read it again"):
+        _submit(**body, target_sha256=hashlib.sha256(b"Q3 price: $10").hexdigest())
+    rid = _submit(**body, target_sha256=stored).report_id
+    unsent = _submit(**body, problem="The $10 is the Q2 price.").report_id
+    assert store.rows[rid]["target_sha256"] == store.rows[unsent]["target_sha256"] == stored
+    # The stored hash covers the title: an edit of the title alone keeps the doc_id and the
+    # revision, and the target reads as changed.
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert _get(rid).report.target_changed is False
+    copies.own(uri, "Q3 price: $10", 2, title="Q3 plan (draft)")
+    edited = _get(rid).report
+    # The namespace's own document has the same readers at every version: words stay.
+    assert edited.target_changed is True and edited.problem != ""
+
+
+def test_a_document_row_with_no_stored_hash_is_followed_by_its_revision(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "kb:plan"
+    copies = _Copies(monkeypatch)
+    copies.own(uri, "Q3 price: $10", 2)
+    copies.ordinary[uri] = copies.ordinary[uri].model_copy(update={"content_sha256": ""})
+    _as(monkeypatch, "alice")
+    body = {"target_kind": "document", "target_key": uri, **copies.read(uri)}
+    with pytest.raises(PreconditionFailedError, match="read it again"):
+        _submit(**body, target_sha256="a" * 64)
+    rid = _submit(**body).report_id
+    assert store.rows[rid]["target_sha256"] == ""
+    assert _get(rid).report.target_changed is False
+    copies.own(uri, "Q3 price: $12", 3)
+    assert _get(rid).report.target_changed is True
 
 
 def test_a_mirrored_copy_s_words_are_served_only_while_it_holds_the_reported_revision(

@@ -135,9 +135,8 @@ async def _maintainer(org: str, namespace: str) -> bool:
 
 
 class _Target(NamedTuple):
-    """A target as the caller can read it: its version or revision, its content hash, for a
-    memory target the identity tuple of the row it is in, and for a document the copy it
-    was read in (`document_copy`) and the doc_id `knowledge.get` serves for it."""
+    """A target as the caller reads it: its version or revision and `content_sha256`, a
+    memory target's row identity, and a document's copy (`document_copy`) and doc_id."""
 
     version: int
     sha256: str
@@ -192,8 +191,7 @@ async def _target_now(
     if read is None:
         return None
     doc, copy = read
-    sha = hashlib.sha256(doc.content.encode()).hexdigest()
-    return _Target(doc.revision, sha, copy=copy, doc_id=doc.doc_id)
+    return _Target(doc.revision, doc.content_sha256, copy=copy, doc_id=doc.doc_id)
 
 
 def _changed(row: dict[str, Any], now: _Target | None) -> bool:

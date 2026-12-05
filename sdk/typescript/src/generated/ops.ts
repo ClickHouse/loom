@@ -4615,7 +4615,7 @@ export interface KnowledgeReportsSubmitInput {
   target_key?: string;
   /** The memory version or document revision you read; a decimal string keeps a memory version exact in JavaScript. */
   target_version?: number | string;
-  /** The content hash you read, when you have it: memory.get's content_sha256 for a memory, the SHA-256 of knowledge.get's content for a document. */
+  /** The content_sha256 an op returned for the target, empty when you have none: memory.get's for a memory, the document row's for a document. */
   target_sha256?: string;
   /** For a document: the doc_id knowledge.get returned for the copy you read; required for a document. */
   target_doc_id?: string;
