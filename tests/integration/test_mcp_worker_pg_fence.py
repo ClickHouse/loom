@@ -410,11 +410,21 @@ async def _assert_links_found_by_spelling(case: _Case) -> None:
 
     scope = case.scope
     origin = case.origin
+    other_source = uuid4()
+    links = [
+        (scope.source_id, "Erin@Corp.Example"),
+        (scope.source_id, "frank@corp.example"),
+        (scope.source_id, "erin.personal@example.org"),
+        # A subject spelled beyond ASCII.
+        (scope.source_id, "ÉLODIE@corp.example"),
+        # The same reader's link to another source of the collection.
+        (other_source, "erin@corp.example"),
+    ]
     async with approvals.scope_transaction(case.approval_key) as conn:
-        for subject in ("Erin@Corp.Example", "frank@corp.example", "erin.personal@example.org"):
+        for source_id, subject in links:
             assert await readers.set_on(
                 conn,
-                readers.LinkKey(scope.org, scope.namespace, scope.source_id, subject),
+                readers.LinkKey(scope.org, scope.namespace, source_id, subject),
                 selection_generation=1,
                 connection_id=case.reader.connection_id,
                 connection_generation=1,
@@ -438,6 +448,12 @@ async def _assert_links_found_by_spelling(case: _Case) -> None:
         )
         assert set(found) == {"Erin@Corp.Example"}
         assert found["Erin@Corp.Example"].active
+        # Its ASCII letters fold under any database collation; the accented capital
+        # matches itself whether or not the collation folds it.
+        accented = await readers.active_spelled_on(
+            conn, scope.org, scope.namespace, scope.source_id, ["Élodie@Corp.Example"]
+        )
+        assert set(accented) == {"ÉLODIE@corp.example"}
         assert not await readers.active_spelled_on(
             conn, scope.org, "elsewhere", scope.source_id, ["erin@corp.example"]
         )

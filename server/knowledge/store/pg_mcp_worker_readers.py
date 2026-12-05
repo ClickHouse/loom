@@ -44,13 +44,14 @@ SELECT selection_generation, connection_id, connection_generation, link_generati
 FROM loom.mcp_worker_source_readers WHERE {_SCOPE}
 """
 # A source's active links under any of one person's spellings, matched as the directory
-# matches an email, whatever its case.
+# matches an email, whatever its case. Both sides fold under the database's default
+# collation: the column's "C" collation would fold ASCII letters only.
 _ACTIVE_SPELLED = """
 SELECT subject, selection_generation, connection_id, connection_generation, link_generation,
        active
 FROM loom.mcp_worker_source_readers
 WHERE org = $1 AND namespace = $2 AND source_id = $3 AND active
-  AND lower(subject) = ANY($4::text[])
+  AND lower(subject COLLATE "default") = ANY(SELECT lower(s) FROM unnest($4::text[]) AS s)
 ORDER BY subject
 """
 _INSERT = """
@@ -98,15 +99,15 @@ async def active_spelled_on(
     """The source's active links, by subject, whose subject is one of `spellings` in any
     case, read in the caller's authority transaction."""
     require_authority_transaction(conn)
-    lowered = sorted({spelling.lower() for spelling in spellings})
-    rows = await conn.fetch(_ACTIVE_SPELLED, org, namespace, source_id, lowered)
-    links = {row["subject"]: _link(row) for row in rows}
-    return {subject: link for subject, link in links.items() if link is not None}
+    rows = await conn.fetch(_ACTIVE_SPELLED, org, namespace, source_id, list(spellings))
+    return {row["subject"]: _row_link(row) for row in rows}
 
 
 def _link(row: Record | None) -> Link | None:
-    if row is None:
-        return None
+    return None if row is None else _row_link(row)
+
+
+def _row_link(row: Record) -> Link:
     return Link(
         row["selection_generation"],
         row["connection_id"],

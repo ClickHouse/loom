@@ -362,30 +362,28 @@ generation, route or credential, and it is `null` for every other source, includ
 assigned to a worker subject.
 
 A registration with `team_access` has the `current_team_access` reader policy and is
-described in [Team sources](#team-sources); every other one has `owner_only`. An
-owner-only `snapshot` or `selected_refresh` registration, the latter with its
-`interval_seconds` (300 to 86400), answers `unavailable` unless
-`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on, since only then does the sync keep
-its copy. Both operations answer one
-`status`. The caller check of [Collection approvals](#collection-approvals) at the
-writer role runs first; `denied` covers its refusal, an account the caller has not
-linked there, an erasure that may still reach the collection and a proof the worker
-refuses, so it shows nothing about other collections or accounts, and `unavailable`
-comes only after it: no routes file or Postgres authority, no active approval with a
-provisioned `live` mode, or a worker that failed to answer. `name_taken` means an active
-source, or a removed worker source, holds the name; any other refusal the add makes of a
-new source is answered as the add answers it. The preview's `overloaded` means a proof
-on that worker is already running on this server process, or the worker itself is at
-capacity (it answers 429; the bundled worker's per-org limit is shared by every Loom
-process, live reads and the org's other collections, and its total by every org it
-serves), and `timeout` that the proof ran past its deadline; both may be retried. The
-registration answers `stale` when the evidence is not one this deployment sealed for
-that name, has expired, or no longer matches the current approval, account or selection,
-or when the fingerprint differs; the caller previews again. Its `overloaded` means
-another change to the collection's sources holds the lease, or that a writer holds the
-account or approval row. A worker source counts with connected sources, as a source on a
-person's own account, toward the namespace's and the person's quotas. Both refuse tokens
-restricted to one user or session.
+described in [Team sources](#team-sources); every other one has `owner_only`. An owner-only
+`snapshot` or `selected_refresh` registration, the latter with its `interval_seconds` (300
+to 86400), answers `unavailable` unless `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on,
+since only then does the sync keep its copy. Both operations answer one `status`. The caller
+check of [Collection approvals](#collection-approvals) at the writer role runs first;
+`denied` covers its refusal, an account the caller has not linked there, an erasure that may
+still reach the collection and a proof the worker refuses, so it shows nothing about other
+collections or accounts, and `unavailable` comes only after it: no routes file or Postgres
+authority, no active approval with a provisioned `live` mode, or a worker that failed to
+answer. `name_taken` means an active source, or a removed worker source, holds the name; any
+other refusal the add makes of a new source is answered as the add answers it. The preview's
+`overloaded` means a proof on that worker is already running on this server process, or the
+worker itself is at capacity (it answers 429; the bundled worker's per-org limit is shared
+by every Loom process, live reads and the org's other collections, and its total by every
+org it serves), and `timeout` that the proof ran past its deadline; both may be retried. The
+registration answers `stale` when the evidence is not one this deployment sealed for that
+name, has expired, or no longer matches the current approval, account or selection, or when
+the fingerprint differs; the caller previews again. Its `overloaded` means another change to
+the collection's sources holds the lease, or that a writer holds the account or approval
+row. A worker source counts with connected sources, as a source on a person's own account,
+toward the namespace's and the person's quotas. Both refuse tokens restricted to one user or
+session.
 
 ## Team sources
 
