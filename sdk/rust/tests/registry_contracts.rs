@@ -14004,3 +14004,90 @@ fn knowledge_suites_list() {
         "knowledge.suites.list:suites"
     );
 }
+#[test]
+fn knowledge_suites_submit_results() {
+    let value: clickhouse_loom::KnowledgeSuitesSubmitResultsInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\",\"revision\":1,\"memory_key\":\"sample\",\"content_sha256\":\"sample\",\"outcomes\":[],\"config\":{}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSuitesSubmitResultsOutput = serde_json::from_str(
+        "{\"state\":\"satisfied\",\"passed\":1,\"failed\":1,\"unavailable\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_suites_results() {
+    let value: clickhouse_loom::KnowledgeSuitesResultsInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\",\"content_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSuitesResultsOutput =
+        serde_json::from_str("{\"covered\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["suite"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.results:suite"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.results:revision"
+    );
+    assert_eq!(
+        encoded["state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.results:state"
+    );
+    assert_eq!(
+        encoded["passed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.results:passed"
+    );
+    assert_eq!(
+        encoded["failed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.results:failed"
+    );
+    assert_eq!(
+        encoded["unavailable"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.results:unavailable"
+    );
+    assert_eq!(
+        encoded["runner"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.results:runner"
+    );
+    assert_eq!(
+        encoded["config"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.results:config"
+    );
+    assert_eq!(
+        encoded["recorded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.results:recorded_at"
+    );
+    assert_eq!(
+        encoded["earlier"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.results:earlier"
+    );
+    assert_eq!(
+        encoded["earlier_failed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.results:earlier_failed"
+    );
+    assert_eq!(
+        encoded["cases"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.results:cases"
+    );
+    assert_eq!(
+        encoded["kinds"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.results:kinds"
+    );
+}
