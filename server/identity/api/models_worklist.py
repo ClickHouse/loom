@@ -61,6 +61,11 @@ class WorklistItem(BaseModel):
     # it, and the times one reported harm from it.
     used_count: int
     harm_count: int
+    # Who verified the row, as `human:<subject>` or `process:<subject>`; '' when nobody
+    # did, or the verification was revoked.
+    verified_by: str = ""
+    # When that verification was made; None when there is none.
+    verified_at: datetime | None = None
 
 
 class NamespaceWorklistOutput(BaseModel):

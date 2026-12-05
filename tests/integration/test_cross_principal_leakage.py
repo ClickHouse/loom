@@ -69,6 +69,7 @@ _SKIP_OPS = {
     "memory.import_curated",
     "memory.import",
     "memory.copy_to",
+    "memory.copy_rule.set",
     "memory.cross_promote",
     "memory.set_from_messages",
     "memory.append_batch",
@@ -1435,6 +1436,78 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     assert after.get("value") == before.get("value") and after.get("version") == before.get(
         "version"
     )
+
+
+def test_a_copy_rule_is_listed_and_deleted_only_with_the_role(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """A copy rule of namespace A names its source and its owner. A principal with no
+    role on A neither lists nor deletes it, and its refusal is the same for a rule that
+    exists and one that does not. A viewer of A lists it and cannot delete it; a writer
+    of A who is neither its owner nor an administrator cannot delete it."""
+    from server.auth.jwt import mint_token
+
+    nonce = _canary()
+    seed.nonces.append(nonce)
+    source, scope = f"tenant-src-{nonce}", {"org": seed.org, "namespace": seed.ns_a}
+    owner = mint_token(
+        subject=f"{nonce}-owner",
+        org=seed.org,
+        namespaces=[seed.ns_a, source],
+        roles=["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    rule = {"rule_id": nonce, "from_namespace": source, "conditions": {"key_prefix": f"{nonce}/"}}
+    r = _post(control_plane_url, owner, "memory.copy_rule.set", {**scope, **rule})
+    assert r.status_code == 200, r.text
+    by_id = {**scope, "rule_id": nonce}
+    control = _post(control_plane_url, tokens["a_writer"], "memory.copy_rule.list", by_id)
+    assert control.status_code == 200 and seed.leaked(control.text), control.text
+
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        refusals = []
+        for op, body in (
+            ("memory.copy_rule.list", scope),
+            ("memory.copy_rule.list", by_id),
+            ("memory.copy_rule.delete", by_id),
+            ("memory.copy_rule.delete", {**scope, "rule_id": "absent"}),
+        ):
+            r = _post(control_plane_url, tokens[who], op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            assert not seed.leaked(r.text), f"{who} {op}: {r.text[:200]}"
+            refusals.append(r.json()["detail"]["message"])
+        # Deleting a rule that exists is refused in the words of one that does not.
+        assert refusals[2] == refusals[3], f"{who}: {refusals}"
+
+    viewer = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a], roles=["viewer"], subject="sa:rule-reader"
+    )
+    seen = _post(control_plane_url, viewer, "memory.copy_rule.list", by_id)
+    assert seen.status_code == 200 and [x["owner"] for x in seen.json()["rules"]] == [
+        f"{nonce}-owner"
+    ]
+    writer = mint_token(
+        subject=f"{nonce}-peer",
+        org=seed.org,
+        namespaces=[seed.ns_a, source],
+        roles=["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    for token in (viewer, writer):
+        r = _post(control_plane_url, token, "memory.copy_rule.delete", by_id)
+        assert r.status_code == 403, r.text[:200]
+    # The peer cannot take the rule over either.
+    r = _post(control_plane_url, writer, "memory.copy_rule.set", {**scope, **rule, "enabled": True})
+    assert r.status_code == 403, r.text[:200]
+    still = _post(control_plane_url, tokens["a_writer"], "memory.copy_rule.list", by_id)
+    assert [(x["owner"], x["enabled"]) for x in still.json()["rules"]] == [
+        (f"{nonce}-owner", False)
+    ]
+    # An administrator of A deletes it, a service account included.
+    r = _post(control_plane_url, tokens["a_writer"], "memory.copy_rule.delete", by_id)
+    assert r.status_code == 200 and r.json()["deleted"] is True, r.text
 
 
 def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str]:

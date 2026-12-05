@@ -52,7 +52,7 @@ class _Turns:
         self.cancelled = 0
         self.most = 0
 
-    async def one(self, src: Any, state: dict, run: source_sync.Pass, result: Any) -> None:
+    async def one(self, src: Any, run: source_sync.Pass, result: Any) -> None:
         self.beside[src.name] = set(self.running)
         self.started.append(src.name)
         self.running.add(src.name)
@@ -305,7 +305,11 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
     async def write_state(src: Any, read: dict, result: source_sync.TurnResult) -> None:
         written[src.name] = (src.namespace, result.changed)
 
+    async def start(src: Any) -> tuple[Any, dict]:
+        return src, {}
+
     monkeypatch.setattr(source_sync.leases, "cluster_lease", lease)
+    monkeypatch.setattr(source_sync, "_turn_start", start)
     monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
     monkeypatch.setattr(source_sync, "_write_state", write_state)
     started = time.monotonic()

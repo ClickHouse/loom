@@ -808,7 +808,9 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
     answer = _sync_now(full=True)
     assert (answer.name, answer.enabled) == ("notes", True)
     first = world.detail()
-    assert (first["requested_at"], first["full"]) == (START.isoformat(), True)
+    # A whole second keeps its fraction: every request stamp has one shape.
+    asked = START.isoformat(timespec="microseconds")
+    assert (first["requested_at"], first["full"]) == (asked, True)
     world.tick(60)
     _sync_now()
     assert world.detail() == first and world.state_writes == 1

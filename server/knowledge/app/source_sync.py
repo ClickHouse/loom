@@ -460,7 +460,7 @@ async def run_sync(
         # A pass cancelled inside this source resumes at the next one.
         nxt = order[i + 1] if i + 1 < len(order) else (rest or order)[0]
         pass_context.set_cursor(_cursor_of(nxt))
-        turn = await _sync_one(src, states.get(_cursor_of(src), {}), run, result)
+        turn = await _sync_one(src, run, result)
         if turn is not None and turn.cut and not turn.documents_seen and i > len(asked):
             # Out of time before any file, on what earlier sources left: the next pass
             # starts here. The first of the rest moves on instead, so one slow source never
@@ -503,7 +503,7 @@ async def _sync_mirrored(
 
     order = _in_turn(mirrored, synced_at)
     turns = InFlight(settings.knowledge_source_worker_turn_concurrency)
-    await turns.run(functools.partial(_start_mirrored, order, states, run, result))
+    await turns.run(functools.partial(_start_mirrored, order, run, result))
 
 
 def _in_turn(
@@ -539,11 +539,7 @@ def _round_robin(lists: Iterable[list[KnowledgeSource]]) -> list[KnowledgeSource
 
 
 async def _start_mirrored(
-    order: list[KnowledgeSource],
-    states: dict[str, dict[str, str]],
-    run: Pass,
-    result: PassResult,
-    turns: InFlight,
+    order: list[KnowledgeSource], run: Pass, result: PassResult, turns: InFlight
 ) -> None:
     """Start each mirrored turn in order. Once the phase is out of time, stopped, or a turn
     raised, none starts; those in flight finish before the phase ends."""
@@ -553,7 +549,6 @@ async def _start_mirrored(
         await turns.room()
         if turns.error is not None or run.budget.exhausted():  # which checks for a stop
             return
-        state = states.get(_cursor_of(src), {})
         if not worker_copied(src):
             if run.left <= 0:
                 continue  # past the document bound: skipped without waiting for the others
@@ -561,11 +556,11 @@ async def _start_mirrored(
             if turns.error is not None or run.budget.exhausted():
                 return
             if run.left > 0:
-                await _sync_one(src, state, run, result)
+                await _sync_one(src, run, result)
             continue
         # A worker copy's access checks spend only time, so its turn starts past the
         # document bound; its copies wait for a pass with room.
-        turns.start(_sync_one(src, state, run, result))
+        turns.start(_sync_one(src, run, result))
 
 
 async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
@@ -607,21 +602,36 @@ async def _source_turn(src: KnowledgeSource) -> AsyncIterator[leases.Lease]:
             yield lease
 
 
-async def _sync_one(
-    src: KnowledgeSource, state: dict[str, str], run: Pass, result: PassResult
-) -> TurnResult | None:
+async def _sync_one(src: KnowledgeSource, run: Pass, result: PassResult) -> TurnResult | None:
     if not _mirrored(src):
-        return await _sync_turn(src, state, run, result)
+        return await _sync_turn(src, run, result)
     result.private_work = True
     with private_sync.scope():
-        return await _sync_turn(src, state, run, result)
+        return await _sync_turn(src, run, result)
 
 
-async def _sync_turn(
-    src: KnowledgeSource, state: dict[str, str], run: Pass, result: PassResult
-) -> TurnResult | None:
+async def _turn_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str, str]]:
+    """The registration and the sync state a turn runs on, read under the namespace's
+    sources lease once the turn's own lease is held. The pass read both earlier, to
+    order the turns: another copy's turn, a request or an update may have written
+    since, and a turn run on the older copy would write its waits and bookkeeping
+    back over them. SourceGone when the source was removed or replaced since the pass
+    read it; OverloadedError when the sources lease stays busy past its wait."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            fresh = await _registered(src)
+            if fresh is None:
+                raise SourceGone(_cursor_of(src))
+            states = await store.read_states(src.org, src.namespace, [src.name])
+    return fresh, states.get(src.name) or {}
+
+
+async def _sync_turn(src: KnowledgeSource, run: Pass, result: PassResult) -> TurnResult | None:
     try:
         async with _source_turn(src):
+            # A start that fails (a busy sources lease) ends the turn here: no turn
+            # runs on the pass's older copy, and nothing is written.
+            src, state = await _turn_start(src)
             try:
                 if src.credential_mode == "connected":
                     from server.knowledge.app.source_sync_connected import ensure_current
@@ -641,6 +651,9 @@ async def _sync_turn(
             await _write_state(src, state, turn)
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
+        return None
+    except SourceGone:
+        log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
         return None
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
         result.turns.handled(src, kind="SYNC_FAILED" if _mirrored(src) else type(e).__name__)
@@ -1584,7 +1597,8 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
 async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnResult) -> None:
     """Record the turn in the source's sync state, under the namespace's sources
     lease like every other write of it. Nothing is written for a source removed or
-    replaced during the turn; a sync request made during it stays. A mirrored
+    replaced during the turn; a sync request other than the one in `read`, the state
+    the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status and time: the rest is
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`)."""
     async with source_ops.sources_lease(src.org, src.namespace):

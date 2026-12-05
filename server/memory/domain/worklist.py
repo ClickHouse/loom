@@ -40,6 +40,17 @@ KINDS: tuple[Kind, ...] = (
         settle_op="memory.proposal_decide",
         settle_role="admin",
     ),
+    Kind(
+        kind="stale_verification",
+        reason=(
+            "The row's verification went stale: its content changed after someone "
+            "verified it, or its stored content hash cannot confirm the verification. "
+            "Verifying it again stands behind the content as it is, and revoking "
+            "withdraws the verification."
+        ),
+        settle_op="memory.verify",
+        settle_role="writer",
+    ),
 )
 
 # What the served count holds, said once on every answer.
@@ -65,6 +76,9 @@ class Listed:
     source_class: str
     sensitivity: str
     updated_at: datetime
+    # Who verified the row and when, under any kind: '' and None when nobody did.
+    verified_by: str
+    verified_at: datetime | None
     served_count: int
     served_agents: int
     last_served_at: datetime | None

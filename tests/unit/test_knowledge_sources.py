@@ -9,6 +9,7 @@ import dataclasses
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2095,18 +2096,72 @@ def test_an_update_asks_again_over_a_full_request_already_waiting(fake: _Store, 
     assert detail["full"] is True and detail["requested_at"] != waiting
 
 
+NOON = 1_767_268_800.0  # 2026-01-01T12:00:00Z
+
+
+def _request_clock(monkeypatch: pytest.MonkeyPatch, at: float) -> ManualClock:
+    """A manual clock under every request stamp."""
+    clock = ManualClock(t=at)
+    monkeypatch.setattr(app, "utc_now", lambda: datetime.fromtimestamp(clock(), UTC))
+    return clock
+
+
+def _asked(fake: _Store) -> str:
+    return str(json.loads(fake.states["design-decks"]["detail"])["requested_at"])
+
+
 def test_an_update_s_request_differs_from_one_made_in_the_same_second(
     fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    clock = _request_clock(monkeypatch, NOON + 0.25)
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    same_second = app._now_iso()
-    fake.states["design-decks"] = {
-        "state_value": "",
-        "detail": json.dumps({"full": True, "requested_at": same_second}),
-    }
-    monkeypatch.setattr(app, "_now_iso", lambda: same_second)
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks", full=True)
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    same_second = _asked(fake)
+    clock.advance(0.5)
     asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
-    assert json.loads(fake.states["design-decks"]["detail"])["requested_at"] != same_second
+    assert _asked(fake) != same_second
+
+
+def test_a_request_made_again_in_the_same_second_is_a_new_request(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the end of a turn clears a request stamped in the second of the one
+    the turn read at its start: the files changed since its listing wait for the poll."""
+    from server.knowledge.app import source_sync
+
+    clock = _request_clock(monkeypatch, NOON + 0.25)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    read = dict(fake.states["design-decks"])  # what a turn starts from
+    clock.advance(0.5)
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    again = _asked(fake)
+    monkeypatch.setattr(source_sync, "store", fake)
+    src = fake.rows[(ORG, NS, "design-decks")]
+    asyncio.run(source_sync._write_state(src, read, source_sync.TurnResult()))
+    detail = json.loads(fake.states["design-decks"]["detail"])
+    assert detail["status"] == "ok" and detail["requested_at"] == again
+
+
+@pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])
+def test_every_request_stamp_has_microseconds(
+    fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """Fails when a writer stamps a request to the second, or drops the fraction of a
+    whole second: such a stamp equals another made in that second."""
+    _request_clock(monkeypatch, NOON)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    if writer == "update":
+        asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    elif writer == "full_sync":
+        asyncio.run(app.request_full_sync(fake.rows[(ORG, NS, "design-decks")]))
+    else:
+        full = writer == "sync_now_full"
+        body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks", full=full)
+        asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert _asked(fake) == "2026-01-01T12:00:00.000000+00:00"
 
 
 @pytest.mark.parametrize(("kind", "most"), [("linear", 20), ("notion", 20), ("gdrive", 300)])

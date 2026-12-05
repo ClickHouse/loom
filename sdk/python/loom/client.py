@@ -1995,6 +1995,33 @@ class MemoryOps:
             await self._agent.call("memory.consolidate", body, **options),
         )
 
+    async def copy_rule_delete(
+        self, body: _ops.MemoryCopyRuleDeleteBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleDeleteOutput:
+        """`memory.copy_rule.delete`."""
+        return cast(
+            "_ops.MemoryCopyRuleDeleteOutput",
+            await self._agent.call("memory.copy_rule.delete", body, **options),
+        )
+
+    async def copy_rule_list(
+        self, body: _ops.MemoryCopyRuleListBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleListOutput:
+        """`memory.copy_rule.list`."""
+        return cast(
+            "_ops.MemoryCopyRuleListOutput",
+            await self._agent.call("memory.copy_rule.list", body, **options),
+        )
+
+    async def copy_rule_set(
+        self, body: _ops.MemoryCopyRuleSetBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleSetOutput:
+        """`memory.copy_rule.set`."""
+        return cast(
+            "_ops.MemoryCopyRuleSetOutput",
+            await self._agent.call("memory.copy_rule.set", body, **options),
+        )
+
     async def copy_to(
         self, body: _ops.MemoryCopyToBody | None = None, /, **options: Any
     ) -> _ops.MemoryCopyToOutput:
