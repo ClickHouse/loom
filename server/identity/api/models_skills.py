@@ -371,3 +371,33 @@ class SkillSaveOutput(BaseModel):
     operations: list[SkillOperation] = Field(default_factory=list)
     # On a conflict, the skill's latest revision; otherwise None.
     current: SkillCurrent | None = None
+
+
+class SkillDeleteInput(BaseModel):
+    """Delete one revision of a namespace's skill, or the whole skill.
+
+    A deleted revision is void from this call on: it is never served, never the open
+    draft and never answered by a read, and its number is never given to another
+    revision. Deleting the published revision archives the skill: no older revision is
+    served in its place. The deleted text leaves the table afterwards, and the call
+    does not wait for that: `text_removed` says whether it has, and repeating the call
+    is the check. A skill or a revision that does not exist, and one already deleted,
+    answer `deleted_revisions=0`."""
+
+    org: str
+    namespace: str
+    # The skill's name, as `skill.list` answers it.
+    name: str = Field(max_length=512)
+    # The revision to delete; 0 (the default) deletes the whole skill.
+    revision: int = Field(default=0, ge=0, le=2**32 - 1)
+
+
+class SkillDeleteOutput(BaseModel):
+    # How many revisions this call deleted: 1 for a revision, every revision the skill
+    # held for the whole skill, and 0 when there was none or an earlier call deleted it.
+    deleted_revisions: int
+    # True when this call stopped the skill being served.
+    archived: bool
+    # Whether the table holds no row this delete removes. False while its removal,
+    # started by this call or an earlier one, is not done: repeat the call to check.
+    text_removed: bool

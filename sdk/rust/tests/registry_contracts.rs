@@ -13800,6 +13800,19 @@ fn skill_save() {
     );
 }
 #[test]
+fn skill_delete() {
+    let value: clickhouse_loom::SkillDeleteInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillDeleteOutput =
+        serde_json::from_str("{\"deleted_revisions\":1,\"archived\":false,\"text_removed\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_suites_publish() {
     let value: clickhouse_loom::KnowledgeSuitesPublishInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\",\"expected_revision\":1,\"memory_keys\":[],\"memory_key_prefixes\":[],\"cases\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

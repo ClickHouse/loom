@@ -17,6 +17,11 @@ vi.mock("../api/invites", async (importOriginal) => ({
   invite: vi.fn(),
 }));
 
+// The namespace here holds no document source.
+vi.mock("../api/knowledgeSources", () => ({
+  listKnowledgeSources: vi.fn(async () => ({ enabled: true, sources: [] })),
+}));
+
 const PENDING = {
   subject: "reporter-private",
   role: "viewer",

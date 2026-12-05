@@ -5,6 +5,8 @@ from __future__ import annotations
 from server.identity.api.models_skills import (
     SkillCheckInput,
     SkillCheckOutput,
+    SkillDeleteInput,
+    SkillDeleteOutput,
     SkillGetInput,
     SkillGetOutput,
     SkillListInput,
@@ -12,6 +14,7 @@ from server.identity.api.models_skills import (
     SkillSaveInput,
     SkillSaveOutput,
 )
+from server.identity.app.skill_delete import handle_skill_delete
 from server.identity.app.skill_save import handle_skill_save, save_audit_subject
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from server.operations.base import Operation, Role
@@ -63,4 +66,18 @@ skill_save = Operation(
     audit_subject=save_audit_subject,
 )
 
-OPERATIONS: list[Operation] = [skill_check, skill_list, skill_get, skill_save]
+skill_delete = Operation(
+    name="skill.delete",
+    maturity="experimental",
+    input_model=SkillDeleteInput,
+    output_model=SkillDeleteOutput,
+    handler=handle_skill_delete,
+    # A repeat of a delete that landed deletes nothing more: it checks the removal.
+    idempotent=True,
+    required_role=Role.ADMIN,
+    # The handler writes the op's one audit row, strictly and before the delete. The
+    # transport's row is written after the handler and is fail-open.
+    audit=False,
+)
+
+OPERATIONS: list[Operation] = [skill_check, skill_list, skill_get, skill_save, skill_delete]
