@@ -323,9 +323,10 @@ platform authority (a third-party client's session, or a scoped, impersonated or
 delegated token): the rollups test the role alone (see the paragraph on platform
 authority below).
 
-**Why platform authority covers every namespace but a repository.** The role spans every org: the
-platform-admin routes, the org-wide rollups (`context.reads_every_namespace`) and the collection
-gate (`sharing.check`) admit it whatever its claims name. A person's sign-in claim names
+**Why platform authority covers every namespace but a repository.** The role spans
+every org: the platform-admin routes, the org-wide rollups
+(`context.reads_every_namespace`) and the collection gate (`sharing.check`) admit it
+whatever its claims name. A person's sign-in claim names
 only their own namespaces (`login._identity_from_rows`), and a bot's or a minted token's
 claim is `*`, which covers only the token's own org. A gate that read the role only
 through the claim would refuse the person the namespace ops the role stands for, and
@@ -340,9 +341,9 @@ and its sources' administration included, as they are for a `*` claim in its own
 A third-party client's session gets none of it: such a session registers no
 platform-admin bot (`bots.create` with `platform_admin`) and changes no person's sign-in
 (`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`), and an admin reach over
-every org would let it grant lasting access anywhere. That holds for this step and those routes only. Every
-other check that admits `platform_admin` by its role still admits such a session holding
-it. Examples:
+every org would let it grant lasting access anywhere. That holds for this step and
+those routes only. Every other check that admits `platform_admin` by its role still
+admits such a session holding it. Examples:
 
 - the gate itself, for an op that names no namespace, in any org
   (`authz.may_act_in_org`), including `code.repo.add` and `tracker.source.add`, which
@@ -351,7 +352,8 @@ it. Examples:
 - the collection gate (`sharing.check`);
 - the org-wide rollups (`reads_every_namespace`);
 - the erasure handlers;
-- the other platform-admin routes, including `namespace.adopt` and `bots.create` without
+- the other `/v1/admin` routes behind `_verified_admin`, including `namespace.adopt` (an
+  org-admin route a platform admin passes in any org) and `bots.create` without
   `platform_admin` (a bot with namespace roles up to admin, in any org).
 
 The repository read authority above and `repo_admin._is_platform_admin` have no session
