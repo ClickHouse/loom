@@ -249,9 +249,10 @@ export interface ConsolidationRunRow {
 
 // ===== Namespace flags =====
 
-/** A namespace's rule for proposals. The two thresholds mark a proposal ready to accept
- *  in either mode; under `auto` a proposal is rejected at `reject_after_fails` failed graded
- *  runs (0 never rejects). No mode accepts one. */
+/** A namespace's rule for proposals. In either mode the two thresholds mark a proposal
+ *  ready to accept and `reject_after_fails` failed graded runs mark it ready to reject,
+ *  which is checked first (0 never marks one). Under `auto` that count also rejects the
+ *  proposal. No mode accepts one. */
 export interface ProposalPolicy {
   mode: "manual" | "auto";
   min_passes: number;

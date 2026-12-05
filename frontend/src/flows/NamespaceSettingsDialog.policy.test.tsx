@@ -16,7 +16,9 @@ const WAIT = { timeout: 5000 };
 const NEEDS = "Needs admin on team. An admin of it can grant that.";
 const PASSES = "Passed graded runs needed";
 const FAILS = "Failed graded runs allowed";
+// The third count's label follows the mode: it rejects only when rejecting is automatic.
 const REJECT_AFTER = "Failed graded runs that reject";
+const MARK_AFTER = "Failed graded runs that mark ready to reject";
 const NEVER_ACCEPTS = "Loom never accepts a proposal. An admin of this namespace who did not propose it accepts it.";
 
 const base: NamespaceInfo = {
@@ -127,7 +129,7 @@ describe("NamespaceSettingsDialog proposal policy", () => {
     expect(field(PASSES)).toHaveValue(2);
     expect(field(FAILS)).toHaveValue(0);
     expect(screen.getByLabelText("Rejecting")).toHaveTextContent("By a person only");
-    expect(screen.queryByLabelText(REJECT_AFTER)).toBeNull();
+    expect(field(MARK_AFTER)).toHaveValue(0);
   });
 
   it("saves the whole policy with the other settings intact", async () => {
@@ -162,16 +164,34 @@ describe("NamespaceSettingsDialog proposal policy", () => {
     expect(registered().map((body) => body.proposal_policy)).toEqual([{ ...policy, ...change }]);
   });
 
-  it("hides the reject count until rejecting is automatic", async () => {
-    await open();
+  // The count marks a proposal ready to reject in either mode, so a stored one is never hidden.
+  it("shows the reject count in both modes and words it by the mode", async () => {
+    await open({ proposal_policy: { mode: "manual", min_passes: 2, max_fails: 5, reject_after_fails: 3 } });
     expect(screen.queryByLabelText(REJECT_AFTER)).toBeNull();
+    const marks = field(MARK_AFTER);
+    expect(marks).toHaveValue(3);
+    expect(marks).toHaveAccessibleDescription(
+      "A proposal is marked ready to reject after this many failed graded runs. 0 never marks one.",
+    );
     await pick("Rejecting", "Automatically");
     expect(registered().map((body) => body.proposal_policy)).toEqual([
-      { mode: "auto", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
+      { mode: "auto", min_passes: 2, max_fails: 5, reject_after_fails: 3 },
     ]);
-    const count = field(REJECT_AFTER);
-    expect(count).toHaveValue(0);
-    expect(count).toHaveAccessibleDescription("Reject a proposal after this many failed graded runs. 0 never rejects.");
+    expect(screen.queryByLabelText(MARK_AFTER)).toBeNull();
+    const rejects = field(REJECT_AFTER);
+    expect(rejects).toHaveValue(3);
+    expect(rejects).toHaveAccessibleDescription(
+      "Reject a proposal after this many failed graded runs. 0 never rejects.",
+    );
+  });
+
+  it("clears a stored reject count while rejecting is by a person only", async () => {
+    await open({ proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 3 } });
+    await type(MARK_AFTER, "0");
+    expect(registered().map((body) => body.proposal_policy)).toEqual([
+      { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
+    ]);
+    expect(field(MARK_AFTER)).toHaveValue(0);
   });
 
   it.each([

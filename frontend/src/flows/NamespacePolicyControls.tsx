@@ -113,19 +113,21 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
             { value: "auto", label: "Automatically" },
           ]}
         />
-        {policy.mode === "auto" && (
-          <div>
-            {countField(
-              "reject_after_fails",
-              "ns-proposal-reject-after",
-              "Failed graded runs that reject",
-              "ns-proposal-reject-hint",
-            )}
-            <p id="ns-proposal-reject-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
-              Reject a proposal after this many failed graded runs. 0 never rejects.
-            </p>
-          </div>
-        )}
+        {/* Shown in both modes: the server marks a proposal ready to reject at this count
+            whatever the mode, and the stored count rejects once the mode is automatic. */}
+        <div>
+          {countField(
+            "reject_after_fails",
+            "ns-proposal-reject-after",
+            policy.mode === "auto" ? "Failed graded runs that reject" : "Failed graded runs that mark ready to reject",
+            "ns-proposal-reject-hint",
+          )}
+          <p id="ns-proposal-reject-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
+            {policy.mode === "auto"
+              ? "Reject a proposal after this many failed graded runs. 0 never rejects."
+              : "A proposal is marked ready to reject after this many failed graded runs. 0 never marks one."}
+          </p>
+        </div>
         <p className="m-0 text-xs leading-relaxed text-text-muted">
           Loom never accepts a proposal. An admin of this namespace who did not propose it accepts it.
         </p>
