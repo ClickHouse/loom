@@ -365,16 +365,16 @@ JSONEOF
     # the raw bytes reach the merge, which writes the failed list back NUL-separated
     # for the converter.
     git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
-    local failed_members=$'\n'
+    # Keyed by the whole member: a newline-separated string cannot tell a member from
+    # a line of another member's name.
+    local -A failed_members=()
     for i in "${!pair_run[@]}"; do
       case " ${failed_runs[*]} " in
         *" ${pair_run[i]} "*) ;;
         *) continue ;;
       esac
-      case "$failed_members" in
-        *$'\n'"${pair_member[i]}"$'\n'*) continue ;;
-      esac
-      failed_members="$failed_members${pair_member[i]}"$'\n'
+      [[ -n "${failed_members["${pair_member[i]}"]:-}" ]] && continue
+      failed_members["${pair_member[i]}"]=1
       merge_args+=(--failed-project "${pair_member[i]}")
     done
     merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")

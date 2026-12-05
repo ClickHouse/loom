@@ -59,7 +59,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     # the merge writes it; a plain list stays newline-separated. Read either shape,
     # as the converter's `_path_list` reads it.
     if [[ $(wc -c <"$f") -ne $(tr -d '\\000' <"$f" | wc -c) ]]; then
-      while IFS= read -r -d '' p; do printf 'failed\\t%s\\n' "$p" >>"$CALLS"; done <"$f"
+      while IFS= read -r -d '' p; do printf 'failed\\t%s\\n' "${p//$'\\n'/\\\\n}" >>"$CALLS"; done <"$f"
     else
       while IFS= read -r p; do printf 'failed\\t%s\\n' "$p" >>"$CALLS"; done <"$f"
     fi
@@ -638,6 +638,64 @@ def test_a_failed_member_whose_name_is_a_token_of_another_is_not_skipped(
     )
     assert proc.returncode == 0, proc.stderr
     assert _failed(log) == ["app/src/a.ts", "packages/my app/src/a.ts"]
+
+
+def test_a_failed_member_is_not_conflated_with_a_line_of_another_members_name(
+    tmp_path: Path,
+) -> None:
+    """`packages/long\\npackages/lib` holds a line that is the member `packages/lib`.
+
+    Both indexers fail. Each is its own member: the failed list carries the files of
+    both, so the shorter member's rows are not retired as if it had not failed.
+    """
+    repo = tmp_path / "repo"
+    long_member = "packages/long\npackages/lib"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "packages/app"},
+                    {"path": long_member},
+                    {"path": "packages/lib"},
+                ],
+            }
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        f"{long_member}/tsconfig.json": json.dumps({"include": ["src"]}),
+        f"{long_member}/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    # Both names hold "packages/lib", so both indexers fail; packages/app still converts.
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        {
+            "BROKEN_PROJECT": "packages/lib",
+            "INDEXED": str(tmp_path / "indexed"),
+            "MERGED": str(tmp_path / "merged.scip"),
+            "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+            "SCIP_WRITER": str(writer),
+        },
+        scip=_FAKE_SCIP_INDEXING,
+    )
+    assert proc.returncode == 0, proc.stderr
+    # The stub prints a newline in a name as a backslash and an n, so one entry stays on one line.
+    assert _failed(log) == ["packages/lib/src/b.ts", "packages/long\\npackages/lib/src/a.ts"]
 
 
 def test_full_pass_starts_one_indexer_process_per_member(tmp_path: Path) -> None:
