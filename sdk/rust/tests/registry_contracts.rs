@@ -6359,6 +6359,11 @@ fn namespace_get() {
         "namespace.get:code_change_policy"
     );
     assert_eq!(
+        encoded["curator_mode"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:curator_mode"
+    );
+    assert_eq!(
         encoded["tag_registry"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:tag_registry"
