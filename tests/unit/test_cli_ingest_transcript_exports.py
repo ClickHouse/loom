@@ -1152,3 +1152,29 @@ def test_read_export_zip_handles_utf8_bom_and_pre_1900_timestamps(tmp_path: Path
     assert len(convs) == 1
     assert convs[0].created_at is None
     assert convs[0].turns[0].ts is None
+
+
+def test_damaged_zip_member_reports_invalid_export_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A zip whose central directory opens cleanly but whose conversations.json member
+    fails CRC raises ValueError and exits cleanly via the CLI invalid-export handler."""
+    src = tmp_path / "damaged_member.zip"
+    payload = b'[{"uuid": "c1", "chat_messages": []}]'
+    with zipfile.ZipFile(src, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("conversations.json", payload)
+
+    # Flip one byte inside the stored member payload (past the 30-byte local header)
+    # so the zip directory opens normally and zf.read() fails its CRC check.
+    raw = bytearray(src.read_bytes())
+    raw[40] ^= 0xFF
+    src.write_bytes(bytes(raw))
+
+    with pytest.raises(ValueError, match="invalid zip archive"):
+        read_export_zip(src)
+
+    monkeypatch.setenv("LOOM_TOKEN", "test-tok")
+    code = shell._cmd_ingest_transcript(_args(src, list=True))
+    err = capsys.readouterr().err
+    assert code == 4
+    assert "invalid zip archive" in err

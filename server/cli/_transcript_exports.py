@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -353,7 +354,11 @@ def read_export_zip(path: Path) -> tuple[str, list[ExportConversation]]:
         if not member:
             raise ValueError(f"no conversations.json found in {path}")
         try:
-            records = json.loads(zf.read(member).decode("utf-8-sig"))
+            raw_bytes = zf.read(member)
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as e:
+            raise ValueError(f"invalid zip archive {path}: {e}") from e
+        try:
+            records = json.loads(raw_bytes.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise ValueError(f"invalid JSON in {member}: {e}") from e
     if not isinstance(records, list):
