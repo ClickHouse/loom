@@ -187,9 +187,10 @@ def refused_key(body: Any, payload: dict[str, Any], name: str) -> str | None:
 
 
 def names(body: Any, word: str) -> bool:
-    """Whether a 400's `param` or message names `word`."""
+    """Whether a 400's `param` or message names `word`, in either case: prose
+    writes a field name in capitals ("cache TTL")."""
     message, param = _error_text(body)
-    return re.search(rf"\b{re.escape(word)}\b", f"{param} {message}") is not None
+    return re.search(rf"\b{re.escape(word)}\b", f"{param} {message}", re.IGNORECASE) is not None
 
 
 def names_inside(body: Any, path: str) -> bool:

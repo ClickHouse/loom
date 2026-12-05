@@ -703,24 +703,27 @@ finished, failed or was cut short. It counts toward the namespace's and the user
 
 Through the `anthropic` provider, a replay's calls ask for their cached system prompt
 to be kept one hour instead of the default five minutes
-(`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`); no other provider is sent a
-lifetime, a Claude model on `bedrock` included. The provider reads a cached
-system prompt only when all of it matches: the instructions, the namespace's categories,
-the request's `extraction_instructions` and the operator policy. With five minutes, a
-replay that starts more than five minutes after the last one with the same system prompt
-writes it again. A one-hour write costs 2x the input rate against 1.25x, and a call that
-finds the prompt reads it at 0.1x or less: `1h` costs less once about four in ten of the
-calls that would write again find it inside the hour. Set `5m` when calls with the same
-system prompt start less than five minutes apart, or more than an hour apart: a
-namespace with its own categories or policy that is replayed less than once an hour, or
-requests that each send different `extraction_instructions`, write at 2x and read
-nothing. A model or gateway that refuses the lifetime with a 400 that names `ttl` is
-answered on the default: the call is re-sent without it, and the worker stops asking
-that model until the process restarts. A refusal that does not name `ttl` is not
-recognised: the replay fails, or, when `LOOM_LLM_FALLBACK_MODEL` names a model on another
-provider, that model answers each refused call (counted in `loom.llm.fallback`) and the
-replay ends `done`. `LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL=5m` is the remedy for both.
-Inline extraction and every other caller keep five minutes.
+(`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`). No other provider is sent a
+lifetime, a Claude model on `bedrock` included, and inline extraction and every other
+caller keep five minutes.
+
+The provider reads a cached system prompt only when all of it matches: the instructions,
+the namespace's categories, the request's `extraction_instructions` and the operator
+policy. With five minutes, a replay that starts more than five minutes after the last one
+with the same system prompt writes it again. A one-hour write costs 2x the input rate
+against 1.25x, and a call that finds the prompt reads it at 0.1x or less: `1h` costs less
+once about four in ten of the calls that would write again find it inside the hour.
+
+Set `5m` when calls with the same system prompt start less than five minutes apart, or
+more than an hour apart: a namespace with its own categories or policy that is replayed
+less than once an hour, or requests that each send different `extraction_instructions`,
+write at 2x and read nothing.
+
+A model or gateway that refuses the lifetime with a 400 that names `ttl` is answered on
+the default ([how a refused field is dropped](../../architecture/llm-architecture.md#protocol)).
+A refusal that does not name it fails the replay, or, when `LOOM_LLM_FALLBACK_MODEL` names
+a model on another provider, that model answers each refused call (counted in
+`loom.llm.fallback`). Set `5m` when either happens.
 
 `memory.extraction_status` is an HTTP and SDK view, hidden from MCP. An agent follows up
 on its own batches over MCP, through `loom_op`, with two ops that take the `queue_id`s
@@ -947,19 +950,19 @@ The SDK's `set_from_messages` does not expose `recalled_keys`, `session_values` 
 
 See the [Extraction section](../../reference/configuration.md#extraction) unless noted.
 
-| Setting                                                   | Effect                                                                                         |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                               |
-| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                |
-| `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped.       |
-| `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                 |
-| `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                               |
-| `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                        |
-| `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value. |
-| `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                            |
-| `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral.     |
-| `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                   |
-| `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).       |
+| Setting                                                   | Effect                                                                                                            |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                  |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                   |
+| `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped.                          |
+| `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                    |
+| `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                                                  |
+| `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                                           |
+| `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value.                    |
+| `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                                               |
+| `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral, prompt cache lifetime. |
+| `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                                      |
+| `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).                          |
 
 ## Workers
 

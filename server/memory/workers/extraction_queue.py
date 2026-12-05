@@ -31,12 +31,12 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 
 from server.core.errors import caller_text
-from server.llm.anthropic import cache_ttl
+from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
 from server.observability import cost_accumulator
@@ -66,7 +66,7 @@ class ExtractionQueueConfig:
     # nothing links, so they run in parallel for throughput.
     namespace_concurrency: int = 4
     # Cache lifetime the `anthropic` provider is asked for on a replay's system prompt.
-    prompt_cache_ttl: Literal["5m", "1h"] = "1h"
+    prompt_cache_ttl: CacheTtl = "1h"
 
 
 @dataclass

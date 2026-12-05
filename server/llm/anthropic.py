@@ -42,15 +42,14 @@ _OPTIONAL = ("temperature", "output_config")
 # re-sent without the format, and later requests still send theirs.
 _SCHEMA_REJECTED = "schema"
 _LEARNED = "learned"
+CacheTtl = Literal["5m", "1h"]
 # The provider's default lifetime of a cached prefix, asked for by sending no `ttl`.
 # A 400 naming a `ttl` that was sent refuses it for the model, like a field above:
 # the call is re-sent on the default.
 _DEFAULT_TTL: Final = "5m"
 _TTL = "cache_control.ttl"
 _SPLIT_KEYS = frozenset({"ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"})
-_cache_ttl: ContextVar[Literal["5m", "1h"]] = ContextVar(
-    "loom_anthropic_cache_ttl", default=_DEFAULT_TTL
-)
+_cache_ttl: ContextVar[CacheTtl] = ContextVar("loom_anthropic_cache_ttl", default=_DEFAULT_TTL)
 
 _JSON_DIRECTIVE = (
     "Respond with exactly one valid JSON object and nothing else — "
@@ -85,7 +84,7 @@ def _json_request(
 
 
 @contextmanager
-def cache_ttl(ttl: Literal["5m", "1h"]) -> Iterator[None]:
+def cache_ttl(ttl: CacheTtl) -> Iterator[None]:
     """Calls made inside ask the provider to keep their cached system prompt for
     `ttl` (`1h`, or `5m`, the default). For a job whose calls send the same system
     prompt and start more than five minutes apart: a 1-hour write costs 2x the
