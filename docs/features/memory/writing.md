@@ -222,7 +222,14 @@ source (a path, document id or URL). The values are in
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
   fills them later.
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
-  before an edit. Unset, files are detected from the value.
+  before an edit. Unset, files are detected from the value. The coding plugins' file block
+  asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
+  (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
+  without that tag is not in the block. The plugins' own captures carry the tag, and a
+  `memory.set` over an MCP connection bound to an indexed repository takes it when the call
+  names no `repo:` tag; any other writer passes the tag itself. A row in the repository's
+  primary code namespace, which the block reads beside the session's, needs none
+  ([what the file block asks for](../integrations/claude-code.md#hook-context-does-not-appear)).
 
 ## Expiry on a write
 
