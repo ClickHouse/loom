@@ -1445,8 +1445,8 @@ Neither run had an `overloaded` refusal, a worker 429 or a lapse.
 **Turn concurrency 4 over 4 orgs**, on a later build with the same inputs but for 4 orgs of
 16 collections, each org holding 2,500 registered and 250 eligible sources. The faults went
 on after the second pass. Every pass was cut (417, 207 and 59 sources not reached; 3, 2 and
-3 marked turns); the passes wrote 580, 417 and 3 copies from 580, 603 and 470 confirmed copy
-reads, and the third confirmed 159 checks. Sources served after each pass, by org:
+3 marked turns); the passes wrote 580, 417 and 3 copies from 580, 603 and 469 confirmed copy
+reads, and the third confirmed 158 checks. Sources served after each pass, by org:
 
 | Served after | Org 1 | Org 2 | Org 3 | Org 4 |   All |
 | ------------ | ----: | ----: | ----: | ----: | ----: |
@@ -1467,8 +1467,9 @@ Exclusions: a run on a build whose capacity driver did not yet wire the composit
 earlier concurrency-1 run on a build that predated the copy concurrency setting and other
 sync-path changes, and the concurrency-2 run first compared with it, on the build that added
 the setting; and a concurrency-1 run on the defaults whose concurrency-2 partner ran on the
-next build, which leaves it without a same-build pair. The same-build pairs above replace
-those comparisons.
+next build, which leaves it without a same-build pair; and a run of 1,000 single-resource
+sources without extra registrations on a build before the `registered` input, which the
+10,000-registered runs supersede. The same-build pairs above replace those comparisons.
 
 Limits: the errors and the lapse in every run come from the injected faults, and a lapse is
 the fail-closed result the [stored copies
