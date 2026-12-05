@@ -382,7 +382,7 @@ def test_sweep_matrix(repo: _Repo, monkeypatch, scope: str, role: str) -> None:
         assert swept == []
 
 
-@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("role", [r for r in ROLES if r != "PLATFORM_ADMIN"])
 def test_sweep_hides_a_namespace_pattern_outside_the_callers_namespaces(
     repo: _Repo, monkeypatch, role: str
 ) -> None:
@@ -400,6 +400,17 @@ def test_sweep_hides_a_namespace_pattern_outside_the_callers_namespaces(
     assert foreign.value.detail["code"] == unknown.value.detail["code"] == "NOT_FOUND"
     assert "ns-b" not in str(foreign.value.detail)
     assert swept == []
+
+
+def test_a_platform_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
+    repo: _Repo, monkeypatch
+) -> None:
+    """Platform authority reaches every standard namespace, whatever the claim names."""
+    repo.rows["pb"] = _row("pb", "namespace", namespace="ns-b")
+    swept = _record_sweeps(monkeypatch)
+    set_current_auth(_auth("PLATFORM_ADMIN", namespaces=("ns-a",)))
+    asyncio.run(h.handle_blacklist_sweep(_sweep("pb", namespace="ns-a")))
+    assert [(c["org"], c["namespace"], c["scope"]) for c in swept] == [(ORG, "ns-b", "namespace")]
 
 
 def test_sweep_of_an_own_namespace_pattern_sweeps_that_namespace(repo: _Repo, monkeypatch) -> None:
