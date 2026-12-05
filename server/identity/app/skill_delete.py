@@ -8,15 +8,16 @@ the namespace's skills holds (`skill_save.lease_name`), in this order:
 2. The audit row is written and waited for. A delete without its record does not
    happen: when the row cannot be written the op refuses and nothing has changed.
 3. One insert writes the `delete` row, and above it an `archive` row when the call
-   stops the skill being served. From here every read, on every build, treats the
-   revision as void: never served, never the open draft, never answered. An older
-   `publish` row never takes the place of a deleted one, because the `archive` row
-   decides.
+   stops the skill being served, or deletes the whole of an archived skill. From here
+   every read, on every build, treats the revision as void: never served, never the
+   open draft, never answered. An older `publish` row never takes the place of a
+   deleted one, because the `archive` row decides.
 4. One mutation removes the rows the act names, not waited for.
 
 A repeat of the call finds the `delete` row, writes no second audit row and runs step 4
 alone: it starts the mutation when rows are left and none is running, and answers
-whether the rows are gone.
+whether the rows are gone. For the whole skill it does the same for each revision
+deleted by number (`skill_delete.removals`).
 
 The audit row records names, numbers and hashes (`_audit_subject`): the audit log
 outlives the delete, so no text and no note reach it.
@@ -58,8 +59,8 @@ def _audit_subject(input: SkillDeleteInput, plan: skill_delete.Planned) -> dict[
 
 
 def _rows(input: SkillDeleteInput, plan: skill_delete.Planned) -> list[dict[str, Any]]:
-    """The `delete` row, and above it the `archive` row of the revision the call stops
-    serving. Neither holds text."""
+    """The `delete` row, and above it the `archive` row the plan names. Neither holds
+    text."""
     act = {
         "org": input.org,
         "namespace": input.namespace,
@@ -83,14 +84,15 @@ def _rows(input: SkillDeleteInput, plan: skill_delete.Planned) -> list[dict[str,
             "content_sha256": plan.content_sha256,
         }
     ]
-    if plan.unserved is not None:
+    if plan.archive is not None:
+        revision, content_sha256 = plan.archive
         rows.append(
             {
                 **act,
                 "seq": plan.seq + 1,
                 "act": ARCHIVE,
-                "revision": plan.unserved.revision,
-                "content_sha256": plan.unserved.content_sha256,
+                "revision": revision,
+                "content_sha256": content_sha256,
             }
         )
     return rows
@@ -128,14 +130,15 @@ async def handle_skill_delete(input: SkillDeleteInput) -> SkillDeleteOutput:
         if plan is not None:
             await _record(input, plan)
         below = plan.seq if plan is not None else skill_delete.recorded_seq(rows, input.revision)
-        left = skill_delete.left(rows, input.revision, below)
-        # One mutation per delete: a repeat that finds it running starts no second one.
-        if left and not await repo.removal_unfinished(*scope, below, revision=input.revision):
-            await repo.remove_below(
-                *scope, below, revision=input.revision, acts=skill_delete.REVISION_ACTS
-            )
+        removals = skill_delete.removals(rows, input.revision, below)
+        for revision, seq in removals:
+            # One mutation per removal: a repeat that finds it running starts no second.
+            if not await repo.removal_unfinished(*scope, seq, revision=revision):
+                await repo.remove_below(
+                    *scope, seq, revision=revision, acts=skill_delete.REVISION_ACTS
+                )
     return SkillDeleteOutput(
         deleted_revisions=plan.voided if plan is not None else 0,
         archived=plan is not None and plan.unserved is not None,
-        text_removed=not left,
+        text_removed=not removals,
     )

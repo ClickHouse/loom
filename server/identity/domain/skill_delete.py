@@ -3,8 +3,8 @@
 A delete is an act. Its `delete` row voids a revision, or with an empty hash every
 revision up to its number (`skill_state.fold`), from the moment it lands; the rows the
 act names leave the table after it. `planned` is the row a call writes, `recorded_seq`
-the row an earlier call wrote, and `left` the rows the removal below that row still
-finds. Pure, no I/O.
+the row an earlier call wrote, and `removals` the removals a call runs: those that
+still find a row (`left`). Pure, no I/O.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from server.identity.domain.skill_state import (
+    ARCHIVED,
     DELETE,
     PUBLISH,
     REJECT,
@@ -31,14 +32,20 @@ REVISION_ACTS = (SAVE, PUBLISH, REJECT)
 class Planned:
     """The `delete` row a call writes. An empty `content_sha256` voids every revision
     up to `revision`. `voided` counts the revisions the row voids. `unserved` is the
-    served revision when the call stops the skill being served, so an `archive` row
-    follows the `delete` row; None when the call leaves what is served alone."""
+    served revision when the call stops the skill being served, None when it leaves
+    what is served alone. `archive` is the revision and the hash the `archive` row
+    above the `delete` row names, None when the call writes none."""
 
     seq: int
     revision: int
     content_sha256: str
     voided: int
     unserved: Served | None
+    archive: tuple[int, str] | None
+
+
+def _named(served: Served | None) -> tuple[int, str] | None:
+    return (served.revision, served.content_sha256) if served else None
 
 
 def planned(state: SkillState, revision: int) -> Planned | None:
@@ -51,13 +58,17 @@ def planned(state: SkillState, revision: int) -> Planned | None:
         # The highest number any row holds, void ones included: once the rows below
         # this one are gone, it alone keeps the next save above every number given.
         highest = state.next_revision - 1
-        return Planned(state.next_seq, highest, "", len(state.revisions), state.served)
+        # The removal takes the rows that archived the skill. A row above the `delete`
+        # row keeps a later save of the name `archived`, before the removal and after.
+        kept = (highest, "") if state.state == ARCHIVED else None
+        archive = _named(state.served) or kept
+        return Planned(state.next_seq, highest, "", len(state.revisions), state.served, archive)
     target = state.revisions.get(revision)
     # A row without a hash would void every revision up to the number, not this one.
     if target is None or not target.content_sha256:
         return None
     served = state.served if state.served and state.served.revision == revision else None
-    return Planned(state.next_seq, revision, target.content_sha256, 1, served)
+    return Planned(state.next_seq, revision, target.content_sha256, 1, served, _named(served))
 
 
 def recorded_seq(rows: Sequence[Row], revision: int) -> int:
@@ -81,3 +92,20 @@ def left(rows: Sequence[Row], revision: int, below_seq: int) -> int:
         if int(r["seq"]) < below_seq
         and (not revision or (int(r["revision"]) == revision and r["act"] in REVISION_ACTS))
     )
+
+
+def removals(rows: Sequence[Row], revision: int, below_seq: int) -> list[tuple[int, int]]:
+    """The removals a call runs, each as the revision it names (0: every row of the
+    name) and the `seq` it removes below, and only those that still find a row
+    (`left`). The first is the call's own, below `below_seq`. A call that names the
+    whole skill also runs the removal of each revision a `delete` row above
+    `below_seq` names: no row of the whole skill covers those rows, and they hold text
+    of the skill."""
+    named = [(revision, below_seq)]
+    if not revision:
+        named += [
+            (int(r["revision"]), int(r["seq"]))
+            for r in rows
+            if r["act"] == DELETE and r["content_sha256"] and int(r["seq"]) > below_seq
+        ]
+    return [(number, seq) for number, seq in named if left(rows, number, seq)]

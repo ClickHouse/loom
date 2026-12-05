@@ -653,7 +653,7 @@ async def test_the_delete_command_plans_then_deletes(
 
     assert await run("--revision", "2", "--apply") == 0
     assert capsys.readouterr().out.startswith(f"deleted revision 2 of {skill}\n")
-    _removal_done(ch_client, space.name)
+    await asyncio.to_thread(_removal_done, ch_client, space.name)
     assert await run("--revision", "2", "--apply") == 0
     assert capsys.readouterr().out.endswith("no text of this revision is left in the table\n")
     assert [(r["act"], r["revision"]) for r in _rows(ch_client, space)] == [

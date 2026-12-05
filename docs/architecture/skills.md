@@ -202,7 +202,7 @@ A memory namespace holds skills of its own beside the built-in ones. `skill.save
 | `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared       |
 | `build_commit`, `at`             | The build that wrote the row, and when                                               |
 
-`skill.save` writes `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away, an `archive` row above it. No operation writes a `publish` or a `reject`. The fold reads all five, so an operation that writes one changes no reader.
+`skill.save` writes `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away or deletes the whole of an archived skill, an `archive` row above it. No operation writes a `publish` or a `reject`. The fold reads all five, so an operation that writes one changes no reader.
 
 Every statement on the table is in `server/identity/store/skills.py`. None filters, counts or orders by a rule of the fold: the removal of a delete takes the acts it removes from its caller. Only the read of one revision's text selects `content` or `files`: a listing, a save and a delete read the acts without their text.
 
@@ -234,7 +234,7 @@ The fold fails closed: an `archive`, an act the build does not know, and rows th
 | Refusal              | The namespace or the skill already holds                                        |
 | -------------------- | ------------------------------------------------------------------------------- |
 | `skills_max`         | 200 skills, and the save names another                                          |
-| `revisions_max`      | 500 `save` rows under the name                                                  |
+| `revisions_max`      | 500 revisions under the name, a deleted one not counted                         |
 | `person_draft_open`  | An open draft a person saved, while a service account's token saves             |
 | `service_drafts_max` | 20 open drafts saved by service accounts, while a service account's token saves |
 
@@ -242,7 +242,7 @@ A service account is a token with the service-account claim, and a row it saved 
 
 `contributors` names the subjects a reviewer of the revision may not be: the saver (the token's subject, and the principal that made the token), after the contributors of the revision it replaces when that revision is a draft or was rejected. A published revision was reviewed, so a draft saved over it carries its own saver alone.
 
-**Cost.** A save and a listing read every act of the namespaces they cover, without text: at most 200 skills of 500 saves each in a namespace, and their decisions. The text of one revision is read as one row by its key.
+**Cost.** A save and a listing read every act of the namespaces they cover, without text: at most 200 skills of 500 saves each in a namespace, their decisions, and the rows of deleted revisions a removal has not taken yet. The text of one revision is read as one row by its key.
 
 **The audit row** holds `name`, `revision`, `content_sha256`, `bytes`, `file_count`, `written` and `conflict`. The audit log outlives an erasure, so no file text and no note reaches it.
 
@@ -252,14 +252,14 @@ A service account is a token with the service-account claim, and a row it saved 
 
 1. **The fold.** The handler reads the skill's acts without their text. A name the namespace does not hold, a revision it never held and a revision that is already void change nothing: no row and no audit row is written, and the call goes to step 4.
 2. **The record.** One audit row, `skill.delete`, is written strictly and before any other write. When it cannot be written the op answers 503 `BACKEND_UNAVAILABLE` and nothing is deleted. The op is declared without the transport's audit row, which is written after the handler and is fail-open.
-3. **The rows.** One insert holds a `delete` row and, when the call takes the served revision away, an `archive` row above it. A delete of one revision names its number and hash. A delete of the whole skill names the highest number a row of the skill holds and no hash, which voids every revision up to that number.
-4. **The removal.** One `ALTER TABLE loom.skills DELETE` removes the rows the `delete` row made void: the `save`, `publish` and `reject` rows of the revision below the `delete` row, or every row of the skill below it. It is issued with `mutations_sync = 0` and is not waited on. It is issued only when the read of step 1 holds a row to remove and `system.mutations` holds no unfinished mutation of the same command, so a repeat of the call never queues a second one.
+3. **The rows.** One insert holds a `delete` row and, when the call takes the served revision away, an `archive` row above it that names that revision. A delete of one revision names its number and hash. A delete of the whole skill names the highest number a row of the skill holds and no hash, which voids every revision up to that number. When the skill is archived and serves nothing, a delete of the whole skill also writes an `archive` row, with the `delete` row's number and no hash: the removal takes the rows that archived the skill, and this row keeps the name archived.
+4. **The removal.** One `ALTER TABLE loom.skills DELETE` removes the rows the `delete` row made void: the `save`, `publish` and `reject` rows of the revision below the `delete` row, or every row of the skill below it. It is issued with `mutations_sync = 0` and is not waited on. It is issued only when the read of step 1 holds a row to remove and `system.mutations` holds no unfinished mutation of the same command, so a repeat of the call never queues a second one. A call that names the whole skill and writes no row runs the same step for each revision a `delete` row above the last delete of the whole skill names: the rows of a revision deleted by number are text of the skill.
 
-The answer holds `deleted_revisions`, `archived` and `text_removed`. `text_removed` is true when the read of step 1 held no row to remove. A repeat of the call is the check: it writes no row, and it issues the removal again when rows are left and the earlier mutation is no longer unfinished.
+The answer holds `deleted_revisions`, `archived` and `text_removed`. `text_removed` is true when the read of step 1 held no row that step 4 removes. A repeat of the call is the check: it writes no row, and it issues the removal again when rows are left and the earlier mutation is no longer unfinished.
 
 **When the text is gone.** No read answers a deleted revision from the insert of step 3: the fold reads it as void, and the `archive` row keeps an older published revision from being served in its place. The rows leave the table when the mutation finishes. The parts it replaced stay on disk until ClickHouse removes inactive parts, a few minutes by default. A delete does not reach a backup taken before it, a folder a client already pulled, or a session that already loaded the text.
 
-**What a delete leaves.** The `delete` row, the `archive` row and the audit row. They hold the name, the number, the hash, the actor and the time, and no text. The fold's next numbers are above every row, so the number of a deleted revision is never given to another save. A save of a deleted name starts a draft above the `delete` row, and a skill that was archived reads `archived` until a revision is published.
+**What a delete leaves.** The `delete` row, the `archive` row and the audit row. They hold the name, the number, the hash, the actor and the time, and no text. The fold's next numbers are above every row, so the number of a deleted revision is never given to another save. A save of a deleted name starts a draft above the `delete` row. A skill that was served or archived when it was deleted reads `archived` until a revision is published, before the removal finishes and after it.
 
 **Cost.** A mutation rewrites each part that holds a row it removes, and a part holds the skills of every org, so the cost follows the table's size and not the skill's. Mutations queued while one runs are applied together in the next rewrite. Measured on one node with 200,000 revisions in one part of 260 MB (1,000 namespaces of 20 skills with 5 revisions each, and one namespace of 200 skills with 500 each), one delete rewrote the part in 11 seconds, and 50 deletes issued in a row finished in two rewrites and 22 seconds.
 

@@ -21,7 +21,8 @@ conflict, 2 when the folder cannot be read.
 revisions would go and whether the published one is among them. With `--apply` it calls
 `skill.delete` for `--revision N`, or for the whole skill when the flag is absent, and
 prints whether the deleted text has left the table. Exit 0 when the plan was printed or
-the op answered, 1 when there is no such skill or revision to plan for.
+the op answered, 1 when there is no such skill or revision to plan for, 2 when
+`--revision` is below 1.
 
 Every action exits 2 when the server does not serve its op.
 """
@@ -138,8 +139,8 @@ The deleted text leaves the table after the call answers. Run the command again 
 check: it deletes nothing more and says whether the text is gone.
 
 Exit 0 when the plan was printed or the delete was answered, 1 when there is no such
-skill or revision to plan for, 2 when the skill is not named <namespace>/<name> or the
-server does not serve skill.delete.
+skill or revision to plan for, 2 when the skill is not named <namespace>/<name>,
+--revision is below 1 or the server does not serve skill.delete.
 """
 
 
@@ -623,7 +624,9 @@ def render_delete_plan(skill: str, revision: int, plan: dict[str, Any]) -> str:
         numbers = ", ".join(str(n) for n in plan["revisions"])
         lines = [f"would delete: every revision of {skill} ({numbers}), and the skill"]
     published = plan["published_revision"]
-    if published in plan["revisions"]:
+    if not published:
+        lines.append("no revision is published")
+    elif published in plan["revisions"]:
         lines.append(
             f"revision {published} is the published one: the skill stops being served, and "
             "no older revision is served in its place"
@@ -644,7 +647,7 @@ def render_deleted(skill: str, revision: int, answer: dict[str, Any]) -> str:
     elif revision:
         lines = [f"deleted {what}"]
     else:
-        lines = [f"deleted {what}: {count} revisions"]
+        lines = [f"deleted {what}: {count} revision{'' if count == 1 else 's'}"]
     if answer.get("archived"):
         lines.append("the skill is archived: no revision is served")
     scope = "this revision" if revision else "this skill"
@@ -660,6 +663,15 @@ def _delete(args: argparse.Namespace, server: str | None) -> int:
     namespace, _, name = args.skill.rpartition("/")
     if not namespace or not name:
         print("loom skill delete: name the skill <namespace>/<name>", file=sys.stderr)
+        return 2
+    # The op reads 0 as the whole skill, so a number below 1 is never sent: a script
+    # that passes a number it read would delete every revision.
+    if args.revision is not None and args.revision < 1:
+        print(
+            "loom skill delete: --revision takes a number from 1; leave it out to delete "
+            "the whole skill",
+            file=sys.stderr,
+        )
         return 2
     revision = args.revision or 0
     if not args.apply:

@@ -203,7 +203,6 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
         refusal = bound_refusal(
             report.name,
             states,
-            rows,
             service_account=auth is not None and auth.is_service_account,
         )
         if refusal is not None:

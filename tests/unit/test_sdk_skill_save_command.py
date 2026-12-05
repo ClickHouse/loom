@@ -5,8 +5,8 @@ Without `--apply` either command only reads. With it, the `expected_revision` a 
 sends is the one given on the command line, 0 when none is. These tests fail when a run
 without `--apply` saves or deletes, when `--apply` fills `expected_revision` from a read,
 when a conflict or a refusal exits 0, when the text of a draft is printed without the
-line that says it was not reviewed, or when a delete says the text is gone while its
-removal is running.
+line that says it was not reviewed, when a delete says the text is gone while its
+removal is running, or when `--revision 0` is sent as a delete of the whole skill.
 """
 
 from __future__ import annotations
@@ -319,7 +319,7 @@ def test_delete_without_apply_only_reads_and_names_what_would_go(
     assert _delete() == 0
     assert capsys.readouterr().out == (
         "would delete: every revision of team/deploy-notes (1, 2), and the skill\n"
-        "the published revision is not among them\n"
+        "no revision is published\n"
         "the audit rows stay\n"
         "nothing was deleted. To delete:\n"
         "  loom skill delete team/deploy-notes --apply\n"
@@ -350,6 +350,8 @@ def test_the_delete_plan_says_when_the_published_revision_goes(
     assert served in capsys.readouterr().out
     assert _delete("--revision", "1") == 0
     assert served in capsys.readouterr().out
+    assert _delete("--revision", "2") == 0
+    assert "\nthe published revision is not among them\n" in capsys.readouterr().out
     assert _delete("--revision", "2", "--json") == 0
     assert json.loads(capsys.readouterr().out) == {"revisions": [2], "published_revision": 1}
 
@@ -397,10 +399,12 @@ def test_delete_apply_says_whether_the_text_has_left_the_table(
     # The whole skill, whose revision 1 is served.
     assert _delete("--apply") == 0
     assert capsys.readouterr().out == (
-        "deleted team/deploy-notes: 1 revisions\n"
+        "deleted team/deploy-notes: 1 revision\n"
         "the skill is archived: no revision is served\n"
         "removal started; run the command again to confirm\n"
     )
+    several = cli_skill.render_deleted("team/deploy-notes", 0, {"deleted_revisions": 2})
+    assert several.startswith("deleted team/deploy-notes: 2 revisions\n")
     server.store.finish()
     assert _delete("--apply", "--json") == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -415,6 +419,15 @@ def test_a_delete_the_server_cannot_run_exits_2(
 ) -> None:
     assert cli.main(["skill", "delete", "deploy-notes", "--apply"]) == 2
     assert "name the skill <namespace>/<name>" in capsys.readouterr().err
+    # The op reads revision 0 as the whole skill: the command never sends a number
+    # below 1, with --apply or without it.
+    for flags in (
+        ("--revision", "0", "--apply"),
+        ("--revision", "0"),
+        ("--revision=-1", "--apply"),
+    ):
+        assert _delete(*flags) == 2
+        assert "--revision takes a number from 1" in capsys.readouterr().err
     server.serves.discard("skill.delete")
     assert _delete("--apply") == 2
     assert "this server does not serve skill.delete" in capsys.readouterr().err

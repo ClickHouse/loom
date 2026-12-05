@@ -5,9 +5,10 @@ the skill being served), then starts one removal nobody waits for. These tests f
 when a number a deleted revision held is given again, when deleting the published
 revision serves an older one, on the call or on its repeat after a removal that did
 not start, when a delete un-archives a skill or changes what a skill it leaves alone
-serves, when a failed audit insert leaves a skill row changed or a repeat writes a
-second audit row, and when a removal is started with no row left or beside one that
-is still running.
+serves, when the state of a name saved again changes once the removal finishes, when
+a failed audit insert leaves a skill row changed or a repeat writes a second audit
+row, when a removal is started with no row left or beside one that is still running,
+and when a delete says the text is gone while a row of it is in the table.
 """
 
 from __future__ import annotations
@@ -21,7 +22,13 @@ from server.identity.api.models_skills import SkillDeleteInput, SkillDeleteOutpu
 from server.identity.app.skill_delete import handle_skill_delete
 from server.identity.app.skill_save import handle_skill_save, lease_name
 from server.identity.domain.skill_delete import REVISION_ACTS
-from server.identity.domain.skill_state import ARCHIVED, PUBLISHED, SkillState, fold
+from server.identity.domain.skill_state import (
+    ARCHIVED,
+    PUBLISHED,
+    UNPUBLISHED,
+    SkillState,
+    fold,
+)
 from tests.unit import skill_store
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import Skills, folder, save_input
@@ -222,15 +229,17 @@ async def test_skill_delete_rows_hold_the_act_and_no_text(store: Skills) -> None
     """Fails when a `delete` or `archive` row holds text, is filed under a user, or
     names another revision or hash than the one deleted; and when the `delete` row of
     a whole skill names a hash, or its `archive` row another revision than the served
-    one."""
+    one, or a hash when the skill was archived and served nothing."""
     _published_twice(store)
     await _delete(2)
     await _delete()
     for row, act, seq, revision, sha in (
-        (store.rows[-3], "delete", 5, 2, SHA[2]),
-        (store.rows[-2], "archive", 6, 2, SHA[2]),
+        (store.rows[-4], "delete", 5, 2, SHA[2]),
+        (store.rows[-3], "archive", 6, 2, SHA[2]),
         # Revision 2 is the highest number any row holds; 1 is all that is left.
-        (store.rows[-1], "delete", 7, 2, ""),
+        (store.rows[-2], "delete", 7, 2, ""),
+        # The skill was archived: the row that says so is above the removal.
+        (store.rows[-1], "archive", 8, 2, ""),
     ):
         assert (row["seq"], row["act"], row["revision"]) == (seq, act, revision)
         assert row["content_sha256"] == sha
@@ -253,7 +262,8 @@ async def test_skill_delete_rows_hold_the_act_and_no_text(store: Skills) -> None
 async def test_skill_delete_of_nothing_writes_nothing(store: Skills) -> None:
     """Fails when a delete of a skill that does not exist, of a revision that was never
     saved, or of a skill every revision of which was deleted writes a row, an audit row
-    or a removal."""
+    or a removal, or when the last of them says the text is gone while the removal of
+    a revision still runs."""
     with acting_as(ADMIN):
         await handle_skill_save(save_input(folder()))
     before = [dict(r) for r in store.rows]
@@ -261,10 +271,93 @@ async def test_skill_delete_of_nothing_writes_nothing(store: Skills) -> None:
     assert _answer(await _delete(7)) == (0, False, True)
     assert store.rows == before and store.audit == [] and store.removals == []
     await _delete(1)
+    for finished in (False, True):
+        if finished:
+            store.finish()
+        rows = [dict(r) for r in store.rows]
+        # The `save` row of revision 1 is in the table until its removal finishes.
+        assert _answer(await _delete()) == (0, False, finished), finished
+        assert store.rows == rows and len(store.audit) == 1 and len(store.removals) == 1
+
+
+async def test_skill_delete_of_the_whole_skill_restarts_each_revisions_removal(
+    store: Skills,
+) -> None:
+    """Fails when a delete of the whole skill, after its revisions were deleted by
+    number, says the text is gone while a row of one is in the table, leaves such a
+    row with no removal running, or starts a second removal beside one that runs:
+    with no `delete` row of the whole skill, and above one."""
+    with acting_as(ADMIN):
+        await handle_skill_save(save_input(folder()))
+        await handle_skill_save(save_input(folder(body="Second."), 1))
+    await _delete(1)
+    await _delete(2)
+    started = [(1, 3), (2, 4)]
+    assert [(r["revision"], r["seq"]) for r in store.removals] == started
+    # The removal of revision 1 was killed; the one of revision 2 runs.
+    del store.running[0]
+    assert _answer(await _delete()) == (0, False, False)
+    assert [(r["revision"], r["seq"]) for r in store.removals] == [*started, (1, 3)]
+    assert store.removals[-1]["acts"] == REVISION_ACTS
     store.finish()
-    rows = [dict(r) for r in store.rows]
+    # The `delete` rows stay: they keep the next save above both numbers.
+    assert _acts(store) == [(3, "delete", 1), (4, "delete", 2)]
     assert _answer(await _delete()) == (0, False, True)
-    assert store.rows == rows and len(store.audit) == 1 and len(store.removals) == 1
+    assert len(store.removals) == 3 and len(store.audit) == 2
+
+    # A name saved again above the `delete` row of the whole skill, then deleted by
+    # number: that row's removal is done, and the revision's is not.
+    store.add("other-notes", 1, "save", 1, SHA[1])
+    await _delete(name="other-notes")
+    store.finish()
+    store.add("other-notes", 3, "save", 2, SHA[2], content="second text")
+    await _delete(2, name="other-notes")
+    assert _acts(store, "other-notes") == [(2, "delete", 1), (3, "save", 2), (4, "delete", 2)]
+    assert _answer(await _delete(name="other-notes")) == (0, False, False)
+    store.running.clear()
+    assert _answer(await _delete(name="other-notes")) == (0, False, False)
+    assert [(r["revision"], r["seq"]) for r in store.removals[-2:]] == [(2, 4), (2, 4)]
+    store.finish()
+    assert _acts(store, "other-notes") == [(2, "delete", 1), (4, "delete", 2)]
+    assert _answer(await _delete(name="other-notes")) == (0, False, True)
+
+
+@pytest.mark.parametrize(
+    ("acts", "by_number", "state", "archived"),
+    [
+        # Never decided.
+        ([(1, "save", 1)], 0, UNPUBLISHED, False),
+        # Served when it was deleted.
+        ([(1, "save", 1), (2, "publish", 1)], 0, ARCHIVED, True),
+        # Archived, and nothing served.
+        ([(1, "save", 1), (2, "publish", 1), (3, "archive", 1)], 0, ARCHIVED, False),
+        # Its served revision was deleted by number first, which archived it.
+        ([(1, "save", 1), (2, "save", 2), (3, "publish", 2)], 2, ARCHIVED, False),
+    ],
+)
+async def test_a_name_saved_after_a_whole_skill_delete_reads_one_state(
+    store: Skills, acts: list[tuple[int, str, int]], by_number: int, state: str, archived: bool
+) -> None:
+    """Fails when the state of a name saved again after a delete of the whole skill
+    changes once the removal finishes: a skill that was served or archived reads
+    `archived`, and one that was neither reads `unpublished`."""
+    for seq, act, revision in acts:
+        store.add(NAME, seq, act, revision, SHA[revision])
+    if by_number:
+        await _delete(by_number)
+    assert _answer(await _delete()) == (1, archived, False)
+    with acting_as(ADMIN):
+        again = await handle_skill_save(save_input(folder()))
+    assert again.written
+    for finished in (False, True):
+        if finished:
+            store.finish()
+        found = _state(store)
+        assert (found.state, found.served, found.latest_revision) == (
+            state,
+            None,
+            again.revision,
+        ), finished
 
 
 async def test_skill_delete_statement_is_issued_once(store: Skills) -> None:
@@ -300,13 +393,14 @@ async def test_skill_delete_statement_is_issued_once(store: Skills) -> None:
     assert _answer(await _delete(2)) == (0, False, True)
     assert store.removals == [removal]
 
-    # The whole skill: every row below its `delete` row, and that row stays.
+    # The whole skill: every row below its `delete` row, and that row stays, with the
+    # `archive` row the call wrote above it for a skill that was archived.
     assert _answer(await _delete()) == (1, False, False)
     whole = {**removal, "seq": 9, "revision": 0}
     assert store.removals == [removal, whole]
     assert _answer(await _delete()) == (0, False, False)
     store.finish()
-    assert _acts(store) == [(9, "delete", 2)]
+    assert _acts(store) == [(9, "delete", 2), (10, "archive", 2)]
     assert _answer(await _delete()) == (0, False, True)
     assert store.removals == [removal, whole]
 

@@ -237,7 +237,7 @@ The answer is a report, with HTTP 200:
 | `written=false`, `conflict=true` | The skill moved past `expected_revision`; `current` names its latest revision   |
 | `written=false`, nothing else    | The latest revision already holds these files; a retry of a save is this answer |
 
-The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
+The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A deleted skill or revision counts under neither bound from the moment its delete answers. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
 
 `loom skill save` exits 0 when the save would be accepted or was stored, 1 on a refusal or a conflict, and 2 when the folder cannot be read or the server does not serve `skill.save`.
 
@@ -275,7 +275,7 @@ The text leaves the table in the background, in a rewrite ClickHouse runs after 
 
 The audit log gets a row for each delete, written before it. When that row cannot be written, the delete answers 503 and nothing changes: retry it. A namespace deletes 10 times in a burst and once a minute after that, and a call past the limit answers 429 with `Retry-After`. [Skill packages](../architecture/skills.md#a-delete) gives the order of a delete and what it costs.
 
-`loom skill delete` exits 0 when it printed a plan or the delete was answered, 1 when there is nothing to delete, and 2 when the name lacks its namespace or the server does not serve `skill.delete`.
+`loom skill delete` exits 0 when it printed a plan or the delete was answered, 1 when the plan finds no such skill or revision, and 2 when the name lacks its namespace, `--revision` is below 1 or the server does not serve `skill.delete`.
 
 ## Check a folder
 
