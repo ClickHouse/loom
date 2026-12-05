@@ -7,7 +7,8 @@ session's run, since a body `run_id` on a read filters. `run.complete` closes it
 terminal status, the memories the agent RELIED on (`memories_used` → a `used`
 usage event, distinct from `recall` = returned) and an outcome that feeds the
 evidence counters. `run.get` / `run.list` render the story: goal → recalled →
-used → written → cost → outcome. `run.retract_credit` cancels a run's labels with
+used → written → cost → outcome. `run.reliance` lists what a run was served beside
+what its client reported. `run.retract_credit` cancels a run's labels with
 compensating events.
 """
 
@@ -23,6 +24,7 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.payloads import Payload
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
+from server.tasks.domain.reliance import RelianceState
 from server.tasks.domain.states import RunStatus
 
 
@@ -407,6 +409,56 @@ class RunGetOutput(BaseModel):
     # `time` (elapsed_seconds > budget_seconds). Empty when within budget or
     # when run.begin set none.
     over_budget: list[BudgetKind] = Field(default_factory=list)
+
+
+class RunRelianceInput(BaseModel):
+    """What run `run_id` was served, at which revisions, and what its client reported relying on.
+
+    Each item has one state."""
+
+    org: str
+    namespace: str
+    # The run whose reads and report are listed.
+    run_id: str = Field(min_length=1, max_length=128)
+
+
+class RunRelianceRevision(BaseModel):
+    # The stored versions under which the run was served one content, ascending, as
+    # decimal text: a memory version is the write time of its stored row in nanoseconds,
+    # above 2^53. A document's revision number. Empty: the record holds the content by
+    # its hash alone.
+    versions: list[str] = Field(default_factory=list)
+
+
+class RunRelianceItem(BaseModel):
+    # `memory` or `document`. A plain string: a reader of a stored value takes one it
+    # does not know.
+    kind: str
+    # The memory key, or the document's source URI.
+    key: str
+    # One of the four states; `items` says what each means.
+    state: RelianceState
+    # The revisions the run's receipts hold for the item, highest version first. Empty:
+    # the record names no revision (always so for `not_recorded`).
+    revisions: list[RunRelianceRevision] = Field(default_factory=list)
+    # The newest receipt of the item, ISO UTC; empty for `not_recorded`.
+    last_served_at: str = ""
+
+
+class RunRelianceOutput(BaseModel):
+    # False when the namespace holds no run with this id; `items` is then empty.
+    found: bool
+    # One entry per item: `returned` (served, not reported), `reported` (the client's
+    # claim, for an item the record holds), `reported_and_served` (the claim names a
+    # served revision), `not_recorded` (reported, no record: not a mismatch). Reported
+    # items first, in the order reported; then the others, last served first.
+    items: list[RunRelianceItem] = Field(default_factory=list)
+    # True when the answer is cut: it keeps every reported item, then the items served
+    # most recently, 500 recorded items in all, and the 32 highest recorded (content hash,
+    # version) pairs of each. A version read with and without its hash is two pairs, and a
+    # receipt that names no revision is one: an item past its 32 pairs can list fewer than
+    # 32 versions, or every version the record holds.
+    truncated: bool = False
 
 
 class RunListInput(BaseModel):

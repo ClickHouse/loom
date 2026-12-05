@@ -155,9 +155,9 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
-  `code.search`, `memory.aggregate`, `memory.record.query`) as `LOOM_CH_READER_USER`,
-  which `compose.yaml` and the local stack set to `loom_reader` (set it in `.env` for
-  `dev/docker-compose.cloud.yml`), so none of them can write,
+  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`) as
+  `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
+  (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read
   `system.query_log`) and a read-only profile whose time, memory and rows-read caps each
   have a ceiling no statement can raise and a floor no statement can go under (time:
