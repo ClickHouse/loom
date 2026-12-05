@@ -409,7 +409,7 @@ describe("connected account to document source", () => {
     await screen.findByText("Using reader@example.com.");
     expect(screen.getByText(depends)).toBeVisible();
     expect(screen.queryByText(shared)).toBeNull();
-    // Neither sentence the dialog used to state on its own remains, for either account.
+    // The dialog states no access sentence of its own, for either account.
     const gone = [/readers whose access Loom can verify/, /read this destination/, /permissions are not mirrored/];
     for (const old of gone) expect(screen.queryByText(old)).toBeNull();
     await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));

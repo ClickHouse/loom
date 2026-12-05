@@ -57,9 +57,11 @@ export function SourceDetailsDialog({
   const hidden = !!detail && (detailsHidden(detail) || worker);
   const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
   const rule = accessRuleWords(detail?.access_rule, noun);
-  // The provider answers a connected source's owner live only while the source is served,
-  // which is when the provider's permissions decide who reads its copies.
-  const ownerLive = detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
+  // The provider answers a connected source's owner live only when the server verified
+  // them and the source is served, which is when the provider's permissions decide who
+  // reads its copies.
+  const ownerLive =
+    !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
   const copies = [rule.copy, rule.later].filter(Boolean);
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">

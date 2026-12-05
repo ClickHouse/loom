@@ -118,6 +118,13 @@ describe("SourceDetailsDialog", () => {
       config: {},
       documents: [],
       sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+      access_rule: {
+        reader_policy: "source_permission_checked",
+        reason: "",
+        stores_copy: true,
+        later_matches: null,
+        limits: [],
+      },
     });
     render(
       <SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" noun="repository" onClose={() => {}} />,
@@ -125,6 +132,9 @@ describe("SourceDetailsDialog", () => {
     expect(await screen.findByText("Your access to this source could not be verified.")).toBeInTheDocument();
     expect(screen.getAllByText("Your access to this source could not be verified")).toHaveLength(3);
     expect(screen.queryByText("Not available to you")).toBeNull();
+    // The provider answers no live search for an owner the server could not verify.
+    expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document."]);
+    expect(screen.queryByText(OWNER_LIVE)).toBeNull();
   });
 
   it("words the last turn as the source row does, and shows an ok turn's note as a note", async () => {
