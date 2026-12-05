@@ -61,6 +61,8 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.definitions.disputes": "viewer",
   "knowledge.suites.list": "admin",
   "knowledge.suites.get": "admin",
+  "skill.save": "writer",
+  "skill.delete": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it.
   "stewardship.list": "viewer",
