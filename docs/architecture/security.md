@@ -1052,6 +1052,8 @@ refuses, none is decremented.
 | `insights.query`            | `insights.query`                                                                                                                                                                                                  |
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                    |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                    |
+| `source.worker.poll`        | `knowledge.source.worker.claim`, a worker subject's poll for its next turn                                                                                                                                        |
+| `source.worker.write`       | `knowledge.source.worker.commit`                                                                                                                                                                                  |
 | `default`                   | Everything else                                                                                                                                                                                                   |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
