@@ -51,6 +51,22 @@ _INSTALL_CLIENTS: dict[str, dict[str, str]] = {
 }
 
 
+# Config files a client used before it moved. Used only while the new file does not exist
+# and the old one does, so an install keeps writing where the legacy editor reads.
+_LEGACY_INSTALL_CLIENTS: dict[str, dict[str, str]] = {
+    "windsurf": {
+        "darwin": "~/.codeium/windsurf/mcp_config.json",
+        "linux": "~/.codeium/windsurf/mcp_config.json",
+        "win32": "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json",
+    },
+}
+
+
+def _expand_config_path(raw: str) -> Path:
+    # Expand both ~ (home) and %ENV% (Windows) forms regardless of host OS.
+    return Path(os.path.expandvars(os.path.expanduser(raw)))
+
+
 def _resolve_install_path(client: str) -> Path:
     """Map (client, current OS) → expanded config file path."""
     if client == "opencode":
@@ -59,11 +75,12 @@ def _resolve_install_path(client: str) -> Path:
     osname = sys.platform
     # Unknown platforms fall back to the linux convention.
     key = "darwin" if osname == "darwin" else "win32" if osname == "win32" else "linux"
-    raw = spec[key]
-    # Expand both ~ (home) and %ENV% (Windows) forms regardless of host OS.
-    raw = os.path.expanduser(raw)
-    raw = os.path.expandvars(raw)
-    return Path(raw)
+    path = _expand_config_path(spec[key])
+    if client in _LEGACY_INSTALL_CLIENTS and not path.exists():
+        legacy = _expand_config_path(_LEGACY_INSTALL_CLIENTS[client][key])
+        if legacy.exists():
+            return legacy
+    return path
 
 
 # The files OpenCode's `mcp add --global` looks for in its config directory, in its
