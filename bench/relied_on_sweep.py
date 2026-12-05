@@ -335,44 +335,48 @@ def main(argv: list[str] | None = None) -> int:
             ],
         }
         if s is not base:
-            res = compare(
-                base,
-                s,
-                k=args.top_k,
-                clusters=clusters,
-                resamples=args.resamples,
+            cl = {str(i): c for i, c in enumerate(clusters)} if clusters else None
+            g = gate_from_args(
+                args,
+                hit_labels(base, args.top_k),
+                hit_labels(s, args.top_k),
+                clusters=cl,
                 seed=args.seed,
-                questions=qs,
-                propensity=propensity,
+                expected=[str(i) for i in range(len(qs))],
+                broken_a={str(i): "request_error" for i, r in enumerate(base.rows) if r.error},
+                broken_b={str(i): "request_error" for i, r in enumerate(s.rows) if r.error},
             )
+            entry["gate"] = g.as_dict()
             print(f"\n# {json.dumps(s.arm)} vs baseline")
-            for metric, br in res.items():
-                print(f"  {metric:<8} {br.line(scale=1.0, digits=3)}")
-            entry["vs_baseline"] = {
-                m: {
-                    "mean": br.mean,
-                    "lb": br.lb,
-                    "ub": br.ub,
-                    "wins": br.wins,
-                    "ties": br.ties,
-                    "losses": br.losses,
-                }
-                for m, br in res.items()
-            }
-            last_lb = res["mrr"].lb
-            if getattr(args, "gate", False):
-                # Gate verdict on hit@k (a 0/1 label per question).
-                cl = {str(i): c for i, c in enumerate(clusters)} if clusters else None
-                g = gate_from_args(
-                    args,
-                    hit_labels(base, args.top_k),
-                    hit_labels(s, args.top_k),
-                    clusters=cl,
+            for line in g.lines():
+                print("  " + line)
+            last_lb = None
+            if g.verdict != "withheld":
+                keep = [i for i in range(len(qs)) if not base.rows[i].error and not s.rows[i].error]
+                res = compare(
+                    ArmScores(base.arm, [base.rows[i] for i in keep]),
+                    ArmScores(s.arm, [s.rows[i] for i in keep]),
+                    k=args.top_k,
+                    clusters=[clusters[i] for i in keep] if clusters else None,
+                    resamples=args.resamples,
                     seed=args.seed,
+                    questions=[qs[i] for i in keep],
+                    propensity=propensity,
                 )
-                entry["gate"] = g.as_dict()
-                for line in g.lines():
-                    print("  " + line)
+                for metric, br in res.items():
+                    print(f"  {metric:<8} {br.line(scale=1.0, digits=3)}")
+                entry["vs_baseline"] = {
+                    m: {
+                        "mean": br.mean,
+                        "lb": br.lb,
+                        "ub": br.ub,
+                        "wins": br.wins,
+                        "ties": br.ties,
+                        "losses": br.losses,
+                    }
+                    for m, br in res.items()
+                }
+                last_lb = res["mrr"].lb
         if repeats > 1:
             entry["identical_over_repeats"] = identical_rates[len(report["arms"])]
         report["arms"].append(entry)

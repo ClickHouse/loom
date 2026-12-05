@@ -616,30 +616,41 @@ def arm_summary(
                     f"W{boot.wins}/T{boot.ties}/L{boot.losses}"
                     + (" SIGNIFICANT" if boot.significant_gain else "")
                 )
-            if gate_args is not None and getattr(gate_args, "gate", False):
-                # The verdict over MAJORITY labels, flip rate
-                # beside it, pass|fail|unresolved against the measured band.
-                a_lab = {
-                    k: [x for x in str(r.repeat_labels or "").split("|") if x]
-                    or [str(r.judge_label or "")]
+            # The verdict over MAJORITY labels, flip rate
+            # beside it, pass|fail|unresolved against the measured band.
+            a_lab = {
+                k: [x for x in str(r.repeat_labels or "").split("|") if x]
+                or [str(r.judge_label or "")]
+                for k, r in base.items()
+            }
+            b_lab = {
+                k: [x for x in str(r.repeat_labels or "").split("|") if x]
+                or [str(r.judge_label or "")]
+                for k, r in by_arm[arm].items()
+            }
+            g = gate_from_args(
+                gate_args or argparse.Namespace(),
+                a_lab,
+                b_lab,
+                broken_a={
+                    k: "item_error"
                     for k, r in base.items()
-                    if r.judge_label
-                }
-                b_lab = {
-                    k: [x for x in str(r.repeat_labels or "").split("|") if x]
-                    or [str(r.judge_label or "")]
+                    if r.judge_rationale.startswith("item error:")
+                },
+                broken_b={
+                    k: "item_error"
                     for k, r in by_arm[arm].items()
-                    if r.judge_label
-                }
-                g = gate_from_args(
-                    gate_args,
-                    a_lab,
-                    b_lab,
-                    clusters={k: r.question_type for k, r in by_arm[arm].items()},
-                    seed=seed,
-                )
-                row["gate"] = g.as_dict()
-                row["gate_lines"] = g.lines()
+                    if r.judge_rationale.startswith("item error:")
+                },
+                clusters={k: r.question_type for k, r in by_arm[arm].items()},
+                seed=seed,
+            )
+            row["gate"] = g.as_dict()
+            row["gate_lines"] = g.lines()
+            if g.verdict == "withheld":
+                row["delta"] = "withheld"
+            elif g.excluded:
+                row["delta"] = f"{g.delta_pp:+.2f}pp [lb {g.lb_pp:+.2f}]"
         rows.append(row)
     return rows
 
@@ -2329,7 +2340,7 @@ async def main() -> int:
                     # recall-miss and (when judging) judge-WRONG. Dropping it
                     # silently shrinks N and inflates the headline.
                     failed_ids.append(qid)
-                    results.append(
+                    results.extend(
                         ItemResult(
                             question_id=qid,
                             question_type=str(item.get("question_type", "")),
@@ -2340,7 +2351,11 @@ async def main() -> int:
                             answer_in_context=False,
                             judge_label="WRONG" if judge_model else None,
                             judge_rationale=f"item error: {e}",
+                            arm=label,
+                            sweep_k=k,
                         )
+                        for label in ([arm_label(a, j) for j, a in enumerate(ask_arms)] or [""])
+                        for k in (sweep_ks or [0])
                     )
 
             await asyncio.gather(*(runner(item) for item in dataset))

@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -58,6 +59,7 @@ JUDGED = ("CORRECT", "WRONG")
 # differed by up to 4.9 points at n=164 (±3–4 typical).
 # `--gate-band` overrides it with a band measured on the fixture at hand.
 DEFAULT_BAND_PP = 4.0
+DEFAULT_FAILURE_LIMIT = 0.05
 GATE_REPEATS = 3
 
 
@@ -222,6 +224,76 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
 
 
 @dataclass(frozen=True)
+class RunHealth:
+    expected: int
+    unfinished: int
+    broken: int
+    reasons: dict[str, int]
+
+    @property
+    def broken_share(self) -> float:
+        return self.broken / self.expected if self.expected else 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "broken_share": self.broken_share}
+
+
+def _run_health(
+    labels: Mapping[Any, Sequence[str]], keys: Sequence[Any], broken: Mapping[Any, str]
+) -> tuple[RunHealth, set[Any]]:
+    reasons: Counter[str] = Counter()
+    excluded: set[Any] = set()
+    unfinished = 0
+    for key in keys:
+        if key not in labels or not labels[key] or not any(str(x).strip() for x in labels[key]):
+            unfinished += 1
+            reason = "no_output"
+        elif broken.get(key):
+            reason = broken[key]
+        elif majority_label(labels[key]) == "ERROR":
+            reason = "all_repeats_errored"
+        else:
+            continue
+        reasons[reason] += 1
+        excluded.add(key)
+    return RunHealth(len(keys), unfinished, len(excluded), dict(reasons)), excluded
+
+
+def _health_lines(excluded: int, a: RunHealth, b: RunHealth, failure_limit: float) -> list[str]:
+    return [
+        f"run health: excluded={excluded} failure_limit={failure_limit}",
+        *[
+            f"  {name}: expected={h.expected} unfinished={h.unfinished} "
+            f"broken={h.broken} share={h.broken_share:.4f} reasons={h.reasons}"
+            for name, h in (("A", a), ("B", b))
+        ],
+    ]
+
+
+@dataclass(frozen=True)
+class WithheldResult:
+    excluded: int
+    health_a: RunHealth
+    health_b: RunHealth
+    failure_limit: float
+    reason: str
+    verdict: str = "withheld"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            **asdict(self),
+            "health_a": self.health_a.as_dict(),
+            "health_b": self.health_b.as_dict(),
+        }
+
+    def lines(self) -> list[str]:
+        return [
+            *_health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit),
+            f"  VERDICT WITHHELD — {self.reason}",
+        ]
+
+
+@dataclass(frozen=True)
 class GateResult:
     n: int
     clusters: int
@@ -241,6 +313,10 @@ class GateResult:
     min_delta_pp: float
     verdict: str  # pass | fail | unresolved
     reason: str
+    excluded: int
+    health_a: RunHealth
+    health_b: RunHealth
+    failure_limit: float
     calibration: dict[str, Any] | None = None
     # Items unstable WITHIN either arm's repeats (their labels disagreed), and
     # the same pair over the remaining stable items. Half of the
@@ -267,12 +343,18 @@ class GateResult:
         return round((self.wins + self.losses) / self.n, 4) if self.n else None
 
     def as_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "discordance": self.discordance}
+        return {
+            **asdict(self),
+            "discordance": self.discordance,
+            "health_a": self.health_a.as_dict(),
+            "health_b": self.health_b.as_dict(),
+        }
 
     def lines(self) -> list[str]:
         fr_a = "-" if self.flip_rate_a is None else f"{100 * self.flip_rate_a:.1f}%"
         fr_b = "-" if self.flip_rate_b is None else f"{100 * self.flip_rate_b:.1f}%"
         out = [
+            *_health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit),
             f"gate: n={self.n} clusters={self.clusters} repeats A={self.repeats_a} "
             f"B={self.repeats_b} (majority labels)",
             f"  accuracy A {100 * self.accuracy_a:.2f}  B {100 * self.accuracy_b:.2f}  "
@@ -288,7 +370,7 @@ class GateResult:
                 f"  judge-calibrated (TPR {c['tpr']:.3f} FPR {c['fpr']:.3f} J {c['youden']:.3f}): "
                 f"delta {c['delta_pp']:+.2f} pp  CI [{c['lb_pp']:+.2f}, {c['ub_pp']:+.2f}]"
             )
-        if self.stable:
+        if self.stable and self.stable["verdict"] != "withheld":
             st = self.stable
             disc = st.get("discordance")
             out.append(
@@ -331,16 +413,41 @@ def paired_gate(
     calibration: JudgeCalibration | None = None,
     resamples: int = 10_000,
     seed: int = 7,
+    expected: Iterable[Any] | None = None,
+    broken_a: Mapping[Any, str] | None = None,
+    broken_b: Mapping[Any, str] | None = None,
+    failure_limit: float = DEFAULT_FAILURE_LIMIT,
     _stable_only: bool = False,
-) -> GateResult:
-    """Paired gate of arm B against arm A over the items both hold.
+) -> GateResult | WithheldResult:
+    """Validate run health before comparing arm B against arm A.
 
     `a[key]` / `b[key]` are the item's per-run labels (one entry for a
     single-trial run); the item enters as the MAJORITY of its judged labels.
-    Items that errored in either arm's majority are dropped from the pair
-    (an ERROR majority means every run errored). `clusters[key]` groups
-    correlated items (a conversation, a question type) for the resampling."""
-    keys = [k for k in a if k in b]
+    `expected` names the planned items, including any absent from both arms.
+    Without it, completeness can only be checked against the union of keys.
+    `broken_a` / `broken_b` carry item-level reasons from harness receipts,
+    not correctness labels or recall scores. Unusable items leave both
+    denominators. Judged repeats still outvote errors. `clusters[key]` groups
+    correlated items for resampling. The default failure limit is a provisional
+    policy grounded in stored outputs; see the methodology's run-health section."""
+    if not 0 <= failure_limit <= 1:
+        raise ValueError("failure_limit must be a finite share between 0 and 1")
+    inventory = list(
+        dict.fromkeys([*(expected or ()), *a, *b, *(broken_a or {}), *(broken_b or {})])
+    )
+    health_a, drop_a = _run_health(a, inventory, broken_a or {})
+    health_b, drop_b = _run_health(b, inventory, broken_b or {})
+    excluded = drop_a | drop_b
+    reason = ""
+    if health_a.unfinished or health_b.unfinished:
+        reason = "an arm has unfinished items"
+    elif not inventory or len(excluded) == len(inventory):
+        reason = "no usable paired items"
+    elif any(h.broken_share > failure_limit for h in (health_a, health_b)):
+        reason = "an arm's broken-run share exceeds the failure limit"
+    if reason:
+        return WithheldResult(len(excluded), health_a, health_b, failure_limit, reason)
+    keys = [k for k in a if k not in excluded]
     deltas: list[float] = []
     cl: list[str] = []
     ca_total = 0.0
@@ -388,9 +495,14 @@ def paired_gate(
             calibration=calibration,
             resamples=resamples,
             seed=seed,
+            failure_limit=failure_limit,
             _stable_only=True,
         ).as_dict()
     return GateResult(
+        excluded=len(excluded),
+        health_a=health_a,
+        health_b=health_b,
+        failure_limit=failure_limit,
         n=n,
         clusters=boot.clusters,
         repeats_a=max((len(v) for v in a.values()), default=0),
@@ -417,9 +529,11 @@ def paired_gate(
     )
 
 
-def band_from_null(result: GateResult) -> float:
+def band_from_null(result: GateResult | WithheldResult) -> float:
     """The null band a same-config pair measured: the wider side of its
     interval, in pp — what `--gate-band` takes on the next real arm."""
+    if isinstance(result, WithheldResult):
+        raise ValueError("a withheld comparison cannot calibrate a null band")
     return round(max(abs(result.lb_pp), abs(result.ub_pp)), 2)
 
 
@@ -456,6 +570,13 @@ def add_gate_arguments(
 ) -> None:
     """The shared flags. `repeats=False` for a bench that already has
     `--repeats` with its own help text."""
+    p.add_argument(
+        f"--{prefix}-failure-limit",
+        type=float,
+        default=DEFAULT_FAILURE_LIMIT,
+        help=f"maximum broken-item share (0–1; provisional default {DEFAULT_FAILURE_LIMIT}). "
+        "A share above the limit or unfinished items at any limit withholds the comparison",
+    )
     if repeats:
         p.add_argument(
             "--repeats",
@@ -510,13 +631,26 @@ def gate_from_args(
     clusters: Mapping[Any, str] | None = None,
     prefix: str = "gate",
     seed: int = 7,
-) -> GateResult:
+    expected: Iterable[Any] | None = None,
+    broken_a: Mapping[Any, str] | None = None,
+    broken_b: Mapping[Any, str] | None = None,
+) -> GateResult | WithheldResult:
     """`paired_gate` with the shared flags read off the parsed namespace."""
     band = float(getattr(args, f"{prefix}_band", DEFAULT_BAND_PP) or DEFAULT_BAND_PP)
     min_delta = float(getattr(args, f"{prefix}_min_delta", 0.0) or 0.0)
     cal = parse_calibration(str(getattr(args, "judge_calibration", "") or ""))
     return paired_gate(
-        a, b, clusters=clusters, band_pp=band, min_delta_pp=min_delta, calibration=cal, seed=seed
+        a,
+        b,
+        clusters=clusters,
+        band_pp=band,
+        min_delta_pp=min_delta,
+        calibration=cal,
+        seed=seed,
+        expected=expected,
+        broken_a=broken_a,
+        broken_b=broken_b,
+        failure_limit=getattr(args, f"{prefix}_failure_limit", DEFAULT_FAILURE_LIMIT),
     )
 
 
@@ -559,6 +693,7 @@ def group_by(
 __all__ = [
     "ASK_MEASUREMENT_FIELDS",
     "DEFAULT_BAND_PP",
+    "DEFAULT_FAILURE_LIMIT",
     "GATE_REPEATS",
     "GateResult",
     "JudgeCalibration",
