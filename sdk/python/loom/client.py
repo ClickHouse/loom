@@ -1830,6 +1830,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.suites.publish", body, **options),
         )
 
+    async def suites_results(
+        self, body: _ops.KnowledgeSuitesResultsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesResultsOutput:
+        """`knowledge.suites.results`."""
+        return cast(
+            "_ops.KnowledgeSuitesResultsOutput",
+            await self._agent.call("knowledge.suites.results", body, **options),
+        )
+
+    async def suites_submit_results(
+        self, body: _ops.KnowledgeSuitesSubmitResultsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesSubmitResultsOutput:
+        """`knowledge.suites.submit_results`."""
+        return cast(
+            "_ops.KnowledgeSuitesSubmitResultsOutput",
+            await self._agent.call("knowledge.suites.submit_results", body, **options),
+        )
+
     async def synthesize(
         self, body: _ops.KnowledgeSynthesizeBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSynthesizeOutput:

@@ -2113,6 +2113,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.suites.submit_results",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.suites.results",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
 ];
 
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
@@ -30761,6 +30775,292 @@ impl KnowledgeSuitesPublishInput {
     ) -> Result<crate::CallResult<KnowledgeSuitesPublishOutput>, crate::CallFailure> {
         client
             .call("knowledge.suites.publish", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSuitesResultsOutputState {
+    #[serde(rename = "satisfied")]
+    Satisfied,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "outdated")]
+    Outdated,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuiteCaseResultKind {
+    #[serde(rename = "expect")]
+    Expect,
+    #[serde(rename = "decline")]
+    Decline,
+    #[serde(rename = "must_not_state")]
+    MustNotState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuiteCaseResultBaseline {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "fail")]
+    Fail,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuiteCaseResultCandidate {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "fail")]
+    Fail,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuiteCaseResultChange {
+    #[serde(rename = "fixed")]
+    Fixed,
+    #[serde(rename = "regressed")]
+    Regressed,
+    #[serde(rename = "same")]
+    Same,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "no_baseline")]
+    NoBaseline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuiteCaseResult {
+    pub case_id: String,
+    pub kind: SuiteCaseResultKind,
+    pub baseline: SuiteCaseResultBaseline,
+    pub candidate: SuiteCaseResultCandidate,
+    pub change: SuiteCaseResultChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesResultsOutput {
+    pub covered: bool,
+    #[serde(default = "default_knowledge_suites_results_output_suite")]
+    pub suite: String,
+    #[serde(default = "default_knowledge_suites_results_output_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_state")]
+    pub state: KnowledgeSuitesResultsOutputState,
+    #[serde(default = "default_knowledge_suites_results_output_passed")]
+    pub passed: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_failed")]
+    pub failed: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_unavailable")]
+    pub unavailable: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_runner")]
+    pub runner: String,
+    #[serde(default = "default_knowledge_suites_results_output_config")]
+    pub config: std::collections::HashMap<String, String>,
+    #[serde(default = "default_knowledge_suites_results_output_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_knowledge_suites_results_output_earlier")]
+    pub earlier: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_earlier_failed")]
+    pub earlier_failed: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_cases")]
+    pub cases: Vec<SuiteCaseResult>,
+    #[serde(default = "default_knowledge_suites_results_output_kinds")]
+    pub kinds: std::collections::HashMap<String, Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesResultsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    pub content_sha256: String,
+}
+impl KnowledgeSuitesResultsInput {
+    pub fn new(memory_key: impl Into<String>, content_sha256: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            content_sha256: content_sha256.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSuitesResultsOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.suites.results", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSuitesSubmitResultsOutputState {
+    #[serde(rename = "satisfied")]
+    Satisfied,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesSubmitResultsOutput {
+    pub state: KnowledgeSuitesSubmitResultsOutputState,
+    pub passed: Integer,
+    pub failed: Integer,
+    pub unavailable: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuiteCaseOutcomeCandidate {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "fail")]
+    Fail,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuiteCaseOutcomeBaseline {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "fail")]
+    Fail,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuiteCaseOutcome {
+    pub case_id: String,
+    pub candidate: SuiteCaseOutcomeCandidate,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub baseline: Option<Option<SuiteCaseOutcomeBaseline>>,
+}
+impl SuiteCaseOutcome {
+    pub fn new(case_id: impl Into<String>, candidate: SuiteCaseOutcomeCandidate) -> Self {
+        Self {
+            case_id: case_id.into(),
+            candidate,
+            baseline: None,
+        }
+    }
+    pub fn baseline(mut self, baseline: SuiteCaseOutcomeBaseline) -> Self {
+        self.baseline = Some(Some(baseline));
+        self
+    }
+    pub fn baseline_null(mut self) -> Self {
+        self.baseline = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesSubmitResultsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub suite: String,
+    pub revision: Integer,
+    pub memory_key: String,
+    pub content_sha256: String,
+    pub outcomes: Vec<SuiteCaseOutcome>,
+    pub config: std::collections::HashMap<String, String>,
+}
+impl KnowledgeSuitesSubmitResultsInput {
+    pub fn new(
+        suite: impl Into<String>,
+        revision: impl Into<Integer>,
+        memory_key: impl Into<String>,
+        content_sha256: impl Into<String>,
+        outcomes: Vec<SuiteCaseOutcome>,
+        config: std::collections::HashMap<String, String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            suite: suite.into(),
+            revision: revision.into(),
+            memory_key: memory_key.into(),
+            content_sha256: content_sha256.into(),
+            outcomes,
+            config,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSuitesSubmitResultsOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.suites.submit_results", &self, options)
             .await
     }
 }
@@ -69696,6 +69996,45 @@ fn default_knowledge_suites_list_output_suites() -> Vec<SuiteHead> {
 }
 fn default_knowledge_suites_publish_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_suites_results_output_suite() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_suites_results_output_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_suites_results_output_state() -> KnowledgeSuitesResultsOutputState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_suites_results_output_passed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_suites_results_output_failed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_suites_results_output_unavailable() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_suites_results_output_runner() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_suites_results_output_config() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_suites_results_output_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_suites_results_output_earlier() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_suites_results_output_earlier_failed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_suites_results_output_cases() -> Vec<SuiteCaseResult> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_suites_results_output_kinds() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_knowledge_synthesize_output_citations() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

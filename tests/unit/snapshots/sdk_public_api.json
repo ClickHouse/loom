@@ -1100,6 +1100,14 @@
               "body",
               "options"
             ],
+            "suites_results": [
+              "body",
+              "options"
+            ],
+            "suites_submit_results": [
+              "body",
+              "options"
+            ],
             "synthesize": [
               "body",
               "options"
