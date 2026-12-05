@@ -195,9 +195,10 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
 A row counts in the week of its first write (`created_at`), under the `actor` of its
 current version, and an accepted proposal keeps its proposer as `actor`.
 
-The share of proposals the team accepts comes from the audit trail. A decision, by an
-administrator's `memory.proposal_decide` or by the owner's automatic policy, leaves one
-`memory.proposal_accept` or `memory.proposal_reject` row for each proposal it decides
+The share of proposals the team accepts comes from the audit trail. An administrator's
+`memory.proposal_decide` leaves one `memory.proposal_accept` or `memory.proposal_reject`
+row for each proposal it decides, and the owner's automatic policy, which only rejects,
+one `memory.proposal_reject` row for each proposal it rejects
 ([reading the trail](observability/audit.md#reading-the-trail)):
 
 ```python
