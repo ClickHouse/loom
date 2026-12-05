@@ -694,22 +694,28 @@ async def _grants(run: _Run) -> None:
     dropped subject's, a subject's the source revoked, one the person already holds at
     that role or higher, one a target admin revoked from them. The person is matched as the
     gate matches them, case folded: a grant under a verified spelling admits, and a
-    revocation under any spelling the directory ties to the subject reaches them; a
-    pending request is no grant, so the source's replaces it. A grant is written under
-    the subject `grants.create` would write it under (a verified email's handle)."""
+    revocation under any spelling the directory ties to the subject reaches them. A
+    grant is written as `grants.create` writes one: under its subject for the target (a
+    verified email's handle), answering a request pending on that row that its role
+    meets and keeping one for a higher role pending. A request is no grant, and one
+    under another spelling stays for the target's admins to decide."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
 
     held = await run.ch.query_all(
-        "SELECT org, namespace, lower(subject) AS folded, role, revoked_at IS NOT NULL AS "
-        f"revoked, ({LIVE_GRANT}) AS live FROM loom.namespace_grants FINAL "
-        "WHERE org IN {orgs:Array(String)}",
+        "SELECT org, namespace, subject, lower(subject) AS folded, role, pending_role, "
+        f"pending_since, revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+        "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
         params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
     )
     have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
+    asked: dict[tuple[str, str, str], tuple[str, Any]] = {}  # by the row's own subject
     for r in held:
+        if r["live"] and r["pending_role"]:
+            row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
+            asked[row_key] = (str(r["pending_role"]), r["pending_since"])
         k = (str(r["org"]), str(r["namespace"]), str(r["folded"]))
         if r["revoked"] or have.get(k) == "":
             have[k] = ""
@@ -742,6 +748,9 @@ async def _grants(run: _Run) -> None:
         if any(r and grant_rank(r) >= grant_rank(g["role"]) for r in held_roles):
             continue
         have[(d.target_org, d.target, stored.lower())] = str(g["role"])
+        pending, since = asked.get((d.target_org, d.target, stored), (None, None))
+        if pending is not None and grant_rank(g["role"]) >= grant_rank(pending):
+            pending, since = None, None
         rows.append(
             {
                 "org": d.target_org,
@@ -753,6 +762,8 @@ async def _grants(run: _Run) -> None:
                 "revoked_at": None,
                 "version": run.next_version(),
                 "status": "active",
+                "pending_role": pending,
+                "pending_since": since,
             }
         )
         run.count(d, "grants")
@@ -991,6 +1002,14 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
             return
         kept, erased = await snap.without_erased(d.target_org, d.target, kept)
         run.count(d, "memories_erased", erased)
+        # Read again just before the write, as a merge does: a key someone wrote in the
+        # namespace since `_kept` read it stays theirs, whichever clock drew its version.
+        keys = sorted({m.memory_key for m in kept})
+        held = await _held_keys(run.ch, d.target_org, d.target, keys=keys) if keys else {}
+        fresh = [m for m in kept if key_in_namespace(m) not in held]
+        if n := len(kept) - len(fresh):
+            run.count(d, "memories_the_target_holds", n)
+        kept = fresh
         rows = snap.checked_rows(
             snap.restore_rows(
                 kept,

@@ -113,7 +113,9 @@ subjects: # "<org>/<subject>": rule
   approves each member of the target org who asks. Its rows name their verifier and
   locker, and its policies and guide revisions their writer, under the mapped subject,
   and no one where the map drops or never planned it. Per-type settings, policies and
-  the guide land with a created namespace only.
+  the guide land with a created namespace only. Its grants land before its memories,
+  so each write of memories reads the namespace's keys again just before it: a key
+  someone writes there while the run goes on stays theirs.
 - **Merged namespaces.** `merge` writes into an existing namespace through
   `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
   an unchanged restatement hold there, with every entry checked, oldest first, and none
@@ -139,7 +141,9 @@ subjects: # "<org>/<subject>": rule
     conflicted, and retire one: under `newest_wins`, a row that states the same
     attribute of the same subject with another value, unless the merged row is the older
     statement by `valid_at`, and, with the conflict resolver on, one it judges the
-    merged row updates.
+    merged row updates. The merge writes in calls of up to 500 rows, each oldest first:
+    of two statements of one attribute in different calls the older can be written
+    second, and then it retires nothing, so the pair stays as a conflict to review.
 - **Merged rows.** The source's refusals that reach the source namespace refuse the rows
   it brings, and none is stored on the target's namespace. A merge writes the rows reads
   serve, active or conflicted (the target's admission judges the pair again): a row in
@@ -236,8 +240,10 @@ subjects: # "<org>/<subject>": rule
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there
-  under any spelling the directory ties to the subject, in any case. A pending request
-  is no grant: the source's grant replaces it.
+  under any spelling the directory ties to the subject, in any case. As with
+  `grants.create`, the grant answers a request pending on the row it writes when its
+  role meets the request, and a request for a higher role stays pending. A request is
+  no grant, and one under another spelling stays for the target's admins to decide.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

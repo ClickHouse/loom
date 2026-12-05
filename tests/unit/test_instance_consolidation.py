@@ -1807,9 +1807,13 @@ async def test_a_created_namespace_leaves_out_a_value_the_target_deleted(
     def count(d: Any, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n
 
+    async def held_keys(*_: Any, **__: Any) -> dict[Any, bool]:
+        return {}
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(snap, "insert_version_rows", insert)
     monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
+    monkeypatch.setattr(imp, "_held_keys", held_keys)
 
     def built(user: str) -> list[Any]:
         return [
@@ -1832,6 +1836,110 @@ async def test_a_created_namespace_leaves_out_a_value_the_target_deleted(
         await imp._write_memories(run, d, built(user))
         assert inserted == ["k1", "k2", "k3"], (target_org, user)
         assert counts == {"memories_erased": 0, "memories": 3}
+
+
+async def test_a_created_namespace_leaves_a_key_written_since_to_its_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace's grants land first, so its writers may write a key the run has not
+    reached: each batch reads its keys again just before its write and leaves that one."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.core import pg
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import snapshot_rows as snap
+
+    inserted: list[str] = []
+    counts: dict[str, int] = {}
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def held_keys(ch: Any, org: str, ns: str, keys: list[str]) -> dict[Any, bool]:
+        asked.append((org, ns, keys))
+        return {("a", "-", "-", "k2"): False, ("b", "-", "-", "k3"): False}
+
+    async def insert(rows: list[Any], *, ch: Any) -> bool:
+        inserted.extend(r["memory_key"] for r in rows)
+        return False
+
+    def count(d: Any, what: str, n: int = 1) -> None:
+        counts[what] = counts.get(what, 0) + n
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(snap, "insert_version_rows", insert)
+    monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
+    monkeypatch.setattr(imp, "_held_keys", held_keys)
+    rows = [_SnapshotMemoryRow.model_validate(_head("n", k)) for k in ("k3", "k1", "k2")]
+    run: Any = SimpleNamespace(
+        ch=None, version=0, next_version=lambda: 1, actor="process:cli:instance", count=count
+    )
+    await imp._write_memories(run, NsDecision("src", "n", "acme", "team", "create"), rows)
+    assert asked == [("acme", "team", ["k1", "k2", "k3"])]
+    assert inserted == ["k3", "k1"]  # k3 is held under another agent only
+    assert counts == {"memories_erased": 0, "memories_the_target_holds": 1, "memories": 2}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As `grants.create` writes one: a request the grant's role meets is answered, one
+    for a higher role stays pending, and one under another spelling is left alone."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+    from tests.unit.clickhouse_local import KeptCH
+
+    ch = KeptCH(tmp_path, ddl("namespace_grants"))
+    since = "2026-01-02 03:04:05"
+    await ch.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, "
+        "pending_role, pending_since, version) VALUES "
+        f"('t', 'team', 'bob', 'viewer', 'active', 'admin', '{since}', 1), "
+        f"('t', 'team', 'cy', 'viewer', 'active', 'writer', '{since}', 1), "
+        "('t', 'team', 'Dee@x.test', 'admin', 'pending', NULL, NULL, 1)"
+    )
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    async def none(org: str, subject: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(aliases, "canonical_subject", same)
+    monkeypatch.setattr(aliases, "verified_spellings", none)
+    monkeypatch.setattr(aliases, "spellings", none)
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    grants = [
+        {"org": "s", "namespace": "n", "subject": s, "role": "writer"} for s in "bob cy dee".split()
+    ]
+    run: Any = SimpleNamespace(
+        ch=ch,
+        bundle=SimpleNamespace(records=lambda section: iter(grants)),
+        by_source={("s", "n"): NsDecision("s", "n", "t", "team", "create")},
+        subject=lambda org, s: s,
+        revoked=set(),
+        now=datetime(2026, 2, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 2,
+        count=lambda *_: None,
+    )
+    await imp._grants(run)
+    pending = {r["subject"]: (r["pending_role"], r["pending_since"]) for r in written}
+    assert pending == {
+        "bob": ("admin", datetime(2026, 1, 2, 3, 4, 5)),  # above writer: still asked for
+        "cy": (None, None),  # writer answers it
+        "dee": (None, None),  # Dee@x.test's request is another row
+    }
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(
