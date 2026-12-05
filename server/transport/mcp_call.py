@@ -229,7 +229,8 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
 
     org = present(arguments.get("org")) or ""
     try:
-        # The screen refused an org the token may not act in (ORG_MISMATCH).
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so these
+        # check only the subject and the org's cell.
         await check_acted_for(auth, org)
         await tenancy.ensure_held(org, auth)
         fanout = await resolve_fanout(org)
@@ -365,9 +366,8 @@ async def _call_tool(
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (WrongCellError, LoomValidationError, PermissionError) as e:
-        # The caller's to fix, as the gate answers it (a search's subject or tenancy check
-        # or fan-out in another org, `_address_away`, ledgered it): a refused subject as
-        # the gate's refusal.
+        # `_address_away` ledgered these: a refused subject answers as the gate's
+        # refusal, the rest as the caller's tool error.
         return _ok(
             req_id,
             _forbidden_result(op, e, auth, arguments.get("org"), None)
