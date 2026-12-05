@@ -6644,7 +6644,7 @@
         "read_receipts_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Read receipts in loom.read_receipts: one row per memory row or document chunk a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
+          "description": "Read receipts in loom.read_receipts: one row per memory row, document chunk or namespace's skill a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
         },
         "readiness_check_timeout_s": {
           "default": 2.0,

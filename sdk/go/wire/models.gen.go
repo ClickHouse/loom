@@ -3641,6 +3641,31 @@ type ConversationUpdateOutput struct {
 	UpdatedAt   Optional[string]   `json:"updated_at,omitempty"`
 }
 
+// CopyRule is a model used by Loom operations.
+type CopyRule struct {
+	RuleID        string                     `json:"rule_id"`
+	FromNamespace string                     `json:"from_namespace"`
+	Conditions    map[string]json.RawMessage `json:"conditions"`
+	Enabled       bool                       `json:"enabled"`
+	Revision      int64                      `json:"revision"`
+	Owner         string                     `json:"owner"`
+	CreatedAt     string                     `json:"created_at"`
+	UpdatedAt     string                     `json:"updated_at"`
+	Readable      *bool                      `json:"readable,omitempty"`
+}
+
+// CopyRuleConditions is a model used by Loom operations.
+type CopyRuleConditions struct {
+	MemoryType        Optional[string] `json:"memory_type,omitempty"`
+	KeyPrefix         Optional[string] `json:"key_prefix,omitempty"`
+	TagsAll           *[]string        `json:"tags_all,omitempty"`
+	TagsAny           *[]string        `json:"tags_any,omitempty"`
+	Pinned            Optional[bool]   `json:"pinned,omitempty"`
+	Verified          Optional[bool]   `json:"verified,omitempty"`
+	UpdatedWithinDays Optional[int64]  `json:"updated_within_days,omitempty"`
+	Agent             Optional[string] `json:"agent,omitempty"`
+}
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput struct {
 	Org       string           `json:"org"`
@@ -7162,6 +7187,59 @@ type MemoryConsolidateResult struct {
 	CanonicalValue string   `json:"canonical_value"`
 	MergedKeys     []string `json:"merged_keys"`
 	ClusterSize    int64    `json:"cluster_size"`
+}
+
+// MemoryCopyRuleDeleteInput is the request to memory.copy_rule.delete.
+type MemoryCopyRuleDeleteInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	RuleID    string `json:"rule_id"`
+}
+
+// MemoryCopyRuleDeleteOutput is the response from memory.copy_rule.delete.
+type MemoryCopyRuleDeleteOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	RuleID      string             `json:"rule_id"`
+	Deleted     bool               `json:"deleted"`
+}
+
+// MemoryCopyRuleListInput is the request to memory.copy_rule.list.
+type MemoryCopyRuleListInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	RuleID    Optional[string] `json:"rule_id,omitempty"`
+}
+
+// MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
+type MemoryCopyRuleListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Rules       *[]CopyRule        `json:"rules,omitempty"`
+}
+
+// MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
+type MemoryCopyRuleSetInput struct {
+	Org           string             `json:"org"`
+	Namespace     string             `json:"namespace"`
+	RuleID        string             `json:"rule_id"`
+	FromNamespace string             `json:"from_namespace"`
+	Conditions    CopyRuleConditions `json:"conditions"`
+	Enabled       *bool              `json:"enabled,omitempty"`
+}
+
+// MemoryCopyRuleSetOutput is the response from memory.copy_rule.set.
+type MemoryCopyRuleSetOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Rule        CopyRule           `json:"rule"`
+	Revised     bool               `json:"revised"`
 }
 
 // MemoryCopyToInput is the request to memory.copy_to.
@@ -12498,6 +12576,33 @@ type SkillCurrent struct {
 	ContentSHA256 string `json:"content_sha256"`
 }
 
+// SkillDecideInput is the request to skill.decide.
+type SkillDecideInput struct {
+	Org            string  `json:"org"`
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Decision       string  `json:"decision"`
+	Revision       *int64  `json:"revision,omitempty"`
+	ApprovedSHA256 *string `json:"approved_sha256,omitempty"`
+	Note           *string `json:"note,omitempty"`
+}
+
+// SkillDecideOutput is the response from skill.decide.
+type SkillDecideOutput struct {
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Namespace         string             `json:"namespace"`
+	Name              string             `json:"name"`
+	Decision          string             `json:"decision"`
+	Revision          *int64             `json:"revision,omitempty"`
+	ContentSHA256     *string            `json:"content_sha256,omitempty"`
+	State             string             `json:"state"`
+	RevisionState     *string            `json:"revision_state,omitempty"`
+	PublishedRevision *int64             `json:"published_revision,omitempty"`
+}
+
 // SkillDeleteInput is the request to skill.delete.
 type SkillDeleteInput struct {
 	Org       string `json:"org"`
@@ -12567,6 +12672,8 @@ type SkillGetOutput struct {
 	UnservedContent *string                     `json:"unserved_content,omitempty"`
 	UnservedFiles   *[]SkillFileEntry           `json:"unserved_files,omitempty"`
 	Author          *string                     `json:"author,omitempty"`
+	ApprovedBy      *string                     `json:"approved_by,omitempty"`
+	PublishedAt     Optional[string]            `json:"published_at,omitempty"`
 	Contributors    *[]string                   `json:"contributors,omitempty"`
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`

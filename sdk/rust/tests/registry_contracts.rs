@@ -5443,6 +5443,43 @@ fn context_fetch() {
     );
 }
 #[test]
+fn memory_copy_rule_set() {
+    let value: clickhouse_loom::MemoryCopyRuleSetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rule_id\":\"sample\",\"from_namespace\":\"sample\",\"conditions\":{}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleSetOutput = serde_json::from_str("{\"rule\":{\"rule_id\":\"sample\",\"from_namespace\":\"sample\",\"conditions\":{},\"enabled\":false,\"revision\":1,\"owner\":\"sample\",\"created_at\":\"sample\",\"updated_at\":\"sample\"},\"revised\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn memory_copy_rule_list() {
+    let value: clickhouse_loom::MemoryCopyRuleListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["rules"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.copy_rule.list:rules"
+    );
+}
+#[test]
+fn memory_copy_rule_delete() {
+    let value: clickhouse_loom::MemoryCopyRuleDeleteInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"rule_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleDeleteOutput =
+        serde_json::from_str("{\"rule_id\":\"sample\",\"deleted\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn learnings_list() {
     let value: clickhouse_loom::LearningsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -13730,6 +13767,16 @@ fn skill_get() {
         "skill.get:author"
     );
     assert_eq!(
+        encoded["approved_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:approved_by"
+    );
+    assert_eq!(
+        encoded["published_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.get:published_at"
+    );
+    assert_eq!(
         encoded["contributors"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.get:contributors"
@@ -13823,6 +13870,35 @@ fn skill_delete() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn skill_decide() {
+    let value: clickhouse_loom::SkillDecideInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"decision\":\"publish\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillDecideOutput = serde_json::from_str("{\"namespace\":\"sample\",\"name\":\"sample\",\"decision\":\"publish\",\"state\":\"published\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.decide:revision"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.decide:content_sha256"
+    );
+    assert_eq!(
+        encoded["revision_state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.decide:revision_state"
+    );
+    assert_eq!(
+        encoded["published_revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.decide:published_revision"
+    );
 }
 #[test]
 fn stewardship_assign() {

@@ -30,8 +30,8 @@ _COORD_SEGMENTS = ("lease", "lock", "freeze", "claim")
 
 _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 _WIN = "ts >= now() - INTERVAL {win:UInt32} SECOND"
-# The dashboard's and the assistant's calls inspect a namespace on a person's behalf;
-# they are not the agent's own use of Loom.
+# The inspectors' calls (`INSPECTOR_CONSUMERS`) look at a namespace on a person's
+# behalf; they are not the agent's own use of Loom.
 _AGENT_CALL = "consumer NOT IN {inspectors:Array(String)}"
 _LEDGER_AGENT = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND agent = {{agent:String}} AND {_WIN} "
