@@ -274,10 +274,14 @@ async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsLis
 async def handle_grants_cancel_invite(input: GrantsCancelInviteInput) -> GrantsCancelInviteOutput:
     async with invite_change(input.org, input.namespace, input.invite_id):
         invite = await invites_repo.get(input.org, input.namespace, input.invite_id)
-        if invite is None or not invite.is_open(int(time.time())):
+        if invite is None:
             return GrantsCancelInviteOutput(cancelled=False)
-        await invites_repo.put(invite.cancelled(datetime.now(UTC)))
-    return GrantsCancelInviteOutput(cancelled=True)
+        was_open = invite.is_open(int(time.time()))
+        # An accepted one is closed too, so an accept whose grant then fails leaves it
+        # closed rather than open again after the cancel.
+        if was_open or invite.state == "accepted":
+            await invites_repo.put(invite.cancelled(datetime.now(UTC)))
+    return GrantsCancelInviteOutput(cancelled=was_open)
 
 
 def _accepter(org: str) -> str:

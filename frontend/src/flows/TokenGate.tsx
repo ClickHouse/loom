@@ -9,7 +9,6 @@ import { Panel } from "../components/ui/Panel";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import { selfSignup, setToken, loginWithPassword } from "../api";
 import { SIGN_IN_FROM, markSignInStarted, type TokenClaims } from "../lib/boot";
-import { takeInviteLink } from "../lib/inviteLink";
 import { goToSso } from "../lib/navigation";
 import { errorRequestId } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
@@ -51,8 +50,6 @@ export function TokenGate({ onLogin, reason = null, ssoAsked = false }: TokenGat
  *  landing (`/me`, where a restart begins) the page saved by the first start stays. */
 function rememberSignInStart(): string {
   const nonce = markSignInStarted();
-  // The identity provider's round trip drops the fragment, and an invitation link with it.
-  takeInviteLink();
   const path = window.location.pathname + window.location.search;
   try {
     // A restart from the landing keeps the page the sign-in started on.

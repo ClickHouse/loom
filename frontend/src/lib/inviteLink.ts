@@ -1,7 +1,6 @@
 // An invitation link (`/spaces#invite=<secret>&org=…&namespace=…`), taken out of the address
-// into this tab's session: by the sign-in gate as a single sign-on starts (the identity
-// provider's round trip drops the fragment), else by Namespaces in your org, which offers to
-// accept it. A password sign-in reloads the page, fragment and all.
+// into this tab's session by Namespaces in your org, which offers to accept it. A password
+// sign-in reloads the page, fragment and all; single sign-on makes no link.
 
 /** The session key for an invitation link's `{ secret, org, namespace }`. */
 export const INVITE_LINK = "loom_invite_v1";

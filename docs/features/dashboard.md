@@ -122,9 +122,9 @@ repository's or collection's name points to Repositories or the Library instead.
 on a namespace you manage opens its members on the add field. The field takes a person's
 login handle, which their account menu shows under **Signed in as**, an email, or a
 service account `sa:<name>`. A collection's **Share** also takes a group `group:<id>`, an
-agent `agent:<id>` or `everyone`. A login handle no account holds is refused. An email is
-granted at once only when it is verified for an account; any other email gets an
-[invitation](namespaces-and-sharing.md#membership-and-grants). The add
+agent `agent:<id>` or `everyone`. A login handle no account or live grant holds is
+refused. An email is granted at once only when it is verified for an account; any other
+email gets an [invitation](namespaces-and-sharing.md#membership-and-grants). The add
 shows its link to copy, and the server emails it when it sends mail. The members dialog
 and a repository's Access tab list it under **Invited**, with who made it and **Cancel**,
 until it is accepted. Where sign-in is single sign-on only, the email is granted instead

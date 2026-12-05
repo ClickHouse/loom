@@ -2,7 +2,6 @@ import { fireEvent, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SIGN_IN_FROM, SIGN_IN_PENDING } from "../lib/boot";
-import { INVITE_LINK } from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
 import { axeViolations } from "../test/axe";
 import { LinkTokenConfirm, TokenGate, resumeSsoOnce } from "./TokenGate";
@@ -190,20 +189,6 @@ describe("TokenGate", () => {
       const { nonce } = JSON.parse(sessionStorage.getItem(SIGN_IN_PENDING) ?? "{}");
       expect(nonce).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
       expect(goToSso).toHaveBeenCalledWith(nonce);
-      history.replaceState(null, "", "/");
-    });
-
-    it("keeps an invitation link through the identity provider's round trip", () => {
-      window.__LOOM_SSO = true;
-      history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=team");
-      render(<TokenGate onLogin={() => undefined} reason="expired" />);
-      expect(goToSso).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "{}")).toEqual({
-        secret: "s3cret",
-        org: "acme",
-        namespace: "team",
-      });
-      expect(window.location.hash).toBe("");
       history.replaceState(null, "", "/");
     });
 

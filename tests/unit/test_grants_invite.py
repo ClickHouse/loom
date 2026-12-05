@@ -5,10 +5,11 @@ person, stamped as granted by the invitation's maker; a failed grant leaves it o
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import smtplib
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, ClassVar
@@ -73,6 +74,8 @@ class World:
         self.put_error: BaseException | None = None
         # Cancelled from inside the grant, as a client gone mid-request cancels it.
         self.cancel: anyio.CancelScope | None = None
+        # Run while the grant is in flight, before it lands or fails.
+        self.during_grant: Callable[[], Awaitable[Any]] | None = None
 
 
 @pytest.fixture
@@ -87,6 +90,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     async def get(org: str, namespace: str, invite_id: str, **_: Any) -> domain.Invite | None:
         found = w.invites.get(invite_id)
+        await anyio.lowlevel.checkpoint()  # answered as of the read, before another write
         return found if found and (found.org, found.namespace) == (org, namespace) else None
 
     async def open_on(
@@ -115,6 +119,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         if w.cancel is not None:
             w.cancel.cancel()
             await anyio.lowlevel.checkpoint()
+        if w.during_grant is not None:
+            await w.during_grant()
         if w.grant_lands:
             w.grants.append((input, issuer))
         if w.grant_error is not None:
@@ -445,6 +451,58 @@ async def test_a_cancelled_accept_leaves_the_link_open(world: World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_two_people_opening_one_link_at_once_let_in_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import memory_claims
+
+    claims = memory_claims(monkeypatch)
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    monkeypatch.setattr(mod, "invite_change", grant_claims.invite_change)
+    secret = secret_of((await invite("robin@example.com")).link_path)
+
+    async def as_(subject: str) -> Any:
+        signed_in(subject)
+        return await accept(secret)
+
+    got = await asyncio.gather(as_("robin"), as_("carol"), return_exceptions=True)
+    assert sorted(type(g).__name__ for g in got) == ["GrantsAcceptInviteOutput", "NotFoundError"]
+    assert len(world.grants) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_retired_since_the_invitation_admits_nobody(world: World) -> None:
+    secret = secret_of((await invite("robin@example.com")).link_path)
+    world.active = False
+    signed_in("robin")
+    with pytest.raises(NotFoundError):
+        await accept(secret)
+    assert world.grants == [] and world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_a_failing_accept_is_in_flight_keeps_the_link_closed(
+    world: World,
+) -> None:
+    out = await invite("robin@example.com")
+    answers: list[bool] = []
+
+    async def cancel() -> None:
+        signed_in("admin-ann")
+        scope = GrantsCancelInviteInput(org="o", namespace="ns", invite_id=out.invite_id)
+        answers.append((await mod.handle_grants_cancel_invite(scope)).cancelled)
+        signed_in("robin")
+
+    world.during_grant, world.grant_error = cancel, BackendUnavailableError("down")
+    signed_in("robin")
+    with pytest.raises(BackendUnavailableError):
+        await accept(secret_of(out.link_path))
+    # Not open when the cancel came, so not cancelled by it; and not reopened after it.
+    assert answers == [False] and world.invites[out.invite_id].state == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_a_failure_after_the_grant_landed_leaves_the_link_used(world: World) -> None:
     secret = secret_of((await invite("robin@example.com")).link_path)
     world.grant_error, world.grant_lands = BackendUnavailableError("lost reply"), True
@@ -658,6 +716,7 @@ async def test_an_expired_or_cancelled_link_admits_nobody(world: World) -> None:
     ("subject", "org", "service", "words"),
     [
         ("sa:bot", "o", True, "a person"),
+        ("bot", "o", True, "a person"),  # a service account's token, its subject unprefixed
         ("group:eng", "o", False, "a person"),
         ("robin", "other", False, "sign in to o"),
     ],

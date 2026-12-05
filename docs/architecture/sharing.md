@@ -262,8 +262,8 @@ namespace of another org is accepted by an account an operator made there.
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
 got it. The whole link is a fragment, which a browser never sends to a server or puts in a
-Referer. The dashboard moves it into the tab's session storage when a single sign-on starts
-and when Namespaces in your org shows it, so a single sign-on round trip keeps it.
+Referer. Namespaces in your org moves it out of the address into the tab's session
+storage, where it waits until the person accepts it or closes the card.
 
 ## Consistency
 
@@ -357,7 +357,10 @@ id as the issuer of the grants they gave others (those grants stay) and as the m
 their invitations, closing the open ones, removes them from every group, blanks their id
 as the creator of the collections they made (the collections stay), and retires their
 personal collection's directory row (`namespace.delete` and `collection.delete` refuse a
-personal collection: it goes only with its user's erasure). The request ledger keeps the
+personal collection: it goes only with its user's erasure). An accept or an invitation
+already past its maker check as that step runs can still write their id, as a grant's
+issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
+nobody, since the step revokes the user's grants first. The request ledger keeps the
 user's calls for cost with their `user:<id>` subject scrubbed, and the user's newest-call
 row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
 later under the same id starts with none. Collections that hold other writers' documents
