@@ -53,6 +53,8 @@ from server.core.principals import (
     SERVICE_ACCOUNT,
     USER,
     end_user_revocation_subject,
+    has_aliases,
+    is_reserved_subject,
 )
 from server.identity.domain.join_policy import OPEN, effective_join_policy
 
@@ -61,6 +63,13 @@ SubjectAction = Literal["claim", "map", "keep", "drop"]
 # Service accounts sign with credentials the source issued: their owners make new ones on
 # the target, so their grants are not carried.
 DROPPED_PREFIXES = (SERVICE_ACCOUNT,)
+
+
+def is_email(subject: str) -> bool:
+    """Whether a grant subject or revocation key is an address: an `@` in a subject of more
+    than one spelling, not a principal (`user:`, `sa:`, ...) or an end user's
+    `<org>/user:<id>` key, whose ids may hold an `@` too."""
+    return "@" in subject and has_aliases(subject) and not is_reserved_subject(subject)
 
 
 class MapError(ValueError):
@@ -586,7 +595,6 @@ def _plan_subject(o: _Org, subject: str) -> None:
             note = "revoked on the source: its grants stay behind" if revoked else ""
             o.subject(SubjectDecision(o.org, subject, "keep", subject, note=note))
         return
-    # Before the email test: a token's name, and so its `sa:` subject, may hold an `@`.
     if subject.startswith(DROPPED_PREFIXES):
         if action == "keep":
             o.problem(
@@ -603,7 +611,7 @@ def _plan_subject(o: _Org, subject: str) -> None:
                 )
             )
         return
-    if "@" in subject:
+    if is_email(subject):
         if subject.lower() in o.revoked:
             # Single sign-on on the source refuses the address; on the target nothing would.
             if action == "keep":
@@ -754,8 +762,7 @@ def plan(
                     fix = "keep or drop it"
                 else:
                     fix = "drop it"
-                email = "@" in s.subject and not s.subject.startswith((USER, *DROPPED_PREFIXES))
-                verb = "refuses sign-in by" if email else "revoked"
+                verb = "refuses sign-in by" if is_email(s.subject) else "revoked"
                 o.problem(
                     f"subjects.{org}/{s.subject}: the source {verb} {s.subject!r}; mapping it "
                     f"gives its content to {s.target!r}, whose access stays: {fix}"

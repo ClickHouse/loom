@@ -112,9 +112,18 @@ async def _account(
 
 
 async def _link(ch: Any, org: str, name: str, email: str) -> None:
-    row = {"email": email, "org": org, "namespace": name, "linked": 1}
-    row |= {"linked_by": "test-suite", "linked_at": datetime.now(UTC), "hosted_domain": ""}
-    await ch.insert("loom.sso_links", [row | {"version": 1, "issuer": "https://idp.test"}])
+    row = {
+        "email": email,
+        "org": org,
+        "namespace": name,
+        "linked": 1,
+        "linked_by": "test-suite",
+        "linked_at": datetime.now(UTC),
+        "hosted_domain": "",
+        "version": 1,
+        "issuer": "https://idp.test",
+    }
+    await ch.insert("loom.sso_links", [row])
 
 
 class _Api:

@@ -160,7 +160,8 @@ def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     )
     decided = {s.subject: s.action for s in p.subjects}
     assert decided == {**dict.fromkeys(sa, "drop"), "bob@x": "keep"}
-    # `keep` passes the same checks, and refuses a service account, whose token stays.
+    # `keep` passes the same checks, and refuses a service account, whose token stays, and
+    # an address the source refuses sign-in by.
     kept = [f"acme/{s}" for s in sa]
     keep = {"subjects": dict.fromkeys([*p.proposals["subjects"], *kept], "keep")}
     again = _plan(rows, subjects=subjects, target=target, rules=keep)
@@ -280,6 +281,10 @@ def test_a_subject_the_source_revoked_maps_onto_no_one() -> None:
     assert [(s.subject, s.action, s.note) for s in p.subjects if s.subject == "user:42"] == [
         ("user:42", "keep", "revoked on the source: its grants stay behind")
     ]
+    # An end user's id may hold an `@`: it is revoked, not an address.
+    odd = {"subjects": {"acme/x": "drop", "acme/user:bob@x": "user:98"}}
+    p = _plan(rows, subjects={"x", "user:bob@x"}, rules=odd, revoked={"acme/user:bob@x"})
+    assert any("the source revoked 'user:bob@x'; mapping" in x for x in p.problems), p.problems
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -371,9 +376,10 @@ async def test_an_email_the_source_refuses_for_a_revocation_or_scim_is_revoked()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_an_email_signs_in_to_active_accounts_only() -> None:
-    """The target's sign-in map holds the active accounts by contact email: not a deleted
-    account, whose link stays linked, nor a namespace that is no account."""
+def test_an_email_signs_in_to_active_rows_only() -> None:
+    """The target's sign-in map holds the active rows by contact email, as sign-in reads
+    them, a namespace that is no account too: not a deleted account, whose link stays
+    linked."""
     from server.cli.instance_import import SIGNS_IN
 
     setup = [
@@ -384,7 +390,7 @@ def test_an_email_signs_in_to_active_accounts_only() -> None:
         ddl("sso_links"),
         "INSERT INTO loom.sso_links (email, org, namespace, linked) VALUES ('a@x', 't', 'alice2', 1)",
     ]
-    assert run(setup, SIGNS_IN, {}) == [{"email": "a@x", "org": "t", "namespace": "alice"}]
+    assert sorted(r["namespace"] for r in run(setup, SIGNS_IN, {})) == ["alice", "team"]
 
 
 async def test_the_lists_a_statement_binds_fit_one_form_field_each(

@@ -210,9 +210,10 @@ async def _revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     org it provisions in, one the export cannot know, so it reads all). The target would
     refuse none of them, so no grant to one lands there."""
     from server.auth.scim import user_id
+    from server.cli.instance_plan import is_email
     from server.core.ch_params import chunks
 
-    emails = [k for k in keys if "@" in k]
+    emails = [k for k in keys if is_email(k)]
     naming: dict[str, list[tuple[bool, set[str]]]] = {}
     for part in chunks(emails):
         for r in await ch.query_all(_NAMING, params={"emails": part}):
