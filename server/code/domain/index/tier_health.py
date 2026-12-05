@@ -11,7 +11,9 @@ Pure: `server.code.app.index.tier_health` writes the row.
 from __future__ import annotations
 
 import json
+import os
 import re
+import urllib.parse
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
@@ -326,19 +328,18 @@ def is_module_line(line: str) -> bool:
     return line.startswith("skip ") and bool(_MODULE_FAILED.search(line))
 
 
-_FAILED_DIR = re.compile(r"(.*?): (?:go mod download|scip-go) failed")
-_LINE_ESCAPE = re.compile(r"\\(.)")
-_UNESCAPED = {"n": "\n", "r": "\r", "\\": "\\"}
+_FAILED_DIR = re.compile(r"([^\s:]*): (?:go mod download|scip-go) failed")
 
 
 def failed_dir(line: str) -> str:
     """The module dir of a module line without `skip `: `<dir>: go mod download failed: ...`.
-    The harness writes a backslash, a newline and a carriage return in the dir as `\\\\`,
-    `\\n` and `\\r` (`line_safe`), so the line is one line; they are read back here."""
+    The harness writes the dir as a token of `A-Za-z0-9._/+@~-` and `%XX` bytes
+    (`dir_token`), so it holds no space, colon or line break to end the dir early; the
+    bytes are read back as the worker's own `os.fsencode` of the dir spells them."""
     found = _FAILED_DIR.match(line)
     if not found:
         return line
-    return _LINE_ESCAPE.sub(lambda m: _UNESCAPED.get(m.group(1), m.group(0)), found.group(1))
+    return os.fsdecode(urllib.parse.unquote_to_bytes(found.group(1)))
 
 
 def module_failures(text: str) -> list[str]:
