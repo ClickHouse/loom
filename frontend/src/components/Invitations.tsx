@@ -73,7 +73,7 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
       </Button>
     </div>
   );
-  if (rows.length === 0 && !failed) return null;
+  if (rows.length === 0 && !failed && !cut) return null;
 
   const cancel = async (row: OpenInvite) => {
     setBusy(row.invite_id);
@@ -110,10 +110,11 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
               </li>
             ))}
           </ul>
-          {cut && (
-            <p className="mt-1 text-xs text-text-muted">{`Only the newest ${fmtInt(INVITES_READ)} invitations were read.`}</p>
-          )}
         </>
+      )}
+      {/* Even with no row shown: the newest read can all be links that admit nobody. */}
+      {cut && (
+        <p className="mt-1 text-xs text-text-muted">{`Only the newest ${fmtInt(INVITES_READ)} invitations were read.`}</p>
       )}
     </section>
   );

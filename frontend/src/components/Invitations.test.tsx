@@ -85,8 +85,11 @@ describe("OpenInvitations", () => {
     expect(screen.getByText("pat@example.com")).toBeInTheDocument();
   });
 
-  it("says when the server read only the newest invitations", async () => {
-    vi.mocked(listInvites).mockResolvedValue({ rows: [open], truncated: true });
+  it.each([
+    ["some", [open]],
+    ["none", []],
+  ])("says when the server read only the newest invitations, with %s left to show", async (_, rows) => {
+    vi.mocked(listInvites).mockResolvedValue({ rows, truncated: true });
     render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} />);
     expect(await screen.findByText("Only the newest 200 invitations were read.")).toBeInTheDocument();
   });
