@@ -255,6 +255,10 @@ test("a run that follows commands which name no test runner is a file run", () =
   }
   // The folder of the one `cd`, and a run filtered with -k.
   assert.deepEqual(fileRun(`cd pkg && git stash -q; pytest ${FILE} -k parse`), { ...whole, dir: "pkg", whole: false });
+  // A `cd` that starts the command is the shell's own, whatever stands between it and the run, and
+  // so is one among set-up alone.
+  assert.deepEqual(fileRun(`cd pkg && ${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -5`), { ...whole, dir: "pkg" });
+  assert.deepEqual(fileRun(`export A=1; cd pkg && pytest ${FILE}`), { ...whole, dir: "pkg", first: true });
   // The last line of the output is the run's where the run ended in the call,
   // under one that a command before the run printed.
   assert.equal(fileRun(`${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -3`, WHOLE_OUTPUT).seconds, 140.21);
@@ -340,6 +344,12 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `cd /work/My\\ Projects/app && pytest ${FILE}`,
     `cd 'My Projects' && pytest ${FILE}`,
     `cd -P pkg && pytest ${FILE}`,
+    // Nor is a `cd` that does not start the command, where a command that is no set-up stands before
+    // the run: it may be the text of a heredoc or of a quoted argument, which the shell does not run.
+    `cat > run.sh <<'E'\ncd pkg\nE\npytest ${FILE}`,
+    `bash -c 'make build; cd pkg; ls'; pytest ${FILE}`,
+    `export NOTE="built; cd pkg; ran"; pytest ${FILE}`,
+    `sed -i 's/a/b/' src/parser.py; cd pkg; pytest ${FILE}`,
     // A runner started after the run writes the result file and prints the last line.
     `pytest ${FILE} -q && make test`,
     `pytest ${FILE} -q 2>&1 | tail -3; tox`,
