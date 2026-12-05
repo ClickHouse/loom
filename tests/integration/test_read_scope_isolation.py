@@ -1475,6 +1475,51 @@ def test_automatic_retirements_list_only_the_callers_users(
     assert keys(u_tok) == []
 
 
+def test_narrowed_token_checks_documents_as_knowledge_get_serves_them(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str]
+) -> None:
+    """A document is the namespace's, whoever wrote it: `knowledge.get` serves V's to a
+    token pinned to U, and `knowledge.citations.check` answers for the documents that
+    read serves. A namespace the token does not hold stays unreadable."""
+    uri = f"canary/doc-{uuid.uuid4().hex[:6]}"
+    text = f"The vault of {seed.entity} opens with a quarter turn to the left."
+    where = {"org": seed.org, "namespace": seed.ns}
+    _write(
+        control_plane_url,
+        tokens["pinned_v"],
+        "knowledge.add",
+        {**where, "source_uri": uri, "content": text},
+    )
+    got = _write(
+        control_plane_url, tokens["pinned_u"], "knowledge.get", {**where, "source_uri": uri}
+    )
+    assert got["found"] and got["content"] == text
+    quote = "opens with a quarter turn"
+    out = _write(
+        control_plane_url,
+        tokens["pinned_u"],
+        "knowledge.citations.check",
+        {
+            **where,
+            "citations": [
+                {"ref": {"key": uri, "version": got["revision"]}, "quote": quote},
+                {
+                    "ref": {"key": uri, "version": got["revision"]},
+                    "quote": "opens with a half turn",
+                },
+                {
+                    "ref": {"namespace": f"{seed.ns}-other", "key": uri, "version": 1},
+                    "quote": quote,
+                },
+            ],
+        },
+    )
+    served, altered, elsewhere = out["citations"]
+    assert served["verdict"] == "found"
+    assert (altered["verdict"], elsewhere["verdict"]) == ("not_in_cited_revision", "unchecked")
+    assert elsewhere["reason"] == "unreadable"
+
+
 def _record_contradictions(ch: Any, org: str, ns: str, memory_id: str, peers: list[str]) -> None:
     """A newer loom.memory version of the row naming `peers` in `conflict_with`.
     `memory.set` judges a write that names its user against that user's rows alone, so
