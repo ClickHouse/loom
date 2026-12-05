@@ -1774,8 +1774,9 @@ session's private state, by the file:
   or the commands of a session that edits and then checks in one shell call, such as
   `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`: they name
   no test runner, no `pytest`, no `||` and nothing that ends the shell where a command
-  fails (`set -e`, `errexit`, `exit`), and `;` or a line's end stands before the run's
-  own command, not `&&`, `&`, a pipe or a parenthesis. The run and what follows it close
+  fails (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and
+  `set -u -e`), and `;` or a line's end stands before the run's own command, not `&&`,
+  `&`, a pipe or a parenthesis. The run and what follows it close
   no parenthesis and no quote opened before them: a run in a group that waits on an
   earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
   the text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`) count
@@ -1894,8 +1895,8 @@ What it does not do:
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not;
 - a command before the run that starts pytest under no runner's name, such as a script
-  of the repository, is not told apart from an edit: where the run after it does not
-  start, the script's result file and summary line are counted as the run's. Nor is the
+  of the repository, is not told apart from an edit: where the run after it outlives its
+  call, the script's result file and summary line are counted as the run's. Nor is the
   result file of a run put in the background at once, of two paths or another selection
   of the test file, told apart from the run of a later command that prints its saved
   summary and whose own run outlives the call;

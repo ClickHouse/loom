@@ -1485,8 +1485,9 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     the commands of a session that edits and then checks in one shell call
     (an inline script, `git diff --stat`, `sed`): text that names no test
     runner (`startsRunner`), no pytest, no `||` and nothing that ends the
-    shell where a command fails (`set -e`, `errexit`, `exit`), with `;` or
-    a line's end before the run's own command, not `&&`, `&`, a pipe or a
+    shell where a command fails (`exit`, `errexit`, a `set` with `-e`
+    among its flags, as `set -e` and `set -u -e`), with `;` or a line's
+    end before the run's own command, not `&&`, `&`, a pipe or a
     parenthesis, and a run that with what follows it closes no parenthesis
     and no quote opened before it (`startsNoRun`): a run in a group that
     waits on an earlier command (`edit && (git diff; pytest <file>)`) and
