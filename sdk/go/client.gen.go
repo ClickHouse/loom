@@ -3020,6 +3020,12 @@ type SkillCheckOutput = wire.SkillCheckOutput
 // SkillCurrent is a model used by Loom operations.
 type SkillCurrent = wire.SkillCurrent
 
+// SkillDeleteInput is the request to skill.delete.
+type SkillDeleteInput = wire.SkillDeleteInput
+
+// SkillDeleteOutput is the response from skill.delete.
+type SkillDeleteOutput = wire.SkillDeleteOutput
+
 // SkillFile is a model used by Loom operations.
 type SkillFile = wire.SkillFile
 
@@ -8588,6 +8594,20 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
+}
+
+// Delete calls skill.delete.
+// Use WithInput to supply additional request fields.
+func (s SkillService) Delete(ctx context.Context, name string, opts ...Option[SkillDeleteInput]) (*SkillDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillDeleteOutput](s.client, ctx, "skill.delete", in)
 }
 
 // Get calls skill.get.
