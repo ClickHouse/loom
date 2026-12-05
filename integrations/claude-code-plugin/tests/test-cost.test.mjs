@@ -237,6 +237,10 @@ test("a run that follows commands which name no test runner is a file run", () =
     // A quote or a parenthesis left open in a script's own text is not the
     // shell's, and the run's own quotes close.
     `python - <<'E'\nprint("it's (")\nE\npytest ${FILE} -q | grep "passed"`,
+    // A `set` with no `-e` among its flags ends no shell, and neither does
+    // the word in a script's text.
+    `set -u; sed -i 's/a/b/' src/parser.py; pytest ${FILE}`,
+    `python - <<'E'\n# set the per-file limit\nE\npytest ${FILE}`,
   ]) {
     assert.deepEqual(fileRun(command), whole, command);
   }
@@ -248,7 +252,8 @@ test("a run that follows commands which name no test runner is a file run", () =
   // that, 80,000 blank lines cost seconds of CPU.
   const before = process.cpuUsage();
   assert.deepEqual(fileRun(`${"x = 1\n".repeat(20000)}pytest ${FILE}`), whole);
-  for (const filler of ["\n", " \n", " ", "; ", "&& ", "cd a\n"]) fileRun(`${filler.repeat(80000)}pytest ${FILE}`);
+  for (const filler of ["\n", " \n", " ", "; ", "&& ", "cd a\n", "set "])
+    fileRun(`${filler.repeat(80000)}pytest ${FILE}`);
   assert.ok(process.cpuUsage(before).user < 2e6);
 });
 
@@ -332,6 +337,8 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `python /tmp/edit.py && (git diff --stat; pytest ${FILE})`,
     `set -e\npython /tmp/edit.py\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
     `set -o errexit; python /tmp/edit.py; pytest ${FILE}`,
+    `set -u -e\npython /tmp/edit.py\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    `set -o pipefail -e; python /tmp/edit.py; pytest ${FILE}`,
     `if ! python /tmp/edit.py; then exit 1; fi; pytest ${FILE}`,
     // Text in a quoted argument is no run.
     `git commit -qm "parser: keep the prefix; python -m pytest ${FILE}"`,
@@ -534,7 +541,6 @@ const runs = () => noted(sessionStatePath("test-cost", SESSION));
 function aged(ms) {
   const file = sessionStatePath("test-cost", SESSION);
   const state = readJsonFile(file, null);
-  if (!state) return;
   if (state.pending) state.pending.at -= ms;
   if (state.dropped) state.dropped -= ms;
   if (state.read) state.read -= ms;
