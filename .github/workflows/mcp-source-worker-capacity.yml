@@ -68,6 +68,10 @@ on:
         description: LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY (1 to the per-org limit)
         type: number
         default: 2
+      turn_concurrency:
+        description: LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY (times the above, at most the per-org limit)
+        type: number
+        default: 1
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -125,6 +129,7 @@ jobs:
       LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS: ${{ inputs.acl_stale_seconds }}
       LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS: ${{ inputs.mirror_documents_per_pass }}
       LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY: ${{ inputs.copy_concurrency }}
+      LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY: ${{ inputs.turn_concurrency }}
       # Quotas sized past any run, so a measurement never stops at a source count.
       LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE: "2000"
       LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE: "2000"

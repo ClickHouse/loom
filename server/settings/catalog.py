@@ -2629,8 +2629,12 @@ class KnowledgeSettings(BaseModel):
     # in the collection's mirror. Turn it on only once every replica runs a build that has it.
     knowledge_source_worker_copies_enabled: bool = False
     # Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise
-    # it only with each worker's `concurrent_per_org` at least this plus room for live reads.
+    # it only with each worker's `concurrent_per_org` at least this times the turn concurrency
+    # below plus room for live reads.
     knowledge_source_worker_copy_concurrency: int = Field(default=1, ge=1, le=16)
+    # Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs
+    # them one at a time. Up to this times the copy concurrency requests reach one worker.
+    knowledge_source_worker_turn_concurrency: int = Field(default=1, ge=1, le=16)
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)

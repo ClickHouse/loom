@@ -82,7 +82,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
 )
-from server.knowledge.app import source_access, source_probes, source_publication, source_titles
+from server.knowledge.app import (
+    source_access,
+    source_probes,
+    source_publication,
+    source_titles,
+    sources_queue,
+)
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, decode_assigned_source
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, decode_worker_source
@@ -795,6 +801,12 @@ def _sources_lease_name(org: str, namespace: str) -> str:
     return f"knowledge-source:{org}:{namespace}"
 
 
+def _busy(namespace: str) -> OverloadedError:
+    return OverloadedError(
+        f"another change to the document sources of {namespace!r} is running; retry"
+    )
+
+
 @contextlib.asynccontextmanager
 async def sources_lease(
     org: str, namespace: str, *, wait_s: float = 5.0, ch: Any = None
@@ -804,19 +816,24 @@ async def sources_lease(
     (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
     never writing unlocked."""
     end = time.monotonic() + wait_s
+    async with sources_queue.queued(org, namespace, wait_s, _busy(namespace)):
+        async with _held_sources_lease(org, namespace, end, ch):
+            yield
+
+
+@contextlib.asynccontextmanager
+async def _held_sources_lease(org: str, namespace: str, end: float, ch: Any) -> AsyncIterator[None]:
     # The TTL outlives the few reads and inserts of one write with room to spare (a
     # holder that dies is taken over after it).
     async with leases.holding(
         _sources_lease_name(org, namespace),
         ttl_s=60.0,
-        wait_s=wait_s,
+        wait_s=max(0.0, end - time.monotonic()),
         ch=ch,
         settle_writes=True,
     ) as held:
         if not held:
-            raise OverloadedError(
-                f"another change to the document sources of {namespace!r} is running; retry"
-            )
+            raise _busy(namespace)
         if not pg.enabled():
             yield
             return

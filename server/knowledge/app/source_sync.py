@@ -10,10 +10,12 @@ state keeps.
 
 A pass reads the active sources and drops those whose namespace is inactive. The
 mirrored sources go first, starting work during the first quarter of the pass under
-their own document bound (`_sync_mirrored`); the namespace sources then have the rest of
-the pass. Among the namespace sources, those a namespace's admin asked to sync
-(`sync_now`) go first, the rest from where the previous pass stopped. Each source's turn
-holds the source's own lease, so two copies of the worker never sync it at once.
+their own document bound (`_sync_mirrored`), up to
+`knowledge_source_worker_turn_concurrency` worker copy turns at once and each native one
+alone; the namespace sources then have the rest of the pass. Among the namespace sources,
+those a namespace's admin asked to sync (`sync_now`) go first, the rest from where the
+previous pass stopped. Each source's turn holds the source's own lease, so two copies of
+the worker never sync it at once.
 
 A turn lists the source's files: every file on its first turn, when asked (`full`) and
 once `knowledge_source_sync_full_interval_seconds` have passed since the last full
@@ -117,6 +119,7 @@ from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, Knowledg
 from server.knowledge.app import extractors, private_sync, writes
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.sources import (
@@ -486,7 +489,9 @@ async def _sync_mirrored(
     document bound, the one synced longest ago first, so every source gets its turn
     however many there are. A sync request goes in that rotation
     too: a source whose turns keep ending incomplete (one with more changed files than
-    the bound) keeps its request, and going first on it would starve the rest."""
+    the bound) keeps its request, and going first on it would starve the rest. Up to
+    `knowledge_source_worker_turn_concurrency` worker copy turns run at once; a native
+    mirrored source's turn runs alone, once those in flight finish."""
     run = Pass(
         budget=whole.phase(1 - _MIRROR_SHARE),
         left=int(settings.knowledge_source_mirror_documents_per_pass),
@@ -496,14 +501,34 @@ async def _sync_mirrored(
         detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
         return str(detail.get("last_synced_at") or "")
 
-    for src in sorted(mirrored, key=synced_at):
-        if run.budget.exhausted():
+    order = sorted(mirrored, key=synced_at)
+    turns = InFlight(settings.knowledge_source_worker_turn_concurrency)
+    await turns.run(functools.partial(_start_mirrored, order, states, run, result))
+
+
+async def _start_mirrored(
+    order: list[KnowledgeSource],
+    states: dict[str, dict[str, str]],
+    run: Pass,
+    result: PassResult,
+    turns: InFlight,
+) -> None:
+    """Start each mirrored turn in order. Once the phase is out of time, stopped, or a turn
+    raised, none starts; those in flight finish before the phase ends."""
+    for src in order:
+        # A native turn reads the document bound and spends it later, across awaits, so it
+        # runs with no other turn in flight; a worker copy reserves its place as it asks.
+        await turns.settle(0 if not worker_copied(src) else turns.limit - 1)
+        if turns.error is not None or run.budget.exhausted():  # which checks for a stop
             return
+        state = states.get(_cursor_of(src), {})
+        if not worker_copied(src):
+            if run.left > 0:
+                await _sync_one(src, state, run, result)
+            continue
         # A worker copy's access checks spend only time, so its turn starts past the
         # document bound; its copies wait for a pass with room.
-        if run.left <= 0 and not worker_copied(src):
-            continue
-        await _sync_one(src, states.get(_cursor_of(src), {}), run, result)
+        turns.start(_sync_one(src, state, run, result))
 
 
 async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:

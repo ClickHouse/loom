@@ -3217,9 +3217,14 @@ settings:
   # knowledge_source_worker_copies_enabled: false
 
   # Copies and access checks a process's copy turn sends at once; 1 sends one at a time.
-  # Raise it only with each worker's `concurrent_per_org` at least this plus room for
-  # live reads. [restart]
+  # Raise it only with each worker's `concurrent_per_org` at least this times the turn
+  # concurrency below plus room for live reads. [restart]
   # knowledge_source_worker_copy_concurrency: 1
+
+  # Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs
+  # them one at a time. Up to this times the copy concurrency requests reach one worker.
+  # [restart]
+  # knowledge_source_worker_turn_concurrency: 1
 
   # Mirrored reads require a complete listing and group observation within this many
   # seconds; missing or older evidence admits nobody. [restart]

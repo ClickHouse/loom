@@ -1004,6 +1004,7 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
         "knowledge_source_mirror_documents_per_pass",
         "knowledge_source_worker_live_timeout_s",
         "knowledge_source_worker_copy_concurrency",
+        "knowledge_source_worker_turn_concurrency",
     )
     return {
         "loom": {name: getattr(settings, name) for name in names},
@@ -1013,14 +1014,16 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
 
 
 def _require_worker_room(environment: dict[str, Any]) -> None:
-    """Refuse a copy concurrency past the worker's per-org read limit: a turn with more
-    requests in flight than that limit answers `overloaded`, which would read as a figure,
-    not as a misconfigured run."""
+    """Refuse a copy concurrency times the turn concurrency past the worker's per-org read
+    limit: a pass with more requests in flight than that limit answers `overloaded`, which
+    would read as a figure, not as a misconfigured run."""
     concurrency = environment["loom"]["knowledge_source_worker_copy_concurrency"]
+    turns = environment["loom"]["knowledge_source_worker_turn_concurrency"]
     per_org = environment["worker"].get("concurrent_per_org")
-    if per_org is not None and concurrency > per_org:
+    if per_org is not None and concurrency * turns > per_org:
         raise HarnessError(
-            f"LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY {concurrency} exceeds the"
+            f"LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY {concurrency} times"
+            f" LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY {turns} exceeds the"
             f" worker's concurrent_per_org {per_org}"
         )
 

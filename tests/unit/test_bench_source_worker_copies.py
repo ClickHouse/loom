@@ -337,6 +337,7 @@ def _copies_on(_harness: dict) -> dict:
     loom = {
         "knowledge_source_worker_copies_enabled": True,
         "knowledge_source_worker_copy_concurrency": 1,
+        "knowledge_source_worker_turn_concurrency": 1,
     }
     return {"loom": loom, "worker": {}}
 
@@ -810,6 +811,50 @@ def test_a_copy_concurrency_past_the_workers_per_org_limit_is_a_harness_error(
     metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
     assert validate_metrics(metrics) == []
     assert any("COPY_CONCURRENCY 5" in e for e in metrics["harness_errors"])
+
+
+def test_the_environment_records_the_turn_concurrency(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_worker_turn_concurrency", 3)
+    environment = swc._environment({"worker": {"concurrent_per_org": 4}})
+    assert environment["loom"]["knowledge_source_worker_turn_concurrency"] == 3
+
+
+def test_turns_times_copies_past_the_workers_per_org_limit_is_a_harness_error(
+    tmp_path, monkeypatch
+) -> None:
+    # Two turns of three requests each would answer overloaded past a limit of four.
+    _harness(tmp_path)
+
+    def environment(harness: dict) -> dict:
+        on = _copies_on(harness)
+        on["loom"]["knowledge_source_worker_copy_concurrency"] = 3
+        on["loom"]["knowledge_source_worker_turn_concurrency"] = 2
+        on["worker"] = {"concurrent_per_org": 4}
+        return on
+
+    monkeypatch.setattr(swc, "_environment", environment)
+    metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
+    assert validate_metrics(metrics) == []
+    assert any("TURN_CONCURRENCY 2" in e for e in metrics["harness_errors"])
+
+
+def test_the_workflow_passes_the_turn_concurrency_through_the_environment() -> None:
+    text = (
+        Path(__file__).parents[2] / ".github/workflows/mcp-source-worker-capacity.yml"
+    ).read_text()
+    workflow = yaml.safe_load(text)
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    assert (
+        inputs["turn_concurrency"]["default"] * inputs["copy_concurrency"]["default"]
+        <= inputs["worker_concurrent_per_org"]["default"]
+    )
+    [job] = workflow["jobs"].values()
+    assert (
+        job["env"]["LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY"]
+        == "${{ inputs.turn_concurrency }}"
+    )
 
 
 def test_the_workflow_passes_the_copy_concurrency_through_the_environment() -> None:
