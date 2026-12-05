@@ -248,7 +248,7 @@ The results table follows the same rule at the migration that adds it. A build w
 it serves neither results op, and its `knowledge_suites.delete` step deletes the suites
 and leaves the result sets. `knowledge.suites.submit_results` therefore answers 503
 `OVERLOADED` until every live replica runs the migration that adds the results table;
-`knowledge.suites.results` is not held ([rule 88](rolling-upgrades.md#the-rules)).
+`knowledge.suites.results` is not held ([rule 89](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

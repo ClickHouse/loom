@@ -185,16 +185,19 @@ _ADMIN_FLOOR_READS = frozenset(
 
 def test_knowledge_reads_draw_from_their_own_bucket() -> None:
     """Every read-only knowledge op but search, query and the citation check (their own
-    buckets) and inspect (a whole-namespace report, kept in the tight bucket) draws on
-    knowledge.read, and so do knowledge.suites.get, knowledge.suites.list and
-    knowledge.suites.results, which read at the admin floor and so are not `read_only`.
-    Every other knowledge op stays in knowledge.add: a new read the set does not name
-    fails here, not in production as a read that spends the write bucket."""
+    buckets, as a worker subject's claim and commit have theirs) and inspect (a
+    whole-namespace report, kept in the tight bucket) draws on knowledge.read, and so do
+    knowledge.suites.get, knowledge.suites.list and knowledge.suites.results, which read
+    at the admin floor and so are not `read_only`. Every other knowledge op stays in
+    knowledge.add: a new read the set does not name fails here, not in production as a
+    read that spends the write bucket."""
     for op in ALL_OPERATIONS:
         if not op.name.startswith("knowledge.") or op.name in (
             "knowledge.search",
             "knowledge.query",
             "knowledge.citations.check",
+            "knowledge.source.worker.claim",
+            "knowledge.source.worker.commit",
         ):
             continue
         read = (op.read_only or op.name in _ADMIN_FLOOR_READS) and op.name != "knowledge.inspect"

@@ -4735,6 +4735,9 @@ export interface KnowledgeSourceSync {
   requested_at?: string;
   last_synced_at?: string;
   status?: string;
+  reason?: string;
+  verified_at?: string;
+  next_due_at?: string;
   documents_seen?: number;
   changed?: number;
   removed?: number;
@@ -4788,6 +4791,7 @@ export interface KnowledgeSourceInspectOutput {
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
+  max_documents?: number;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -4816,6 +4820,7 @@ export interface KnowledgeSourceEntry {
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
+  max_documents?: number;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5021,6 +5026,96 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   probe?: KnowledgeSourceProbe;
+}
+
+export interface KnowledgeSourceWorkerClaimInput {
+  /** The org. */
+  org: string;
+  /** The readers this worker runs, 1-16 names; a source of another reader is not offered. */
+  readers: string[];
+  /** The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. */
+  profile_digests: string[];
+}
+
+export interface KnowledgeSourceWorkerTurn {
+  namespace: string;
+  name: string;
+  source_id: string;
+  reader: string;
+  ref: string;
+  generation: number;
+  profile_digest: string;
+  selection: string;
+  changed_since: boolean;
+  items?: KnowledgeSourceWorkerItem[];
+  full: boolean;
+  checkpoint?: string;
+  remaining_documents?: number;
+}
+
+export interface KnowledgeSourceWorkerItem {
+  id: string;
+}
+
+export interface KnowledgeSourceWorkerAttention {
+  namespace: string;
+  name: string;
+  status: string;
+  reason?: string;
+}
+
+export interface KnowledgeSourceWorkerClaimOutput {
+  status: string;
+  retry_after_s?: number;
+  claim?: string;
+  turn_ends_in_s?: number;
+  source?: KnowledgeSourceWorkerTurn | null;
+  attention?: KnowledgeSourceWorkerAttention[];
+}
+
+export interface KnowledgeSourceWorkerCounts {
+  /** Documents the listing returned. */
+  listed?: number;
+  /** Documents written: new or changed. */
+  uploaded?: number;
+  /** Documents already stored as listed. */
+  unchanged?: number;
+  /** Documents over the size a copy may have. */
+  too_large?: number;
+  /** Documents the worker could not read or send. */
+  failed?: number;
+  /** Documents not imported: the source is at its limit. */
+  over_cap?: number;
+  /** Documents not imported: the namespace's document budget is spent. */
+  over_budget?: number;
+}
+
+export interface KnowledgeSourceWorkerCommitInput {
+  /** The org. */
+  org: string;
+  /** The namespace of the claimed source. */
+  namespace: string;
+  /** The claimed source's name. */
+  name: string;
+  /** The claim the turn was answered with. */
+  claim: string;
+  /** This commit's number in the turn, from 1, rising. */
+  seq: number;
+  /** The worker's cursor, at most 4096 bytes; the next claim of this registration returns it. */
+  checkpoint?: string;
+  counts?: KnowledgeSourceWorkerCounts;
+  /** End the turn with this commit. */
+  done?: boolean;
+  /** With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. */
+  listing?: "complete" | "partial";
+  /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protoco */
+  error?: string;
+}
+
+export interface KnowledgeSourceWorkerCommitOutput {
+  status: string;
+  next_due_s?: number;
+  source_id?: string;
 }
 
 export interface WorkerProfileCursor {
@@ -11967,6 +12062,8 @@ export type OpName =
   | "knowledge.source.rotate"
   | "knowledge.source.sync_now"
   | "knowledge.source.update"
+  | "knowledge.source.worker.claim"
+  | "knowledge.source.worker.commit"
   | "knowledge.source.worker_accounts"
   | "knowledge.source.worker_approve"
   | "knowledge.source.worker_assign"
@@ -12377,6 +12474,8 @@ export interface OpMap {
   "knowledge.source.rotate": { input: KnowledgeSourceRotateInput; output: KnowledgeSourceRotateOutput };
   "knowledge.source.sync_now": { input: KnowledgeSourceSyncNowInput; output: KnowledgeSourceSyncNowOutput };
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
+  "knowledge.source.worker.claim": { input: KnowledgeSourceWorkerClaimInput; output: KnowledgeSourceWorkerClaimOutput };
+  "knowledge.source.worker.commit": { input: KnowledgeSourceWorkerCommitInput; output: KnowledgeSourceWorkerCommitOutput };
   "knowledge.source.worker_accounts": { input: KnowledgeSourceWorkerAccountsInput; output: KnowledgeSourceWorkerAccountsOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
   "knowledge.source.worker_assign": { input: KnowledgeSourceWorkerAssignInput; output: KnowledgeSourceWorkerAssignOutput };
@@ -12787,6 +12886,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
+  { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -13029,4 +13130,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 407;
+export const GENERATED_OP_COUNT = 409;

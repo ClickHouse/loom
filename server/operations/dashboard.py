@@ -261,6 +261,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
+        "knowledge.source.worker.claim": (
+            "a worker subject's protocol with the server: no person opens a turn; the "
+            "Sources page shows each assigned source's sync state"
+        ),
+        "knowledge.source.worker.commit": (
+            "a worker subject's protocol with the server: no person ends a turn; the "
+            "Sources page shows each assigned source's sync state"
+        ),
         "knowledge.source.worker_accounts": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
