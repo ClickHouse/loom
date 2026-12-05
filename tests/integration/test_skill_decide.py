@@ -33,7 +33,8 @@ ROUNDS = 20
 FETCH_INTERVAL_S = 0.25
 
 # A round sends 4 requests (a save, the two decisions, a fetch). One round per 0.4 s is
-# the refill of 10 a second, so the bucket stays within one round of full.
+# the refill of 10 a second, and a round starts no sooner than that after the one before,
+# so each round starts with the bucket within one round of full.
 ROUND_INTERVAL_S = 0.4
 
 
@@ -162,9 +163,10 @@ def _raced(
 def test_two_decisions_of_one_draft_leave_one_state(space: Space, ch_client: Any) -> None:
     publisher, rejecter = space.person("ann@example.test"), space.person("ben@example.test")
     author, viewer = space.token("sa:skill-author"), space.token("sa:skill-reader", "viewer")
-    started = time.monotonic()
+    next_round = time.monotonic()
     for round_ in range(ROUNDS):
-        time.sleep(max(0.0, started + round_ * ROUND_INTERVAL_S - time.monotonic()))
+        time.sleep(max(0.0, next_round - time.monotonic()))
+        next_round = time.monotonic() + ROUND_INTERVAL_S
         name = space.name(f"race-{round_}")
         statuses = _raced(space, name, space.save(author, folder(name)), publisher, rejecter)
         rows = space.acts(ch_client, name)
