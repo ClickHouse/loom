@@ -116,16 +116,18 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
 
 def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
     """The target's alice is someone else: the source's alice and her grants land on the
-    handle the map names, never on the target's alice."""
+    handle the map names, never on the target's alice, a grant spelled `Alice` too, which
+    the source's gate reads as hers."""
     rows = [_account("acme", "alice", "alice@x"), _ns("acme", "team", "alice")]
     target = TargetOrg({"alice": {"kind": "memory"}}, frozenset({"alice"}))
-    refused = _plan(rows, subjects={"alice"}, target=target)
+    refused = _plan(rows, subjects={"alice", "Alice"}, target=target)
     assert any("already has namespace 'alice'" in p for p in refused.problems)
     assert refused.proposals == {"subjects": {"acme/alice": {"claim": "alice-legacy"}}}
 
-    ok = _plan(rows, subjects={"alice"}, target=target, rules=refused.proposals)
+    ok = _plan(rows, subjects={"alice", "Alice"}, target=target, rules=refused.proposals)
     assert ok.problems == []
     assert ok.subject_map()[("acme", "alice")] == "alice-legacy"
+    assert ok.subject_map()[("acme", "Alice")] == "alice-legacy"
     assert {(d.source, d.target, d.account) for d in ok.namespaces} == {
         ("alice", "alice-legacy", "claim"),
         ("team", "team", ""),
@@ -139,7 +141,7 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
     )
     again = _plan(
         rows,
-        subjects={"alice"},
+        subjects={"alice", "Alice"},
         target=landed,
         rules=refused.proposals,
         signs_in={"alice@x": ["acme/alice-legacy"]},
@@ -1913,7 +1915,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
 
     ch = KeptCH(tmp_path, ddl("namespace_grants"))
     since = "2026-01-02 03:04:05"
-    newer = 9 * 10**18  # cy's row was written after the run drew its versions"
+    newer = 9 * 10**18  # cy's row was written after the run drew its versions
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, "
         "pending_role, pending_since, version) VALUES "

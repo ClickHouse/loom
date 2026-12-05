@@ -768,18 +768,20 @@ def plan(
         # The source's gate folds a subject's case, so a grant or owner that spells one
         # account of the bundle in another case is that account, unless the map decides
         # the spelling itself.
-        folded: dict[str, list[SubjectDecision]] = {}
-        for s in p.subjects:
-            if s.source_org == org and s.subject in accounts:
-                folded.setdefault(s.subject.lower(), []).append(s)
+        folded: dict[str, list[str]] = {}
+        for name in accounts:
+            folded.setdefault(name.lower(), []).append(name)
+        chosen = {s.subject: s for s in p.subjects if s.source_org == org and s.subject in accounts}
         spelled = []
         for subject in sorted(needed - decided):
             of = folded.get(subject.lower(), [])
-            if len(of) == 1 and f"{org}/{subject}" not in o.rules.subjects:
-                note = f"the account {of[0].subject!r}"
-                spelled.append(SubjectDecision(org, subject, of[0].action, of[0].target, note))
-            else:
+            if len(of) != 1 or f"{org}/{subject}" in o.rules.subjects:
                 _plan_subject(o, subject)
+            elif (a := chosen.get(of[0])) is not None:
+                note = f"the account {a.subject!r}"
+                spelled.append(SubjectDecision(org, subject, a.action, a.target, note))
+            # Else the account's own problem refuses the plan, and once the map settles
+            # the account, the spelling takes its decision.
         _check_users(o)
         for s in p.subjects:
             if (
