@@ -60,12 +60,14 @@ _UNBUILDABLE = {
 
 
 # Required fields whose name other ops use for another shape: filled only when the
-# required field has one of these types (a schema's fields, a policy's rule, a worker
-# source's resources, an assigned source's selection word and its host ids).
+# required field has one of these types (a schema's fields, a policy's rule, a skill
+# folder's files, a worker source's resources, an assigned source's selection word and
+# its host ids).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
     "condition": {dict: {"op": "formerly", "within": "1h", "operation": "memory.set"}},
+    "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
     "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
     "items": {list: [{"id": "doc:canary"}]},
 }

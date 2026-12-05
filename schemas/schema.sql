@@ -3551,7 +3551,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `code_change_policy` LowCardinality(String) DEFAULT '',
     `released_aliases` Array(String) DEFAULT [],
     `daily_user_cost_cap_usd` Float64 DEFAULT 0,
-    `budget_alert_inbox` String DEFAULT ''
+    `budget_alert_inbox` String DEFAULT '',
+    `curator_mode` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

@@ -609,7 +609,7 @@ def is_worker_source(src: KnowledgeSource) -> bool:
 
 # The migration that adds `worker_subject`: an assigned source is written only once
 # every live process runs it.
-ASSIGNED_SOURCE_MIGRATION = 123
+ASSIGNED_SOURCE_MIGRATION = 124
 
 
 def is_assigned(src: KnowledgeSource) -> bool:

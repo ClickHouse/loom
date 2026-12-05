@@ -476,7 +476,7 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
   source `grants.share_agent` answers `NAMESPACE_HOLDS_ASSIGNED_SOURCE` (409).
 - During a rolling upgrade it answers `OVERLOADED` (503, `retry_after_s` 30) until
   every process runs the build that stores it
-  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 80).
+  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader` and `managed_by`, the subject that
