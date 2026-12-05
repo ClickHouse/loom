@@ -456,11 +456,11 @@ class Emitter:
         if "default" not in prop:
             return "default"
         literal = json.dumps(prop["default"], separators=(",", ":"), ensure_ascii=False)
-        base = f"default_{snake(model)}_{snake(field)}"
-        fn, suffix = base, 2
-        while fn in self.defaults:
-            fn = f"{base}_{suffix}"
-            suffix += 1
+        # The name depends on its owner alone, so no other struct's place in the
+        # emit order can rename it; two owners that flatten alike stop generation.
+        fn = f"default_{snake(model)}_{snake(field)}"
+        if fn in self.defaults:
+            raise ValueError(f"{model}.{field}: default helper {fn} is already named")
         self.defaults[fn] = (
             f"fn {fn}() -> {ty} {{ serde_json::from_str("
             f'{rust_string(literal)}).expect("schema default") }}'

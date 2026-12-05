@@ -512,16 +512,19 @@ def test_inserting_a_defaulted_field_renames_no_other_helper() -> None:
     assert {field: after[field] for field in base} == before
 
 
-def test_two_struct_fields_flattening_alike_take_a_suffix() -> None:
-    """`FooBar.baz` and `Foo.bar_baz` both flatten to one name; the second keeps its own value."""
+@pytest.mark.parametrize("order", [("FooBar", "Foo"), ("Foo", "FooBar")])
+def test_two_struct_fields_flattening_alike_stop_generation(order: tuple[str, str]) -> None:
+    """`FooBar.baz` and `Foo.bar_baz` flatten to one name in either emit order; neither is renamed."""
+    schemas = {
+        "FooBar": {"properties": {"baz": {"type": "integer", "default": 1}}},
+        "Foo": {"properties": {"bar_baz": {"type": "integer", "default": 2}}},
+    }
+    first, second = order
     em = gen.Emitter()
-    em.model("FooBar", {"properties": {"baz": {"type": "integer", "default": 1}}}, request=False)
-    em.model("Foo", {"properties": {"bar_baz": {"type": "integer", "default": 2}}}, request=False)
-    assert default_attrs(em.declarations["FooBar"]) == {"baz": "default_foo_bar_baz"}
-    assert default_attrs(em.declarations["Foo"]) == {"bar_baz": "default_foo_bar_baz_2"}
-    assert set(em.defaults) == {"default_foo_bar_baz", "default_foo_bar_baz_2"}
-    assert 'from_str("1")' in em.defaults["default_foo_bar_baz"]
-    assert 'from_str("2")' in em.defaults["default_foo_bar_baz_2"]
+    em.model(first, schemas[first], request=False)
+    with pytest.raises(ValueError, match="default helper default_foo_bar_baz is already named"):
+        em.model(second, schemas[second], request=False)
+    assert list(em.defaults) == ["default_foo_bar_baz"]
 
 
 def changed_lines(before: str, after: str) -> int:
