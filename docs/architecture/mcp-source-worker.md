@@ -42,9 +42,9 @@ contract between the two. Running the worker is in its
 - The worker checks the connection record before each upstream request and once after
   a failed read that did not time out, so a revocation during that read answers as
   that refusal.
-- An enrollment statement attests only the binding the grant named and the digest of
-  any resource realm the record declares, once the current connection record matches
-  it, and is signed with a key that signs nothing else.
+- An enrollment statement attests only the binding the grant named and the digest of any
+  resource realm the record declares, once the current connection record matches it, and
+  is signed with a key that signs nothing else.
 - Loom's own credentials never reach the remote server, and the worker keeps, indexes
   and logs no document content.
 
@@ -90,9 +90,9 @@ times, and the grant's binding unchanged. Using the grant's times keeps the stat
 inside the issuer's challenge window whatever the worker's clock reads. When the record
 declares an operator-chosen `resource_realm`, the binding also carries `resource_space`,
 a SHA-256 digest of the realm under the organization and profile digest. The statement
-carries no token, realm, upstream endpoint or document data. The issuer verifies it
-with the enrollment key's public half, which must differ from its grant key, and
-consumes the nonce once. Enrollment has its own four slots, apart from read slots.
+carries no token, realm, upstream endpoint or document data. The issuer verifies it with
+the enrollment key's public half, which must differ from its grant key, and consumes the
+nonce once. Enrollment has its own four slots, apart from read slots.
 
 ## Credentials
 

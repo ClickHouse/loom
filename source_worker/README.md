@@ -313,13 +313,18 @@ record whose realm has any other length or character answers `unavailable`.
 Loom keeps the realm an account was first enrolled with, none included, and
 refuses as `denied` an enrollment of the same connection ID that attests
 another. To add, change or remove a realm, write a record under a new
-`connection_id`, enroll that connection, and revoke the old record.
+`connection_id` and enroll that connection. A worker source stays bound to the
+connection it was registered on, so register each source of the old connection
+again on the new one, then remove the old source, which retires its copies, and
+revoke the old record.
 
 Upgrade every worker replica before writing a realm into any record: a worker
 build that does not know `resource_realm` answers `unavailable` for every read
 and enrollment of a record that carries it. A rollback to such a build stops
-those connections the same way, so before rolling back, move each of them to a
-new connection ID whose record has no realm, or accept that they stop.
+every source on those connections the same way. Before rolling back, either move
+each of them to a new connection ID whose record has no realm and register its
+sources again there, as above, or accept that they stop. The [rolling-upgrade
+rules](../docs/architecture/rolling-upgrades.md) hold this as rule 89.
 
 Use the same profile digest in this grant payload. The issuer must derive each
 field from current authority and selection, and use a fresh request UUID.
@@ -369,12 +374,12 @@ that admits the organization and a credential that suits the profile.
 It then answers `200` with `{"statement": "<token>"}`: a token signed with the
 enrollment key whose claims are `iss` (`urn:loom:source-worker:<worker_id>`),
 the same `aud`, the grant's own `iat` and `exp`, and the grant's `binding`
-unchanged. When the record declares a `resource_realm`, the binding also
-carries `resource_space`: the hex SHA-256 of the UTF-8 text
+unchanged. When the record declares a `resource_realm`, the binding also carries
+`resource_space`: the hex SHA-256 of the UTF-8 text
 `loom-source-worker-realm-v1`, `org`, `profile_digest` and the realm, each
-followed by a NUL byte except the realm. Equal realms thus match only within
-one organization and profile. The digest keeps the realm itself off the wire,
-but anyone who can read Loom's account rows can confirm a realm they guess. The
+followed by a NUL byte except the realm. Equal realms thus match only within one
+organization and profile. The digest keeps the realm itself off the wire, but
+anyone who can read Loom's account rows can confirm a realm they guess. The
 statement carries no credential, realm, bearer audience, endpoint or document
 data. Enrollment holds one of four slots of its own, separate from read slots,
 until it replies or the request disconnects.
