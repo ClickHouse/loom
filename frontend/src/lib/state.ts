@@ -110,8 +110,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   knowledge: ["doc", "collection", "place"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
   runs: ["run"],
-  // The skill whose page is open (`?skill=builtin/<name>`) and the tab open on it.
-  skills: ["skill", "tab"],
+  // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
+  // with the revision shown), and the tab open on it.
+  skills: ["skill", "tab", "revision"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a

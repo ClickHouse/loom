@@ -59,12 +59,12 @@ A collection holds no skill: `skill.save` refuses one.
 | [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`                      | The Skills page's list |
 | [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`                      | A skill's own page     |
 | [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules  | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`               | **Check a folder**     |
-| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                | None                   |
-| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>` | None                   |
+| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                | The editor, the import |
+| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>` | **Delete…**            |
 
 The three reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer` and `skill.delete` needs `admin`: a caller outside the namespace is refused as on any op. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads and the save as tools; `loom_op` calls them by name. MCP does not serve `skill.delete`: a session must not remove a team's reviewed text, so `loom_op` refuses it and names no other operation. Every generated SDK carries the five, at the same names. The [status page](../reference/status.md) gives their maturity.
 
-The dashboard's [Skills page](dashboard.md#skills) lists the skills the server holds, never a namespace's draft, opens a built-in skill on its own page, and checks a folder picked in the browser.
+The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and, to a writer, the skills of its namespaces with their drafts. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator.
 
 ## List the skills
 

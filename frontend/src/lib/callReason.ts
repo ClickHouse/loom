@@ -34,6 +34,8 @@ export const PAGE_OP_MIN_ROLE = {
   "policy.delete": "admin",
   "profile.set": "writer",
   "memory.definitions.disputes": "viewer",
+  "skill.save": "writer",
+  "skill.delete": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
