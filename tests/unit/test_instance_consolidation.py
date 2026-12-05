@@ -855,6 +855,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, version) "
         "VALUES ('t', 'team', 'bob', 'viewer', 'active', 1), "
+        "('t', 'team', 'Bob', 'viewer', 'active', 1), "  # the gate folds it onto bob
         "('t', 'team', 'eve@x', 'viewer', 'active', 1)"
     )
 
