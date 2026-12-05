@@ -312,8 +312,7 @@ authenticated call, from `gates.authorize` in both transports:
    nothing there: unless a grant admits the check, it answers 503 to retry (who sees
    unapproved drafts, say, as well as a write), as a grant map past its stale window
    does, so a default pick or a listing that asks the gate never passes the namespace
-   over as refused. A directory
-   row's `kind` makes no repository.
+   over as refused. A directory row's `kind` makes no repository.
    Where neither the claims nor platform authority cover the namespace, a live grant in
    `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
@@ -332,9 +331,9 @@ authority below).
 **Why platform authority covers every namespace but a repository.** The role spans
 every org: the platform-admin routes, the org-wide rollups
 (`context.reads_every_namespace`) and the collection gate (`sharing.check`) admit it
-whatever its claims name. A person's sign-in claim names
-only their own namespaces (`login._identity_from_rows`), and a bot's or a minted token's
-claim is `*`, which covers only the token's own org. A gate that read the role only
+whatever its claims name. A person's sign-in claim names only their own namespaces
+(`login._identity_from_rows`), and a bot's or a minted token's claim is `*`, which
+covers only the token's own org. A gate that read the role only
 through the claim would refuse the person the namespace ops the role stands for, and
 refuse every platform administrator another org's namespaces. Covering by authority gives
 the person, the bot and the minted token the same platform reach; a `*` claim still adds
