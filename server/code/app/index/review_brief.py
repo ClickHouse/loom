@@ -286,6 +286,79 @@ def _side_path(header: str, prefix: str) -> str:
     return "" if p == "/dev/null" else (p[len(prefix) :] if p.startswith(prefix) else p)
 
 
+_INDEX_LINE = re.compile(r"index ([0-9a-f]+)\.\.[0-9a-f]+(?: \d+)?$")
+
+
+def _git_header_paths(line: str) -> tuple[str, str]:
+    """(old, new) from a `diff --git a/x b/y` line when the two halves can be told
+    apart: the same path twice (a mode change), else ('', '')."""
+    rest = line[len("diff --git a/") :]
+    half = (len(rest) - len(" b/")) // 2
+    if rest[half : half + 3] == " b/" and rest[:half] == rest[half + 3 :]:
+        return rest[:half], rest[:half]
+    return "", ""
+
+
+def old_blobs(diff: str) -> dict[str, tuple[str, bool]]:
+    """{path: (the blob its old side had, whether the file arrives at that path)} for
+    each file of a git diff, under its old and its new path: the blob from the `index
+    <old>..<new>` line, all zeros for a file the diff adds, and '' for a file git names
+    with no `index` line and no hunk (a rename, a copy or a mode change that leaves the
+    text as it was). A file arrives at the path of an add (its blob all zeros) and at
+    the new path of a rename or a copy. A file with hunks and no `index` line, as in a
+    diff not made by git, is absent, and so is a path two sections own (a series of
+    patches) or a section with no `diff --git` header names, whatever another section
+    says of it."""
+    out: dict[str, tuple[str, bool]] = {}
+    owned: set[str] = set()
+    unplaced: set[str] = set()
+    old = new = blob = ""
+    open_ = False
+
+    def close() -> None:
+        # a section owns its new path (its old one when it deletes the file); a copy's
+        # or rename's other path holds only when no section of its own names it
+        if not open_ or not (old or new):
+            return
+        path = new or old
+        if path in owned:
+            unplaced.add(path)
+        owned.add(path)
+        added = bool(blob) and not blob.strip("0")
+        out[path] = (blob, (bool(new) and new != old) or added)
+        if old and new and old != new:
+            out.setdefault(old, (blob, False))
+
+    lines = [x.removesuffix("\r") for x in diff.split("\n")]
+    for previous, line in zip(["", *lines], lines, strict=False):
+        if line.startswith("diff --git "):
+            close()
+            old, new = _git_header_paths(line)
+            blob, open_ = "", True
+        elif not open_:
+            # a section with no git header names no blob, whatever path it shares
+            if line.startswith("+++ ") and previous.startswith("--- "):
+                unplaced |= {_side_path(previous, "a/"), _side_path(line, "b/")} - {""}
+        elif line.startswith("@@") or line.startswith("Binary files "):
+            if blob:  # text to place needs the blob it is placed against
+                close()
+            else:
+                unplaced |= {old, new} - {""}
+            open_ = False
+        elif line.startswith(("rename from ", "copy from ")):
+            old = line.split(" from ", 1)[1]
+        elif line.startswith(("rename to ", "copy to ")):
+            new = line.split(" to ", 1)[1]
+        elif m := _INDEX_LINE.match(line):
+            blob = m.group(1)
+        elif line.startswith("--- "):
+            old = _side_path(line, "a/")
+        elif line.startswith("+++ "):
+            new = _side_path(line, "b/")
+    close()
+    return {p: b for p, b in out.items() if p not in unplaced}
+
+
 def parse_diff(diff: str) -> DiffFacts:
     """One pass over the unified diff. Deleted lines are tracked by their
     OLD-side number through each hunk (`-` lines advance the old cursor,

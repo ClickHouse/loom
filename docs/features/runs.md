@@ -46,14 +46,17 @@ recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client
 is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
 does not prove that the server wrote it: a build that does not reserve the key stores a
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`)
+The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`),
+`retain` (on every close: the mode that close applied, which
+[rows written later take](#what-happens-to-the-rows-a-run-wrote))
 and `closed_by` (on a close the server makes itself; every close drops the stored one),
 and on a session's own run `implicit`, `transport` and `subject`, so a client's value
 under one of those names can be replaced.
 
 Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
 first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
-keeps `implicit` and `subject`, and `session_run` when it has the session-run form.
+keeps `implicit` and `subject`, `retain` when it holds a mode, and `session_run` when it
+has the session-run form.
 
 ## Budgets
 
@@ -422,6 +425,24 @@ Pinned, verified, promoted, locked, episodic and reflection rows are kept whatev
 mode, and no mode tombstones anything. The default comes from
 `LOOM_MEMORY_RUN_COMPLETE_RETAIN`; an MCP session's implicit run always keeps, since
 the transport that closes it cannot judge the work.
+
+The mode reaches the rows the run holds when `run.complete` runs, and the rows a
+deferred extraction (`memory.set_from_messages` with `defer`) writes under the run after
+the close, as a coding plugin's session end queues them. The close stores the mode it
+applied in `metadata.retain`. A queued request whose replay starts after a close with
+`demote` or `expire` applies that mode to the rows that replay inserted, once, with the
+same exemptions, on the memory row and on the embeddings row that search reads. A fact
+the extraction restates without a new version is a row stored before that replay ran,
+and is left alone. What the mode does not reach:
+
+- a replay that was running when the run closed keeps the rows it writes after the close;
+  a run still active when the replay starts gets its mode from its own `run.complete`;
+- a replay that fails or is cancelled after it inserted its rows is retried, and the
+  retry restates those rows and leaves them as written;
+- a row another write adds under the closed run (a `memory.set` that names its `run_id`)
+  stays as written;
+- a run closed by the [idle sweep](#a-run-its-client-never-completes) records `keep`,
+  until a later `run.complete` replaces that close.
 
 ## Graded runs
 
