@@ -2495,3 +2495,96 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     # The refused assignments changed nothing.
     after = _post(control_plane_url, reader, "knowledge.source.inspect", named)
     assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
+
+
+def test_a_draft_skill_is_read_only_by_the_writers_of_its_namespace(
+    control_plane_url, mint_test_token
+) -> None:
+    """A skill draft seeded as a canary: its name, description, text, file and note
+    each hold a nonce. A viewer of the namespace gets no draft from `skill.get` or
+    `skill.list` and no count of one, addressed there or from another namespace; a
+    principal outside the namespace is refused by the gate; no answer holds a nonce."""
+    org, ns, other = unique_org("skill-leak"), f"skills-{uuid.uuid4().hex[:8]}", "elsewhere"
+    nonce, name = _canary(), f"notes-{uuid.uuid4().hex[:8]}"
+    at = {"org": org, "namespace": ns}
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="sa:w")
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="sa:v")
+    # A viewer of this namespace and of another: from the other, its fan-out reads
+    # this one, and WRITER is asked of the row's namespace.
+    both = mint_test_token(org=org, namespaces=[other, ns], roles=["viewer"], subject="sa:r")
+    outsider = mint_test_token(org=org, namespaces=[other], roles=["writer"], subject="sa:o")
+    foreign = mint_test_token(
+        org=unique_org("skill-leak-other"), namespaces=[ns], roles=["admin"], subject="sa:f"
+    )
+    files = [
+        {
+            "path": "SKILL.md",
+            "text": f"---\nname: {name}\ndescription: Deploys {nonce}.\n---\n\nRun {nonce}.\n",
+        },
+        {"path": "reference.md", "text": f"# Reference\n\n{nonce}\n"},
+    ]
+    saved = _post(
+        control_plane_url,
+        writer,
+        "skill.save",
+        {**at, "files": files, "note": f"note {nonce}"},
+    )
+    assert saved.status_code == 200 and saved.json()["written"] is True, saved.text[:300]
+    secrets = (nonce, name, saved.json()["content_sha256"])
+
+    # Positive control: the namespace's writer lists and reads the canary.
+    every = {**at, "kind": "team", "state": "all"}
+    listed = _post(control_plane_url, writer, "skill.list", {**every, "query": nonce})
+    assert listed.status_code == 200 and listed.json()["total"] == 1, listed.text[:300]
+    read = _post(
+        control_plane_url,
+        writer,
+        "skill.get",
+        {**at, "name": name, "revision": 1, "include_files": True, "history": True},
+    )
+    assert read.json()["found"] is True and read.text.count(nonce) >= 4, read.text[:300]
+
+    lists: list[dict[str, Any]] = [
+        every,
+        {**every, "query": nonce},
+        {**every, "query": name},
+        {**every, "open_draft_only": True},
+        {**every, "count_only": True},
+        {**every, "open_draft_only": True, "count_only": True},
+        {**every, "namespace_scope": "this"},
+        {**at, "kind": "team", "state": "unpublished"},
+    ]
+    gets: list[dict[str, Any]] = [
+        {**at, "name": name},
+        {**at, "name": name, "revision": 1, "include_files": True},
+        {**at, "name": name, "history": True},
+        {**at, "name": name, "path": "reference.md"},
+    ]
+    missing = _post(control_plane_url, viewer, "skill.get", {**at, "name": "no-such-skill"})
+    assert missing.status_code == 200 and missing.json()["found"] is False
+    for who, token in (("viewer", viewer), ("viewer of both", both)):
+        for body in lists:
+            r = _post(control_plane_url, token, "skill.list", body)
+            assert r.status_code == 200, f"{who} {body}: {r.text[:200]}"
+            assert (r.json()["skills"], r.json()["total"]) == ([], 0), f"{who} {body}"
+            assert not any(s in r.text for s in secrets), f"{who} {body}"
+        for body in gets:
+            r = _post(control_plane_url, token, "skill.get", body)
+            # The body of a skill that does not exist, field for field.
+            assert r.status_code == 200 and r.json() == missing.json(), f"{who} {body}"
+        refused = _post(control_plane_url, token, "skill.save", {**at, "files": files})
+        assert refused.status_code == 403, f"{who}: {refused.status_code}"
+    # Addressed to its other namespace, the fan-out reads the one it only views: no row.
+    own = {"org": org, "namespace": other, "kind": "team", "state": "all"}
+    for body in (own, {**own, "query": nonce}, {**own, "count_only": True}):
+        r = _post(control_plane_url, both, "skill.list", body)
+        assert r.status_code == 200 and r.json()["total"] == 0, r.text[:200]
+        assert not any(s in r.text for s in secrets)
+    for who, token in (("outsider", outsider), ("another org", foreign)):
+        for op, body in [("skill.list", b) for b in lists] + [("skill.get", b) for b in gets]:
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            assert not any(s in r.text for s in (nonce, secrets[2])), f"{who} {op}"
+    # The refused saves wrote nothing.
+    after = _post(control_plane_url, writer, "skill.list", {**every, "count_only": True})
+    assert after.json()["total"] == 1

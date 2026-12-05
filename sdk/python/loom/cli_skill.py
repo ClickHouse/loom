@@ -1,4 +1,5 @@
-"""`loom skill list | show | check`: read the skills a server holds, and check a folder.
+"""`loom skill list | show | check | save`: read the skills a server holds, check a
+folder, and save one as a draft.
 
 `list` prints the catalog `skill.list` answers. `show` prints one skill as `skill.get`
 answers it: the server's notice, `SKILL.md`, then the files beside it. Exit 0 when the
@@ -8,6 +9,13 @@ skill is printed, 1 when there is no such skill.
 prints what was left out, every refusal, the findings, the operations the text names
 and the content hash. Exit 0 when the package rules pass, 1 on a refusal, 2 when the
 folder cannot be read (nothing is sent).
+
+`save` reads a folder and, without `--apply`, only reads the server: the check report,
+the revision the save would write and the one it would replace. With `--apply` it sends
+the folder to `skill.save` with the `--expected-revision` given, 0 when none is: the
+number is never filled from a read, so a save never replaces a revision its writer has
+not seen. Exit 0 when the save would be accepted or was stored, 1 on a refusal or a
+conflict, 2 when the folder cannot be read.
 
 Every action exits 2 when the server does not serve its op.
 """
@@ -26,19 +34,26 @@ from loom.skills import FolderError, FolderFiles, read_folder
 OP = "skill.check"
 LIST_OP = "skill.list"
 GET_OP = "skill.get"
+SAVE_OP = "skill.save"
 
-_GROUP_HELP = """List and read the skills a Loom server holds, and check a skill folder
-against its package rules.
+_GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
+its package rules, and save one as a draft.
 
   loom skill list
   loom skill show loom --builtin
   loom skill check skills/deploy-notes
+  loom skill save skills/deploy-notes --namespace team
 """
 
-_LIST_HELP = """List the skills the server holds: the ones built into its image.
+_LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
+server.
 
   loom skill list
   loom skill list --kind builtin --query memory --json
+  loom skill list --state all --open-drafts
+
+A namespace's skill is listed to a caller who may write to the namespace. The default
+lists published skills; --state all adds the ones with only drafts.
 
 Exit 0, or 2 when the server does not serve skill.list.
 """
@@ -49,9 +64,12 @@ _SHOW_HELP = """Print one skill: the server's notice, SKILL.md, then the files b
   loom skill show loom-memory --builtin --files
 
 A skill built into the server is named alone, with --builtin. A namespace's skill is
-named <namespace>/<name>.
+named <namespace>/<name>; --revision N reads one revision of it, and --history lists
+every act recorded on it.
 
-The notice says how the server serves the skill, not what a client has loaded.
+The notice says how the server serves the skill, not what a client has loaded. The
+text of a revision that is not published is printed under a line that says so: read it
+to review it, not to follow it.
 
 Exit 0 when the skill is printed, 1 when there is no such skill, 2 when the server does
 not serve skill.get.
@@ -74,6 +92,26 @@ server does not serve skill.check.
 """
 
 
+_SAVE_HELP = """Save a skill folder as the next draft revision of a namespace's skill.
+
+  loom skill save skills/deploy-notes --namespace team
+  loom skill save skills/deploy-notes --namespace team --apply --expected-revision 2
+
+Without --apply nothing is saved: the command prints the check report, the revision the
+save would write, the revision it would replace and the command that saves it.
+
+--apply sends the folder with --expected-revision N, the latest revision you saw, or 0
+when the flag is absent (a new skill). The server refuses the save when the skill has
+moved past N, and the command prints the revision it holds.
+
+A saved revision is a draft: the namespace's writers read it, and no session is served
+it.
+
+Exit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict, 2
+when the folder cannot be read or the server does not serve skill.save.
+"""
+
+
 def _action(actions: Any, name: str, help: str, description: str) -> Any:
     return actions.add_parser(
         name,
@@ -93,7 +131,7 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, and check a skill folder",
+        help="list and read the server's skills, check a skill folder, save a draft",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -106,16 +144,45 @@ def add_parser(sub: Any) -> None:
         help="builtin: the server's own skills; team: a namespace's (default: all)",
     )
     listing.add_argument("--query", help="keep the skills whose name or description holds this")
+    listing.add_argument(
+        "--state",
+        choices=("published", "unpublished", "archived", "all"),
+        help="keep the skills in this state (default: published)",
+    )
+    listing.add_argument(
+        "--open-drafts", action="store_true", help="keep only the skills a draft waits on"
+    )
     _caller_flags(listing)
     show = _action(actions, "show", "print one skill: its notice, SKILL.md and files", _SHOW_HELP)
     show.add_argument("skill", help="<namespace>/<name>, or <name> with --builtin")
     show.add_argument("--builtin", action="store_true", help="read a skill built into the server")
     show.add_argument("--files", action="store_true", help="print the text of every file")
+    show.add_argument(
+        "--revision", type=int, metavar="N", help="read revision N of a namespace's skill"
+    )
+    show.add_argument(
+        "--history", action="store_true", help="list every act recorded on a namespace's skill"
+    )
     _caller_flags(show)
     check = _action(actions, "check", "check a folder and list the operations it names", _HELP)
     check.add_argument("dir", help="the skill folder: it holds SKILL.md")
     check.add_argument("--namespace", help="namespace to check under (default: the token's first)")
     _caller_flags(check)
+    save = _action(actions, "save", "save a folder as a namespace's next draft", _SAVE_HELP)
+    save.add_argument("dir", help="the skill folder: it holds SKILL.md")
+    save.add_argument("--namespace", required=True, help="the namespace that holds the skill")
+    save.add_argument(
+        "--expected-revision",
+        type=int,
+        metavar="N",
+        help="the latest revision you saw (default: 0, a new skill)",
+    )
+    save.add_argument("--note", help="what this revision changes and why")
+    save.add_argument("--source-repo", metavar="R", help="the repository the folder is from")
+    save.add_argument("--source-path", metavar="P", help="the folder's path in that repository")
+    save.add_argument("--source-commit", metavar="C", help="the commit the files are from")
+    save.add_argument("--apply", action="store_true", help="save the draft (default: only read)")
+    _caller_flags(save)
 
 
 def local_findings(
@@ -197,7 +264,13 @@ def render_list(answer: dict[str, Any]) -> str:
     for skill in skills:
         # A namespace's skill is named as `show` takes it; a built-in has no namespace.
         name = "/".join(part for part in (skill.get("namespace"), skill.get("name")) if part)
-        lines.append(f"{skill.get('kind')!s:<8} {name:<28} {skill.get('description')}")
+        line = f"{skill.get('kind')!s:<8} {name:<28} {skill.get('description')}"
+        # A server that holds no drafts answers no state.
+        if skill.get("kind") == "team" and skill.get("state"):
+            draft = skill.get("open_draft") or {}
+            waits = f", draft revision {draft.get('revision')}" if draft else ""
+            line += f"  [{skill.get('state')}{waits}]"
+        lines.append(line)
     total = answer.get("total", 0)
     lines.append(f"{total} skills" if len(skills) == total else f"{len(skills)} of {total} skills")
     return "\n".join(_shown(line) for line in lines)
@@ -209,11 +282,34 @@ def _text(text: object) -> str:
     return _shown(str(text or "").removesuffix("\n"), keep="\n\t")
 
 
+_UNSERVED = "Not published: the text below was not reviewed. Read it to review it."
+
+
+def _history_line(entry: dict[str, Any]) -> str:
+    note = f"  {entry.get('note')}" if entry.get("note") else ""
+    who = entry.get("actor") or "-"
+    act, revision = entry.get("act"), entry.get("revision")
+    return f"  {entry.get('at')}  {act!s:<8} revision {revision}  {who}{note}"
+
+
 def render_show(answer: dict[str, Any]) -> str:
     """One skill as text: the notice, `SKILL.md`, then each file's path, size and digest,
-    and its text where the answer carries it."""
-    parts = [_shown(answer.get("notice")), "", _text(answer.get("content"))]
-    files = answer.get("files") or []
+    and its text where the answer carries it. The text of a revision that is not
+    published follows a line that says so; a skill with nothing published and no
+    revision named prints its state and the draft that waits."""
+    parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
+    draft = answer.get("open_draft") or {}
+    if not answer.get("revision") and answer.get("kind") == "team":
+        parts.append(_shown(f"{answer.get('state')}: no revision is published."))
+        if draft:
+            parts.append(
+                _shown(f"Draft revision {draft.get('revision')} waits: --revision shows it.")
+            )
+    if answer.get("content"):
+        parts += ["", _text(answer.get("content"))]
+    elif answer.get("unserved_content"):
+        parts += ["", _UNSERVED, "", _text(answer.get("unserved_content"))]
+    files = answer.get("files") or answer.get("unserved_files") or []
     if files:
         parts += ["", "files:"]
         parts += [
@@ -223,6 +319,9 @@ def render_show(answer: dict[str, Any]) -> str:
     for f in files:
         if f.get("text"):
             parts += ["", _shown(f"==> {f.get('path')} <=="), _text(f["text"])]
+    history = answer.get("history") or []
+    if history:
+        parts += ["", "history:", *(_shown(_history_line(entry)) for entry in history)]
     return "\n".join(parts)
 
 
@@ -269,7 +368,12 @@ def _ask(
 
 
 def _list(args: argparse.Namespace, server: str | None) -> int:
-    fields = {"kind": args.kind, "query": args.query}
+    fields = {
+        "kind": args.kind,
+        "query": args.query,
+        "state": args.state,
+        "open_draft_only": True if args.open_drafts else None,
+    }
     sent = {name: value for name, value in fields.items() if value is not None}
     answer, _ = _ask(args, server, LIST_OP, sent, args.namespace)
     if answer is None:
@@ -292,6 +396,10 @@ def _show(args: argparse.Namespace, server: str | None) -> int:
         "kind": "builtin" if args.builtin else "team",
         "include_files": args.files,
     }
+    if args.revision is not None:
+        fields["revision"] = args.revision
+    if args.history:
+        fields["history"] = True
     answer, _ = _ask(args, server, GET_OP, fields, namespace or None)
     if answer is None:
         return 2
@@ -323,6 +431,126 @@ def _check(args: argparse.Namespace, server: str | None) -> int:
     return 0 if answer.get("ok") else 1
 
 
+def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[str, Any] | None:
+    """The skill's latest revision as the server answers it to this caller: its number,
+    state, author and when it was saved. An empty mapping when the namespace holds no
+    such skill; None when the server does not serve a read."""
+    listing = {"namespace_scope": "this", "kind": "team", "state": "all", "query": name}
+    listed, _ = _ask(args, server, LIST_OP, listing, args.namespace)
+    if listed is None:
+        return None
+    rows = [s for s in listed.get("skills") or [] if s.get("name") == name]
+    latest = int(rows[0].get("latest_revision") or 0) if rows else 0
+    if not latest:
+        return {}
+    fields = {"name": name, "revision": latest, "history": True}
+    got, _ = _ask(args, server, GET_OP, fields, args.namespace)
+    if got is None:
+        return None
+    acts = got.get("history") or []
+    saved = [h for h in acts if h.get("act") == "save" and h.get("revision") == latest]
+    return {
+        "revision": latest,
+        "state": got.get("revision_state"),
+        "author": got.get("author") or "-",
+        "saved_at": saved[-1].get("at") if saved else "",
+        # A number a deleted revision held is never given again: the next one is above
+        # every act the history shows.
+        "next": max([latest, *(int(h.get("revision") or 0) for h in acts)]) + 1,
+    }
+
+
+def render_plan(folder: str, namespace: str, replaced: dict[str, Any]) -> str:
+    """What a save would do, and the command that does it."""
+    command = f"loom skill save {folder} --namespace {namespace} --apply"
+    if not replaced:
+        lines = ["next revision: 1 (a new skill)", "replaces: nothing"]
+    else:
+        lines = [
+            f"next revision: {replaced['next']}",
+            f"replaces: revision {replaced['revision']} ({replaced['state']}), saved by "
+            f"{replaced['author']} at {replaced['saved_at']}",
+        ]
+        command += f" --expected-revision {replaced['revision']}"
+    lines += ["nothing was saved. To save this folder as a draft:", f"  {command}"]
+    return "\n".join(_shown(line) for line in lines)
+
+
+def render_saved(answer: dict[str, Any], expected: int) -> str:
+    """The answer of `skill.save` as text."""
+    name = f"{answer.get('namespace')}/{answer.get('name')}"
+    if answer.get("written"):
+        line = (
+            f"saved {name} revision {answer.get('revision')} as a draft "
+            f"(content_sha256 {answer.get('content_sha256')})"
+        )
+    elif answer.get("conflict"):
+        current = answer.get("current") or {}
+        line = (
+            f"conflict: {name} is at revision {current.get('revision')} (content_sha256 "
+            f"{current.get('content_sha256') or '-'}), and this save was made from revision "
+            f"{expected}. Nothing was saved."
+        )
+    elif answer.get("refusals"):
+        lines = [_note_line("refused", r) for r in answer["refusals"]]
+        lines.append(f"refused: {len(answer['refusals'])} rules broken. Nothing was saved.")
+        return "\n".join(_shown(line) for line in lines)
+    else:
+        line = (
+            f"unchanged: revision {answer.get('revision')} of {name} already holds these "
+            "files. Nothing was saved."
+        )
+    return _shown(line)
+
+
+def _save(args: argparse.Namespace, server: str | None) -> int:
+    folder = Path(args.dir)
+    try:
+        files = read_folder(folder)
+    except (FolderError, OSError) as e:
+        print(f"loom skill save: {_shown(e)}; nothing was sent", file=sys.stderr)
+        return 2
+    if not args.apply:
+        return _plan(args, server, folder, files)
+    # The number the caller gave, never one read here: a save replaces only a revision
+    # its writer has seen.
+    expected = args.expected_revision or 0
+    fields: dict[str, Any] = {"files": list(files), "expected_revision": expected}
+    if args.note:
+        fields["note"] = args.note
+    source = {"repo": args.source_repo, "path": args.source_path, "commit": args.source_commit}
+    if any(source.values()):
+        fields["source"] = {key: value for key, value in source.items() if value}
+    answer, _ = _ask(args, server, SAVE_OP, fields, args.namespace)
+    if answer is None:
+        return 2
+    print(json.dumps(answer, indent=2) if args.json else render_saved(answer, expected))
+    refused = bool(answer.get("conflict") or answer.get("refusals"))
+    return 1 if refused else 0
+
+
+def _plan(args: argparse.Namespace, server: str | None, folder: Path, files: FolderFiles) -> int:
+    """`save` without `--apply`: reads only."""
+    answer, build = _ask(args, server, OP, {"files": list(files)}, args.namespace)
+    if answer is None:
+        return 2
+    local = local_findings(folder.resolve(), files, answer)
+    replaced: dict[str, Any] | None = {}
+    if answer.get("ok"):
+        replaced = _replaced(args, server, str(answer.get("name") or ""))
+        if replaced is None:
+            return 2
+    if args.json:
+        report = {**answer, "findings": [*answer.get("findings", []), *local]}
+        print(json.dumps({"check": report, "replaces": replaced or None}, indent=2))
+    else:
+        print(render(answer, local, build))
+        if answer.get("ok"):
+            print(render_plan(args.dir, args.namespace, replaced or {}))
+    return 0 if answer.get("ok") else 1
+
+
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
-    return {"list": _list, "show": _show, "check": _check}[args.action](args, server)
+    actions = {"list": _list, "show": _show, "check": _check, "save": _save}
+    return actions[args.action](args, server)

@@ -1111,6 +1111,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "skill.check": ("sdk_method",),
     "skill.get": ("sdk_method",),
     "skill.list": ("sdk_method",),
+    "skill.save": ("sdk_method",),
     "task.accept": (
         "sdk_method",
         "dashboard",

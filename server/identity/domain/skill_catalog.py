@@ -2,7 +2,7 @@
 
 `skill.list` assembles its rows, keeps the ones `matches` accepts, and answers one page
 of them. The cursor is the key of the last row a page answered, so a page starts after
-that row whatever was added before it. Pure, no I/O.
+that row's place in the order whatever was added before it. Pure, no I/O.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from server.core.errors import ValidationError
 
@@ -41,14 +42,21 @@ def decode_cursor(cursor: str) -> Key:
 
 
 def page[T](
-    rows: Sequence[T], key: Callable[[T], Key], *, cursor: str, limit: int
+    rows: Sequence[T],
+    key: Callable[[T], Key],
+    *,
+    cursor: str,
+    limit: int,
+    order: Callable[[Key], Any] | None = None,
 ) -> tuple[list[T], str]:
-    """The `limit` rows after `cursor` in key order, and the cursor of the page after
-    them: empty when no row follows."""
-    ordered = sorted(rows, key=key)
+    """The `limit` rows after `cursor`, and the cursor of the page after them: empty
+    when no row follows. The rows are answered by `order` of their keys, which gives
+    every key, a cursor's included, one place; by the keys themselves when it is None."""
+    place = order or (lambda k: k)
+    ordered = sorted(rows, key=lambda row: place(key(row)))
     if cursor:
-        after = decode_cursor(cursor)
-        ordered = [row for row in ordered if key(row) > after]
+        after = place(decode_cursor(cursor))
+        ordered = [row for row in ordered if place(key(row)) > after]
     answered = ordered[:limit]
     more = len(ordered) > limit
     return answered, encode_cursor(key(answered[-1])) if more else ""
