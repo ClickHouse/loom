@@ -434,10 +434,10 @@ class RunRelianceRevision(BaseModel):
 
 
 class RunRelianceItem(BaseModel):
-    # `memory` or `document`. A plain string: a reader of a stored value takes one it
-    # does not know.
+    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
+    # one it does not know.
     kind: str
-    # The memory key, or the document's source URI.
+    # The memory key, the document's source URI, or the skill's name.
     key: str
     # One of the four states; `items` says what each means.
     state: RelianceState

@@ -67,22 +67,23 @@ def lease_name(org: str, namespace: str) -> str:
     return "skills:" + json.dumps([org, namespace])
 
 
+def refuse_label(field: str, text: str, most: int) -> None:
+    """A label is stored beside the files and shown to a reviewer, so it keeps a bound
+    and the two content rules that refuse a file. The refusal names the field, never its
+    value."""
+    if len(text) > most:
+        raise ValidationError(f"{field} is over {most} characters")
+    if fault := label_fault(text):
+        raise ValidationError(f"{field} {_LABEL_RULES[fault]}")
+
+
 def _refuse_labels(input: SkillSaveInput) -> None:
-    """The note and the source are stored beside the files and shown to a reviewer, so
-    they keep a bound and the two content rules that refuse a file. The refusal names
-    the field, never its value."""
+    """The labels of a save: its note and its source."""
     source = input.source
-    labels = (
-        ("note", input.note, NOTE_CHARS_MAX),
-        ("source.repo", source.repo, SOURCE_CHARS_MAX),
-        ("source.path", source.path, SOURCE_CHARS_MAX),
-        ("source.commit", source.commit, SOURCE_CHARS_MAX),
-    )
-    for field, text, most in labels:
-        if len(text) > most:
-            raise ValidationError(f"{field} is over {most} characters")
-        if fault := label_fault(text):
-            raise ValidationError(f"{field} {_LABEL_RULES[fault]}")
+    refuse_label("note", input.note, NOTE_CHARS_MAX)
+    refuse_label("source.repo", source.repo, SOURCE_CHARS_MAX)
+    refuse_label("source.path", source.path, SOURCE_CHARS_MAX)
+    refuse_label("source.commit", source.commit, SOURCE_CHARS_MAX)
 
 
 async def _refuse_namespace(org: str, namespace: str) -> None:

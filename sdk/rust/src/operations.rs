@@ -7342,6 +7342,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::SkillDeleteOutput>, crate::CallFailure> {
         self.call("skill.delete", &request, options).await
     }
+    /// Call `skill.decide`.
+    pub async fn skill_decide(
+        &self,
+        request: crate::SkillDecideInput,
+    ) -> Result<crate::SkillDecideOutput, crate::Error> {
+        self.skill_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.decide` with per-request options and metadata.
+    pub async fn skill_decide_with_options(
+        &self,
+        request: crate::SkillDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillDecideOutput>, crate::CallFailure> {
+        self.call("skill.decide", &request, options).await
+    }
     /// Call `stewardship.assign`.
     pub async fn stewardship_assign(
         &self,

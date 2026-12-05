@@ -1440,7 +1440,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
 
-93. **The mode a close applied** (`metadata.retain` on `loom.agent_runs`, no migration):
+93. **A skill's decisions and its published reads** (no migration): `skill.decide`
+    writes `publish`, `reject` and `archive` rows to `loom.skills`, acts the fold of N-1
+    already reads. N-1 serves no `skill.decide`, answers the decided rows to the writers
+    of the namespace, and serves no team skill below `writer`. While both builds serve,
+    a reader that a replica of N-1 answers gets the missing body for a published skill
+    and N's answer on a retry: a publish is served by N alone, which is the closed
+    direction, so no gate holds the rollout. N-1 writes no read receipt for a fetch and
+    answers no `approved_by` or `published_at`. Its reports count the calls of the
+    `loom skill` commands, which name the consumer `loom-cli-inspect`, as use of the
+    namespace until it is replaced. `loom skill publish`, `reject` and `archive` ask
+    `ops.capabilities` first and exit 2 on a replica without the op. A rollback to N-1
+    leaves the rows in place, read by writers and served to no reader.
+    `tests/unit/test_skill_reads_published.py` and `tests/unit/test_skill_decide.py`
+    check N's side; the mixed-version gate does not check this rule.
+
+94. **The mode a close applied** (`metadata.retain` on `loom.agent_runs`, no migration):
     N's `run.complete` stores the retain mode it applied in `metadata.retain`, over a
     value a client sent, and N's extraction worker applies a `demote` or `expire` it
     reads there to the rows a deferred extraction writes under the closed run. N-1
