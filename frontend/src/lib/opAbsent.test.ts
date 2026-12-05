@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "./errors";
 import { isOpAbsent } from "./opAbsent";
 
-describe("isOpAbsent: a server without the op is a stated result", () => {
+describe("isOpAbsent: a server without an op is a stated result", () => {
   it("404 and 405 are absent; an unknown-op code is absent", () => {
     expect(isOpAbsent(new ApiError({ status: 404 }))).toBe(true);
     expect(isOpAbsent(new ApiError({ status: 405 }))).toBe(true);

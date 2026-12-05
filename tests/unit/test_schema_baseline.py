@@ -180,6 +180,7 @@ def test_the_journal_files() -> None:
         "122_read_receipts.sql",
         "123_namespace_curator_mode.sql",
         "124_knowledge_source_worker_subject.sql",
+        "128_skills.sql",
     ]
 
 

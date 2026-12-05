@@ -66,6 +66,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
+from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
 from server.memory.domain import code_change
@@ -617,6 +618,9 @@ UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
 UNDECIDED = "unknown"
+# The tests cause the verdict adds when it reads the brief, for `covered_by` claims whose
+# strongest evidence is a test file that changed with the source (`cooccurrence_only:<n>`)
+COOCCURRENCE_ONLY = "cooccurrence_only"
 # Section verdicts that leave nothing open.
 _SETTLED_HISTORY = frozenset({"clean", "file_fixes", "no_symbols"})
 _SETTLED_SETTINGS = frozenset({"none", "known", "not_a_setting"})
@@ -651,15 +655,18 @@ def brief_verdict(
       payload `version`, which records no cap or failed read (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
-    - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
-      `settings` that raised or was cut (`<section>:<cause>`), `rationale` unread on
-      this call or `unknown` (`rationale:<verdict>`), or a claim, record or setting
-      that did not decide (`<section>:<verdict>`);
+    - `unsettled`, when a check did not run in full, did not decide or rests on a
+      co-change alone: a read of `tests`, `history` or `settings` that raised or was cut
+      (`<section>:<cause>`), `rationale` not served on this call
+      (`rationale:not_requested`) or `unknown`, a claim, record or setting that did not
+      decide (`<section>:<verdict>`), or a `covered_by` claim whose strongest evidence is
+      a test file that changed in a PR with the source (`tests:cooccurrence_only:<n>`);
     - `nothing_to_check`: the PR's source lines are all in no function and leave no
       cause (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
       language the call graph is not built for, `symbols:<verdict>`) is `unsettled`;
-    - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
-      or file-level, every setting is known and the rationale clear.
+    - `covered_no_gaps`: every claim says `covered_by` on a coverage run or a test that
+      names or includes its subject, the regression record is clean or file-level, every
+      setting is known and the rationale `clear` or `none`.
 
     `rationale` is never stored: it counts where this read served it, so a read without
     it (the trivial tier, or `sections` that leave it out) answers `gaps`, `unsettled` or
@@ -703,13 +710,24 @@ def brief_verdict(
         return "unsettled", list(dict.fromkeys(unread))
     if v["paths"] in ("test_only", "no_src"):
         return "no_source_change", []
-    checks = [
+    # A claim whose strongest test only changed in a PR with the source is a lead, not
+    # proof: the claim op says `covered_by` on it, the brief does not settle on it
+    tests = sections.get("tests") or {}
+    co_changed = sum(
+        1
+        for r in tests.get("rows") or []
+        if r.get("verdict") == COVERED_BY and r.get("strongest_tier") == PR_COOCCURRENCE
+    )
+    tests_causes = list(tests.get("causes") or [])
+    if co_changed:
+        tests_causes.append(f"{COOCCURRENCE_ONLY}:{co_changed}")
+    checks = [f"tests:{c}" for c in tests_causes] + [
         f"{n}:{c}"
-        for n in ("tests", "history", "settings")
+        for n in ("history", "settings")
         for c in (sections.get(n) or {}).get("causes") or []
     ]
     if v[RATIONALE] not in _SETTLED_RATIONALE:
-        checks.append(f"rationale:{v[RATIONALE] or 'unread'}")
+        checks.append(f"rationale:{v[RATIONALE] or 'not_requested'}")
     if v["tests"] not in ("covered", "no_subjects"):
         checks.append(f"tests:{v['tests']}")
     if v["history"] not in _SETTLED_HISTORY:

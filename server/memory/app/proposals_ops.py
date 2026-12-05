@@ -187,7 +187,12 @@ async def handle_memory_proposal_decide(
         decided=sum(1 for r in results if r.decided),
         results=[
             MemoryProposalDecision(
-                memory_key=r.memory_key, decided=r.decided, status=r.status, reason=r.reason
+                memory_key=r.memory_key,
+                decided=r.decided,
+                status=r.status,
+                reason=r.reason,
+                code=r.code,
+                memory_id=r.memory_id,
             )
             for r in results
         ],

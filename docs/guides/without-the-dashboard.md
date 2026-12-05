@@ -108,7 +108,8 @@ that namespace. The admin views need an org or platform admin.
 
 `loom curator status` reports, for a namespace you administer, its proposal queue, the
 facts that need a second look, the startup budget its guide and pinned facts spend, and
-the facts to pin or unpin. The dashboard has no page for this report.
+the facts to pin or unpin. The dashboard shows the same report on the **Review queue**'s
+**Curator** tab.
 
 ```console
 $ loom curator status --namespace support

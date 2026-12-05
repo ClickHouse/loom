@@ -278,7 +278,7 @@ class _HistoryWorld:
             assert self.scope == ("org", "namespace")
             for row in rows:
                 item = source_retirements.from_row(row)
-                assert (item.org, item.namespace, item.mirror) == ("org", "namespace", _MIRROR)
+                assert (item.org, item.namespace, item.home) == ("org", "namespace", _MIRROR)
                 assert row["state_value"] == "pending"
             self.retirements.extend(copy.deepcopy(rows))
         else:

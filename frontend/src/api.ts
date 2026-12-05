@@ -646,6 +646,10 @@ export interface MemoryById {
   content_sha256?: string;
   memory_id: string;
   namespace: string;
+  /** The identity that holds the row under its key; a read by key names all three. */
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
   memory_key: string;
   value: unknown;
   version: number | null;

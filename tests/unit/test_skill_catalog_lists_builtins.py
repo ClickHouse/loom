@@ -1,9 +1,9 @@
 """skill.list catalogs the skills the server image holds.
 
-The catalog is three built-in skills: the agent guide and the two the MCP transport
-serves. These tests fail when a listing omits one, when `kind="team"` answers a row (no
-namespace holds a skill), when `total` is not the number of rows the query matches, or
-when a page boundary loses or repeats a row.
+The image holds three built-in skills: the agent guide and the two the MCP transport
+serves. These tests list under a namespace that holds no skill, and fail when a listing
+omits a built-in, when `kind="team"` answers a row, when `total` is not the number of
+rows the query matches, or when a page boundary loses or repeats a row.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from server.identity.domain import skill_catalog
 from server.identity.domain.read_scope import honours_read_scope
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit import skill_store
 
 BUILTINS = ["loom", "loom-code", "loom-memory"]
 FOLDERS = {
@@ -31,7 +32,12 @@ FOLDERS = {
     "loom-code": SERVED_SKILLS_DIR / "loom-code",
     "loom-memory": SERVED_SKILLS_DIR / "loom-memory",
 }
-EMPTY = {"skills": [], "total": 0, "next_cursor": ""}
+EMPTY = {"skills": [], "total": 0, "next_cursor": "", "namespaces_skipped": []}
+
+
+@pytest.fixture(autouse=True)
+def _a_namespace_that_holds_no_skill(monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_store.install(monkeypatch)
 
 
 def _list(**fields: Any) -> dict[str, Any]:
@@ -58,7 +64,17 @@ def test_all_and_builtin_list_the_three_built_in_skills_by_name(kind: str) -> No
         # A built-in belongs to no namespace, whatever namespace the caller lists under.
         assert (skill["namespace"], skill["kind"]) == ("", "builtin")
         assert skill["description"] == _description(skill["name"])
-        assert set(skill) == {"namespace", "name", "kind", "description"}
+        # A built-in is served as it is: published, with no revision and no draft.
+        del skill["namespace"], skill["name"], skill["kind"], skill["description"]
+        assert skill == {
+            "state": "published",
+            "published_revision": 0,
+            "latest_revision": 0,
+            "content_sha256": "",
+            "listed": True,
+            "open_draft": None,
+            "updated_at": None,
+        }
 
 
 def test_the_default_kind_is_all() -> None:
@@ -66,10 +82,17 @@ def test_the_default_kind_is_all() -> None:
     assert SkillListInput(org="o", namespace="n").limit == 50
 
 
-def test_team_answers_no_row() -> None:
+def test_team_answers_no_row_for_a_namespace_that_holds_no_skill() -> None:
     assert _list(kind="team") == EMPTY
     assert _list(kind="team", query="loom") == EMPTY
     assert _list(kind="team", count_only=True) == EMPTY
+    assert _list(kind="team", state="all", namespace_scope="this") == EMPTY
+
+
+def test_a_built_in_is_published_and_never_a_draft() -> None:
+    assert _names(_list(state="published")) == _names(_list(state="all")) == BUILTINS
+    for fields in ({"state": "unpublished"}, {"state": "archived"}, {"open_draft_only": True}):
+        assert _list(**fields) == EMPTY, fields
 
 
 @pytest.mark.parametrize(

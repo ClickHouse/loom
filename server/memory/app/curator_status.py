@@ -13,7 +13,7 @@ here (docs/architecture/curator.md)."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -104,6 +104,31 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
 
 async def _not_asked() -> None:
     return None
+
+
+async def count_sections(
+    org: str, ns: str, sections: Collection[str], limit: int
+) -> dict[str, tuple[int, str]]:
+    """What a scheduled pass stores of each of `sections`: the number of findings the
+    section lists, at most `limit` (the pending proposals for `proposals`, 1 for a
+    `primer` over a startup budget), and the code of a section that cannot be computed.
+    The sections are read one after the other, and no fact a section lists is returned."""
+    out: dict[str, tuple[int, str]] = {}
+    if "proposals" in sections:
+        queue = await _proposals(org, ns)
+        out["proposals"] = (queue.pending, queue.unavailable)
+    for name, read in (("flagged", _flagged), ("stale", _stale), ("pin", _pin)):
+        if name in sections:
+            found = await read(org, ns, limit)
+            out[name] = (len(found.listed), found.unavailable)
+    primer, unpin = await _pinned(
+        org, ns, limit, primer="primer" in sections, unpin="unpin" in sections
+    )
+    if primer is not None:
+        out["primer"] = (int(primer.over), primer.unavailable)
+    if unpin is not None:
+        out["unpin"] = (len(unpin.listed), unpin.unavailable)
+    return out
 
 
 async def _proposals(org: str, ns: str) -> CuratorProposals:
