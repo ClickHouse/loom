@@ -400,6 +400,21 @@ def test_a_namespace_with_nothing_to_serve_takes_none_of_the_three_places(
     assert "The rule of team-z" not in body and "empty-" not in out.rendered
 
 
+def test_a_namespace_read_with_the_third_one_served_is_named(world: _World) -> None:
+    """Fails when a namespace that has a pin, read in the same batch as the third one
+    served, is neither served nor named, or an empty one read in that batch is named."""
+    world.take_up("empty")
+    for name in ("team-a", "team-b", "team-c", "team-d"):
+        world.take_up(name, rows=[_row(name, "rule", f"The rule of {name}.")])
+    world.take_up("empty-late")
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    assert sorted(set(world.listed) - {HOME}) == sorted(world.fanout)
+    assert out.section_meta["other_namespaces"]["namespaces"] == ["team-a", "team-b", "team-c"]
+    assert body.splitlines()[-1] == "(1 more: team-d; ask with namespace=team-d)"
+    assert "The rule of team-d" not in body and "empty" not in out.rendered
+
+
 def test_at_most_nine_namespaces_are_read(world: _World) -> None:
     """Fails when the walk for three namespaces that have something reads past the ninth
     taken-up namespace, or leaves the unread ones unnamed."""

@@ -654,9 +654,9 @@ def _other_pins(namespace: str, pins: list[Any], room: int) -> PackedEvidence:
 
 
 def _more_namespaces(rest: list[str]) -> str:
-    """The section's last line, with the newline before it: how many namespaces the
-    caller took up that it does not serve, the first of them by name, and how to read
-    one. '' when it serves them all."""
+    """The section's last line, with the newline before it: how many namespaces
+    `_other_namespaces_to_serve` left for it, the first of them by name, and how to
+    read one. '' when it left none."""
     if not rest:
         return ""
     names = ", ".join(rest[:_OTHER_NAMESPACES_NAMED])

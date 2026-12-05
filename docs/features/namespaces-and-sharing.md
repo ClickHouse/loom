@@ -245,12 +245,12 @@ member's own namespace starts with the team's standing rules without asking for 
   namespaces excepted. A grant alone is its sender's act and puts nothing in a session;
   it still lets the member read the namespace by naming it.
 - **How many.** The first three, in the search's order (a scoped token's namespace
-  order, otherwise by name), that have a guide or a pinned row. One with neither takes
-  none of the three places and is not named. The pack reads the namespaces three at a
-  time and stops at three found or nine read, so the section serves none after the
-  ninth. The rest, which are the ones after the third that have a guide or a pinned row
-  and the ones not read, are named on a last line, the first five by name:
-  `(2 more: team-data, team-web; ask with namespace=team-data)`.
+  order, otherwise by name), that have a guide or a pinned row. One the pack read and
+  found with neither takes none of the three places and is not named. The pack reads
+  the namespaces three at a time and stops at three found or nine read, so the section
+  serves none after the ninth. The rest, which are the ones after the third that have a
+  guide or a pinned row and the ones not read, are named on a last line, the first five
+  by name: `(2 more: team-data, team-web; ask with namespace=team-data)`.
 - **What of each.** Its guide as one item, `- [guide:<namespace>/<revision> by=<writer>]
   <summary>` with the text indented under it, then its pinned rows, newest first, at most
   five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
