@@ -9955,6 +9955,30 @@ export interface RunListOutput {
   total?: number | null;
 }
 
+export interface RunRelianceInput {
+  org: string;
+  namespace: string;
+  run_id: string;
+}
+
+export interface RunRelianceItem {
+  kind: string;
+  key: string;
+  state: "returned" | "reported" | "reported_and_served" | "not_recorded";
+  revisions?: RunRelianceRevision[];
+  last_served_at?: string;
+}
+
+export interface RunRelianceRevision {
+  versions?: string[];
+}
+
+export interface RunRelianceOutput {
+  found: boolean;
+  items?: RunRelianceItem[];
+  truncated?: boolean;
+}
+
 export interface RunRetractCreditInput {
   org: string;
   namespace: string;
@@ -11443,6 +11467,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.reliance"
   | "run.retract_credit"
   | "search.query"
   | "session.brief_delete"
@@ -11837,6 +11862,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.reliance": { input: RunRelianceInput; output: RunRelianceOutput };
   "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
@@ -12231,6 +12257,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
@@ -12294,4 +12321,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 391;
+export const GENERATED_OP_COUNT = 392;

@@ -286,8 +286,10 @@ month.
 
 ## Reading the table
 
-No op serves this table; it is read with SQL. Bound every statement by time: an item
-that is read often has many rows, and a run's rows sit in every namespace it read.
+`run.reliance` serves one run's items in one namespace
+([the op that reads a run](#the-op-that-reads-a-run)); every other question is answered
+with SQL. Bound every statement by time: an item that is read often has many rows, and a
+run's rows sit in every namespace it read.
 
 Which revision of an item a run saw:
 
@@ -442,6 +444,55 @@ When writing a statement over the table:
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
+
+### The op that reads a run
+
+`run.reliance` reads the receipts of one run in the namespace its caller names, after
+the run's row in `loom.agent_runs`: a namespace that holds no run with the id answers
+`found: false` and reads no receipt. [What a run read](../features/runs.md#what-a-run-read)
+gives the answer's states and limits.
+
+- **One row an item.** The statement groups by `kind` and `item_key` and collects the
+  item's distinct `(content_sha256, version)` pairs, so its bound counts items and never
+  cuts inside one. The revisions are then grouped as the rule above says: on the hash
+  where there is one, on the version where there is none.
+- **The reported keys sort first**, then the items served most recently. A report holds
+  at most 500 keys and the answer 500 recorded items, so a cut answer still holds every
+  reported item's receipts: a report reads as not recorded only when the run has no
+  receipt of the item.
+- **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
+  version. An aggregate that stops at the first pairs it meets can keep a different set
+  from one run of the statement to the next, and can drop the newest revision.
+- **No time bound**, although a statement written by hand should carry one. A run's
+  labels can be older than its row: a header names any id, and `run.begin` can take that
+  id later. A lower bound from the run's start would answer "not recorded" for a record
+  that exists, and an upper bound at its close would drop the reads a resumed session
+  labels after the close. The read takes the `(org, namespace)` prefix of the key and
+  then tests the bloom filter on every granule of the namespace, so its cost grows with
+  the receipts the namespace keeps, not with the deployment's. The statement reads and
+  groups every receipt under the label before its `LIMIT`, so its cost also grows with
+  the receipts that carry the run's id.
+- **What the read costs.** Measured on a local ClickHouse, warm, for one run of 20 items
+  with two threads: in a namespace of 4 million receipts the filter test takes 3 to 7 ms
+  and the statement 36 to 55 ms; in one of 16 million, 14 to 38 ms and 49 to 111 ms. At
+  that rate, 0.9 to 2.4 ms a million receipts, the filter test alone takes the op's
+  300 ms budget at 125 to 340 million receipts in one namespace. A `budget.violated`
+  event for `run.reliance` is the sign that a namespace has reached that size. A run id
+  on 2 million receipts of distinct revisions makes one call use about 600 MB and take
+  over a second.
+- **No hash in the answer.** A receipt written before a row was redacted or labelled
+  high-sensitivity keeps that read's hash for the receipt's lifetime, and the hash of a
+  short secret names it as well as the value does. The op groups and matches on the hash
+  and answers a revision by its versions; a revision the record holds by hash alone is
+  answered with no version.
+- **No reader in the answer.** The statement selects no reader column.
+- **A failed read fails the op.** A partial list would print "not recorded" for a
+  receipt that was not read. A run id on a read is client input, so the receipt read is
+  the caller's to shape and runs under the caller-shaped ceilings
+  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. One
+  past the read deadline (`LOOM_CH_TIMEOUT_READ_S`,
+  [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
+  fails the op.
 
 ## Cost
 
@@ -675,6 +726,8 @@ own id alone.
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed
   under
+- `server/tasks/store/runs.py` (`receipted_items`, the statement `run.reliance` runs)
+- `server/tasks/domain/reliance.py` (`revisions_of`, `reliance`: the states)
 
 ## Related
 
