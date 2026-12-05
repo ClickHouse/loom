@@ -133,6 +133,98 @@ halfway leaves the source intact and the target without the row. The learnings q
 (`learnings.*`), which proposes rows worth promoting, is covered in
 [procedures and learnings](memory/procedures-and-learnings.md).
 
+## A namespace a team shares
+
+A team that keeps its conventions, decisions and runbooks in one namespace registers it
+once, picks the conflict policy that fits several writers, and grants each member a role:
+
+```python
+from loom import Agent
+
+async with Agent(org="acme", namespace="platform-team", agent="setup") as agent:
+    await agent.namespaces.register(
+        owner_email="platform@acme.example",
+        description="Conventions, decisions and runbooks of the platform team",
+        default_conflict_policy="newest_wins",
+    )
+    for subject in ("dev-one@acme.example", "dev-two@acme.example"):
+        await agent.grants.create(subject, "writer")
+```
+
+What its members can then count on:
+
+- **Whose row a write is.** Over MCP a row's `agent` defaults to the slug of the client's
+  name (`Claude Code` writes as `claude-code`, `Cursor` as `cursor`), and its `user_id`
+  and `session_id` to `-`. The person is the row's `actor`: `human:<subject>`, or
+  `process:<subject>` for a service account. Two people on one client who save one key
+  therefore write one row, the later save a new version of it, and one key saved from two
+  clients is a row for each.
+- **`newest_wins` serves the latest write of a key.** A write for a key retires every
+  older live row of that key, whoever wrote it, so the two clients above leave one served
+  row. Under the default `auto_reinforce` both rows stay and are served as peers
+  ([namespace conflict policy](memory/conflicts-and-refusal.md#namespace-conflict-policy)).
+- **A kind is a tag.** A row's kind is its `kind:<name>` tag, such as `kind:decision` or
+  `kind:runbook`. A search's `tags` filter serves only the named kinds, and `kinds_first`
+  puts them ahead of the rest ([kinds](memory/search-and-ask.md#kinds)).
+- **A later settings change is another `namespace.register`.** It needs admin and
+  `owner_email` again, and it replaces the namespace's `tags` whole: send back the tags
+  `namespace.get` returns, with the change
+  ([registering a namespace](#registering-a-namespace)).
+
+Two figures say whether the team uses it, and both need `viewer`. The writers and new
+memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
+over the `memory` table:
+
+```python
+from loom import Agent
+
+WRITERS_BY_WEEK = """
+SELECT toStartOfWeek(created_at, 1) AS week, uniqExact(actor) AS writers, count() AS memories
+FROM memory
+WHERE status IN ('active', 'conflicted')
+GROUP BY week
+ORDER BY week DESC
+"""
+
+async with Agent(org="acme", namespace="platform-team", agent="report") as agent:
+    result = await agent.call("insights.query", sql=WRITERS_BY_WEEK)
+    for week, writers, memories in result["rows"]:
+        print(week, writers, memories)
+```
+
+A row counts in the week of its first write (`created_at`), under the `actor` of its
+current version, and an accepted proposal keeps its proposer as `actor`.
+
+The share of proposals the team accepts comes from the audit trail. An administrator's
+`memory.proposal_decide` leaves one `memory.proposal_accept` or `memory.proposal_reject`
+row for each proposal it decides, and the owner's automatic policy, which only rejects,
+one `memory.proposal_reject` row for each proposal it rejects
+([reading the trail](observability/audit.md#reading-the-trail)):
+
+```python
+from datetime import UTC, datetime, timedelta
+
+from loom import Agent
+
+
+async def decided(agent: Agent, event_type: str, since: datetime) -> int:
+    count, cursor = 0, None
+    while True:
+        page = await agent.audit.list(event_type=event_type, since=since, limit=500, cursor=cursor)
+        count += len(page["rows"])
+        cursor = page.get("next_cursor")
+        if not cursor:
+            return count
+
+
+async with Agent(org="acme", namespace="platform-team", agent="report") as agent:
+    since = datetime.now(UTC) - timedelta(days=30)
+    accepted = await decided(agent, "memory.proposal_accept", since)
+    rejected = await decided(agent, "memory.proposal_reject", since)
+    if accepted + rejected:
+        print(f"{accepted} of {accepted + rejected} proposals accepted")
+```
+
 ## Reading a namespace's health
 
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -406,15 +498,22 @@ current one, and an empty `content` clears the guide. An end user's personal col
 The guide reaches agents without being asked for:
 
 - **At session start,** `context.pack` renders a `namespace_guide` section: the guide's
-  revision, writer and summary, then its text cut to the section budget (200 tokens).
-  The text is recalled data, escaped and indented under one item like any other
-  writer's text.
+  revision, writer and summary, then its text cut to the section budget. The budget is
+  200 tokens in every mode, which is 800 characters with that head line counted. A guide
+  that does not fit is cut there, and its head line then names `namespace.guide_get`,
+  which returns the whole text. A call raises the budget with `section_token_budgets`:
+  `{"namespace_guide": 600}` allows 2,400 characters. The `loom_context_pack` tool takes
+  the field without listing it. The text is recalled data, escaped and indented under one
+  item like any other writer's text.
 - **In the directory,** each `namespace.browse` row of a public namespace carries its
   `guide_revision` and `guide_summary`, and `query` also matches the guide's summary,
   so an agent looking through many public namespaces finds the one whose guide
   describes what it needs. A private row shows no guide to someone who is not a member,
   and a restricted row shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+
+The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
+session reads it in a pack or with `namespace.guide_get`.
 
 Reading a guide takes read access to its namespace, since a public row's visibility
 widens no read: `namespace.browse` shows the org each public namespace's summary, and
