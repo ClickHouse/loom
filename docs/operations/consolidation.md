@@ -183,11 +183,13 @@ subjects: # "<org>/<subject>": rule
 - **Accounts.** An account lands as a claimable password account under its handle.
   - **Refused handles and emails.** The plan refuses a handle the target holds, or one
     that already holds access there (a grant, a namespace, a token, a task, or a setting
-    such as `LOOM_PLATFORM_ADMINS` names it), a handle the target revoked outright, in
-    any org, which no token would sign in as, unless the source revoked that account
-    too, an email that already signs in on the target (as the owner of an active row
-    whose contact it is), and an email another account of the bundle lands with, which
-    single sign-on would refuse; it proposes a new handle or `drop`.
+    such as `LOOM_PLATFORM_ADMINS` names it), a handle in use there with no namespace
+    row (it holds data, or a grant, a source, an erasure or a setting names it), a
+    handle the target revoked outright, in any org, which no token would sign in as,
+    unless the source revoked that account too, an email that already signs in on the
+    target (as the owner of an active row whose contact it is), and an email another
+    account of the bundle lands with, which single sign-on would refuse; it proposes a
+    new handle or `drop`.
   - **Mappings.** Mapping an account onto a target account gives that account the source
     account's content and grants, and nothing proves a target account's contact email:
     map only the same person. A mapping names a live account, grant subject or namespace

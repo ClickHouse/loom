@@ -286,12 +286,11 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     with no namespace row, an account handle that already holds access there (a setting
     such as `LOOM_PLATFORM_ADMINS` names it, or it holds a grant, a namespace, a token or
     a task, as self-signup refuses it) or that the target revoked outright, so no token
-    for it would sign in (`_name_problems`), a
-    refusal this deployment cannot compile, a created namespace whose refusals would pass
-    the regex budget, a memory the target cannot store or a merge would lose the expiry
-    action of (`_landing_problem`), a document whose address the Postgres authority
-    cannot store, an original missing from the bundle or changed since the export. Each
-    is added as a problem."""
+    for it would sign in (`_name_problems`), a refusal this deployment cannot compile, a
+    created namespace whose refusals would pass the regex budget, a memory the target
+    cannot store or a merge would lose the expiry action of (`_landing_problem`), a
+    document whose address the Postgres authority cannot store, an original missing from
+    the bundle or changed since the export. Each is added as a problem."""
     from pydantic import ValidationError as ModelError
 
     from server.core.errors import ValidationError

@@ -1518,7 +1518,7 @@ async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_
     from contextlib import asynccontextmanager, nullcontext
     from types import SimpleNamespace
 
-    from server.auth import directory, grant_claims
+    from server.auth import grant_claims
     from server.cli import instance_import as imp
     from server.core import grant_cache
     from server.identity.store import namespaces as repo
@@ -1544,7 +1544,7 @@ async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_
 
     monkeypatch.setattr(grant_claims, "account_change", change)
     monkeypatch.setattr(repo, "fetch_row", fetch_row)
-    monkeypatch.setattr(directory, "directory", lambda: SimpleNamespace(in_use=nothing))
+    _in_use(monkeypatch)
     monkeypatch.setattr(grant_cache, "changed", nothing)
     monkeypatch.setattr(imp, "_typed", typed)
     monkeypatch.setattr(imp, "_identity", nullcontext)
@@ -2375,9 +2375,9 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The apply refuses a name the target holds data or state of with no namespace row, at
-    every run: the dry run names it, with a name to land under instead. A name with a row is
-    this import's own (the plan refused any other), and a finished landing is not tested
-    again."""
+    every run: the dry run names it, with a name to land under instead, keyed by the source
+    name. A name with a row is this import's own (the plan refused any other), and a
+    finished landing is not tested again."""
     from types import SimpleNamespace
 
     from server.auth import self_signup
@@ -2391,7 +2391,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         return None
 
     monkeypatch.setattr(self_signup, "refuse_empowered", empowered)
-    _in_use(monkeypatch, "notes", "eve", "old", "kept")
+    _in_use(monkeypatch, "notes", "docs-x", "eve", "old", "kept")
     w = BundleWriter(tmp_path / "b")
     _finish(w, {"source": {"deployment_id": SOURCE}})
     p = Plan(
@@ -2399,6 +2399,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         orgs={"acme": "acme"},
         namespaces=[
             NsDecision("acme", "notes", "acme", "notes", "create"),
+            NsDecision("acme", "docs", "acme", "docs-x", "create"),  # the map renamed it
             NsDecision("acme", "team", "acme", "team", "create"),
             NsDecision("acme", "eve", "acme", "eve", "create", account="claim"),
             NsDecision("acme", "old", "acme", "old", "create"),
@@ -2421,10 +2422,14 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
     )
     assert p.problems == [
         f"acme: namespace 'notes': 'notes' {why}",
+        f"acme: namespace 'docs': 'docs-x' {why}",
         f"acme: account 'eve': 'eve' {why}",
     ]
     assert p.proposals == {
-        "namespaces": {"acme/notes": {"rename": "notes-legacy"}},
+        "namespaces": {
+            "acme/notes": {"rename": "notes-legacy"},
+            "acme/docs": {"rename": "docs-x-legacy"},
+        },
         "subjects": {"acme/eve": {"claim": "eve-legacy"}},
     }
 
