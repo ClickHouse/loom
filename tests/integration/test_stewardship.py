@@ -641,10 +641,12 @@ def test_two_reviews_of_one_item_at_once_record_one_current_review(
     control_plane_url: str, mint_test_token
 ) -> None:
     """Eight people review one item together, half confirming and half asking for a
-    correction. Each call is answered 200 or with the retryable 503 of the memory's
-    write fence; the item's newest review is one a call that was answered 200 sent, the
-    history holds one row per such call, and a memory that reads verified was confirmed
-    by the person it names: no attestation is left without its review."""
+    correction. Each call is answered 200 or a retryable 503 raised before its review
+    row: the memory's write fence, or its head read while the others write. Nothing is
+    read after the row, so a call answered 503 recorded none. The item's newest review
+    is one a call that was answered 200 sent, the history holds one row per such call,
+    and a memory that reads verified was confirmed by the person it names: no
+    attestation is left without its review."""
     team = _Team(control_plane_url, mint_test_token, "steward-review-race")
     key = "glossary/sla"
     team.remember(key)

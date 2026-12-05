@@ -61,6 +61,8 @@ class _World:
                 r["review_every_days"],
                 r["sha256"],
                 r["actor"],
+                r["result"],
+                r["target_version"],
             ),
             reverse=True,
         )
@@ -687,19 +689,47 @@ async def test_the_statements_read_the_newest_row_of_each_event(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_assignments_of_one_millisecond_read_the_same_in_both_statements(
+async def test_rows_of_one_millisecond_read_the_same_in_both_statements(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    """Two calls at once can stamp one millisecond. Rows that tie on it and on the
-    steward are ordered by the interval and then the actor, so the list and the get read
-    the same assignment whichever row was written first."""
-    written = {
+    """Two calls at once can stamp one millisecond. Assignments that tie on it and on
+    the steward are ordered by the interval and then the actor; reviews that tie on it
+    and on the hash by the actor, then the result, then the version. So the list and the
+    get read the same assignment and the same review whichever row was written first."""
+    assigns = {
         "k1": [(60, "b"), (90, "a")],
         "k2": [(90, "a"), (60, "b")],
         "k3": [(90, "a"), (90, "b")],
         "k4": [(90, "b"), (90, "a")],
+        "k5": [(90, "a")],
+        "k6": [(90, "a")],
     }
-    read = {"k1": (90, "a"), "k2": (90, "a"), "k3": (90, "b"), "k4": (90, "b")}
+    assigned = {
+        "k1": (90, "a"),
+        "k2": (90, "a"),
+        "k3": (90, "b"),
+        "k4": (90, "b"),
+        "k5": (90, "a"),
+        "k6": (90, "a"),
+    }
+    # Two people, one person with two results and one person on two versions, each pair
+    # written in both orders.
+    reviews = {
+        "k1": [("confirmed", "a", 7), ("correction_requested", "b", 7)],
+        "k2": [("correction_requested", "b", 7), ("confirmed", "a", 7)],
+        "k3": [("confirmed", "a", 7), ("needs_evidence", "a", 7)],
+        "k4": [("needs_evidence", "a", 7), ("confirmed", "a", 7)],
+        "k5": [("confirmed", "a", 7), ("confirmed", "a", 9)],
+        "k6": [("confirmed", "a", 9), ("confirmed", "a", 7)],
+    }
+    reviewed = {
+        "k1": ("correction_requested", "b", 7),
+        "k2": ("correction_requested", "b", 7),
+        "k3": ("needs_evidence", "a", 7),
+        "k4": ("needs_evidence", "a", 7),
+        "k5": ("confirmed", "a", 9),
+        "k6": ("confirmed", "a", 9),
+    }
     db = KeptCH(tmp_path_factory.mktemp("stewardship-ties"), ddl("stewardship_events"))
     db.create(
         *(
@@ -711,12 +741,34 @@ async def test_assignments_of_one_millisecond_read_the_same_in_both_statements(
                 review_every_days=days,
                 actor=actor,
             )
-            for key, rows in written.items()
+            for key, rows in assigns.items()
             for days, actor in rows
-        )
+        ),
+        *(
+            _event(
+                key,
+                "review",
+                "2026-01-06 00:00:00.000",
+                result=result,
+                sha256=SHA,
+                target_version=version,
+                actor=actor,
+            )
+            for key, rows in reviews.items()
+            for result, actor, version in rows
+        ),
     )
     state = await store.namespace_state(ORG, NS, 10, ch=db)  # type: ignore[arg-type]
-    assert {r["target_key"]: (r["review_every_days"], r["assigned_by"]) for r in state} == read
-    for key, newest in read.items():
-        (row,) = await store.target_events(ORG, NS, "memory", key, "-", 1, ch=db)  # type: ignore[arg-type]
-        assert (row["review_every_days"], row["actor"]) == newest, key
+    listed = {r["target_key"]: r for r in state}
+    assert {k: (r["review_every_days"], r["assigned_by"]) for k, r in listed.items()} == assigned
+    assert {
+        k: (r["result"], r["reviewed_by"], int(r["target_version"])) for k, r in listed.items()
+    } == reviewed
+    for key in assigned:
+        rows = await store.target_events(ORG, NS, "memory", key, "-", 1, ch=db)  # type: ignore[arg-type]
+        got = {r["event"]: r for r in rows}
+        assert len(rows) == 2, key
+        assert (got["assign"]["review_every_days"], got["assign"]["actor"]) == assigned[key], key
+        review = got["review"]
+        newest = (review["result"], review["actor"], int(review["target_version"]))
+        assert newest == reviewed[key], key

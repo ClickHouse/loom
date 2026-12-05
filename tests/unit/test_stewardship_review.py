@@ -13,7 +13,13 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.datetimes import as_aware_utc
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.hashing import served_content_sha256
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_stewardship import (
@@ -31,7 +37,7 @@ from server.memory.store import stewardship as store
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_memory_verify import _row
-from tests.unit.test_stewardship_assign import ANA, BO, NS, ORG, _World
+from tests.unit.test_stewardship_assign import ANA, BO, NS, ORG, _get, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
 
 KEY = "glossary/sla"
@@ -291,6 +297,63 @@ async def test_a_failed_review_insert_leaves_the_attestation_for_the_retry(
 
 
 @pytest.mark.usefixtures("as_ana")
+async def test_a_recorded_review_answers_without_another_read(
+    world: _World, memory: _Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is read after the review row is written, so a call that recorded its
+    review cannot fail and be retried into a second row: with the memory revised under
+    every later read of its head, the answer is still the item of the row written."""
+    await _assign()
+    recorded = store.insert_event
+
+    async def unsettled(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
+        return [{**r, "content_sha256": ""} for r in await memory.live_revisions(org, ns, **kw)]
+
+    async def then_revised(row: dict[str, Any], **kw: Any) -> None:
+        await recorded(row, **kw)
+        monkeypatch.setattr(app, "live_revisions", unsettled)
+
+    monkeypatch.setattr(store, "insert_event", then_revised)
+    item = await _review(memory.sha)
+    (row,) = _reviews(world)
+    assert item.state == "current" and item.last_review is not None
+    assert item.last_review.model_dump() == {
+        "reviewed_by": f"human:{ANA}",
+        "reviewed_at": as_aware_utc(row["at"]),
+        "result": "confirmed",
+        "target_version": row["target_version"],
+        "target_version_text": str(row["target_version"]),
+    }
+    assert item.next_review_at == as_aware_utc(row["at"] + timedelta(days=90))
+    # The read this call no longer makes: the next reader is asked to retry.
+    with pytest.raises(OverloadedError, match="changed while its state was read"):
+        await _get()
+
+
+@pytest.mark.usefixtures("as_ana")
+@pytest.mark.parametrize("result", ["confirmed", "correction_requested", "needs_evidence"])
+async def test_a_review_answers_the_item_the_next_get_reads(
+    world: _World, memory: _Memory, result: str
+) -> None:
+    """The answer is built from the row the call wrote and the head it reviewed: it is
+    the item `stewardship.get` serves next, field for field, with a fallback steward
+    named and after an earlier review by someone else."""
+    await _assign(steward="group:platform")
+    await app.handle_stewardship_assign(
+        StewardshipAssignInput(org=ORG, namespace=NS, target_kind="namespace", steward=BO)
+    )
+    world.groups["platform"] = []
+    with acting_as(_person(BO)):
+        await _review(memory.sha, "needs_evidence")
+    item = await _review(memory.sha, result)
+    read = await _get()
+    assert read.item == item
+    assert (item.problem, item.responsible) == ("group_inactive", BO)
+    assert item.last_review is not None and item.last_review.reviewed_by == f"human:{ANA}"
+    assert [r.reviewed_by for r in read.reviews] == [f"human:{ANA}", f"human:{BO}"]
+
+
+@pytest.mark.usefixtures("as_ana")
 @pytest.mark.parametrize("result", ["correction_requested", "needs_evidence"])
 async def test_a_correction_request_removes_the_attestation_of_the_reviewed_hash(
     world: _World, memory: _Memory, result: str
@@ -450,8 +513,6 @@ async def test_a_review_refuses_while_a_replica_predates_the_table(
 ) -> None:
     """An older replica's erasure has no step for the rows, so a review is refused as an
     assignment is, before the memory is attested."""
-    from server.core.errors import OverloadedError
-
     await _assign()
     world.fleet = app.STEWARDSHIP_MIGRATION - 1
     with pytest.raises(OverloadedError, match="not every replica records stewardship"):

@@ -14,7 +14,8 @@ A review binds the content hash its caller read. A confirm attests the memory th
 through it, so a review that asks for a correction leaves behind no attestation it
 found. The review row is written after that write, and a failed one records no review.
 Two reviews that overlap are not ordered against each other: a confirm can attest after
-a correction request found nothing to remove, until the next review of the item.
+a correction request found nothing to remove, or write its row after a correction
+request removed its attestation, until the next review of the item.
 
 Every statement on the table runs under `own_write_reads()`: a list or an assign that
 lands on another replica than the last write still reads it.
@@ -208,6 +209,19 @@ def _event_review(row: dict[str, Any]) -> rules.Review:
     )
 
 
+def _fallback(rows: Iterable[dict[str, Any]]) -> str:
+    """The namespace's fallback steward among the rows `target_events` read; '' when
+    none is named."""
+    return next(
+        (
+            str(r["steward"])
+            for r in rows
+            if r["target_kind"] == "namespace" and r["event"] == "assign"
+        ),
+        "",
+    )
+
+
 def _wire_review(review: rules.Review) -> dict[str, Any]:
     return {
         "reviewed_by": review.actor,
@@ -338,14 +352,7 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
     assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
     if assigned is None:
         return StewardshipGetOutput(found=False)
-    fallback = next(
-        (
-            str(r["steward"])
-            for r in rows
-            if r["target_kind"] == "namespace" and r["event"] == "assign"
-        ),
-        "",
-    )
+    fallback = _fallback(rows)
     reviews = [_event_review(r) for r in own if r["event"] == "review"]
     head = None
     if target[0] == "memory":
@@ -530,7 +537,10 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     hash. A confirm attests through the verify handler, the other results remove a live
     attestation of that content through it, and only then is the review row appended:
     a failed attestation records no review, and a failed insert after it leaves the
-    item due, where a retry finds the attestation in place and appends."""
+    item due, where a retry finds the attestation in place and appends. The insert is
+    the call's last statement: the item it answers is built before the insert, from
+    what the call read and the row it writes, so a review that was recorded never
+    answers a failure that a retry would turn into a second row."""
     target = _target(input)
     if target[0] != "memory":
         raise ValidationError("target_kind: a review is of a memory; the namespace takes none")
@@ -549,24 +559,35 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     head_key = _head_key(target)
     if (await stewardship_heads(org, ns, [head_key]))[head_key].unavailable is not None:
         raise ValidationError(_UNAVAILABLE.format(key=key))
+    fallback = _fallback(rows)
+    # Read before the writes: the answer needs it, and no read follows the insert.
+    standing = await _standing(org, ns, [assigned.steward, fallback])
     version = await _attest_or_revoke(input, target)
     newest = next((to_naive_utc(r["at"]) for r in own if r["event"] == "review"), None)
+    review = rules.Review(
+        result=input.result,
+        sha256=input.if_match_sha256,
+        target_version=version,
+        actor=label_actor(),
+        at=rules.next_at(_now_ms(), newest),
+    )
+    # The head the review binds: the content `_attest_or_revoke` read strongly, at the
+    # version that holds it.
+    head = rules.Head(content_sha256=review.sha256, version=version)
+    item = _item(target, assigned, review, head, standing, fallback, naive_utc_now())
     await store.insert_event(
         store.review_row(
             org,
             ns,
             target,
-            at=rules.next_at(_now_ms(), newest),
-            result=input.result,
-            sha256=input.if_match_sha256,
-            target_version=version,
-            actor=label_actor(),
+            at=review.at,
+            result=review.result,
+            sha256=review.sha256,
+            target_version=review.target_version,
+            actor=review.actor,
         )
     )
-    read = await _read_target(org, ns, target)
-    if read.item is None:
-        raise LoomServerError(f"the review of {key} was recorded and its item was not read back")
-    return StewardshipReviewOutput(item=read.item)
+    return StewardshipReviewOutput(item=item)
 
 
 async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> int:

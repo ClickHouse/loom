@@ -144,7 +144,10 @@ any person who can write the namespace reviews, and the row names who did.
 - **The review row is written last**, stamped one millisecond past the target's newest
   review when the clock is not past it. A failed attestation or revoke records no
   review. A failed insert after it leaves the item as it read before; the retry finds
-  the attestation in place, writes the memory no second time and appends the row.
+  the attestation in place, writes the memory no second time and appends the row. The
+  insert is the call's last statement: the item it answers is built from what the call
+  read before its writes and the row it writes, so a review that was recorded never
+  answers a failure that a retry would turn into a second row.
 - **`target_version`** is the version the attestation or the revoke wrote, else the
   head's: the live version straight after the review.
 
@@ -152,12 +155,15 @@ Verifying a memory outside a review records no review, and removing a verificati
 not undo one: the two acts are compared in
 [history and provenance](../features/memory/history-and-provenance.md#verification-and-review).
 Two reviews of one item at once each append a row, and the later one is the item's last
-review. The attestation and the newest review can disagree in two cases, each until the
-next review of the item:
+review. The attestation and the newest review can disagree in three cases, each until
+the next review of the item:
 
 - A confirm overlaps a correction request, and attests after the other call found
   nothing to remove. The memory reads verified by the confirmer under a newest review
   that asks for a correction.
+- A confirm overlaps a correction request that removes the confirm's attestation and
+  writes its row before the confirm writes its own. The newest review is the confirm, so
+  the item reads `current` while the memory is not verified.
 - A confirm's attestation is written and its review row is not. The memory reads
   verified by the confirmer, and the item reads as it did before, until the retry.
 
@@ -187,17 +193,17 @@ an admin ends it. Loom deletes only what its writer asked to delete.
 
 ## What fails closed
 
-| Condition                                                   | Answer                                                                           |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry. |
-| A review by a service account, or with no principal         | 403, nothing written.                                                            |
-| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                        |
-| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                        |
-| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                        |
-| The steward cannot sign in                                  | `steward_revoked` on the next read.                                              |
-| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state.                              |
-| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                            |
-| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                    |
+| Condition                                                   | Answer                                                                                                                    |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                          |
+| A review by a service account, or with no principal         | 403, nothing written.                                                                                                     |
+| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                 |
+| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                 |
+| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                 |
+| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                       |
+| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing. |
+| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                     |
+| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                             |
 
 ## Rolling upgrades
 

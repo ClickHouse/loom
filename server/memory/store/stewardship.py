@@ -26,8 +26,8 @@ async def insert_event(row: dict[str, Any], *, ch: _CHClient | None = None) -> N
 # The newest assignment and the newest review of each target of the namespace, for the
 # targets under stewardship and the namespace's own row (its fallback steward). Two
 # calls at once can stamp one millisecond: the tie-break after `at` names every column
-# an `assign` row holds, as `target_events` orders them, so such rows read the same on
-# every call and in both statements.
+# an `assign` row holds and every column a `review` row holds, as `target_events`
+# orders them, so such rows read the same on every call and in both statements.
 _NAMESPACE_STATE = """
 SELECT target_kind, target_key, agent,
        tupleElement(a, 1) AS steward,
@@ -43,7 +43,8 @@ FROM (
     SELECT target_kind, target_key, agent,
            argMaxIf((steward, review_every_days, actor, at),
                     (at, steward, review_every_days, actor), event = 'assign') AS a,
-           argMaxIf((toString(result), sha256, target_version, actor, at), (at, sha256),
+           argMaxIf((toString(result), sha256, target_version, actor, at),
+                    (at, sha256, actor, toString(result), target_version),
                     event = 'review') AS r
     FROM loom.stewardship_events
     WHERE org = {org:String} AND namespace = {ns:String}
@@ -78,7 +79,9 @@ async def target_events(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest `per_event` rows of each event of one target and of the namespace
-    row (the fallback steward), newest first, each read by its whole key prefix."""
+    row (the fallback steward), newest first, each read by its whole key prefix. Rows
+    of one millisecond are ordered by every other column they hold, `result` by its
+    text as `namespace_state` orders it."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         """
@@ -89,7 +92,8 @@ async def target_events(
           AND ((target_kind = {kind:String} AND target_key = {key:String}
                 AND agent = {agent:String})
                OR (target_kind = 'namespace' AND target_key = '' AND agent = '-'))
-        ORDER BY at DESC, steward DESC, review_every_days DESC, sha256 DESC, actor DESC
+        ORDER BY at DESC, steward DESC, review_every_days DESC, sha256 DESC, actor DESC,
+                 toString(result) DESC, target_version DESC
         LIMIT {n:UInt32} BY target_kind, event
         """,
         params={
