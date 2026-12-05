@@ -194,10 +194,9 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
     no default there, so it addresses the caller's home among that org's fan-out,
     else its first, whatever its scope; reaching none there, it is refused as having
     nothing to search (`loom_search` drops a namespace, so asking for one would loop). A
-    fan-out it
-    cannot read there is ledgered and raised, as there is no default to fall back to:
-    a server fault, or any error that is not Loom's, answers a 503; the caller's own
-    (an org another cell holds, a name past the limit) a tool error, as the gate's.
+    fan-out it cannot read there is ledgered and raised, as there is no default to fall
+    back to: a server fault, or any error that is not Loom's, answers a 503; the caller's
+    own (an org another cell holds, a name past the limit) a tool error, as the gate's.
     An explicit namespace is never rewritten (the gate refuses it if it must); a
     blank or "-" one names none, as the gates read it."""
     addressed = present(arguments.get("namespace"))
@@ -227,7 +226,8 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
     # The home is chosen from every namespace of the caller, before the cap.
     accessible = list(fanout.namespaces)
     if not accessible and not addressed:
-        # Names no other route: which reads take a namespace depends on the toolset.
+        # Names no other route: each connection names the reads that take a namespace
+        # as its own listing does, and this function is not told the connection.
         err = LoomValidationError(
             f"loom_search reaches none of your namespaces in org {org!r}, so it has nothing "
             "to search there",
