@@ -3,8 +3,10 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
 import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
 import { Table } from "@clickhouse/click-ui/Table";
+import { getMemoryById } from "../../api";
 import {
   curatorStatus,
+  type CuratorFinding,
   type CuratorFindings,
   type CuratorPrimer,
   type CuratorProposals,
@@ -26,6 +28,18 @@ const UNAVAILABLE: Record<string, string> = {
 };
 /** A code this build has no words for still says the section is not listed. */
 const reasonOf = (code: string) => UNAVAILABLE[code] ?? "Not available";
+/** The startup budget lists no row: its `too_large` names what was not measured. */
+const primerReasonOf = (code: string) => (code === "too_large" ? "Too many pinned facts to measure" : reasonOf(code));
+
+/** The findings the tab asks each section for. The answer carries no total, so a list
+ *  this long says it holds the first of them. */
+const LISTED = 20;
+
+/** The finding whose key did not open its fact, and why. */
+interface Unopened {
+  finding: CuratorFinding;
+  text: string;
+}
 
 const HEADERS = [{ label: "Fact" }, { label: "Why it is listed" }, { label: "Count", width: "90px" }];
 
@@ -117,7 +131,7 @@ function PrimerCard({ primer }: { primer: CuratorPrimer }) {
         {primer.unavailable ? (
           <div className="text-sm">
             <div className="mb-1">Pinned facts</div>
-            <Line>{reasonOf(primer.unavailable)}</Line>
+            <Line>{primerReasonOf(primer.unavailable)}</Line>
           </div>
         ) : (
           <Meter
@@ -133,15 +147,18 @@ function PrimerCard({ primer }: { primer: CuratorPrimer }) {
 }
 
 /** One list of findings: each fact's key, which opens it, why it is listed in the server's
- *  words, and what the reason counts. A section the answer does not hold draws nothing. */
+ *  words, and what the reason counts. A key that did not open its fact says why under it.
+ *  A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
   section,
   onOpen,
+  unopened,
 }: {
   title: string;
   section: CuratorFindings | null | undefined;
-  onOpen: (key: string) => void;
+  onOpen: (finding: CuratorFinding) => void;
+  unopened: Unopened | null;
 }) {
   if (!section) return null;
   return (
@@ -161,18 +178,26 @@ function FindingsCard({
             items: [
               {
                 label: (
-                  <Link
-                    component="button"
-                    type="button"
-                    data-row-open=""
-                    size="sm"
-                    weight="mono"
-                    className="min-w-0 max-w-full truncate text-left"
-                    onClick={() => onOpen(f.memory_key)}
-                  >
-                    {f.memory_key}
-                  </Link>
+                  <div className="min-w-0">
+                    <Link
+                      component="button"
+                      type="button"
+                      data-row-open=""
+                      size="sm"
+                      weight="mono"
+                      className="min-w-0 max-w-full truncate text-left"
+                      onClick={() => onOpen(f)}
+                    >
+                      {f.memory_key}
+                    </Link>
+                    {unopened?.finding === f && (
+                      <div role="status" className="text-xs text-text-muted">
+                        {unopened.text}
+                      </div>
+                    )}
+                  </div>
                 ),
+                overflowMode: "wrap",
               },
               {
                 label: (
@@ -195,6 +220,9 @@ function FindingsCard({
           }))}
         />
       )}
+      {section.items.length >= LISTED && (
+        <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>
+      )}
     </Card>
   );
 }
@@ -204,6 +232,10 @@ function FindingsCard({
  * proposal queue in counts, the facts that need a second look, the facts out of date, the
  * startup budget, and the facts to pin or unpin. A finding's key opens the fact in the
  * memory drawer, where it is edited, pinned or unpinned; the panel writes nothing.
+ *
+ * A key can be held by more than one agent, user or session, and the drawer reads and
+ * writes one of them. So a finding opens by its id: the fact's holder is read first, and
+ * the drawer opens on that holder's row.
  *
  * It reads once when it opens, for a role that reaches the report. Any other role sees what
  * it needs and nothing is read. A deployment that does not serve the report says so in one
@@ -217,20 +249,46 @@ export function CuratorPanel() {
   const [status, setStatus] = useState<CuratorStatus | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
+  // The finding whose key was pressed last, in a new object at each press: its fact's
+  // holder is read, also when the same key is pressed again.
+  const [asked, setAsked] = useState<{ finding: CuratorFinding } | null>(null);
+  const [unopened, setUnopened] = useState<Unopened | null>(null);
   // Every finding on the panel is one row list, so the keys are one tab stop (lib/useRowNav).
-  const nav = useRowNav({ enabled: !inspectedMemoryKey && status !== null });
+  // With no finding drawn the arrow keys stay the page's.
+  const anyFinding = [status?.flagged, status?.stale, status?.pin, status?.unpin].some((s) => s?.items.length);
+  const nav = useRowNav({ enabled: !inspectedMemoryKey && anyFinding });
 
   useAbortableEffect(
     (signal, live) => {
       // What is held may be another role's answer, or a failed read's.
       setStatus(null);
       setError(null);
+      setAsked(null);
+      setUnopened(null);
       if (reason) return;
-      curatorStatus({ org: identity.org, namespace: identity.namespace }, { signal })
+      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: LISTED, signal })
         .then((r) => live() && setStatus(r))
         .catch((e: unknown) => live() && setError(e));
     },
     [identity.org, identity.namespace, reload, reason],
+  );
+
+  useAbortableEffect(
+    (signal, live) => {
+      if (!asked) return;
+      const { finding } = asked;
+      const say = (text: string) => live() && setUnopened({ finding, text });
+      // The row is only named here, so a high-sensitivity value is not read.
+      getMemoryById(identity.org, finding.memory_id, { signal, omit_high_value: true })
+        .then((row) => {
+          if (!live()) return;
+          // The id can name a row of another namespace, where a restored copy keeps it.
+          if (!row.found || row.namespace !== identity.namespace) say("This fact is no longer available.");
+          else inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+        })
+        .catch(() => say("This fact could not be read. Try again."));
+    },
+    [asked],
   );
 
   if (reason) return <Line>{reason}</Line>;
@@ -241,16 +299,19 @@ export function CuratorPanel() {
       <ListState kind="error" things="the curator's findings" error={error} onRetry={() => setReload((n) => n + 1)} />
     );
   if (status === null) return <Loading label="Loading the curator's findings" />;
-  // The fact opens by its key, whichever agent holds it.
-  const open = (key: string) => inspect(key, { agent: "*" });
+  const open = (finding: CuratorFinding) => {
+    setUnopened(null);
+    setAsked({ finding });
+  };
+  const list = { onOpen: open, unopened };
   return (
     <div ref={nav} className="space-y-4">
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
-      <FindingsCard title="Needs a second look" section={status.flagged} onOpen={open} />
-      <FindingsCard title="Out of date" section={status.stale} onOpen={open} />
+      <FindingsCard title="Needs a second look" section={status.flagged} {...list} />
+      <FindingsCard title="Out of date" section={status.stale} {...list} />
       {status.primer && <PrimerCard primer={status.primer} />}
-      <FindingsCard title="Worth pinning" section={status.pin} onOpen={open} />
-      <FindingsCard title="Pins to remove" section={status.unpin} onOpen={open} />
+      <FindingsCard title="Worth pinning" section={status.pin} {...list} />
+      <FindingsCard title="Pins to remove" section={status.unpin} {...list} />
     </div>
   );
 }

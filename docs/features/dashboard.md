@@ -509,10 +509,13 @@ decided in the last 7 days, and a link to the Proposals tab), **Needs a second l
 linked code or source document changed), **Startup budget** (the guide and the pinned
 facts, each as a meter against its budget), **Worth pinning** and **Pins to remove**. A
 finding shows why the fact is listed, in the server's words, with the fact's key and the
-count behind the reason. The key opens the fact in the drawer, where it is edited, pinned
-or unpinned; the tab itself writes nothing. It reads once each time it opens. A section
-the server could not compute says why, and a section with no finding says **Nothing to
-do**. Every role sees the tab: below admin it reads nothing and names the role it needs.
+count behind the reason. The key opens that fact in the drawer, where it is edited, pinned
+or unpinned; the tab itself writes nothing. Where more than one agent, user or session
+holds a fact under the key, the drawer opens the one the finding lists. A list holds at
+most 20 findings and says so when it holds that many. The tab reads once each time it
+opens. A section the server could not compute says why, and a section with no finding
+says **Nothing to do**. Every role sees the tab: below admin it reads nothing and names
+the role it needs.
 On a deployment whose server does not serve the report, the tab says in one line that the
 curator's findings are not available there.
 

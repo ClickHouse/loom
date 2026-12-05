@@ -132,7 +132,7 @@ A fact that is no longer live when its revision is read is left out, so a list c
 
 ## The dashboard tab
 
-The **Review queue**'s **Curator** tab calls the operation once each time it opens, with no `sections`, and draws one card per section the answer holds, in this order:
+The **Review queue**'s **Curator** tab calls the operation once each time it opens, with no `sections` and a `limit` of 20, and draws one card per section the answer holds, in this order:
 
 | Section     | Card                    | What the card shows                                                                                             |
 | ----------- | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -145,7 +145,10 @@ The **Review queue**'s **Curator** tab calls the operation once each time it ope
 
 A finding is one row: the fact's `memory_key`, the `title` the server sent with its `ref`, and its `count`. The key opens the fact in the memory drawer, where a person edits, pins or unpins it. The tab performs no write and shows no `apply`: the write a finding names stays on the API and the command line.
 
-- A section with `unavailable` shows the reason in words: `too_large` reads "Too many rows to list here" and `no_usage_labels` reads "No usage labels in this namespace yet". For `primer` the guide's meter stays and the reason takes the place of the pinned facts' meter.
+A key can be held by more than one agent, user or session, and the drawer reads and writes the row of one of them. The tab therefore reads the fact by the finding's `memory_id` (`memory.get_by_id` with `omit_high_value`, so no high-sensitivity value is read) and opens the drawer on the agent, user and session that hold it. When the id reads no live row in the namespace, the finding's row says "This fact is no longer available." and no drawer opens.
+
+- A list that holds 20 findings says "The first 20 are listed." under it. The answer carries no total, so the tab cannot say how many more the section has.
+- A section with `unavailable` shows the reason in words: `too_large` reads "Too many rows to list here" and `no_usage_labels` reads "No usage labels in this namespace yet". For `primer` the guide's meter stays and "Too many pinned facts to measure" takes the place of the pinned facts' meter, which lists no row.
 - A section with no finding says "Nothing to do".
 - A section the answer does not hold draws no card, so the tab works against a server on a build without that section ([rolling upgrades](rolling-upgrades.md#the-rules), rule 82).
 - A caller below admin sees the tab and the role it needs, and the tab makes no call. The role check is the server's; the tab's own check only avoids a refused call.

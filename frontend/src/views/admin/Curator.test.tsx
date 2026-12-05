@@ -1,7 +1,7 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import { getMemoryById, type MemoryById, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import { curatorStatus, type CuratorFinding, type CuratorStatus } from "../../api/curator";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
@@ -11,6 +11,11 @@ import { must } from "../../test/must";
 import { CuratorPanel } from "./Curator";
 
 vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
+// The read by id that names the identity holding a finding's fact.
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  getMemoryById: vi.fn(),
+}));
 
 const person: WhoAmI = {
   authenticated: true,
@@ -49,6 +54,22 @@ const finding = (key: string, code: string, title: string, over: Partial<Curator
   title,
   count: 0,
   ref: "",
+  ...over,
+});
+
+/** The row a read by id answers: the fact, and the identity that holds it under its key. */
+const held = (id: string, key: string, over: Partial<MemoryById> = {}): MemoryById => ({
+  found: true,
+  memory_id: id,
+  namespace: "team",
+  memory_key: key,
+  value: null,
+  version: 1,
+  pinned: false,
+  created_at: null,
+  agent: "support",
+  user_id: "-",
+  session_id: "-",
   ...over,
 });
 
@@ -92,11 +113,19 @@ const CARDS = ["Proposals", "Needs a second look", "Out of date", "Startup budge
 beforeEach(() => {
   window.history.replaceState(null, "", "/admin/review_queue?tab=curator");
   resetNamespaceRoleCache();
+  // A test that opens a finding says what the read by id answers.
+  vi.mocked(getMemoryById).mockReset();
 });
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  useStore.setState({ whoami: null, myNamespaces: null, inspectedMemoryKey: null });
+  useStore.setState({
+    whoami: null,
+    myNamespaces: null,
+    inspectedMemoryKey: null,
+    inspectedAgent: "",
+    inspectedOwner: null,
+  });
 });
 
 /** Renders the panel for an admin over `status`, as its read on open answers it. */
@@ -121,6 +150,8 @@ describe("CuratorPanel", () => {
     // One call, for every section of the namespace on screen.
     expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
     expect(cards()).toEqual(CARDS);
+    // No list is as long as the tab asked for, so none says it is cut.
+    expect(screen.queryByText(/are listed/)).toBeNull();
 
     const proposals = within(card("Proposals"));
     for (const [label, value] of [
@@ -185,7 +216,9 @@ describe("CuratorPanel", () => {
     // The guide is measured; the pinned facts say why they are not.
     const budget = within(card("Startup budget"));
     expect(budget.getAllByRole("meter")).toHaveLength(1);
-    expect(budget.getByText("Too many rows to list here")).toBeInTheDocument();
+    // The card lists no row, so its words name what was not measured.
+    expect(budget.getByText("Too many pinned facts to measure")).toBeInTheDocument();
+    expect(budget.queryByText("Too many rows to list here")).toBeNull();
     // A section that was computed and lists nothing says so.
     expect(within(card("Out of date")).getByText("Nothing to do")).toBeInTheDocument();
     expect(cards()).toEqual(CARDS);
@@ -207,14 +240,106 @@ describe("CuratorPanel", () => {
   it("links a finding to its row and prints no op or role name", async () => {
     // The answer names the write of each finding and the role it needs; the tab shows neither.
     const apply = { op: "memory.update_by_id", required_role: "admin", args: { memory_id: "id-refund-window" } };
-    const flagged = { items: FULL.flagged?.items.map((f) => ({ ...f, apply })) ?? [], unavailable: "" };
+    // Two people hold a fact under `tone`, and failed runs relied on the key: a finding each.
+    const tone = (who: string) =>
+      finding("tone", "graded_fails", "Relied on by runs graded fail", { memory_id: `id-tone-${who}`, count: 2 });
+    const flagged = {
+      items: [...(FULL.flagged?.items ?? []), tone("alice"), tone("bob")].map((f) => ({ ...f, apply })),
+      unavailable: "",
+    };
+    const holders: Record<string, MemoryById> = {
+      "id-refund-window": held("id-refund-window", "refund-window"),
+      "id-tone-alice": held("id-tone-alice", "tone", { user_id: "alice" }),
+      "id-tone-bob": held("id-tone-bob", "tone", { user_id: "bob", session_id: "s-9" }),
+    };
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) => must(holders[id], `the row of ${id}`));
     const { container } = await show({ ...FULL, flagged });
-    await userEvent.click(within(card("Needs a second look")).getByRole("button", { name: "refund-window" }));
-    // The drawer opens the fact by its key, whichever agent holds it.
-    expect(useStore.getState().inspectedMemoryKey).toBe("refund-window");
-    expect(useStore.getState().inspectedAgent).toBe("*");
+    const look = within(card("Needs a second look"));
+    const opened = () => {
+      const { inspectedMemoryKey: key, inspectedAgent: agent, inspectedOwner: owner } = useStore.getState();
+      return { key, agent, owner };
+    };
+
+    await userEvent.click(look.getByRole("button", { name: "refund-window" }));
+    // The drawer opens the fact the finding lists, read under the identity that holds it.
+    await waitFor(() =>
+      expect(opened()).toEqual({ key: "refund-window", agent: "support", owner: { user_id: "-", session_id: "-" } }),
+    );
+    // The holder is read by the finding's id, without a high-sensitivity value.
+    const [org, id, opts] = vi.mocked(getMemoryById).mock.calls[0];
+    expect([org, id, opts?.omit_high_value]).toEqual(["acme", "id-refund-window", true]);
+
+    // Each finding of a key two identities hold opens its own holder's fact.
+    const [alice, bob] = look.getAllByRole("button", { name: "tone" });
+    act(() => useStore.getState().inspect(null));
+    await userEvent.click(alice);
+    await waitFor(() =>
+      expect(opened()).toEqual({ key: "tone", agent: "support", owner: { user_id: "alice", session_id: "-" } }),
+    );
+    act(() => useStore.getState().inspect(null));
+    await userEvent.click(bob);
+    await waitFor(() =>
+      expect(opened()).toEqual({ key: "tone", agent: "support", owner: { user_id: "bob", session_id: "s-9" } }),
+    );
+
     expect(container.textContent).not.toMatch(/memory\.|curator\.|_by_id/);
     expect(container.textContent).not.toMatch(/\b(admin|writer|viewer)\b/i);
+  });
+
+  it("says on the row that a finding's fact is gone or could not be read", async () => {
+    await show(FULL);
+    const look = "Needs a second look";
+    const press = (key: string) => userEvent.click(within(card(look)).getByRole("button", { name: key }));
+    const said = (key: string) => within(rowOf(look, key)).findByRole("status");
+
+    // No live row carries the id: the fact was deleted after the tab read it.
+    vi.mocked(getMemoryById).mockResolvedValueOnce({ ...held("", ""), found: false });
+    await press("refund-window");
+    expect(await said("refund-window")).toHaveTextContent("This fact is no longer available.");
+
+    // A row the id names in another namespace is not the fact the tab listed.
+    vi.mocked(getMemoryById).mockResolvedValueOnce(held("id-sla-hours", "sla-hours", { namespace: "restored" }));
+    await press("sla-hours");
+    expect(await said("sla-hours")).toHaveTextContent("This fact is no longer available.");
+    // One line at a time: the row pressed last says why it did not open.
+    expect(within(rowOf(look, "refund-window")).queryByRole("status")).toBeNull();
+
+    vi.mocked(getMemoryById).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    await press("refund-window");
+    expect(await said("refund-window")).toHaveTextContent("This fact could not be read. Try again.");
+    expect(within(rowOf(look, "sla-hours")).queryByRole("status")).toBeNull();
+    // Nothing opened, and no key was read in place of an id.
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(getMemoryById).toHaveBeenCalledTimes(3);
+  });
+
+  it("says a list holds the first findings when it is as long as the tab asked for", async () => {
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => finding(`fact-${i}`, "harm_reported", "Reported harmful"));
+    await show({
+      ...FULL,
+      flagged: { items: many(20), unavailable: "" },
+      stale: { items: many(19), unavailable: "" },
+    });
+    // The tab asks each section for 20 findings; the answer carries no total.
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({ limit: 20 });
+    expect(within(card("Needs a second look")).getByText("The first 20 are listed.")).toBeInTheDocument();
+    expect(within(card("Out of date")).queryByText(/are listed/)).toBeNull();
+    expect(within(card("Worth pinning")).queryByText(/are listed/)).toBeNull();
+  });
+
+  it("moves through the findings with the arrow keys, and leaves them to the page when none is listed", async () => {
+    await show(FULL);
+    // A cancelled key: the list took it, and the first finding has the focus.
+    expect(fireEvent.keyDown(document.body, { key: "ArrowDown" })).toBe(false);
+    expect(within(card("Needs a second look")).getByRole("button", { name: "refund-window" })).toHaveFocus();
+    cleanup();
+
+    // Every list empty, unavailable or absent: the keys scroll the page.
+    const none = { items: [], unavailable: "" };
+    await show({ ...FULL, flagged: { items: [], unavailable: "too_large" }, stale: none, pin: none, unpin: null });
+    expect(fireEvent.keyDown(document.body, { key: "ArrowDown" })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "ArrowUp" })).toBe(true);
   });
 
   it("says the findings are not available when the server lacks the op", async () => {

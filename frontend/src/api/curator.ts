@@ -54,10 +54,12 @@ export interface CuratorStatus {
   unpin?: CuratorFindings | null;
 }
 
-/** POST /v1/curator.status (admin): what in the namespace needs a person, every section. */
+/** POST /v1/curator.status (admin): what in the namespace needs a person, every section.
+ *  `limit` is the most findings a section lists; the answer carries no total. */
 export async function curatorStatus(
   id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts = {},
+  opts: { limit: number } & RequestOpts,
 ): Promise<CuratorStatus> {
-  return post<CuratorStatus>("/v1/curator.status", { org: id.org, namespace: id.namespace }, opts.signal);
+  const body = { org: id.org, namespace: id.namespace, limit: opts.limit };
+  return post<CuratorStatus>("/v1/curator.status", body, opts.signal);
 }
