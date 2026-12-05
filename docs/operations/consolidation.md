@@ -165,9 +165,9 @@ subjects: # "<org>/<subject>": rule
     that already holds access there (a grant, a namespace, a token, a task, or a setting
     such as `LOOM_PLATFORM_ADMINS` names it), a handle the target revoked outright, in
     any org, which no token would sign in as, unless the source revoked that account
-    too, an email any target account signs in with, and an email another account of the
-    bundle lands with, which single sign-on would refuse; it proposes a new handle or
-    `drop`.
+    too, an email that already signs in on the target (as the owner of an active row
+    whose contact it is), and an email another account of the bundle lands with, which
+    single sign-on would refuse; it proposes a new handle or `drop`.
   - **Mappings.** Mapping an account onto a target account gives that account the source
     account's content and grants, and nothing proves a target account's contact email:
     map only the same person.

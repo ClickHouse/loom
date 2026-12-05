@@ -160,8 +160,7 @@ def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     )
     decided = {s.subject: s.action for s in p.subjects}
     assert decided == {**dict.fromkeys(sa, "drop"), "bob@x": "keep"}
-    # `keep` passes the same checks, and refuses a service account, whose token stays, and
-    # an address the source refuses sign-in by.
+    # `keep` passes the same checks, and refuses a service account, whose token stays.
     kept = [f"acme/{s}" for s in sa]
     keep = {"subjects": dict.fromkeys([*p.proposals["subjects"], *kept], "keep")}
     again = _plan(rows, subjects=subjects, target=target, rules=keep)
@@ -248,6 +247,14 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
     out = capsys.readouterr().out
     assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
     assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
+
+
+def test_an_email_subject_is_no_principal_or_end_user_key() -> None:
+    from server.cli.instance_plan import is_email
+
+    assert is_email("Bob@X") and is_email("bob@x")
+    for s in ("sa:ci@x-1a2b3c", "user:bob@x", "Group:eng@x", "acme/user:bob@x", "everyone"):
+        assert not is_email(s), s
 
 
 def test_a_subject_the_source_revoked_maps_onto_no_one() -> None:
@@ -376,10 +383,10 @@ async def test_an_email_the_source_refuses_for_a_revocation_or_scim_is_revoked()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_an_email_signs_in_to_active_rows_only() -> None:
-    """The target's sign-in map holds the active rows by contact email, as sign-in reads
-    them, a namespace that is no account too: not a deleted account, whose link stays
-    linked."""
+def test_an_email_signs_in_as_the_owner_of_an_active_row() -> None:
+    """The target's sign-in map holds, by contact email, the owner each active row signs in
+    as, as sign-in reads them, a namespace that is no account too: not a deleted account,
+    whose link stays linked."""
     from server.cli.instance_import import SIGNS_IN
 
     setup = [
@@ -390,7 +397,7 @@ def test_an_email_signs_in_to_active_rows_only() -> None:
         ddl("sso_links"),
         "INSERT INTO loom.sso_links (email, org, namespace, linked) VALUES ('a@x', 't', 'alice2', 1)",
     ]
-    assert sorted(r["namespace"] for r in run(setup, SIGNS_IN, {})) == ["alice", "team"]
+    assert run(setup, SIGNS_IN, {}) == [{"email": "a@x", "org": "t", "holder": "alice"}] * 2
 
 
 async def test_the_lists_a_statement_binds_fit_one_form_field_each(

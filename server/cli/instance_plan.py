@@ -66,9 +66,9 @@ DROPPED_PREFIXES = (SERVICE_ACCOUNT,)
 
 
 def is_email(subject: str) -> bool:
-    """Whether a grant subject or revocation key is an address: an `@` in a subject of more
-    than one spelling, not a principal (`user:`, `sa:`, ...) or an end user's
-    `<org>/user:<id>` key, whose ids may hold an `@` too."""
+    """Whether a grant subject or revocation key is an address: an `@` in one that is not
+    a one-spelling subject (`sa:`, `user:`, `group:`, `agent:`) or `everyone`, nor an end
+    user's `<org>/user:<id>` key, whose ids may hold an `@` too."""
     return "@" in subject and has_aliases(subject) and not is_reserved_subject(subject)
 
 

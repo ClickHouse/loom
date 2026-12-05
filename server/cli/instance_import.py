@@ -87,20 +87,21 @@ def carried(bundle: Bundle) -> set[tuple[str, str]]:
     return {(o, n) for o, names in bundle.manifest["content"].items() for n in names}
 
 
-# Every row an email signs in to, as sign-in reads them (`login.resolve_identity_for_email`):
-# the active rows whose contact it is, a linked one too (a link's email is the contact of
-# the account it links), and a deleted one, whose links stay, none.
+# Whom an email signs in as, as sign-in reads the rows (`login.resolve_identity_for_email`):
+# the owner of each active row whose contact it is, a linked one too (a link's email is the
+# contact of the account it links), a namespace that is no account too; a deleted row,
+# whose links stay, none.
 SIGNS_IN = (
-    "SELECT lower(contact_email) AS email, org, namespace FROM loom.namespaces FINAL "
-    "WHERE contact_email != '' AND active"
+    "SELECT lower(contact_email) AS email, org, owner_email AS holder FROM loom.namespaces "
+    "FINAL WHERE contact_email != '' AND active"
 )
 
 
 async def load_target(
     ch: Any, target_orgs: Iterable[str]
 ) -> tuple[dict[str, TargetOrg], dict[str, list[str]]]:
-    """Each target org's state the plan reads, and every active row on the deployment by
-    lower-cased contact email (`SIGNS_IN`)."""
+    """Each target org's state the plan reads, and by lower-cased email the
+    `<org>/<subject>` each signs in as on the deployment (`SIGNS_IN`)."""
     orgs = sorted(set(target_orgs))
     p = {"orgs": orgs, "events": [LANDED, MERGED, DONE]}
     rows = await ch.query_all(
@@ -155,7 +156,7 @@ async def load_target(
         )
     signs_in: dict[str, list[str]] = {}
     async for r in stream_rows(ch, SIGNS_IN, {}):
-        signs_in.setdefault(str(r["email"]), []).append(f"{r['org']}/{r['namespace']}")
+        signs_in.setdefault(str(r["email"]), []).append(f"{r['org']}/{r['holder']}")
     return out, signs_in
 
 
