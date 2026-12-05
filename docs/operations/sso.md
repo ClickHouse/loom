@@ -189,8 +189,8 @@ list the group. A refresh that brings no ID token Loom can verify for the same
 email refreshes without the role; while discovery or the provider's keys
 cannot be fetched, the refresh answers 503 and is retried with the role kept.
 A refresh never adds the role: a person added to the group signs in again to
-get it. The provider grants nothing else: namespace roles come from Loom's own
-grants. Taking someone out of the group leaves the `--platform-admin` bots
+get it. The group confers no other role: `viewer`, `writer` and `admin` on a
+namespace come from Loom's own grants. Taking someone out of the group leaves the `--platform-admin` bots
 they registered working: disable those with `loom bot disable`.
 
 ## Bots and CI
