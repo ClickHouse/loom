@@ -569,9 +569,38 @@ other keys of the call are decided, and the proposal leaves the list once it is 
 call answers 422 with `reason: "forgotten"` and writes no row of the batch.
 
 The same batch sent again answers `not_proposed` for each key it decided and writes
-nothing. When a row of the batch changes between the call's read and its write, the call
-answers 503 `ADMISSION_CONTENDED` and writes no row of the batch; the retry answers each
-key. One call's decisions are one insert into the audit log.
+nothing; a decided key that still holds a pending proposal of other text answers
+`changed`, because the hash names none of what is left. When a row of the batch changes
+between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
+writes no row of the batch; the retry answers each key. One call's decisions are one
+insert into the audit log.
+
+### The labelled proposal set
+
+`tests/fixtures/proposal_triage_set.json` holds a set of pending proposals and the `code`
+each one's decision answers, so a change to the decide path is checked with no reviewer
+and no model. Each case is one key: the writes that put it in the queue, the decision a
+script sends for it, and the code of that call, of the same call sent again and of the
+call after a correction. The cases are a plan made before the writer proposes other
+text, a rejection sent with the hash of another text, two pending proposals of one key
+with one text and with two, a text that gains a zero-width space after the plan, an
+acceptance by the proposer and one by a service account (refused whole with 403
+`AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
+list and from its full read, and a proposal written with no token on a server that
+requires none. Three decisions are corrected with ordinary writes: the writer deletes an
+accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
+rejected key again.
+
+`tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
+running server, once as batches, one `memory.proposal_decide` per reviewer and decision,
+and once one key per call. It fails when an answer differs from its label, when a decided
+key does not hold the status of its decision, or when the batches take as many calls,
+and it prints the calls each route made, the keys each decide call decided and the
+undecided keys by code. Against a server that requires a token it leaves out the case
+written with no token and prints which case it left out. It counts calls and undecided
+keys: it does not measure a reviewer's time or whether a decision was right.
+`tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
+no case.
 
 ## Facts that need a second look
 
