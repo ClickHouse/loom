@@ -398,7 +398,9 @@ function measured(state, root) {
  * the repository of that read, from the session's state: a scope resolved
  * again here may name another remote of the checkout, whose key no prompt
  * reads. The value names no file to the server (`files: []`), and its class
- * says a tool measured it.
+ * says a tool measured it. The tag of its kind is `pytest-cost`: the mentor
+ * takes a tag with the word `test` in it for a write about tests, and would
+ * advise the session's agent to ask the tracker (`tracker_unused`).
  */
 export function costPost(sessionId, cwd) {
   try {
@@ -414,7 +416,7 @@ export function costPost(sessionId, cwd) {
       ...held.asked,
       agent: row?.agent || held.asked.agent,
       value: claim(held.repo, next),
-      tags: [`repo:${held.repo}`, `source:${hookClient()}`, "test-cost"],
+      tags: [`repo:${held.repo}`, `source:${hookClient()}`, "pytest-cost"],
       files: [],
       source_class: "external",
       if_match_sha256: row?.sha || "absent",

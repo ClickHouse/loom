@@ -1563,9 +1563,12 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     or more that is over a quarter longer than the row's file takes, and
     any such run takes a row whose file the checkout no longer holds. The key is
     `repo:<id>/test-cost/pytest`, one row a repository in the session's
-    namespace, tagged `repo:<id>`, `source:<client>` and `test-cost`, with
+    namespace, tagged `repo:<id>`, `source:<client>` and `pytest-cost`, with
     `files: []`, so that no file's memory serves it, and
-    `source_class: "external"`. The value is one sentence, which names the
+    `source_class: "external"`. The tag is not `test-cost`: the mentor counts
+    a write whose tag holds the word `test` as one about tests, and from one
+    such write advises an agent that made no tracker call to ask the tracker
+    (`tracker_unused`). The value is one sentence, which names the
     repository by its tag because recall can serve the row in another
     repository of the namespace:
     `In the repository tagged repo:<id>, a whole run of <path> collects

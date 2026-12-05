@@ -1428,7 +1428,7 @@ test("a session's end writes to the key its prompt read, whatever remote the che
   // A first row under the key the prompt read, in that repository's name.
   assert.equal(body.memory_key, KEY);
   assert.equal(body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 140 }));
-  assert.deepEqual(body.tags, [`repo:${REPO}`, "source:claude-code", "test-cost"]);
+  assert.deepEqual(body.tags, [`repo:${REPO}`, "source:claude-code", "pytest-cost"]);
   assert.equal(body.if_match_sha256, "absent");
 });
 
