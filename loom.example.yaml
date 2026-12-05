@@ -3287,7 +3287,8 @@ settings:
   # knowledge_source_mirror_documents_per_pass: 40
 
   # Documents of stopped mirrored sources retired per cleanup pass, independently of the
-  # content-sync budget. Cleanup continues while syncing is switched off. [live]
+  # content-sync budget. Cleanup continues while syncing is switched off. Also the
+  # documents one commit of a worker's turn may report as removed, 500 at most. [live]
   # knowledge_source_retire_documents_per_pass: 40
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a

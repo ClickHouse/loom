@@ -78,7 +78,9 @@ class KnowledgeSourceSync(BaseModel):
     documents_seen: int = 0
     # Documents the turn wrote: new or changed files.
     changed: int = 0
-    # Documents the turn retired: files the source no longer has.
+    # Documents the turn retired: files the source no longer has; for a source assigned
+    # to a worker subject the copies its commits retired, and with revoked access every
+    # copy the source held.
     removed: int = 0
     # Files not ingested: the store gave no https link, no extractor serves their
     # format, the extractor or the source refused them, they are over
@@ -90,7 +92,8 @@ class KnowledgeSourceSync(BaseModel):
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
     # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
     # subject too_large, failed, over_cap (the source is at its document limit) and
-    # over_budget (the namespace's document budget is spent).
+    # over_budget (the model gateway refused the embedding call for the namespace's
+    # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     # Files not written because a live document at their address is another writer's
     # or another source's.

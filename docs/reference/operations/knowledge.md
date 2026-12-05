@@ -980,7 +980,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `done` | `bool` | `False` | End the turn with this commit. |
 | `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
 | `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
-| `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit; one the source holds no copy of is ignored. |
+| `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1008,7 +1008,7 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
 | `mime_type` | `str` | required | What the text is: text/plain or text/markdown. |
 | `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown. |
-| `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`). |
+| `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
 
 | Output field | Type | Meaning |

@@ -1021,12 +1021,23 @@ async def assigned_stored(
     address order past `after`: each live copy's address, the host's document id and
     revision its metadata names, its document hash, and whether its chunks are live
     (`searchable`): a write cut between its document row and its chunks leaves a copy
-    nobody can search. No document text is read."""
+    nobody can search. No document text is read.
+
+    Two statements: the page's addresses, then the copies, with the chunks read up to
+    the page's last address, so a page reads its own chunks and not the rest of the
+    source's. When a copy of the page is retired between the two, the copy that takes
+    its place lies past that address and reads as not searchable: its next upload is
+    answered `unchanged`."""
+    client = ch or _default_client()
+    uris = await assigned_copies(org, namespace, source_id, after, limit, ch=client)
+    if not uris:
+        return []
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} "
-        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String}"
+        "AND startsWith(source_uri, {prefix:String}) "
+        "AND source_uri > {after:String} AND source_uri <= {last:String}"
     )
-    rows = await (ch or _default_client()).query_all(
+    rows = await client.query_all(
         "SELECT source_uri, "
         "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
@@ -1039,6 +1050,7 @@ async def assigned_stored(
             "prefix": assigned_prefix(source_id),
             "actor": SYNC_WORKER_ACTOR,
             "after": after,
+            "last": uris[-1],
             "limit": limit,
         },
     )

@@ -121,7 +121,8 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     over_budget: int = Field(
         default=0,
         ge=0,
-        description="Documents not imported: the namespace's document budget is spent.",
+        description="Documents not imported: the model gateway refused the embedding call "
+        "for the namespace's identity.",
     )
 
 
@@ -186,8 +187,8 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     observations: list[KnowledgeSourceWorkerObservation] = Field(
         default_factory=list,
         description="Documents the upstream no longer serves, at most the deployment's "
-        "`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit; one the source "
-        "holds no copy of is ignored.",
+        "`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more "
+        "than 500; one the source holds no copy of is ignored.",
     )
 
 
@@ -251,9 +252,9 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     worker subject. `status` says what happened: `stored`; `unchanged` (the stored copy
     is searchable and has this revision and text); `too_large` (the text is over
     4,000,000 bytes); `over_cap` (a new document, and the source is at its
-    `max_documents`); `over_budget` (the embedding call was refused for the namespace's
-    budget). Only `stored` writes. 409 SOURCE_ADDRESS_TAKEN when a document another
-    writer made is at the copy's address."""
+    `max_documents`); `over_budget` (the model gateway refused the embedding call for
+    the namespace's identity). Only `stored` writes. 409 SOURCE_ADDRESS_TAKEN when a
+    document another writer made is at the copy's address."""
 
     model_config = _PRIVATE
 
@@ -303,7 +304,8 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         ...,
         max_length=MAX_PAYLOAD_CHARS,
         description="The document's text (`identity`), or base64 of one gzip member of it "
-        "(`gzip`).",
+        f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
+        "invalid input.",
     )
     payload_encoding: Literal["identity", "gzip"] = Field(
         "identity", description="How `payload` carries the text."

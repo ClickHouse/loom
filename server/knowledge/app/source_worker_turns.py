@@ -38,7 +38,7 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -54,7 +54,7 @@ from server.core.errors import (
     SourceAddressTakenError,
     ValidationError,
 )
-from server.core.hashing import sha256_document_text
+from server.core.hashing import sha256_document_text, sha256_text
 from server.core.pg_lease import PublicationPending
 from server.core.ratelimit import admit_route
 from server.core.shielded import finish_cleanup, shielded
@@ -93,6 +93,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
+from server.observability.budget_shape import note_budget_shape
 from server.observability.traffic_class import current_traffic_class
 from server.settings import settings
 
@@ -230,30 +231,17 @@ async def handle_knowledge_source_worker_claim(
         claim = await _take(src)
         if not claim:
             continue
-        lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
         # Another replica of the caller may have ended the source's turn between the
         # read above and the lease: the state read under the lease decides whether a
         # turn starts, and is the one the answer is built from.
-        try:
-            stored = await source_ops._read_state(src)
-        except BaseException:
-            # Nobody was told this claim: its lease is given back, to the end even when
-            # the request was cancelled.
-            await finish_cleanup(
-                _release(lease_name, _holder(claim)), name="knowledge.source.worker.claim.release"
-            )
-            raise
-        fresh = found._replace(
-            state=schedule.turn_state(domain.json_object(stored.get("detail", "")))
-        )
-        if claimable(fresh):
-            with sequential_reads():  # a replica behind the last turn's uploads
-                copies = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
-            return _claimed(fresh, claim, now, copies)
+        started = await _under_lease(found, claim, claimable)
+        if started is not None:
+            return _claimed(started[0], claim, now, started[1])
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
         await shielded(
-            _release(lease_name, _holder(claim)), name="knowledge.source.worker.claim.release"
+            _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
+            name="knowledge.source.worker.claim.release",
         )
     retry = idle
     if next_due is not None:
@@ -261,6 +249,31 @@ async def handle_knowledge_source_worker_claim(
     return KnowledgeSourceWorkerClaimOutput(
         status="none", retry_after_s=retry, attention=waiting[:ATTENTION_MAX]
     )
+
+
+async def _under_lease(
+    found: _Due, claim: str, claimable: Callable[[_Due], bool]
+) -> tuple[_Due, int] | None:
+    """What the turn `claim` just took the lease of starts from: `found` with the sync
+    state read under that lease, and how many copies the source holds; None when that
+    state is not `claimable`. Nobody was told the claim yet, so a read that fails or is
+    cancelled gives the lease back, to the end, before it raises."""
+    src = found.src
+    try:
+        stored = await source_ops._read_state(src)
+        fresh = found._replace(
+            state=schedule.turn_state(domain.json_object(stored.get("detail", "")))
+        )
+        if not claimable(fresh):
+            return None
+        with sequential_reads():  # a replica behind the last turn's uploads
+            return fresh, await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    except BaseException:
+        await finish_cleanup(
+            _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
+            name="knowledge.source.worker.claim.release",
+        )
+        raise
 
 
 async def _take(src: KnowledgeSource) -> str:
@@ -336,7 +349,8 @@ async def current(
     not lapsed. Any failure: CLAIM_LOST, and a row that is gone or has another version
     also releases the lease.
     `ended_ok`: a turn the state records as ended by this claim passes without its
-    lease, which its last commit released. A commit holds `sources_lease`, so no rewrite
+    lease, which its last commit released; without it that turn is CLAIM_LOST, whether
+    or not its lease row is still there. A commit holds `sources_lease`, so no rewrite
     of the row lands between this proof and its write of the state; an upload proves the
     turn again around its storage writes (`_still_current`)."""
     subject = _worker_subject(org)
@@ -360,8 +374,12 @@ async def current(
             raise _lost() from None
         stored = await source_ops._read_state(src)
     state = schedule.turn_state(domain.json_object(stored.get("detail", "")))
-    if ended_ok and state.turn == _turn_id(version, holder) and state.turn_done:
-        return Turn(src, config, holder, None, stored)
+    if state.turn == _turn_id(version, holder) and state.turn_done:
+        # The state decides, not the lease row: a release that failed leaves the row
+        # until it lapses, and a turn that ended lists and uploads nothing.
+        if ended_ok:
+            return Turn(src, config, holder, None, stored)
+        raise _lost()
     try:
         row = await store.turn_holder(lease_name)
     except Exception as e:  # noqa: BLE001 — an unreadable lease row proves no turn
@@ -395,10 +413,14 @@ async def handle_knowledge_source_worker_commit(
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
-    most = int(settings.knowledge_source_retire_documents_per_pass)
+    # The setting has no ceiling, and one bulk delete retires a commit's observations.
+    most = min(
+        int(settings.knowledge_source_retire_documents_per_pass), source_retirements.ASSIGNED_PAGE
+    )
     if len(input.observations) > most:
         raise ValidationError(f"observations: at most {most} a commit")
     name = domain.normalize_name(input.name)
+    revoked = input.done and input.error == "access_revoked"
     async with source_ops.sources_lease(input.org, input.namespace):
         turn = await current(input.org, input.namespace, name, input.claim, ended_ok=True)
         src = turn.src
@@ -434,14 +456,9 @@ async def handle_knowledge_source_worker_commit(
         # Before the checkpoint: a commit never moves the cursor past a removal it did
         # not apply, so a retirement that fails fails the commit.
         answer.retired = await _retire_observed(turn, input)
-        revoked = input.done and input.error == "access_revoked"
-        if revoked:
-            # Queued before the copies go, so whatever this request leaves, and an
-            # upload still in flight, is the retirement worker's. Proved again first: a
-            # lost claim queues nothing.
-            await _still_current(turn)
-            await source_ops._queue_retirement(src, reason=retirement_queue.REVOKED)
-            answer.retired += await _retire_revoked(turn)
+        # What the source's readers are shown as removed: the turn's total so far.
+        retired = (state.retired if state.turn == turn_id else 0) + answer.retired
+        held = await _queue_revoked(turn) if revoked else 0
         after = dict(detail)
         if input.done:
             after = schedule.ended(
@@ -460,6 +477,8 @@ async def handle_knowledge_source_worker_commit(
             turn_seq=input.seq,
             turn_done=input.done,
             counts=input.counts.model_dump(),
+            # With revoked access every copy the source holds goes: the entry is queued.
+            retired=retired + held,
         )
         await store.write_state(
             src.org,
@@ -469,8 +488,14 @@ async def handle_knowledge_source_worker_commit(
             detail=after,
         )
         if input.done:
-            await _release(lease_name, turn.holder)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
+            if not revoked:
+                await _release(lease_name, turn.holder)
+    if revoked:
+        # Outside the sources lease, which every write of the namespace's sources waits
+        # for: the entry is queued and the state written, so the retirement worker
+        # finishes whatever this request's bound leaves.
+        answer.retired += await _retire_revoked(turn, held)
     return answer
 
 
@@ -497,24 +522,46 @@ async def _retire_observed(turn: Turn, input: KnowledgeSourceWorkerCommitInput) 
     return len(held)
 
 
-async def _retire_revoked(turn: Turn) -> int:
-    """Retire the source's copies for at most REVOKED_RETIRE_SECONDS under the turn's
-    own lease, which the commit releases after its write. How many went. A page that
-    fails is no error: the entry is queued and the retirement worker finishes."""
+async def _queue_revoked(turn: Turn) -> int:
+    """Queue the retirement of the copies of a source whose access was revoked, and
+    answer how many it holds. Queued before the state says `revoked` and before the
+    copies go, so whatever the commit leaves, and an upload still in flight, is the
+    retirement worker's. The turn is proved again first: a lost claim queues nothing.
+    The caller holds the sources lease."""
     src = turn.src
-    with sequential_reads():
-        before = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    await _still_current(turn)
+    await source_ops._queue_retirement(src, reason=retirement_queue.REVOKED)
+    with sequential_reads():  # a replica behind the turn's uploads
+        return await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+
+
+async def _retire_revoked(turn: Turn, before: int) -> int:
+    """Retire the source's copies, `before` of them when the entry was queued, for at
+    most REVOKED_RETIRE_SECONDS under the turn's own lease, then give that lease back
+    for the retirement worker, to the end even when the request is cancelled. How many
+    went. A page or a count that fails is no error: the commit is recorded, the entry
+    is queued and the retirement worker finishes."""
+    src = turn.src
+    note_budget_shape("revoked")  # the request retires copies before it answers
+    left = before
     deadline = time.monotonic() + REVOKED_RETIRE_SECONDS
     try:
-        await source_retirements.retire_copies(
-            _retirement(src, retirement_queue.REVOKED), lambda: time.monotonic() >= deadline
-        )
+        try:
+            await source_retirements.retire_copies(
+                _retirement(src, retirement_queue.REVOKED), lambda: time.monotonic() >= deadline
+            )
+        finally:
+            with sequential_reads():
+                left = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
     except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest
         log.warning(
             "knowledge.source.worker: retiring revoked copies stopped: %s", type(e).__name__
         )
-    with sequential_reads():
-        left = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    finally:
+        await shielded(
+            _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder),
+            name="knowledge.source.worker.commit.release",
+        )
     return max(0, before - left)
 
 
@@ -612,7 +659,7 @@ async def handle_knowledge_source_worker_put(
         return KnowledgeSourceWorkerPutOutput(status="too_large")
     except observations.PayloadRefused as e:
         raise ValidationError(str(e)) from None
-    if observations.text_sha256(text) != input.text_sha256:
+    if sha256_text(text) != input.text_sha256:
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
     link, title = _checked_upload(input)
     uri = assigned_uri(src.source_id, input.document_id)
@@ -673,8 +720,8 @@ async def handle_knowledge_source_worker_put(
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put
     except ModelCallRefused:
-        # The gateway refused the embedding call for the namespace's identity (its
-        # budget is spent): nothing was written.
+        # The model gateway refused the embedding call for the namespace's identity,
+        # over its budget or not allowed: nothing was written.
         return KnowledgeSourceWorkerPutOutput(status="over_budget")
     return KnowledgeSourceWorkerPutOutput(status="stored", source_uri=uri)
 

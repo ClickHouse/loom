@@ -61,6 +61,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store.sources import TurnHolder
 from server.memory.domain import trust
+from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -512,6 +513,28 @@ def test_a_claim_that_fails_or_is_cancelled_keeps_no_lease(
     assert _claim().status == "claimed"
 
 
+def test_a_claim_whose_copy_count_fails_keeps_no_lease(world: _World) -> None:
+    """Fails when a claim that took the lease, and whose count of the source's copies
+    then failed or was cancelled, leaves the lease row: nobody was told the claim, and
+    no turn would start on the source for the turn's whole bound."""
+    world.assign()
+    count = world.count_assigned_copies
+    for stopped in (asyncio.CancelledError(), OSError("the count did not answer")):
+
+        async def stops_under_the_lease(
+            org: str, namespace: str, source_id: str, stopped: BaseException = stopped
+        ) -> int:
+            assert world.leases  # the sentinel: the count runs with the lease taken
+            raise stopped
+
+        world.count_assigned_copies = stops_under_the_lease  # type: ignore[method-assign]
+        with pytest.raises(type(stopped)):
+            _claim()
+        assert world.leases == {}
+    world.count_assigned_copies = count  # type: ignore[method-assign]
+    assert _claim().status == "claimed"
+
+
 def test_a_claim_cancelled_while_it_gives_a_lease_back_keeps_no_lease(world: _World) -> None:
     """Fails when a claim that won the lease of a source no longer due, and was
     cancelled during the release, leaves the lease row: nobody was told the claim, and
@@ -876,22 +899,31 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
 
 
 def test_list_and_inspect_show_every_viewer_the_turns_state(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a viewer of the namespace is not shown an assigned source's status,
-    reason and next turn, or is shown the worker's cursor."""
+    reason and next turn and how many copies its turn retired, or is shown the worker's
+    cursor."""
 
     async def accepts(org: str, namespace: str) -> None:
         return None
 
     monkeypatch.setattr(source_ops, "_source_refusal", accepts)
-    world.assign()
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(3):
+        library.seed(src.source_id, f"gone-{n}")
+    # Two commits of the turn retire three copies between them.
+    gone = [{"document_id": f"gone-{n}", "kind": "gone"} for n in range(3)]
+    assert _commit(claim, 1, observations=gone[:2]).retired == 2
     _done(
-        _claim().claim,
+        claim,
+        2,
         listing="partial",
         error="server_off",
         checkpoint="cursor-9",
         counts={"listed": 4, "uploaded": 1, "over_cap": 3},
+        observations=gone[2:],
     )
 
     async def shown() -> tuple[Any, Any]:
@@ -922,10 +954,15 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
             assert (sync.next_due_at, sync.verified_at) == ("", "")
             assert (sync.documents_seen, sync.changed, sync.unconverted) == (4, 1, 3)
             assert sync.unconverted_reasons == {"over_cap": 3}
+            assert sync.removed == 3
             assert entry.max_documents == 2000
             assert "cursor-9" not in entry.model_dump_json()
     finally:
         source_ops.source_access.prepare = original
+    # The count is one turn's: the next turn's first commit starts it again.
+    world.assign()
+    assert _commit(_claim().claim).retired == 0
+    assert world.detail()["retired"] == 0
 
 
 def test_a_commit_refuses_what_is_not_a_commit(world: _World) -> None:
@@ -1694,6 +1731,15 @@ def test_a_commit_holds_observations_to_the_retirement_bound(
     assert _commit(claim, 1, observations=seen[:3]).retired == 3  # the sentinel
     _refused(lambda: _commit(claim, 2, observations=seen), "VALIDATION_FAILED")
     assert len(library.copies(src.source_id)) == 1
+    # A setting above what one bulk delete takes is held to that: a commit over it is
+    # invalid input, never a failure of the delete.
+    monkeypatch.setattr(settings, "knowledge_source_retire_documents_per_pass", 600)
+    many = [{"document_id": f"doc-{n}", "kind": "gone"} for n in range(cleanup.ASSIGNED_PAGE + 1)]
+    for one in many:
+        library.seed(src.source_id, one["document_id"])
+    _refused(lambda: _commit(claim, 2, observations=many), "VALIDATION_FAILED")
+    assert len(library.copies(src.source_id)) == len(many) + 1
+    assert _commit(claim, 2, observations=many[:-1]).retired == cleanup.ASSIGNED_PAGE
 
 
 def test_a_commit_never_moves_the_checkpoint_past_a_removal_it_did_not_apply(
@@ -1822,6 +1868,104 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     removed = dataclasses.replace(entry, reason="removed")
     assert cleanup._blocks_retirement(removed, world.rows["notes"])
     assert _claim().status == "none"
+    # Every reader of the namespace is shown how many copies the revocation retires.
+    shown = schedule.shown(world.detail(), version=src.version, interval=INTERVAL, now=world.now)
+    assert (shown["status"], shown["removed"]) == ("revoked", 3)
+
+
+def test_a_revocation_retires_outside_the_sources_lease(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit that reports revoked access retires the source's copies while
+    it holds the namespace's sources lease, which every other write of the namespace's
+    sources waits for, before the state says `revoked` and the entry is queued, without
+    its budget shape, or keeps the turn's lease when the request is cancelled while it
+    retires."""
+    held = False
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        nonlocal held
+        held = True
+        try:
+            yield
+        finally:
+            held = False
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    turn_lease = domain.turn_lease_name(ORG, HOME, "notes")
+    seen: list[tuple[bool, Any, int, bool, str]] = []
+
+    async def retires(input: Any) -> None:
+        seen.append(
+            (
+                held,
+                world.detail().get("status"),
+                len(world.queued),
+                turn_lease in world.leases,
+                current_budget_shape(),
+            )
+        )
+        await library.bulk_delete(input)
+
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", retires)
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(3):
+        library.seed(src.source_id, f"page-{n}")
+    answer = _done(
+        claim,
+        error="access_revoked",
+        listing="partial",
+        observations=[{"document_id": "page-0", "kind": "gone"}],
+    )
+    # The observed copy goes before the checkpoint, under the sources lease; the rest
+    # once the state is written and that lease is left, under the turn's own.
+    assert seen == [(True, None, 0, True, ""), (False, "revoked", 1, True, "revoked")]
+    commit = OPERATIONS_BY_NAME["knowledge.source.worker.commit"]
+    assert commit.shape_budgets_p99_ms["revoked"] > 1000 * turns.REVOKED_RETIRE_SECONDS
+    assert answer.retired == 3 and library.copies(src.source_id) == []
+    assert world.leases == {}
+
+    async def cancelled(input: Any) -> None:
+        raise asyncio.CancelledError
+
+    world.assign()  # a new row version ends the wait for a person
+    claim = _claim().claim
+    library.seed(src.source_id, "page-9")
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        _done(claim, error="access_revoked", listing="partial")
+    assert world.detail()["status"] == "revoked" and len(world.queued) == 2
+    assert world.leases == {}
+
+
+def test_a_finished_turn_lists_and_uploads_nothing_while_its_lease_row_remains(
+    world: _World, library: _Library
+) -> None:
+    """Fails when a claim whose last commit landed still lists or uploads because its
+    lease row was not deleted (the release failed, or the request was cancelled before
+    it): a copy written after `done` belongs to no turn."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim).status == "stored"
+    assert len(_stored(claim).items) == 1  # the sentinel: the turn lists while it runs
+    release = world.release_turn
+
+    async def fails(lease_name: str, holder: str) -> None:
+        raise OSError("the lease store did not answer")
+
+    world.release_turn = fails  # type: ignore[method-assign]
+    assert _done(claim).status == "ok"
+    world.release_turn = release  # type: ignore[method-assign]
+    assert world.detail()["turn_done"] and world.leases  # ended, the lease row still there
+    writes, reads = library.writes, len(library.stored_reads)
+    _refused(lambda: _put(claim, _upload("page-2")), "CLAIM_LOST")
+    _refused(lambda: _stored(claim), "CLAIM_LOST")
+    assert (library.writes, len(library.stored_reads)) == (writes, reads)
+    assert library.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
+    # The last commit's retry is still answered, and gives the lease back.
+    assert _done(claim).status == "ok" and world.leases == {}
 
 
 def test_a_needed_sign_in_keeps_the_copies(world: _World, library: _Library) -> None:

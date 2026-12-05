@@ -5087,7 +5087,7 @@ export interface KnowledgeSourceWorkerCounts {
   failed?: number;
   /** Documents not imported: the source is at its limit. */
   over_cap?: number;
-  /** Documents not imported: the namespace's document budget is spent. */
+  /** Documents not imported: the model gateway refused the embedding call for the namespace's identity. */
   over_budget?: number;
 }
 
@@ -5118,7 +5118,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   listing?: "complete" | "partial";
   /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protoco */
   error?: string;
-  /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit; one the source holds no copy  */
+  /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
   observations?: KnowledgeSourceWorkerObservation[];
 }
 
@@ -5152,7 +5152,7 @@ export interface KnowledgeSourceWorkerPutInput {
   mime_type: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown. */
   modified_at?: string;
-  /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`). */
+  /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
   payload: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";

@@ -87,6 +87,9 @@ class TurnState:
     # The row version a status that needs a person was decided on.
     decided_version: int = 0
     counts: dict[str, int] = field(default_factory=dict)
+    # Copies the commits of that turn retired; with revoked access, every copy the
+    # source held when its retirement was queued.
+    retired: int = 0
 
 
 def turn_state(detail: dict[str, Any]) -> TurnState:
@@ -109,6 +112,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         reason=_text(detail.get("reason")),
         decided_version=_number(detail.get("decided_version")),
         counts={k: _number(v) for k, v in counts.items()} if isinstance(counts, dict) else {},
+        retired=_number(detail.get("retired")),
     )
 
 
@@ -252,7 +256,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     """What every reader of the namespace sees of an assigned source's sync: the waiting
     request, the last turn's end, status and reason, when the source was last verified
     and when its next turn is due ('' while a person must act), and the turn's counts
-    as the sync block names them."""
+    and the copies it retired as the sync block names them."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -272,6 +276,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         .isoformat(),
         "documents_seen": counts.get("listed", 0),
         "changed": counts.get("uploaded", 0),
+        "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
     }

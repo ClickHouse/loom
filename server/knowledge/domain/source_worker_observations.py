@@ -13,14 +13,12 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import unicodedata
 import zlib
 
-GONE = "gone"
+# The kind of observation that is an inference from a listing, not the upstream's own
+# answer about one document.
 ABSENT = "absent"
-DENIED = "denied"
-KINDS = (GONE, ABSENT, DENIED)
 
 MAX_TITLE_CHARS = 512  # not a setting: the put op's wire contract
 # The longest payload a put parses: twice the text a copy may have, so a text over that
@@ -93,11 +91,6 @@ def inflate(payload: str, encoding: str, *, limit: int) -> str:
         raise PayloadRefused("payload: the text is not UTF-8") from None
 
 
-def text_sha256(text: str) -> str:
-    """The hash a worker computes over the text it uploads."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def clean_title(title: str) -> str:
     """A title as it is stored: each control character a space, MAX_TITLE_CHARS at
     most."""
@@ -107,9 +100,6 @@ def clean_title(title: str) -> str:
 
 __all__ = [
     "ABSENT",
-    "DENIED",
-    "GONE",
-    "KINDS",
     "MAX_PAYLOAD_CHARS",
     "MAX_STORED_PAGE_BYTES",
     "MAX_TITLE_CHARS",
@@ -119,5 +109,4 @@ __all__ = [
     "absent_refusal",
     "clean_title",
     "inflate",
-    "text_sha256",
 ]

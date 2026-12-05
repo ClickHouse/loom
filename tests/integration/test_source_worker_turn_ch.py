@@ -444,7 +444,29 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
         assert refused.json()["detail"]["code"] == "CLAIM_LOST"
     left = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
     assert [i["document_id"] for i in left.json()["items"]] == ["page-1"]
-    # The next claim counts the copy against the source's cap.
+    # A page reads the chunks of its own addresses: the copies of each page are
+    # searchable, and the pages together list every copy once.
+    for n in (2, 3):
+        more = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload(f"page-{n}", f"The worker's page {n}.")},
+        )
+        assert more.status_code == 200 and more.json()["status"] == "stored", more.text[:300]
+    paged = {**mine, "limit": 2}
+    first = _post(control_plane_url, worker, "knowledge.source.worker.stored", paged).json()
+    assert len(first["items"]) == 2 and first["next"]
+    rest = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**paged, "after": first["next"]},
+    ).json()
+    listed = first["items"] + rest["items"]
+    assert sorted(i["document_id"] for i in listed) == ["page-1", "page-2", "page-3"]
+    assert all(i["searchable"] for i in listed) and rest["next"] == ""
+    # The next claim counts the copies against the source's cap.
     done = _post(
         control_plane_url,
         worker,
@@ -452,7 +474,7 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
         {**mine, "seq": 1, "done": True, "listing": "partial"},
     )
     assert done.status_code == 200, done.text[:300]
-    assert _claimed(control_plane_url, worker, org)["source"]["remaining_documents"] == 1999
+    assert _claimed(control_plane_url, worker, org)["source"]["remaining_documents"] == 1997
 
 
 @pytest.mark.parametrize(

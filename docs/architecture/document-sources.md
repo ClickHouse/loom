@@ -173,7 +173,9 @@ the claim gives the lease back and tries the next source. Each commit reads the
 registry row fresh: any rewrite of the row since the claim (an item change, a pause, a
 removal, a rewrite by an older build) changes its version, which ends the turn and
 releases its lease. A commit also needs the lease row to name the claim's holder and not
-to have lapsed. A source whose removal is queued is not claimed. The audit log records
+to have lapsed. After a turn's last commit only that commit's retry is answered:
+`stored` and `put` with the claim answer `CLAIM_LOST`, whether or not the lease row is
+still there. A source whose removal is queued is not claimed. The audit log records
 each commit with the source, the worker subject, the counts and the outcome, never the
 claim or the checkpoint; a claim writes no audit row, no trace input and no idempotency
 record.
@@ -190,31 +192,38 @@ error code.
 
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
-`text/markdown`), the text as `payload` and the text's `text_sha256`. A payload is the
-text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream. Loom
-inflates at most one byte past the 4,000,000 byte bound and answers `status: too_large`
-for a text over it. A stream that is cut short or followed by more data, a text that is
-not UTF-8, a hash that is not the text's, and a link that is not an `https` address are
-refused with 422, and no refusal repeats the payload. The title loses its control
-characters and is cut at 512 characters.
+`text/markdown`), an optional `modified_at` (when the host last changed the document,
+ISO 8601 with an offset), the text as `payload` and the text's `text_sha256`. A payload
+is the text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream, at
+most 8,000,000 characters; a longer payload is refused as invalid input. Loom inflates
+at most one byte past the 4,000,000 byte bound and answers `status: too_large` for a
+text over it. A stream that is cut short or followed by more data, a text that is not
+UTF-8, a hash that is not the text's, a `modified_at` that is not such a time, and a
+link that is not an `https` address are refused with 422, and no refusal repeats the
+payload. The title loses its control characters and is cut at 512 characters.
 
 The copy is written at `source-doc:<source id>:<sha256 of the document id>` by one
 upsert on the knowledge write path, as `source_class` `imported`, with the tags
 `source:<name>` and `source-id:<source id>`, and with the host's id, revision and link
-in its metadata. The answer's `status` says what happened:
+in its metadata, and `modified_at` as `source_modified_at`. The answer's `status` says
+what happened:
 
-| `status`      | Meaning                                                                                   |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `stored`      | The copy is written; `source_uri` is its address.                                         |
-| `unchanged`   | A searchable copy of this revision and this text is already there; nothing is written.    |
-| `too_large`   | The text is over the bound; nothing is written.                                           |
-| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written. |
-| `over_budget` | The namespace's budget refused the embedding call; nothing is written.                    |
+| `status`      | Meaning                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `stored`      | The copy is written; `source_uri` is its address.                                              |
+| `unchanged`   | A searchable copy of this revision and this text is already there; nothing is written.         |
+| `too_large`   | The text is over the bound; nothing is written.                                                |
+| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written.      |
+| `over_budget` | The model gateway refused the embedding call for the namespace's identity; nothing is written. |
 
 Loom decides `unchanged` from the stored row: the same revision, the hash the row
 builder would write, and a copy that has live chunks. A copy whose chunks never landed
-is written again. A live document at the address that carries another actor is never
-replaced: `put` answers 409 `SOURCE_ADDRESS_TAKEN`. The write proves the turn three
+is written again. The cap is one count of the source's live copies before the write,
+with no lock between the two: puts of new documents in flight together can each count
+below `max_documents` and all be stored, so a source can pass its cap by the number of
+puts in flight. `over_budget` is any refusal of the gateway for that identity, over its
+budget or not allowed. A live document at the address that carries another actor is
+never replaced: `put` answers 409 `SOURCE_ADDRESS_TAKEN`. The write proves the turn three
 times: when the request arrives, before the embedding call, and again immediately before
 the storage writes, where it reads the lease's holder and the registry row's version. A
 turn that ended meanwhile answers `CLAIM_LOST` and writes nothing. A proof that finds
@@ -226,7 +235,8 @@ source is removed is retired by the queue, which waits out a turn's bound
 **What Loom holds.** `stored` answers a page of the source's own key range in address
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and
-1,000,000 bytes; `next` is the cursor of the following page, empty at the end. The
+1,000,000 bytes; `next` is the cursor of the following page, empty at the end. A page
+reads its addresses first and then the chunks of that address range alone. The
 worker compares the pages with its listing to find what to upload and what to report
 removed.
 
@@ -238,17 +248,22 @@ when the turn is `full`, the source's selection is listed, and the commit says
 `listing: complete` with no error and `counts.listed` above zero. Any other commit that
 carries one is refused whole with 422 and writes nothing, so a listing that failed or
 came back empty retires no copy. A commit carries at most
-`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations. A document the source
-holds no copy of is ignored. The copies are retired in one bulk delete under the turn's
+`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations and never more than 500,
+the bound of one bulk delete. A document the source holds no copy of is ignored. The
+copies are retired in one bulk delete under the turn's
 lease, with one `knowledge.delete` audit row that carries the source id, the count and
 the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
-removal that was not applied. The answer's `retired` is the number of copies retired.
+removal that was not applied. The answer's `retired` is the number of copies retired,
+and the source's `sync.removed` is the total its turn's commits retired.
 
-**Revoked access.** A last commit with `error: access_revoked` queues a retirement
-entry with `reason` `revoked`, retires the source's copies for at most 10 seconds under
-the turn's lease, writes the status `revoked` and releases the lease. The
-`knowledge_source_retire` worker retires what is left, as for a removal. The row stays
-active and keeps its name; `reconnect_required` retires nothing.
+**Revoked access.** Under the namespace's source lease, a last commit with
+`error: access_revoked` queues a retirement entry with `reason` `revoked` and writes
+the status `revoked`. Outside that lease, so that no other write of the namespace's
+sources waits for it, it then retires the source's copies for at most 10 seconds under
+the turn's lease and releases the lease. The `knowledge_source_retire` worker retires
+what is left, as for a removal. `sync.removed` counts every copy the source held when
+the entry was queued. The row stays active and keeps its name; `reconnect_required`
+retires nothing.
 
 **Who a copy names.** A copy carries the sync worker's actor,
 `worker:knowledge-source-sync`, not the actor of the token that uploaded it. This is
@@ -286,7 +301,7 @@ nothing is due.
 
 A status that waits for a person is pinned to the row version it was decided on, so
 assigning the source again offers it once more. The documents a turn leaves out because
-the source reached `max_documents` or the namespace's document budget is spent are
+the source reached `max_documents` or the model gateway refused their embedding call are
 counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
 `sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
 request under the namespace's source lease; a turn clears the request it started with,

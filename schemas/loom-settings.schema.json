@@ -3818,7 +3818,7 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off."
+          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
