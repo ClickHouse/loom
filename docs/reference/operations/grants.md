@@ -143,7 +143,7 @@ List a namespace's open invitations.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_InviteEntry]` | The namespace's invitations not yet accepted, cancelled or expired, newest first; at most 200. |
+| `rows` | `list[_InviteEntry]` | The namespace's open links that still admit someone (not accepted, cancelled or expired, and with a maker who still stands), newest first; at most 200. |
 
 ## `grants.pending_for_me`
 

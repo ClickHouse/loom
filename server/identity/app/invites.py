@@ -31,7 +31,6 @@ from server.auth.fail_closed import reset, unreadable
 from server.auth.grant_claims import invite_change
 from server.auth.revocation import is_revoked
 from server.auth.self_signup import valid_signup_email
-from server.core.ch import own_write_reads
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
@@ -61,9 +60,9 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import invite_mail
 from server.identity.app.grants import (
-    _enforce_code_ceiling,
-    _enforce_principal_target,
     create_grant,
+    enforce_code_ceiling,
+    enforce_principal_target,
 )
 from server.identity.domain import invites as domain
 from server.identity.store import grants as grants_repo
@@ -132,7 +131,7 @@ async def _held(org: str, person: str) -> str | None:
 
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     person = _person(input.to)
-    _enforce_principal_target(input.namespace, person)
+    enforce_principal_target(input.namespace, person)
     subject = await _held(input.org, person)
     if subject is not None:
         return await _granted(input, subject)
@@ -150,7 +149,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
         raise ValidationError(f"{person!r} is not an email address")
     if settings.oauth_login_provider == "oidc":
         return await _granted(input, person)
-    await _enforce_code_ceiling(input.org, input.namespace, input.role)
+    await enforce_code_ceiling(input.org, input.namespace, input.role)
     if not await namespaces_repo.is_active(input.org, input.namespace):
         raise NotFoundError(
             f"{input.org}/{input.namespace} is not an active namespace: register or restore it "
@@ -351,9 +350,9 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
 
     async with invite_change(invite.org, invite.namespace, invite.invite_id):
         granted_to = await canonical_subject(invite.org, subject)
-        # Right after the grant's own write: another replica may not have it yet.
-        with own_write_reads():
-            held = await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
+        # Read with sequential consistency, as every read under the claim is: right after
+        # the grant's own write, another replica may not have it yet.
+        held = await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
         if held is not None and grant_rank(held.role) >= grant_rank(invite.role):
             return
         current = await invites_repo.get(invite.org, invite.namespace, invite.invite_id)

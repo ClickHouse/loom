@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { setSavedNamespace } from "../api";
 import { acceptInvite } from "../api/invites";
@@ -13,16 +13,16 @@ import { useStore } from "../lib/state";
 
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
-  takeInviteLink();
+  const taken = takeInviteLink();
   try {
     const v = JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null") as Partial<InviteLink> | null;
     if (v && typeof v.secret === "string" && typeof v.org === "string" && typeof v.namespace === "string") {
       return { secret: v.secret, org: v.org, namespace: v.namespace };
     }
   } catch {
-    /* unreadable: no invitation */
+    /* unreadable: only the link the address carried */
   }
-  return null;
+  return taken;
 }
 
 function drop(): void {
@@ -33,18 +33,29 @@ function drop(): void {
   }
 }
 
-/** The invitation link this tab opened (`lib/inviteLink.ts` keeps it through a single sign-on), for the
- *  signed-in person to accept. */
+/** The invitation link this tab opened, for the signed-in person to accept. */
 export function InvitationCard() {
   const [link, setLink] = useState(stashed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The server refused the link: 404 when it is used, cancelled or expired, 422 when this
-  // account cannot accept it. Only Close is left.
+  // The server refused the link: RESOURCE_NOT_FOUND when it is used, cancelled or expired,
+  // VALIDATION_FAILED when this account cannot accept it. Only Close is left.
   const [refused, setRefused] = useState(false);
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
   const navigate = useStore((s) => s.navigate);
+  // A link pasted into a tab already on this page changes only the fragment.
+  useEffect(() => {
+    const opened = () => {
+      const next = stashed();
+      if (!next) return;
+      setLink(next);
+      setRefused(false);
+      setError(null);
+    };
+    window.addEventListener("hashchange", opened);
+    return () => window.removeEventListener("hashchange", opened);
+  }, []);
   if (!link) return null;
 
   // A link to another org is accepted only signed in there: the server refuses it here.
@@ -68,8 +79,9 @@ export function InvitationCard() {
         setSavedNamespace(out.namespace);
       }
     } catch (e) {
-      // Any other refusal (an ended session, a rate limit) keeps the link for a retry.
-      if (e instanceof ApiError && (e.status === 404 || e.status === 422)) {
+      // Only the server's refusal of the link drops it: an ended session, a rate limit or a
+      // replica that does not serve the op yet keeps it for a retry.
+      if (e instanceof ApiError && (e.code === "RESOURCE_NOT_FOUND" || e.code === "VALIDATION_FAILED")) {
         drop();
         setRefused(true);
       }

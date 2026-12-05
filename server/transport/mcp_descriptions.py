@@ -475,12 +475,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A handle an account or a live grant holds, or an email verified for an "
         "account, is granted at once; any other email gets "
         "a single-use invitation link (emailed when the server sends mail) to pass "
-        "on, or, where sign-in is single sign-on only, a grant as typed; a handle no "
-        "account holds is refused."
+        "on, or, where sign-in is single sign-on only, a grant as typed; any other "
+        "handle is refused."
     ),
     "grants.list_invites": (
         "List a namespace's open invitations: the address, role, maker and expiry "
-        "of each link not yet accepted, cancelled or expired. Caller must be admin."
+        "of each link that still admits someone. Caller must be admin."
     ),
     "grants.cancel_invite": (
         "Cancel an open invitation by its invite_id, so its link admits nobody. "

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import * as invites from "../api/invites";
+import { toast } from "../components/Toast";
 import { useStore } from "../lib/state";
 import { MembersDialog } from "./MembersDialog";
 
@@ -14,6 +15,10 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listGrants: vi.fn(async () => ({ rows: [] })),
   createGrant: vi.fn(async () => ({})),
+}));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
 }));
 vi.mock("../api/invites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/invites")>()),
@@ -76,7 +81,8 @@ describe("MembersDialog invites a person", () => {
   it("grants an account's handle at once, under the subject the server names", async () => {
     vi.mocked(invites.invite).mockResolvedValue({ ...invited, outcome: "granted", subject: "robin", invite_id: "" });
     await add("Robin");
-    await waitFor(() => expect(invites.invite).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer", "ok"));
+    expect(invites.invite).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
   });

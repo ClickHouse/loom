@@ -11,16 +11,19 @@ export interface InviteLink {
   namespace: string;
 }
 
-/** Take an invitation link out of the address into this tab's session. */
-export function takeInviteLink(): void {
+/** Take an invitation link out of the address into this tab's session, and return it. */
+export function takeInviteLink(): InviteLink | null {
   const { hash, pathname, search } = window.location;
-  if (!hash.startsWith("#invite=")) return;
+  if (!hash.startsWith("#invite=")) return null;
   history.replaceState(history.state, "", pathname + search);
   const p = new URLSearchParams(hash.slice(1));
-  const link = { secret: p.get("invite"), org: p.get("org"), namespace: p.get("namespace") };
+  const [secret, org, namespace] = [p.get("invite"), p.get("org"), p.get("namespace")];
+  if (!secret || !org || !namespace) return null;
+  const link = { secret, org, namespace };
   try {
-    if (link.secret && link.org && link.namespace) sessionStorage.setItem(INVITE_LINK, JSON.stringify(link));
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify(link));
   } catch {
-    /* no session storage: the link is opened again once signed in */
+    /* no session storage: the card holds it until the page goes */
   }
+  return link;
 }

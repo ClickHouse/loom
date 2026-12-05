@@ -21,7 +21,7 @@ import pytest
 from server.auth import fail_closed
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.ch import sequential_reads_active
+from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
@@ -156,7 +156,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     @contextlib.asynccontextmanager
     async def claimed(*_a: Any) -> AsyncIterator[None]:
         await anyio.lowlevel.checkpoint()  # the lease's own round trip, where a cancel lands
-        yield
+        with own_write_reads():  # as the real claim reads under it
+            yield
 
     async def send(to: str, **kw: Any) -> bool:
         w.mail.append({"to": to, **kw})
@@ -175,7 +176,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod, "creator_account_active", account_active)
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)
     monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
-    monkeypatch.setattr(mod, "_enforce_code_ceiling", no_ceiling)
+    monkeypatch.setattr(mod, "enforce_code_ceiling", no_ceiling)
     monkeypatch.setattr(mod, "invite_change", claimed)
     monkeypatch.setattr(mod.invite_mail, "send_invite", send)
 

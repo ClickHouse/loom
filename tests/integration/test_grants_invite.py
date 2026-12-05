@@ -6,24 +6,12 @@ LOOM_CH_*)."""
 from __future__ import annotations
 
 import uuid
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 from tests.integration._resources import unique_org
-
-
-def _person_token(*, org: str, subject: str, namespaces: list[str], roles: list[str]) -> str:
-    from server.auth.jwt import mint_token
-
-    return mint_token(
-        subject=subject,
-        org=org,
-        namespaces=namespaces,
-        roles=roles,
-        ttl_seconds=600,
-        is_service_account=False,
-    )
 
 
 def _post(base: str, token: str, op: str, payload: dict) -> httpx.Response:
@@ -38,11 +26,13 @@ def _register(base: str, token: str, org: str, namespace: str, owner: str) -> No
 
 
 def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
-    control_plane_url: str,
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     org = unique_org("invite")
     ns = f"ns-{uuid.uuid4().hex[:8]}"
-    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    admin = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
     _register(control_plane_url, admin, org, ns, "ann-admin")
 
     r = _post(
@@ -59,7 +49,13 @@ def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
     assert [row["email"] for row in listed.json()["rows"]] == ["robin@example.com"]
 
     # The person signs in under a handle that is not the email.
-    person = _person_token(org=org, subject="robin", namespaces=[f"home-{ns}"], roles=["viewer"])
+    person = mint_test_token(
+        is_service_account=False,
+        org=org,
+        subject="robin",
+        namespaces=[f"home-{ns}"],
+        roles=["viewer"],
+    )
     body = {"org": org, "namespace": ns, "secret": secret}
     r = _post(control_plane_url, person, "grants.accept_invite", body)
     assert r.status_code == 200, r.text
@@ -70,17 +66,25 @@ def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
     assert [(g["role"], g["granted_by"]) for g in mine] == [("writer", "ann-admin")]
 
     # Spent: a second open of the link admits nobody, and it is no longer listed.
-    other = _person_token(org=org, subject="someone", namespaces=[f"x-{ns}"], roles=["viewer"])
+    other = mint_test_token(
+        is_service_account=False,
+        org=org,
+        subject="someone",
+        namespaces=[f"x-{ns}"],
+        roles=["viewer"],
+    )
     again = _post(control_plane_url, other, "grants.accept_invite", body)
     assert again.status_code == 404, again.text
     listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
     assert listed.json()["rows"] == []
 
 
-def test_a_handle_no_account_holds_is_refused(control_plane_url: str) -> None:
+def test_a_handle_no_account_holds_is_refused(control_plane_url: str, mint_test_token: Any) -> None:
     org = unique_org("invite")
     ns = f"ns-{uuid.uuid4().hex[:8]}"
-    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    admin = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
     _register(control_plane_url, admin, org, ns, "ann-admin")
     r = _post(
         control_plane_url,
@@ -93,13 +97,19 @@ def test_a_handle_no_account_holds_is_refused(control_plane_url: str) -> None:
     assert all(g["subject"] != "no-such-handle" for g in grants.json()["rows"])
 
 
-def test_a_handle_an_account_signs_in_as_is_granted_at_once(control_plane_url: str) -> None:
+def test_a_handle_an_account_signs_in_as_is_granted_at_once(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     org = unique_org("invite")
     ns = f"ns-{uuid.uuid4().hex[:8]}"
     home = f"home-{ns}"
-    person = _person_token(org=org, subject="robin", namespaces=[home], roles=["admin"])
+    person = mint_test_token(
+        is_service_account=False, org=org, subject="robin", namespaces=[home], roles=["admin"]
+    )
     _register(control_plane_url, person, org, home, "robin")
-    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    admin = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
     _register(control_plane_url, admin, org, ns, "ann-admin")
     r = _post(
         control_plane_url,
@@ -116,13 +126,19 @@ def test_a_handle_an_account_signs_in_as_is_granted_at_once(control_plane_url: s
 
 
 def test_a_handle_a_grant_names_is_held_and_an_email_a_row_names_is_not(
-    control_plane_url: str,
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A grant under a handle is a person the org knows; an email a row's owner or a
     grant names is whatever its writer typed, so it still gets a link."""
     org = unique_org("invite")
     ns, other = f"ns-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
-    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns, other], roles=["admin"])
+    admin = mint_test_token(
+        is_service_account=False,
+        org=org,
+        subject="ann-admin",
+        namespaces=[ns, other],
+        roles=["admin"],
+    )
     _register(control_plane_url, admin, org, ns, "ann-admin")
     _register(control_plane_url, admin, org, other, "platform@acme.example")
     body = {"org": org, "namespace": other, "subject": "Dana-Ext", "role": "viewer"}
@@ -148,10 +164,14 @@ def _invite(base: str, token: str, org: str, ns: str, to: str) -> tuple[str, str
     return made["invite_id"], parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
 
 
-def test_a_cancelled_link_is_unlisted_and_admits_nobody(control_plane_url: str) -> None:
+def test_a_cancelled_link_is_unlisted_and_admits_nobody(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     org = unique_org("invite")
     ns = f"ns-{uuid.uuid4().hex[:8]}"
-    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    admin = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
     _register(control_plane_url, admin, org, ns, "ann-admin")
     invite_id, secret = _invite(control_plane_url, admin, org, ns, "robin@example.com")
 
@@ -160,27 +180,45 @@ def test_a_cancelled_link_is_unlisted_and_admits_nobody(control_plane_url: str) 
     assert (r.status_code, r.json()) == (200, {"cancelled": True}), r.text
     listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
     assert listed.json()["rows"] == []
-    person = _person_token(org=org, subject="robin", namespaces=[f"home-{ns}"], roles=["viewer"])
+    person = mint_test_token(
+        is_service_account=False,
+        org=org,
+        subject="robin",
+        namespaces=[f"home-{ns}"],
+        roles=["viewer"],
+    )
     accept = {"org": org, "namespace": ns, "secret": secret}
     assert _post(control_plane_url, person, "grants.accept_invite", accept).status_code == 404
 
 
-def test_a_link_stops_when_its_maker_loses_admin(control_plane_url: str) -> None:
+def test_a_link_stops_when_its_maker_loses_admin(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     org = unique_org("invite")
     ns = f"ns-{uuid.uuid4().hex[:8]}"
-    ann = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
+    ann = mint_test_token(
+        is_service_account=False, org=org, subject="ann-admin", namespaces=[ns], roles=["admin"]
+    )
     _register(control_plane_url, ann, org, ns, "ann-admin")  # ann's admin is her own grant
     _, secret = _invite(control_plane_url, ann, org, ns, "robin@example.com")
 
     # Another admin stays, so ann's grant can go.
     grant = {"org": org, "namespace": ns, "subject": "bea-admin", "role": "admin"}
     assert _post(control_plane_url, ann, "grants.create", grant).status_code == 200
-    bea = _person_token(org=org, subject="bea-admin", namespaces=[ns], roles=["admin"])
+    bea = mint_test_token(
+        is_service_account=False, org=org, subject="bea-admin", namespaces=[ns], roles=["admin"]
+    )
     revoke = {"org": org, "namespace": ns, "subject": "ann-admin"}
     r = _post(control_plane_url, bea, "grants.revoke", revoke)
     assert r.status_code == 200 and r.json()["revoked"] is True, r.text
 
-    person = _person_token(org=org, subject="robin", namespaces=[f"home-{ns}"], roles=["viewer"])
+    person = mint_test_token(
+        is_service_account=False,
+        org=org,
+        subject="robin",
+        namespaces=[f"home-{ns}"],
+        roles=["viewer"],
+    )
     accept = {"org": org, "namespace": ns, "secret": secret}
     r = _post(control_plane_url, person, "grants.accept_invite", accept)
     assert r.status_code == 404, r.text

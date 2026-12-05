@@ -648,10 +648,10 @@ def test_a_grant_to_a_principal_in_another_case_is_refused(subject: str) -> None
     """In another case, or after a `/` (the shape of an end user's revocation
     key): no token carries such a subject, so no grant names one."""
     from server.core.errors import ValidationError
-    from server.identity.app.grants import _enforce_principal_target
+    from server.identity.app.grants import enforce_principal_target
 
     with pytest.raises(ValidationError, match="well-formed principal"):
-        _enforce_principal_target("col-hr", subject)
+        enforce_principal_target("col-hr", subject)
 
 
 @pytest.mark.parametrize(
@@ -1221,11 +1221,11 @@ def test_a_grant_to_everyone_reaches_every_member_of_the_org(org_state: dict[str
 def test_everyone_holds_grants_on_collections_only_and_no_token_is_it() -> None:
     from server.core.errors import ValidationError
     from server.core.principals import is_reserved_subject
-    from server.identity.app.grants import _enforce_principal_target
+    from server.identity.app.grants import enforce_principal_target
 
-    _enforce_principal_target("col-hr", "everyone")
+    enforce_principal_target("col-hr", "everyone")
     with pytest.raises(ValidationError, match="collections only"):
-        _enforce_principal_target("team", "everyone")
+        enforce_principal_target("team", "everyone")
     assert is_reserved_subject("Everyone"), "no token, in any case, is everyone"
 
 

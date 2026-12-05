@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listMine } from "../api";
@@ -9,9 +9,8 @@ import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { InvitationCard } from "./InvitationCard";
 
-// An invitation link's secret rides in the fragment; the card (or a single sign-on as it starts)
-// moves it into the tab's session so a sign-in keeps it, and the card accepts it as the
-// signed-in person.
+// An invitation link's secret rides in the fragment; the card moves it into the tab's session
+// and accepts it as the signed-in person.
 
 vi.mock("../api/invites", () => ({ acceptInvite: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({
@@ -87,7 +86,7 @@ describe("InvitationCard", () => {
     vi.mocked(acceptInvite).mockRejectedValue(
       new ApiError({
         status: 404,
-        code: "NOT_FOUND",
+        code: "RESOURCE_NOT_FOUND",
         message: "this invitation link is used, cancelled or expired: ask for a new one",
       }),
     );
@@ -98,6 +97,46 @@ describe("InvitationCard", () => {
     expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
     expect(useStore.getState().identity?.namespace).toBe("home");
+  });
+
+  it("keeps the link when the 404 is not the server's refusal of it", async () => {
+    // A replica of the previous build answers an op it does not serve with a bare 404.
+    vi.mocked(acceptInvite).mockRejectedValueOnce(new ApiError({ status: 404, message: "Not Found" }));
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled());
+    expect(acceptInvite).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+  });
+
+  it("shows a link pasted into a tab already on the page", async () => {
+    render(<InvitationCard />);
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("holds the link itself where session storage is refused", () => {
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      render(<InvitationCard />);
+      expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+      expect(window.location.hash).toBe("");
+    } finally {
+      refuse.mockRestore();
+      history.replaceState(null, "", "/");
+    }
   });
 
   it("keeps the link and Accept through an outage", async () => {

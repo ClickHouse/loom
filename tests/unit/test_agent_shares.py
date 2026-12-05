@@ -365,7 +365,7 @@ def test_a_share_refuses_the_row_read_under_the_grants_claim(
     monkeypatch.setattr(grants_app.grants_repo, "find_active_grant", find_active_grant)
     monkeypatch.setattr(grants_app.grants_repo, "insert_row", insert_row)
     monkeypatch.setattr(grants_app, "grant_change", lambda *a: _Claim())
-    monkeypatch.setattr(grants_app, "_enforce_code_ceiling", no_ceiling)
+    monkeypatch.setattr(grants_app, "enforce_code_ceiling", no_ceiling)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     check = agent_shares._made_by("sa:fleet:a", "sa:fleet:b", "fleet-a")
     body = GrantsCreateInput(org="acme", namespace="fleet-a", subject="sa:fleet:b", role=role)

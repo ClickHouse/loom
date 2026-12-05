@@ -78,7 +78,7 @@ async def adopt_namespace(
     return now
 
 
-async def _enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
+async def enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
     """On a code namespace `writer` does not exist; a reader (viewer) or maintainer (admin)
     may be granted or approved by anyone the transport's ADMIN gate let through: an org
     admin or a current maintainer of that repository."""
@@ -147,7 +147,7 @@ def _refuse_approval_below(current: str, target: str, input: GrantsApproveInput)
     )
 
 
-def _enforce_principal_target(namespace: str, subject: str) -> None:
+def enforce_principal_target(namespace: str, subject: str) -> None:
     """A personal collection keeps its one grant; a group, an agent or
     `everyone` holds grants only on collections; a `user:`/`group:`/`agent:`
     subject needs a well-formed id."""
@@ -199,8 +199,8 @@ async def create_grant(
     not write over, checked on the row read under the grant's claim. `issuer`
     is stamped as `granted_by` in place of the caller: the maker of an
     invitation the caller accepts."""
-    await _enforce_code_ceiling(input.org, input.namespace, input.role)
-    _enforce_principal_target(input.namespace, input.subject)
+    await enforce_code_ceiling(input.org, input.namespace, input.role)
+    enforce_principal_target(input.namespace, input.subject)
     async with _group_held(input.org, input.subject):
         now = await _create_grant(input, may_replace, issuer)
     return GrantsCreateOutput(
@@ -613,7 +613,7 @@ async def _write_revoke(
 
 async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutput:
     """Approve or reject a pending grant. No-op if it doesn't exist."""
-    _enforce_principal_target(input.namespace, input.subject)
+    enforce_principal_target(input.namespace, input.subject)
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
     if out.decision == "approve" and out.role == "admin":
@@ -659,7 +659,7 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     target_role = input.role or pending_role or row.role
     if input.decision == "approve" and not no_base_access:
         _refuse_approval_below(row.role, str(target_role), input)
-    await _enforce_code_ceiling(input.org, input.namespace, str(target_role))
+    await enforce_code_ceiling(input.org, input.namespace, str(target_role))
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
     from server.auth.context import current_auth

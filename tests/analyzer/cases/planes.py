@@ -178,6 +178,7 @@ _FILL_INERT = frozenset(
     {
         "namespace_validate",
         "grants",
+        "_grants_invites",
         "context_offload",
         "knowledge",
         "_memory_consolidate",
@@ -240,6 +241,7 @@ HANDLER_MODULES = (
     ("_knowledge_reads", "server.knowledge.app.document_reads"),
     ("_knowledge_dedup", "server.knowledge.app.dedup"),
     ("grants", "server.identity.app.grants"),
+    ("_grants_invites", "server.identity.app.invites"),
     ("policy", "server.identity.app.history_policy_ops"),
     ("learnings", "server.memory.app.learnings"),
     ("blacklist", "server.memory.app.blacklist"),
