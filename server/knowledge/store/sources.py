@@ -29,6 +29,7 @@ from typing import Any, Literal, NamedTuple
 
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
@@ -42,6 +43,7 @@ from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    STATE_KEY_PREFIX,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     WorkerSourceHistory,
@@ -595,6 +597,73 @@ async def read_states(
         }
         for r in rows
     }
+
+
+# The org's sources shown to every reader of their namespace (`domain.served`) whose last
+# turn failed, newest failure first, each row with how many there are. The state of a
+# removed source stays, so the registry's active row is joined in; a mirror's own state
+# rows and a mirrored or worker source's are left out. `provider_removed` ends only a meet
+# recording source's turn, which the sync does not count as failed.
+def _failing_sources_sql(scope: str) -> str:
+    return f"""
+SELECT
+    namespace,
+    substring(state_key, {{start:UInt64}}) AS source_name,
+    JSONExtractString(detail, 'status') AS status,
+    count() OVER () AS failing
+FROM {STATE_TABLE} FINAL
+WHERE org = {{org:String}}
+  AND startsWith(state_key, {{prefix:String}})
+  AND {not_reserved_sql()}{scope}
+  AND JSONExtractString(detail, 'status') NOT IN ('', 'ok', 'provider_removed')
+  AND (namespace, state_key) IN (
+      SELECT namespace, concat({{prefix:String}}, name)
+      FROM {TABLE} FINAL
+      WHERE org = {{org:String}} AND active
+        AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+        AND NOT {WORKER_HISTORY}
+  )
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {{org:String}} AND active = false
+  )
+ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
+LIMIT {{limit:UInt64}}
+"""
+
+
+async def failing_sources(
+    org: str,
+    *,
+    sample: int,
+    scope: str,
+    scope_params: dict[str, Any],
+    ch: _CHClient | None = None,
+) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources shown to their namespace's readers ended their last
+    turn failing, and `sample` of them ({namespace, name, status}), the latest first.
+    `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
+    the caller cannot read (`collection_clause`), `""` only for a caller that reads
+    every one."""
+    rows = await (ch or _default_client()).query_all(
+        _failing_sources_sql(scope),
+        params={
+            **scope_params,
+            "org": org,
+            "prefix": STATE_KEY_PREFIX,
+            "start": len(STATE_KEY_PREFIX) + 1,
+            "limit": sample,
+        },
+    )
+    failing = int(rows[0]["failing"]) if rows else 0
+    return failing, [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["source_name"]),
+            "status": str(r["status"]),
+        }
+        for r in rows
+    ]
 
 
 async def write_state(

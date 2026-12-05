@@ -2894,6 +2894,52 @@ export interface CostSummaryOutput {
   cache_saved_usd?: number;
 }
 
+export interface CuratorStatusInput {
+  org: string;
+  namespace: string;
+  sections?: Array<"proposals" | "flagged" | "stale">;
+  limit?: number;
+}
+
+export interface CuratorProposals {
+  pending?: number;
+  oldest_days?: number;
+  filed_7d?: number;
+  decided_7d?: number;
+  over_scan_cap?: boolean;
+  unavailable?: string;
+}
+
+export interface CuratorFindings {
+  items?: CuratorFinding[];
+  unavailable?: string;
+}
+
+export interface CuratorFinding {
+  memory_id: string;
+  memory_key: string;
+  code: string;
+  title: string;
+  count?: number;
+  ref?: string;
+  apply?: TuneApply | null;
+}
+
+export interface TuneApply {
+  op: string;
+  via?: "op" | "admin_route" | "environment";
+  args: Record<string, unknown>;
+  args_complete?: boolean;
+  required_role: string;
+  guard: string;
+}
+
+export interface CuratorStatusOutput {
+  proposals?: CuratorProposals | null;
+  flagged?: CuratorFindings | null;
+  stale?: CuratorFindings | null;
+}
+
 export interface DecisionChainInput {
   org: string;
   namespace: string;
@@ -9014,15 +9060,6 @@ export interface TuneEvidence {
   documents?: string[];
 }
 
-export interface TuneApply {
-  op: string;
-  via?: "op" | "admin_route" | "environment";
-  args: Record<string, unknown>;
-  args_complete?: boolean;
-  required_role: string;
-  guard: string;
-}
-
 export interface ChunkingPreview {
   before: ChunkStats;
   after: ChunkStats;
@@ -9214,11 +9251,24 @@ export interface OpsIncident {
   age_s?: number | null;
 }
 
+export interface OpsIncidentSources {
+  failing?: number;
+  sample?: OpsFailingSource[];
+  read?: "read" | "not_permitted" | "unread";
+}
+
+export interface OpsFailingSource {
+  namespace: string;
+  name: string;
+  status: string;
+}
+
 export interface OpsIncidentsOutput {
   status: "ok" | "degraded";
   incidents?: OpsIncident[];
   window_minutes: number;
   requests: "read" | "not_permitted" | "unread";
+  sources?: OpsIncidentSources;
 }
 
 export interface OpsProjectionFailuresListInput {
@@ -11268,6 +11318,7 @@ export type OpName =
   | "cost.budget_status"
   | "cost.record_turns"
   | "cost.summary"
+  | "curator.status"
   | "decision.chain"
   | "decision.outcome"
   | "decision.precedents"
@@ -11661,6 +11712,7 @@ export interface OpMap {
   "cost.budget_status": { input: CostBudgetStatusInput; output: CostBudgetStatusOutput };
   "cost.record_turns": { input: CostRecordTurnsInput; output: CostRecordTurnsOutput };
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
+  "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
   "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
@@ -12054,6 +12106,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
@@ -12352,4 +12405,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 390;
+export const GENERATED_OP_COUNT = 391;

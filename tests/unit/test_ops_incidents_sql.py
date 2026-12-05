@@ -1,8 +1,10 @@
-"""The two statements ops.incidents reads, on clickhouse-local over the production tables:
-the failure streaks of this deployment's enabled workers, and the org's calls per SLO
-class that failed on the server."""
+"""The statements ops.incidents reads, on clickhouse-local over the production tables:
+the failure streaks of this deployment's enabled workers, the org's calls per SLO class
+that failed on the server, and the org's document sources whose last turn failed."""
 
 from __future__ import annotations
+
+from typing import Any
 
 import pytest
 
@@ -111,3 +113,137 @@ async def test_the_request_read_sums_the_orgs_classes_in_the_window() -> None:
     assert await read("o2") == [("interactive", 50, 0)]
     assert await read("o3") == [("read", 10, 10)]
     assert await read("o4") == []
+
+
+_MIRROR = "acl-" + "a" * 24
+
+# (org, namespace, source, access, credential mode, source kind, active, version)
+_REGISTRY = [
+    ("o1", "team", "decks", "namespace", "shared", "gdrive", 1, 1),
+    ("o1", "ops", "runbooks", "namespace", "shared", "notion", 1, 1),
+    ("o1", "team", "notes", "namespace", "shared", "gdrive", 1, 1),
+    ("o1", "team", "fixed", "namespace", "shared", "gdrive", 1, 1),
+    ("o1", "team", "broke", "namespace", "shared", "gdrive", 1, 1),
+    ("o1", "team", "drive", "mirrored", "shared", "gdrive", 1, 1),  # a mirrored source
+    ("o1", "team", "mine", "mirrored", "connected", "notion", 1, 1),  # a person's own
+    ("o1", "team", "linked", "namespace", "connected", "gdrive", 1, 1),  # a connected one
+    ("o1", _MIRROR, "drive-id", "namespace", "shared", "gdrive", 1, 1),  # in a mirror
+    ("o1", "team", "gone", "namespace", "shared", "gdrive", 1, 1),
+    ("o1", "team", "gone", "namespace", "shared", "gdrive", 0, 2),  # removed since
+    ("o1", "team", "agent", "namespace", "shared", "mcp", 1, 1),  # a worker source
+    ("o1", "team", "meet", "namespace", "shared", "recording", 1, 1),
+    ("o1", "team", "fresh", "namespace", "shared", "gdrive", 1, 1),
+    ("o1", "paused", "old", "namespace", "shared", "gdrive", 1, 1),  # an inactive namespace
+    ("o2", "team", "decks", "namespace", "shared", "gdrive", 1, 1),  # another org's
+    ("o1", "col-board", "minutes", "namespace", "shared", "gdrive", 1, 1),  # a collection's
+]
+
+# (org, namespace, state key, status, last turn, version)
+_STATES = [
+    ("o1", "team", "knowledge_source:decks", "credential_invalid", "2026-03-02T00:00:00+00:00", 1),
+    ("o1", "ops", "knowledge_source:runbooks", "rate_limited", "2026-03-03T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:notes", "ok", "2026-03-04T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:fixed", "failed", "2026-03-01T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:fixed", "ok", "2026-03-05T00:00:00+00:00", 2),  # recovered
+    ("o1", "team", "knowledge_source:broke", "ok", "2026-02-01T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:broke", "failed", "2026-03-01T00:00:00+00:00", 2),
+    ("o1", "team", "knowledge_source:drive", "failed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:mine", "credential_invalid", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:linked", "failed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", _MIRROR, "knowledge_source:drive-id", "failed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:gone", "failed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:agent", "failed", "2026-03-09T00:00:00+00:00", 1),
+    # A meet recording source, whose turn the sync does not count as failed.
+    ("o1", "team", "knowledge_source:meet", "provider_removed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:fresh", "", "", 1),  # asked for, never run
+    ("o1", "paused", "knowledge_source:old", "failed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "team", "code_cursor:main", "failed", "2026-03-09T00:00:00+00:00", 1),  # no source's
+    ("o2", "team", "knowledge_source:decks", "failed", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "col-board", "knowledge_source:minutes", "failed", "2026-03-08T00:00:00+00:00", 1),
+]
+
+
+def _source_rows() -> list[str]:
+    registry = ", ".join(
+        f"('{o}', '{ns}', '{name}', '{access}', '{mode}', '{kind}', {active}, {v})"
+        for o, ns, name, access, mode, kind, active, v in _REGISTRY
+    )
+    states = ", ".join(
+        f"('{o}', '{ns}', '{key}', '"
+        + (f'{{"status": "{status}", "last_synced_at": "{at}"}}' if status else "{}")
+        + f"', {v})"
+        for o, ns, key, status, at, v in _STATES
+    )
+    return [
+        ddl("knowledge_sources"),
+        ddl("code_index_state"),
+        ddl("namespaces"),
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, access, "
+        "credential_mode, source_kind, active, version) "
+        "SELECT o, ns, n, generateUUIDv4(), a, m, k, act, v FROM values("
+        "'o String, ns String, n String, a String, m String, k String, act Bool, v UInt64', "
+        f"{registry})",
+        f"INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version) "
+        f"VALUES {states}",
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, active) VALUES "
+        "('o1', 'team', '', true), ('o1', 'paused', '', false)",
+    ]
+
+
+async def test_the_sources_read_counts_and_samples_the_orgs_own_failing_sources() -> None:
+    from server.knowledge.store import sources
+
+    ch: Any = LocalCH(*_source_rows())
+
+    # No collection clause: a platform admin, or auth off, reads every collection.
+    failing, sample = await sources.failing_sources(
+        "o1", sample=5, scope="", scope_params={}, ch=ch
+    )
+
+    assert failing == 4
+    assert sample == [
+        {"namespace": "col-board", "name": "minutes", "status": "failed"},
+        {"namespace": "ops", "name": "runbooks", "status": "rate_limited"},
+        {"namespace": "team", "name": "decks", "status": "credential_invalid"},
+        {"namespace": "team", "name": "broke", "status": "failed"},
+    ]
+    failing, sample = await sources.failing_sources(
+        "o1", sample=2, scope="", scope_params={}, ch=ch
+    )
+    assert failing == 4 and [s["name"] for s in sample] == ["minutes", "runbooks"]
+    assert await sources.failing_sources("o2", sample=5, scope="", scope_params={}, ch=ch) == (
+        1,
+        [{"namespace": "team", "name": "decks", "status": "failed"}],
+    )
+    assert await sources.failing_sources("o3", sample=5, scope="", scope_params={}, ch=ch) == (
+        0,
+        [],
+    )
+
+
+@pytest.mark.parametrize("readable", [[], ["col-board"]], ids=["no-grant", "granted"])
+async def test_the_sources_read_leaves_out_the_collections_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, readable: list[str]
+) -> None:
+    """The fragment `collection_clause` gives an org admin, run on the statement."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.auth import context
+    from server.knowledge.store import sources
+
+    admin = SimpleNamespace(has_role=lambda role: False)
+    monkeypatch.setattr(context, "current_auth", lambda: admin)
+    monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=readable))
+    where, params = await context.collection_clause("o1")
+    ch: Any = LocalCH(*_source_rows())
+
+    failing, sample = await sources.failing_sources(
+        "o1", sample=5, scope=where, scope_params=params, ch=ch
+    )
+
+    names = [s["name"] for s in sample]
+    if readable:
+        assert (failing, names) == (4, ["minutes", "runbooks", "decks", "broke"])
+    else:
+        assert (failing, names) == (3, ["runbooks", "decks", "broke"])
