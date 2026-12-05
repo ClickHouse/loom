@@ -87,10 +87,8 @@ def carried(bundle: Bundle) -> set[tuple[str, str]]:
     return {(o, n) for o, names in bundle.manifest["content"].items() for n in names}
 
 
-# Whom an email signs in as: the owner of each active row whose contact it is, any row a
-# sign-in by the address can reach (single sign-on, `login.resolve_identity_for_email`,
-# directly or once a password links it, and password login, `login._check_credentials`),
-# a namespace that is no account too; a deleted row, whose links stay, none.
+# Whom each email signs in as: the owner of every active row whose contact it is, the rows
+# single sign-on (`login.resolve_identity_for_email`) and password login read.
 SIGNS_IN = (
     "SELECT lower(contact_email) AS email, org, owner_email AS holder FROM loom.namespaces "
     "FINAL WHERE contact_email != '' AND active"
@@ -244,8 +242,8 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     target revoked outright, so no token for it would sign in (`_claim_problems`), a
     refusal this deployment cannot compile, a created namespace whose refusals would pass
     the regex budget, a memory the target cannot store or a merge would lose the expiry
-    action of (`_landing_problem`), an original missing from the bundle. Each is added as
-    a problem."""
+    action of (`_landing_problem`), a document whose address the Postgres authority
+    cannot store, an original missing from the bundle. Each is added as a problem."""
     from pydantic import ValidationError as ModelError
 
     from server.core.errors import ValidationError

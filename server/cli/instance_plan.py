@@ -67,8 +67,8 @@ DROPPED_PREFIXES = (SERVICE_ACCOUNT,)
 
 def is_email(subject: str) -> bool:
     """Whether a grant subject or revocation key is an address: an `@` in one that is not
-    a one-spelling subject (`sa:`, `user:`, `group:`, `agent:`) or `everyone`, nor an end
-    user's `<org>/user:<id>` key, whose ids may hold an `@` too."""
+    a one-spelling subject (`sa:`, `user:`, `group:`, `agent:`, its prefix in any case) or
+    `everyone`, nor an end user's `<org>/user:<id>` key, whose ids may hold an `@` too."""
     return "@" in subject and has_aliases(subject.lower()) and not is_reserved_subject(subject)
 
 
@@ -595,7 +595,8 @@ def _plan_subject(o: _Org, subject: str) -> None:
             note = "revoked on the source: its grants stay behind" if revoked else ""
             o.subject(SubjectDecision(o.org, subject, "keep", subject, note=note))
         return
-    if subject.lower().startswith(DROPPED_PREFIXES):  # the gate folds its case
+    # A grant to `SA:ci` admits the `sa:ci` token: the gate folds case.
+    if subject.lower().startswith(DROPPED_PREFIXES):
         if action == "keep":
             o.problem(
                 f"{subject!r} is a service account, whose credentials do not move: its owner "

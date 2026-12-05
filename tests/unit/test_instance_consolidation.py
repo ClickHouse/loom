@@ -1462,20 +1462,28 @@ async def test_the_dry_run_names_a_document_address_postgres_cannot_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority `knowledge.upsert` refuses a document whose address holds
-    a NUL character, which a ClickHouse source can hold: the apply would stop at it."""
+    a NUL character, which a ClickHouse source can hold: the apply would stop at it, in a
+    created namespace or a merged one, but not in one it skips."""
     from server.cli import instance_import as imp
     from server.cli.instance_plan import Plan
     from server.core import pg
 
     w = BundleWriter(tmp_path / "b")
     with w.section("documents") as sink:
-        for uri in ("file:///ok", "file:///bad\x00name"):
-            sink.write({"org": "acme", "namespace": "notes", "source_uri": uri, "user_id": "-"})
+        for ns, uri in (
+            ("notes", "file:///ok"),
+            *((ns, "file:///bad\x00name") for ns in ("notes", "team", "old")),
+        ):
+            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "user_id": "-"})
     w.finish({"source": {"deployment_id": SOURCE}})
     p = Plan(
         bundle="b",
         orgs={"acme": "acme"},
-        namespaces=[NsDecision("acme", "notes", "acme", "notes", "create")],
+        namespaces=[
+            NsDecision("acme", "notes", "acme", "notes", "create"),
+            NsDecision("acme", "team", "acme", "team", "merge"),
+            NsDecision("acme", "old", "acme", "old", "skip"),
+        ],
         subjects=[],
         problems=[],
         proposals={},
@@ -1484,8 +1492,9 @@ async def test_the_dry_run_names_a_document_address_postgres_cannot_store(
     assert p.problems == []  # the ClickHouse authority stores it
     monkeypatch.setattr(pg, "enabled", lambda: True)
     await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
-    assert len(p.problems) == 1 and "'file:///bad\\x00name'" in p.problems[0], p.problems
-    assert "source_uri holds a NUL character" in p.problems[0]
+    assert [x.split(" document ")[0] for x in p.problems] == ["acme/notes", "acme/team"]
+    assert all("'file:///bad\\x00name'" in x for x in p.problems), p.problems
+    assert all("source_uri holds a NUL character" in x for x in p.problems)
 
 
 async def test_the_dry_run_names_the_refusals_the_target_cannot_take(
