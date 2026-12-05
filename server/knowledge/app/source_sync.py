@@ -91,6 +91,7 @@ import base64
 import contextlib
 import dataclasses
 import functools
+import itertools
 import logging
 import time
 from collections import Counter, defaultdict
@@ -513,22 +514,24 @@ def _in_turn(
     the never-synced ones, say), the orgs take turns, and within an org its namespaces, so
     one tenant's many sources never hold a pass's turns from the others. Sources of one
     namespace keep the order given."""
-    at = [synced_at(src) for src in sources]
-    in_ns = _places(range(len(sources)), lambda i: (at[i], sources[i].org, sources[i].namespace))
-    by_turn = sorted(range(len(sources)), key=lambda i: (in_ns[i], sources[i].namespace))
-    in_org = _places(by_turn, lambda i: (at[i], sources[i].org))
-    order = sorted(range(len(sources)), key=lambda i: (at[i], in_org[i], sources[i].org))
-    return [sources[i] for i in order]
+    tied: dict[str, dict[str, dict[str, list[KnowledgeSource]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(list))
+    )
+    for src in sources:
+        tied[synced_at(src)][src.org][src.namespace].append(src)
+    order: list[KnowledgeSource] = []
+    for at in sorted(tied):
+        orgs = tied[at]
+        order += _round_robin(
+            _round_robin(orgs[org][ns] for ns in sorted(orgs[org])) for org in sorted(orgs)
+        )
+    return order
 
 
-def _places(indices: Iterable[int], group: Callable[[int], tuple[str, ...]]) -> dict[int, int]:
-    """Each index's place among the earlier indices of its group, in the order given."""
-    seen: dict[tuple[str, ...], int] = {}
-    places: dict[int, int] = {}
-    for i in indices:
-        places[i] = seen.get(group(i), 0)
-        seen[group(i)] = places[i] + 1
-    return places
+def _round_robin(lists: Iterable[list[KnowledgeSource]]) -> list[KnowledgeSource]:
+    """The first of each list, then the second of each, and so on."""
+    rows = itertools.zip_longest(*lists)
+    return [src for row in rows for src in row if src is not None]
 
 
 async def _start_mirrored(

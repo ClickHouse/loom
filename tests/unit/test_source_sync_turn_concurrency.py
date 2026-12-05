@@ -163,7 +163,7 @@ async def test_the_namespaces_of_one_org_take_turns(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_one_namespaces_never_synced_sources_keep_their_order(monkeypatch) -> None:
+async def test_never_synced_sources_of_one_namespace_keep_their_order(monkeypatch) -> None:
     turns = _phase(monkeypatch, 1)
     names = ["w2", "w0", "w1"]
     await _run_sources([_src(n) for n in names])
