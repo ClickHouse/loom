@@ -19,6 +19,7 @@ vi.mock("../api/invites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/invites")>()),
   invite: vi.fn(),
   listInvites: vi.fn(async () => ({ rows: [], truncated: false })),
+  cancelInvite: vi.fn(async () => ({ cancelled: true })),
 }));
 vi.mock("../lib/sharedReads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/sharedReads")>()),
@@ -78,4 +79,30 @@ it("makes one invitation for a submit while one is in flight", async () => {
   answer(invited);
   await screen.findByRole("status");
   expect(invites.invite).toHaveBeenCalledTimes(1);
+});
+
+it("takes the link down once its invitation is cancelled from the list", async () => {
+  vi.mocked(invites.invite).mockResolvedValue(invited);
+  vi.mocked(invites.listInvites).mockResolvedValue({
+    rows: [
+      {
+        invite_id: "abc",
+        email: "pat@example.com",
+        role: "viewer" as const,
+        created_by: "ann",
+        created_at: "2026-12-04T12:00:00Z",
+        expires_at: "2026-12-11T12:00:00Z",
+        stopped: false,
+      },
+    ],
+    truncated: false,
+  });
+  const user = userEvent.setup();
+  render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
+  await waitFor(() => expect(field).toBeEnabled());
+  await user.type(field, "pat@example.com{Enter}");
+  await screen.findByText(/No account in this org has verified pat@example\.com/);
+  await user.click(await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" }));
+  await waitFor(() => expect(screen.queryByText(/No account in this org has verified/)).toBeNull());
 });

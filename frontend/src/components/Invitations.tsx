@@ -40,8 +40,19 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
 
 /** The namespace's open invitations, each with Cancel; nothing while there are none, and a
  *  failed read with Retry. `version` changes to read them again after an invitation is made.
- *  `onJoined` reads the members again when a link turns out to have been used meanwhile. */
-export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; version: number; onJoined: () => void }) {
+ *  `onJoined` reads the members again when a link turns out to have been used meanwhile;
+ *  `onClosed` names each link closed here, so a card showing it can come down. */
+export function OpenInvitations({
+  scope,
+  version,
+  onJoined,
+  onClosed,
+}: {
+  scope: Scope;
+  version: number;
+  onJoined: () => void;
+  onClosed: (inviteId: string) => void;
+}) {
   const [read, setRead] = useState<OpenInvite[]>([]);
   // Links closed from here: a read begun before the cancel can still list them, and a closed
   // link never opens again.
@@ -86,6 +97,7 @@ export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; ve
     try {
       const out = await cancelInvite(scope, row.invite_id);
       setClosed((ids) => new Set(ids).add(row.invite_id));
+      onClosed(row.invite_id);
       if (!out.cancelled) {
         // Accepted or expired between the read and the click: the person may be in.
         toast(`The invitation to ${row.email} was already used or had expired`, "info");

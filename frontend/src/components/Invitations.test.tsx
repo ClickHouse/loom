@@ -63,7 +63,9 @@ const open = {
 describe("OpenInvitations", () => {
   it("marks a link whose maker can no longer invite here, and still cancels it", async () => {
     vi.mocked(listInvites).mockResolvedValue({ rows: [{ ...open, stopped: true }], truncated: false });
-    render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />);
+    render(
+      <OpenInvitations onClosed={() => {}} scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />,
+    );
     expect(await screen.findByText("stopped: made by ann, who can no longer invite here")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel the invitation to pat@example.com" })).toBeEnabled();
   });
@@ -71,7 +73,9 @@ describe("OpenInvitations", () => {
   it("lists the open invitations and cancels one", async () => {
     vi.mocked(listInvites).mockResolvedValue({ rows: [open], truncated: false });
     const user = userEvent.setup();
-    render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />);
+    render(
+      <OpenInvitations onClosed={() => {}} scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />,
+    );
     await user.click(await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" }));
     expect(cancelInvite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "abc");
     await waitFor(() => expect(screen.queryByRole("region", { name: "Open invitations" })).toBeNull());
@@ -84,9 +88,9 @@ describe("OpenInvitations", () => {
       .mockImplementationOnce(() => new Promise((r) => (answer = r)));
     const scope = { org: "dev", namespace: "team" };
     const user = userEvent.setup();
-    const { rerender } = render(<OpenInvitations scope={scope} version={0} onJoined={() => {}} />);
+    const { rerender } = render(<OpenInvitations onClosed={() => {}} scope={scope} version={0} onJoined={() => {}} />);
     const cancel = await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" });
-    rerender(<OpenInvitations scope={scope} version={1} onJoined={() => {}} />);
+    rerender(<OpenInvitations onClosed={() => {}} scope={scope} version={1} onJoined={() => {}} />);
     await user.click(cancel);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Open invitations" })).toBeNull());
     answer({ rows: [open, { ...open, invite_id: "def", email: "lee@example.com" }], truncated: false });
@@ -99,7 +103,9 @@ describe("OpenInvitations", () => {
     vi.mocked(cancelInvite).mockResolvedValueOnce({ cancelled: false });
     const onJoined = vi.fn();
     const user = userEvent.setup();
-    render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} onJoined={onJoined} />);
+    render(
+      <OpenInvitations onClosed={() => {}} scope={{ org: "dev", namespace: "team" }} version={0} onJoined={onJoined} />,
+    );
     expect(await screen.findByText(/by user 42,/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel the invitation to pat@example.com" }));
     await waitFor(() => expect(onJoined).toHaveBeenCalledTimes(1));
@@ -111,7 +117,9 @@ describe("OpenInvitations", () => {
       .mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants unreadable" }))
       .mockResolvedValueOnce({ rows: [{ ...open, email: "lee@example.com" }], truncated: false });
     const user = userEvent.setup();
-    render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />);
+    render(
+      <OpenInvitations onClosed={() => {}} scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />,
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the invitations: grants unreadable");
     await user.click(screen.getByRole("button", { name: "Retry loading the invitations" }));
     expect(await screen.findByText("lee@example.com")).toBeInTheDocument();
@@ -122,9 +130,9 @@ describe("OpenInvitations", () => {
       .mockResolvedValueOnce({ rows: [open], truncated: false })
       .mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants unreadable" }));
     const scope = { org: "dev", namespace: "team" };
-    const { rerender } = render(<OpenInvitations scope={scope} version={0} onJoined={() => {}} />);
+    const { rerender } = render(<OpenInvitations onClosed={() => {}} scope={scope} version={0} onJoined={() => {}} />);
     expect(await screen.findByText("pat@example.com")).toBeInTheDocument();
-    rerender(<OpenInvitations scope={scope} version={1} onJoined={() => {}} />);
+    rerender(<OpenInvitations onClosed={() => {}} scope={scope} version={1} onJoined={() => {}} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't refresh the invitations: grants unreadable");
     expect(screen.getByText("pat@example.com")).toBeInTheDocument();
   });
@@ -134,7 +142,9 @@ describe("OpenInvitations", () => {
     ["none", []],
   ])("says when the server read only the newest invitations, with %s left to show", async (_, rows) => {
     vi.mocked(listInvites).mockResolvedValue({ rows, truncated: true });
-    render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />);
+    render(
+      <OpenInvitations onClosed={() => {}} scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />,
+    );
     expect(await screen.findByText("Only the newest 200 invitations were read.")).toBeInTheDocument();
   });
 });

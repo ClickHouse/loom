@@ -24,6 +24,7 @@ vi.mock("../api/invites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/invites")>()),
   invite: vi.fn(),
   listInvites: vi.fn(async () => ({ rows: [], truncated: false })),
+  cancelInvite: vi.fn(async () => ({ cancelled: true })),
 }));
 
 const invited = {
@@ -79,6 +80,30 @@ describe("MembersDialog invites a person", () => {
     const open = await screen.findByRole("region", { name: "Open invitations" });
     expect(open).toHaveTextContent("pat@example.com");
     expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
+  it("takes the link down once its invitation is cancelled from the list", async () => {
+    vi.mocked(invites.invite).mockResolvedValue(invited);
+    vi.mocked(invites.listInvites).mockResolvedValue({
+      rows: [
+        {
+          invite_id: "abc",
+          email: "pat@example.com",
+          role: "writer" as const,
+          created_by: "ann",
+          created_at: "2026-12-04T12:00:00Z",
+          expires_at: "2026-12-11T12:00:00Z",
+          stopped: false,
+        },
+      ],
+      truncated: false,
+    });
+    await add("pat@example.com");
+    await screen.findByText(/Emailed an invitation to pat@example\.com/);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" }));
+    await waitFor(() => expect(screen.queryByText(/send them this link/)).toBeNull());
   });
 
   it("grants an account's handle at once, under the subject the server names", async () => {
