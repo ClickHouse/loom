@@ -2,10 +2,13 @@
 rows Loom already holds. The proposal queue in counts, the accepted facts with a harm
 report or a failed graded run, and the served facts whose linked code or source document
 changed; each finding names `memory.update_by_id`, guarded by the fact's current content
-hash, for a person to run under their own name. The sections are read side by side, then
-one read cites the live revision of every fact they list. No model is called and nothing
-is written. The transport admits a namespace admin with a whole-namespace read scope
-before any read here (docs/architecture/curator.md)."""
+hash, for a person to run under their own name. The primer measures the guide and the
+pinned facts against the startup context's budgets, and two more lists name the facts
+served day after day (`memory.pin`) and the pins nobody labels as used
+(`memory.unpin`). The sections are read side by side, then one read cites the live
+revision of every fact they list. No model is called and nothing is written. The
+transport admits a namespace admin with a whole-namespace read scope before any read
+here (docs/architecture/curator.md)."""
 
 from __future__ import annotations
 
@@ -14,11 +17,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
+from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorFindings,
+    CuratorPrimer,
     CuratorProposals,
     CuratorStatusInput,
     CuratorStatusOutput,
@@ -26,6 +32,13 @@ from server.memory.api.models_curator import (
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.domain import curator as codes
+from server.memory.domain.context_layout import (
+    _tokens_estimate,
+    author_label,
+    escape_data,
+    guide_item,
+    tokens_of,
+)
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
@@ -55,23 +68,37 @@ class _Section:
     unavailable: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class _Pin:
+    """A pinned fact and the tokens its value spends at startup."""
+
+    memory_id: str
+    tokens: int
+
+
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
     wanted = set(input.sections) or set(codes.SECTIONS)
     org, ns = input.org, input.namespace
-    proposals, flagged, stale = await asyncio.gather(
+    proposals, flagged, stale, pin, (primer, unpin) = await asyncio.gather(
         _proposals(org, ns) if "proposals" in wanted else _not_asked(),
         _flagged(org, ns, input.limit) if "flagged" in wanted else _not_asked(),
         _stale(org, ns, input.limit) if "stale" in wanted else _not_asked(),
+        _pin(org, ns, input.limit) if "pin" in wanted else _not_asked(),
+        _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
     )
     # One read for the report: the live revision of every fact its lists show.
-    shown = {f.memory_id for s in (flagged, stale) if s is not None for f in s.listed}
+    lists = (flagged, stale, pin, unpin)
+    shown = {f.memory_id for s in lists if s is not None for f in s.listed}
     revisions = await revisions_for(
         org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()
     )
     return CuratorStatusOutput(
         proposals=proposals,
-        flagged=_findings(org, flagged, revisions),
-        stale=_findings(org, stale, revisions),
+        flagged=_findings(org, ns, flagged, revisions),
+        stale=_findings(org, ns, stale, revisions),
+        primer=primer,
+        pin=_findings(org, ns, pin, revisions),
+        unpin=_findings(org, ns, unpin, revisions),
     )
 
 
@@ -150,14 +177,114 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     return _Section(tuple(listed[:limit]))
 
 
+async def _pin(org: str, ns: str, limit: int) -> _Section:
+    """The facts served on enough of the last days, most days first, that are served
+    facts now and not pinned: a proposal, a rejected or a deleted fact is no candidate."""
+    cap = store.SCAN_CAP
+    served = await store.served_days(
+        org,
+        ns,
+        window_days=codes.PIN_WINDOW_DAYS,
+        min_days=codes.PIN_MIN_DAYS,
+        limit=cap + 1,
+    )
+    if len(served) > cap:
+        return _Section(unavailable=codes.TOO_LARGE)
+    candidates = await store.unpinned_ids(
+        org, ns, [str(s["id"]) for s in served], statuses=SERVED_STATUSES
+    )
+    listed = [
+        _Listed(str(s["id"]), codes.SERVED_OFTEN, count=int(s["days"]))
+        for s in served
+        if str(s["id"]) in candidates
+    ]
+    return _Section(tuple(listed[:limit]))
+
+
+async def _pinned(
+    org: str, ns: str, limit: int, *, primer: bool, unpin: bool
+) -> tuple[CuratorPrimer | None, _Section | None]:
+    """The primer and the unpin findings. Both start from the namespace's pinned facts,
+    which are read once; None for each one that was not asked for."""
+    if not (primer or unpin):
+        return None, None
+    cap = store.SCAN_CAP
+    rows = await store.pinned_rows(org, ns, statuses=SERVED_STATUSES, limit=cap + 1)
+    # None for more pins than the read holds: neither their tokens nor the least used
+    # of them can be told from a part.
+    pins = None if len(rows) > cap else await _pins(org, ns, rows)
+    measured, lifted = await asyncio.gather(
+        _primer(org, ns, pins) if primer else _not_asked(),
+        _unpin(org, ns, pins, limit) if unpin else _not_asked(),
+    )
+    return measured, lifted
+
+
+async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
+    """Each pinned row with the tokens of its value as the startup context prints it, in
+    the order given. A pin revised after it was listed can have no row left at the
+    version listed; it is left out, since its text was not measured."""
+    chars = await store.shown_chars(org, ns, rows)
+    ids = [str(r["id"]) for r in rows]
+    return [_Pin(i, tokens_of(chars[i])) for i in ids if i in chars]
+
+
+def _guide_shown(guide: NamespaceGuideGetOutput) -> str:
+    """The guide as the startup context shows it: its item, escaped. The budget is spent
+    by all of it, the line naming its revision, writer and summary included."""
+    writer = author_label([guide.updated_by])
+    return escape_data(guide_item(guide.revision, writer, guide.summary, guide.content))
+
+
+async def _primer(org: str, ns: str, pins: list[_Pin] | None) -> CuratorPrimer:
+    """The guide and the pinned facts against their startup budgets. With more pins than
+    were read, the pinned counts are left out and the section says why. `over` is then
+    true: the read holds several times the pins the budget does at a token each."""
+    guide = await current_guide(org, ns)
+    guide_tokens = _tokens_estimate(_guide_shown(guide)) if guide.found else 0
+    pinned_tokens = sum(p.tokens for p in pins or ())
+    return CuratorPrimer(
+        guide_tokens=guide_tokens,
+        guide_budget_tokens=codes.GUIDE_BUDGET_TOKENS,
+        pinned=len(pins or ()),
+        pinned_tokens=pinned_tokens,
+        pinned_budget_tokens=codes.PINNED_BUDGET_TOKENS,
+        over=pins is None
+        or guide_tokens > codes.GUIDE_BUDGET_TOKENS
+        or pinned_tokens > codes.PINNED_BUDGET_TOKENS,
+        unavailable="" if pins is not None else codes.TOO_LARGE,
+    )
+
+
+async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Section:
+    """The pins with no `used` label in the window, in key order, then, while the pins
+    left are over their startup budget, the least used of those first. Where no fact of
+    the namespace has a `used` label, a pin without one is not known to be unused, so
+    the section lists nothing and says why."""
+    if pins is None:
+        return _Section(unavailable=codes.TOO_LARGE)
+    if not pins:
+        return _Section()
+    if not await store.usage_labelled(org, ns):
+        return _Section(unavailable=codes.NO_USAGE_LABELS)
+    used = await store.used_since(
+        org, ns, [p.memory_id for p in pins], days=codes.UNPIN_UNUSED_DAYS
+    )
+    listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p in pins if p.memory_id not in used]
+    kept = [(p.memory_id, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
+    listed += [
+        _Listed(memory_id, codes.OVER_BUDGET_PIN, count=used[memory_id])
+        for memory_id in codes.over_budget(kept)
+    ]
+    return _Section(tuple(listed[:limit]))
+
+
 def _findings(
-    org: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
+    org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
 ) -> CuratorFindings | None:
-    """A section's findings, each with its key and the write that fixes it; None for a
-    section that was not asked for. The write is guarded by the hash `memory.get` serves
-    for the fact, which is what `memory.update_by_id` compares; the stored column can
-    differ from it. A fact with no live revision is left out: it changed after the
-    section read it."""
+    """A section's findings, each with its key and the write that applies it; None for a
+    section that was not asked for. A fact with no live revision is left out: it changed
+    after the section read it."""
     if section is None:
         return None
     items = []
@@ -165,10 +292,6 @@ def _findings(
         revision = revisions.get(f.memory_id)
         if revision is None:
             continue
-        # '' for a fact whose hash a report does not cite (high sensitivity, a value over
-        # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a
-        # fact is listed without a write.
-        sha = str(revision["content_sha256"])
         items.append(
             CuratorFinding(
                 memory_id=f.memory_id,
@@ -177,21 +300,45 @@ def _findings(
                 title=codes.FINDING_TITLES[f.code],
                 count=f.count,
                 ref=f.ref,
-                apply=_apply(org, f.memory_id, sha) if sha else None,
+                apply=_apply(org, ns, f.code, revision),
             )
         )
     return CuratorFindings(items=items, unavailable=section.unavailable)
 
 
-def _apply(org: str, memory_id: str, sha: str) -> TuneApply:
-    """Revise the fact by id, refused when it changed since the report; the person
-    supplies the new value, so the arguments are not complete."""
+def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:
+    """The write that applies a finding of `code` to the fact at `revision`. A revision
+    or a pin is guarded by the hash `memory.get` serves for the fact, which is what the
+    write compares; the stored column can differ from it. The person supplies the value,
+    so those arguments are not complete. An unpin changes no content and carries no hash."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    return TuneApply(
-        op=codes.APPLY_OP,
-        args={"org": org, "memory_id": memory_id, "if_match_sha256": sha},
-        args_complete=False,
-        required_role=OPERATIONS_BY_NAME[codes.APPLY_OP].required_role.name.lower(),
-        guard=codes.APPLY_GUARD,
-    )
+    def write(op: str, args: dict[str, Any], *, complete: bool, guard: str) -> TuneApply:
+        return TuneApply(
+            op=op,
+            args={"org": org, **args},
+            args_complete=complete,
+            required_role=OPERATIONS_BY_NAME[op].required_role.name.lower(),
+            guard=guard,
+        )
+
+    # '' for a fact whose hash a report does not cite (high sensitivity, a value over
+    # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a
+    # fact is listed without a guarded write.
+    sha = str(revision["content_sha256"])
+    if code not in (codes.SERVED_OFTEN, codes.UNUSED_PIN, codes.OVER_BUDGET_PIN):
+        if not sha:
+            return None
+        args = {"memory_id": str(revision["memory_id"]), "if_match_sha256": sha}
+        return write(codes.APPLY_OP, args, complete=False, guard=codes.APPLY_GUARD)
+    # A pin and an unpin address the fact as `memory.set` does: by its key, under the
+    # identity that holds it.
+    row = {"namespace": ns} | {
+        c: str(revision[c]) for c in ("agent", "user_id", "session_id", "memory_key")
+    }
+    if code != codes.SERVED_OFTEN:
+        return write(codes.UNPIN_OP, row, complete=True, guard=codes.UNPIN_GUARD)
+    if not sha:
+        return None
+    args = {**row, "if_match_sha256": sha}
+    return write(codes.PIN_OP, args, complete=False, guard=codes.APPLY_GUARD)

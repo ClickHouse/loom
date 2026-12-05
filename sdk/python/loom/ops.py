@@ -382,6 +382,8 @@ OpName = Literal[
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.get",
+    "skill.list",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -779,6 +781,8 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.get",
+    "skill.list",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -4946,6 +4950,30 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         150,
+        False,
+        True,
+    ),
+    "skill.get": OpSpec(
+        "skill.get",
+        "SkillGetInput",
+        "SkillGetBody",
+        "SkillGetOutput",
+        True,
+        "viewer",
+        "experimental",
+        200,
+        False,
+        True,
+    ),
+    "skill.list": OpSpec(
+        "skill.list",
+        "SkillListInput",
+        "SkillListBody",
+        "SkillListOutput",
+        True,
+        "viewer",
+        "experimental",
+        200,
         False,
         True,
     ),
@@ -9919,20 +9947,20 @@ class CostSummaryRow(TypedDict, total=False):
 
 
 class CuratorStatusInput(TypedDict, total=False):
-    "Report a namespace's proposal queue and the facts that need a second look."
+    "Report what in a namespace needs a person and what its sessions start with."
 
     org: Required[str]
     namespace: Required[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
     limit: NotRequired[int]
 
 
 class CuratorStatusBody(TypedDict, total=False):
-    "Report a namespace's proposal queue and the facts that need a second look."
+    "Report what in a namespace needs a person and what its sessions start with."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
     limit: NotRequired[int]
 
 
@@ -9942,6 +9970,9 @@ class CuratorStatusOutput(TypedDict, total=False):
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFindings"]]
     stale: NotRequired[Optional["CuratorFindings"]]
+    primer: NotRequired[Optional["CuratorPrimer"]]
+    pin: NotRequired[Optional["CuratorFindings"]]
+    unpin: NotRequired[Optional["CuratorFindings"]]
 
 
 class CuratorProposals(TypedDict, total=False):
@@ -9963,7 +9994,7 @@ class CuratorFindings(TypedDict, total=False):
 
 
 class CuratorFinding(TypedDict, total=False):
-    "One fact that needs a second look, and the write that fixes it."
+    "One fact that needs a second look, and the write that applies the finding."
 
     memory_id: Required[str]
     memory_key: Required[str]
@@ -9983,6 +10014,18 @@ class TuneApply(TypedDict, total=False):
     args_complete: NotRequired[bool]
     required_role: Required[str]
     guard: Required[str]
+
+
+class CuratorPrimer(TypedDict, total=False):
+    "What every session of the namespace starts with, against its startup budgets."
+
+    guide_tokens: Required[int]
+    guide_budget_tokens: Required[int]
+    pinned: Required[int]
+    pinned_tokens: Required[int]
+    pinned_budget_tokens: Required[int]
+    over: Required[bool]
+    unavailable: NotRequired[str]
 
 
 class DecisionChainInput(TypedDict, total=False):
@@ -20833,6 +20876,96 @@ class SkillOperation(TypedDict, total=False):
     toolsets: NotRequired[list[str]]
     path: Required[str]
     line: Required[int]
+
+
+class SkillGetInput(TypedDict, total=False):
+    "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    kind: NotRequired[Literal["team", "builtin"]]
+    include_files: NotRequired[bool]
+    path: NotRequired[str]
+
+
+class SkillGetBody(TypedDict, total=False):
+    "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    kind: NotRequired[Literal["team", "builtin"]]
+    include_files: NotRequired[bool]
+    path: NotRequired[str]
+
+
+class SkillGetOutput(TypedDict, total=False):
+    found: NotRequired[bool]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    kind: NotRequired[Literal["", "team", "builtin"]]
+    description: NotRequired[str]
+    frontmatter: NotRequired[dict[str, Any]]
+    notice: NotRequired[str]
+    content: NotRequired[str]
+    files: NotRequired[list["SkillFileEntry"]]
+    origin: NotRequired["SkillOrigin"]
+    build_commit: NotRequired[str]
+
+
+class SkillFileEntry(TypedDict, total=False):
+    path: Required[str]
+    bytes: Required[int]
+    sha256: Required[str]
+    text: NotRequired[str]
+
+
+class SkillOrigin(TypedDict, total=False):
+    source: NotRequired["SkillSource"]
+
+
+class SkillSource(TypedDict, total=False):
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    commit: NotRequired[str]
+
+
+class SkillListInput(TypedDict, total=False):
+    "List the skills this server holds: the ones built into its image."
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["team", "builtin", "all"]]
+    query: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    count_only: NotRequired[bool]
+
+
+class SkillListBody(TypedDict, total=False):
+    "List the skills this server holds: the ones built into its image."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: NotRequired[Literal["team", "builtin", "all"]]
+    query: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    count_only: NotRequired[bool]
+
+
+class SkillListOutput(TypedDict, total=False):
+    skills: NotRequired[list["SkillRow"]]
+    total: NotRequired[int]
+    next_cursor: NotRequired[str]
+
+
+class SkillRow(TypedDict, total=False):
+    namespace: NotRequired[str]
+    name: Required[str]
+    kind: Required[Literal["team", "builtin"]]
+    description: NotRequired[str]
 
 
 class TaskAcceptInput(TypedDict, total=False):

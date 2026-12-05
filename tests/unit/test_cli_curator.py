@@ -213,6 +213,112 @@ def test_a_section_the_answer_leaves_out_has_no_line(
     assert _status(capsys) == (0, "\n", "")
 
 
+def _write(op: str, role: str, complete: bool) -> dict[str, Any]:
+    return {
+        "op": op,
+        "via": "op",
+        "args": {"org": "acme", "namespace": "support", "agent": "bot", "memory_key": "k"},
+        "args_complete": complete,
+        "required_role": role,
+        "guard": "",
+    }
+
+
+SERVED_OFTEN = (
+    "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it"
+)
+PRIMER = {
+    "guide_tokens": 240,
+    "guide_budget_tokens": 200,
+    "pinned": 3,
+    "pinned_tokens": 620,
+    "pinned_budget_tokens": 500,
+    "over": True,
+    "unavailable": "",
+}
+PINS: dict[str, Any] = {
+    "primer": PRIMER,
+    "pin": {
+        "items": [
+            _item(
+                "deploy-checklist",
+                "served_often",
+                SERVED_OFTEN,
+                count=5,
+                apply=_write("memory.pin", "writer", False),
+            )
+        ],
+        "unavailable": "",
+    },
+    "unpin": {
+        "items": [
+            _item(
+                "old-banner",
+                "unused_pin",
+                "Pinned, with no use labelled in 30 days",
+                apply=_write("memory.unpin", "admin", True),
+            ),
+            _item(
+                "holiday-hours",
+                "over_budget_pin",
+                "Among the least used pins while the pinned facts are over budget",
+                count=1,
+                apply=_write("memory.unpin", "admin", True),
+            ),
+        ],
+        "unavailable": "",
+    },
+}
+
+
+def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **PINS}))
+    code, out, _ = _status(capsys)
+    # After the first three sections, in the answer's order.
+    assert code == 0 and out.split("\n")[len(REPORT) - 1 :] == [
+        "primer: guide 240 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget",
+        "pin: 1",
+        f"  {SERVED_OFTEN} (5): deploy-checklist  fix with memory.pin",
+        "unpin: 2",
+        "  Pinned, with no use labelled in 30 days: old-banner  fix with memory.unpin",
+        "  Among the least used pins while the pinned facts are over budget (1): "
+        "holiday-hours  fix with memory.unpin",
+        REPORT[-1],
+        "",
+    ]
+    for section in ("pin", "unpin"):
+        for item in PINS[section]["items"]:
+            assert item["value"] not in out and item["memory_id"] not in out
+
+
+def test_a_primer_within_its_budgets_and_pin_sections_not_computed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {
+        "primer": {**PRIMER, "guide_tokens": 120, "pinned_tokens": 380, "over": False},
+        "pin": {"items": [], "unavailable": ""},
+        "unpin": {"items": [], "unavailable": "no_usage_labels"},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys)
+    assert code == 0 and out.split("\n") == [
+        "primer: guide 120 of 200 tokens; 3 pinned, 380 of 500 tokens",
+        "pin: 0",
+        "unpin: not computed (no_usage_labels)",
+        "",
+    ]
+    # More pins than the section reads: the guide's figure is computed, and still printed.
+    uncounted = {**PRIMER, "guide_tokens": 120, "pinned": 0, "pinned_tokens": 0}
+    wire.reply = {"primer": {**uncounted, "unavailable": "too_large"}}
+    assert _status(capsys) == (
+        0,
+        "primer: guide 120 of 200 tokens; pinned facts not computed (too_large); over budget\n",
+        "",
+    )
+
+
 def test_a_key_with_a_line_break_stays_on_its_line_and_a_fact_with_no_write_says_so(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
