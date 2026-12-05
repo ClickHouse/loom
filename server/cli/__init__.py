@@ -31,6 +31,7 @@ module and registers its own subcommands:
   import_*       import-clickgap, import-recall, import-brain (one module each)
   init           init
   install        install
+  instance*      instance export, instance import (bundle, plan, apply)
   maintenance    reconcile-status, period-digest, demote-activity-narration,
                  reextract, reembed
   okf            export-okf, import-okf, okf-lint

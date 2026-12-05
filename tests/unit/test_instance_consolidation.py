@@ -1738,7 +1738,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
         await imp._land(run, d, row)
 
     def landed(name: str, owner: str, hashed: str, email: str, **more: Any) -> dict[str, Any]:
-        return more | {
+        return {
             **imp._CLEARED,
             "org": "acme",
             "namespace": name,
@@ -1748,6 +1748,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "created_at": AT,
             "updated_at": now,
             "tags": [],
+            **more,
         }
 
     assert written == [
