@@ -1225,10 +1225,10 @@ _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads behind `memory.proposals`: the count, the locate and the preview fetch,
-    with and without the prefix, tags and keys, under the whole namespace or a narrowed
-    scope. The handlers case fills `count_only` and its stub locates no row, which leaves
-    the filtered locate and the fetch undriven."""
+    """The reads behind `memory.proposals`: the count, the locate in either order and the
+    preview fetch, with and without the prefix, tags and keys, under the whole namespace or
+    a narrowed scope. The handlers case fills `count_only` and its stub locates no row,
+    which leaves the filtered locate and the fetch undriven."""
     from server.memory.store import proposals as store
 
     scope = (
@@ -1239,7 +1239,15 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     prefix, tags, keys = ("k", ["billing"], ["k1", "k2"]) if c["filters"] else ("", [], [])
     await store.count_pending(ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope)
     await store.locate_pending(
-        ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope, cap=2000
+        ch,
+        ORG,
+        NS,
+        prefix=prefix,
+        tags=tags,
+        keys=keys,
+        scope=scope,
+        cap=2000,
+        oldest_first=c["order"] == "oldest",
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
 
@@ -1303,7 +1311,11 @@ def cases() -> list[Case]:
             "memory_proposals",
             "server.memory.store.proposals",
             _proposals,
-            {"filters": (False, True), "scope": ("namespace", "own_session")},
+            {
+                "filters": (False, True),
+                "scope": ("namespace", "own_session"),
+                "order": ("newest", "oldest"),
+            },
         )
     )
     out.append(

@@ -81,10 +81,12 @@ async def locate_pending(
     keys: list[str],
     scope: ReadFilters,
     cap: int,
+    oldest_first: bool = False,
 ) -> list[dict[str, Any]]:
-    """The newest `cap` pending proposals that match, each without its text: the key, the
-    id (`mid`), the version, the stored hash, agent, actor, type, sensitivity, tags,
-    `created` and `conflict_with`."""
+    """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
+    the oldest `cap`, oldest first. Each comes without its text: the key, the id (`mid`),
+    the version, the stored hash, agent, actor, type, sensitivity, tags, `created` and
+    `conflict_with`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
     return await ch.query_all(
@@ -93,7 +95,7 @@ async def locate_pending(
                memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with
         FROM loom.memory FINAL
         WHERE {where}
-        ORDER BY created_at DESC
+        ORDER BY created_at {"ASC" if oldest_first else "DESC"}
         LIMIT {{cap:UInt32}}
         """,
         params=params,
