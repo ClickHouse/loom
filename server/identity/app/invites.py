@@ -20,7 +20,6 @@ outlasts that admin, and an admin only a token's claim makes cannot make one.
 from __future__ import annotations
 
 import contextlib
-import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -29,6 +28,7 @@ from server.auth.attempts import Attempts
 from server.auth.authz import subject_grant_role
 from server.auth.fail_closed import unreadable
 from server.auth.grant_claims import invite_change
+from server.auth.self_signup import valid_signup_email
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
@@ -68,9 +68,6 @@ _LISTED = 200
 # still made, and its link is the inviter's to pass on.
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
-# One plain address, so that it names one recipient and keys its own mail limit: no list,
-# display name, comment or quoted part.
-_EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _GONE = (
     "this invitation link is used, cancelled or expired, or whoever made it no longer "
     "administers the namespace: ask for a new one"
@@ -93,7 +90,7 @@ def _maker() -> str:
 def _person(to: str) -> str:
     """`to` as a person's spelling, or a refusal that names the op for the others."""
     person = to.strip()
-    if not has_aliases(person) or is_reserved_subject(person):
+    if not has_aliases(person.lower()) or is_reserved_subject(person):
         raise ValidationError(
             "invite a person by login handle or email; grants.create grants a service account, "
             "a group or everyone"
@@ -102,20 +99,20 @@ def _person(to: str) -> str:
 
 
 async def _held(org: str, person: str) -> str | None:
-    """The subject an account signs in as for `person`, as stored: the handle a verified
-    email ties to, an account's login handle, or a handle a live grant in the org is
-    stored under (a person whose tokens Loom did not mint at sign-in has no account row);
-    None when there is none. A grant under an email is no sign of an account:
-    `grants.create` stores an email as typed."""
+    """The subject an account signs in as for `person`, as stored; None when there is
+    none. An email counts only through the handle it is verified for: a row's
+    `owner_email` and a grant's subject are whatever their writer typed. A handle counts
+    when an account's row is owned under it or a live grant in the org is stored under it
+    (a person whose tokens Loom did not mint at sign-in has no account row)."""
     from server.auth.aliases import canonical_subject
 
     subject = await canonical_subject(org, person)
     if subject != person:
         return subject
+    if "@" in person:
+        return None
     handle = await namespaces_repo.account_handle(org, person)
-    if handle is None and "@" not in person:
-        handle = await grants_repo.granted_spelling(org, person)
-    return handle
+    return handle or await grants_repo.granted_spelling(org, person)
 
 
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
@@ -133,7 +130,8 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
             f"no account in {input.org} signs in as {person!r}: check the login handle, "
             "or invite them by email"
         )
-    if not _EMAIL.fullmatch(person):
+    if not valid_signup_email(person.lower()):
+        # One plain address, so it names one recipient and keys its own mail limit.
         raise ValidationError(f"{person!r} is not an email address")
     if settings.oauth_login_provider == "oidc":
         return await _granted(input, person, person)
@@ -156,15 +154,16 @@ async def _granted(input: GrantsInviteInput, person: str, subject: str) -> Grant
 
 
 async def _admin(org: str, namespace: str, maker: str) -> bool:
-    """Whether `maker`'s grants make them admin there (`authz.subject_grant_role`)."""
+    """Whether `maker`'s grants make them admin there (`authz.subject_grant_role`); a
+    read that fails answers 503, so a link is not given up for an outage."""
     role = await subject_grant_role(org, namespace, maker)
+    if unreadable():
+        raise BackendUnavailableError("the inviter's grants could not be read: try again")
     return role is not None and role.value >= Role.ADMIN.value
 
 
 async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInviteOutput:
     if not await _admin(input.org, input.namespace, maker):
-        if unreadable():
-            raise BackendUnavailableError("the inviter's grants could not be read: try again")
         raise ValidationError(
             f"an invitation link stands on its maker's admin grant on {input.org}/"
             f"{input.namespace}, and {maker!r} holds none there: an admin there through a "
@@ -290,7 +289,13 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
         if held is not None and grant_rank(held.role) >= grant_rank(invite.role):
             return
         current = await invites_repo.get(invite.org, invite.namespace, invite.invite_id)
-        if current is not None and (current.state, current.accepted_by) == ("accepted", subject):
+        # Unchanged since the accept, but for it: an erasure that took the maker off
+        # meanwhile keeps it closed.
+        spent = ("accepted", subject, invite.created_by)
+        if (
+            current is not None
+            and (current.state, current.accepted_by, current.created_by) == spent
+        ):
             await invites_repo.put(invite)
 
 

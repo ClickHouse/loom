@@ -196,15 +196,17 @@ member takes effect within the consistency window below.
 
 ## Invitations
 
-`grants.invite` gives a person a role by what an admin knows of them. A login handle an
-account signs in under, or an email verified for one (an SSO account or an `sso_links`
-row), is granted at once through `grants.create`, under the spelling stored for it. So is
-a handle a live grant in the org is stored under: a person whose tokens Loom did not mint
-at sign-in has no account row. A grant under an email is no such sign, since
-`grants.create` stores an email as typed. A request with no token, which only a server
-with auth off serves, grants every person as typed: no one signs in there to accept a
-link. Any other email, one plain address with no list, display name
-or comment, gets an invitation: a `loom.namespace_invites` row and the link
+`grants.invite` gives a person a role by what an admin knows of them. An email verified
+for an account (an SSO account or an `sso_links` row) is granted at once through
+`grants.create`, under that account's handle. So is a login handle an account's row is
+owned under, or a live grant in the org is stored under (a person whose tokens Loom did
+not mint at sign-in has no account row), under the spelling stored for it. Only a
+verified tie counts for an email: a row's `owner_email` and a grant's subject are
+whatever their writer typed, and `namespace.register` takes any owner. A request with no
+token, which only a server with auth off serves, grants every person as typed: no one
+signs in there to accept a link. Any other email, one plain address as sign-up checks
+it (a dot-atom local part and a domain IDNA encodes, so no list, display name or
+comment), gets an invitation: a `loom.namespace_invites` row and the link
 `/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the secret's SHA-256 is stored, as the row's `invite_id`, and
 the link works once, for seven days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`, `mail_from` and
 `public_base_url` are set; otherwise, or when the send fails, the answer carries the link

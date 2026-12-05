@@ -218,7 +218,8 @@ class GrantsInviteInput(BaseModel):
     org: str
     namespace: str
     # The person to give `role`: a login handle or an email. An account that signs in
-    # under it (by its handle or a verified email) is granted the role at once; an email
+    # under it (by its handle or a verified email), or a handle a live grant in the org is
+    # stored under, is granted the role at once; an email
     # no account holds, one plain address, gets an invitation link, or, where sign-in is
     # single sign-on only, a grant that reaches that person at their first sign-in; a
     # handle no account holds is refused. A request with no token (auth off) grants it as
@@ -234,9 +235,9 @@ class GrantsInviteOutput(BaseModel):
     outcome: Literal["granted", "invited"]
     # The role given, as asked.
     role: GrantRoleStr
-    # On "granted", the subject the grant is written under: the account's login handle as
-    # stored, or, where sign-in is single sign-on only or the request has no token, `to`
-    # as typed.
+    # On "granted", the subject the grant is written under: the person's handle as stored
+    # (an account's, or a grant's), or, where sign-in is single sign-on only or the
+    # request has no token, `to` as typed.
     subject: str = ""
     # On "invited": the invitation, for grants.cancel_invite.
     invite_id: str = ""

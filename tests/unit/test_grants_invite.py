@@ -48,7 +48,8 @@ class World:
     def __init__(self) -> None:
         self.invites: dict[str, domain.Invite] = {}
         self.writes: list[domain.Invite] = []
-        self.accounts = {"mlex"}
+        # Rows' owners: an account's handle, or whatever `namespace.register` was given.
+        self.accounts = {"mlex", "platform@acme.example"}
         # Handles a live grant in the org is stored under, as stored.
         self.granted = {"Carol", "bob@example.com"}
         self.verified = {"sso@example.com": "sso-handle"}
@@ -209,10 +210,14 @@ async def test_a_handle_a_live_grant_is_stored_under_is_granted_under_that_spell
     assert [g.subject for g, _ in world.grants] == ["Carol"]
 
 
+@pytest.mark.parametrize("to", ["bob@example.com", "platform@acme.example"])
 @pytest.mark.asyncio
-async def test_an_email_only_a_grant_is_stored_under_still_gets_a_link(world: World) -> None:
-    """`grants.create` stores an email as typed, so a grant under one is no account."""
-    out = await invite("bob@example.com")
+async def test_an_email_only_a_grant_or_a_rows_owner_names_still_gets_a_link(
+    world: World, to: str
+) -> None:
+    """`grants.create` stores an email as typed and `namespace.register` takes any owner,
+    so neither is an account that signs in."""
+    out = await invite(to)
     assert out.outcome == "invited" and world.grants == []
 
 
@@ -230,7 +235,7 @@ async def test_a_handle_no_account_holds_is_refused_and_writes_nothing(world: Wo
     assert world.grants == [] and world.invites == {}
 
 
-@pytest.mark.parametrize("to", ["sa:bot", "group:eng", "everyone", "user:42", "agent:x"])
+@pytest.mark.parametrize("to", ["sa:bot", "SA:bot", "group:eng", "everyone", "user:42", "agent:x"])
 @pytest.mark.asyncio
 async def test_a_principal_is_left_to_grants_create(world: World, to: str) -> None:
     with pytest.raises(ValidationError, match="grants.create"):
@@ -246,6 +251,7 @@ async def test_a_principal_is_left_to_grants_create(world: World, to: str) -> No
         "victim@example.com (x)",
         '"v x"@example.com',
         "victim@localhost",
+        ".a..b.@example.com",
     ],
 )
 @pytest.mark.asyncio
@@ -255,6 +261,13 @@ async def test_only_one_plain_address_gets_a_link(world: World, to: str) -> None
     with pytest.raises(ValidationError):
         await invite(to)
     assert world.invites == {} and world.grants == [] and world.mail == []
+
+
+@pytest.mark.asyncio
+async def test_an_address_sign_up_takes_gets_a_link(world: World) -> None:
+    out = await invite("jörg@bücher.example")
+    assert out.outcome == "invited"
+    assert world.invites[out.invite_id].email == "jörg@bücher.example"
 
 
 @pytest.mark.asyncio
@@ -429,8 +442,9 @@ async def test_a_failed_read_of_the_makers_grants_refuses(
 
     monkeypatch.setattr(mod, "subject_grant_role", unreadable)
     signed_in("mlex")
-    with pytest.raises(NotFoundError):
-        await accept(secret)
+    with pytest.raises(BackendUnavailableError, match="could not be read"):
+        await accept(secret)  # a 503: the dashboard keeps the link
+    assert world.invites[domain.invite_id(secret)].state == "open"
     signed_in("admin-ann")
     with pytest.raises(BackendUnavailableError, match="could not be read"):
         await invite("other@example.com")
@@ -659,6 +673,24 @@ async def test_every_write_of_an_invitation_carries_every_column() -> None:
         ("accepted", "lee", 2),
         ("cancelled", "", 3),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_link_its_maker_was_erased_from_during_a_failed_grant_stays_closed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = secret_of((await invite("michael@example.com")).link_path)
+
+    async def erased_meanwhile(*_a: Any, **_k: Any) -> None:
+        await mod.forget_maker("o", "admin-ann")
+        raise BackendUnavailableError("down")
+
+    monkeypatch.setattr(mod, "create_grant", erased_meanwhile)
+    signed_in("mlex")
+    with pytest.raises(BackendUnavailableError):
+        await accept(secret)
+    stored = world.invites[domain.invite_id(secret)]
+    assert (stored.state, stored.created_by) == ("accepted", "")
 
 
 @pytest.mark.asyncio

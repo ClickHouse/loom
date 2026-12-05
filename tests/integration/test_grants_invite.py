@@ -108,7 +108,35 @@ def test_a_handle_an_account_signs_in_as_is_granted_at_once(control_plane_url: s
         {"org": org, "namespace": ns, "to": "MLex", "role": "viewer"},
     )
     assert r.status_code == 200, r.text
-    assert (r.json()["outcome"], r.json()["link_path"]) == ("granted", "")
+    assert (r.json()["outcome"], r.json()["subject"], r.json()["link_path"]) == (
+        "granted",
+        "mlex",
+        "",
+    )
+
+
+def test_a_handle_a_grant_names_is_held_and_an_email_a_row_names_is_not(
+    control_plane_url: str,
+) -> None:
+    """A grant under a handle is a person the org knows; an email a row's owner or a
+    grant names is whatever its writer typed, so it still gets a link."""
+    org = unique_org("invite")
+    ns, other = f"ns-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
+    admin = _person_token(org=org, subject="ann-admin", namespaces=[ns, other], roles=["admin"])
+    _register(control_plane_url, admin, org, ns, "ann-admin")
+    _register(control_plane_url, admin, org, other, "platform@acme.example")
+    body = {"org": org, "namespace": other, "subject": "Dana-Ext", "role": "viewer"}
+    assert _post(control_plane_url, admin, "grants.create", body).status_code == 200
+
+    def _to(to: str) -> dict:
+        body = {"org": org, "namespace": ns, "to": to, "role": "viewer"}
+        r = _post(control_plane_url, admin, "grants.invite", body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    held = _to("dana-ext")
+    assert (held["outcome"], held["subject"]) == ("granted", "Dana-Ext")
+    assert _to("platform@acme.example")["outcome"] == "invited"
 
 
 def _invite(base: str, token: str, org: str, ns: str, to: str) -> tuple[str, str]:

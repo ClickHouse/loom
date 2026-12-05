@@ -3195,6 +3195,7 @@ export function AccessTab({
     try {
       // A person by handle or email is invited: an account is granted at once, any other
       // email gets a link to copy. A service account or a group is granted as typed.
+      let granted = s;
       if (isPersonSpelling(s)) {
         const out = await invite(id, s, role);
         if (out.outcome === "invited") {
@@ -3203,8 +3204,9 @@ export function AccessTab({
           setSubject("");
           return;
         }
+        granted = out.subject; // the handle the server granted, which may differ from what was typed
       } else await createGrant(id, s, role);
-      toast(`${s} is now a ${roleWord(role)}`, "ok");
+      toast(`${granted} is now a ${roleWord(role)}`, "ok");
       setSent(null);
       setSubject("");
       load();
