@@ -118,8 +118,8 @@ _SEARCHABLE = "memory_type NOT IN {ns_types:Array(String)}"
 _LEDGER_ALL = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND ts >= now() - INTERVAL {{win:UInt32}} SECOND"
 )
-# The dashboard's and the assistant's calls inspect the namespace on a person's behalf;
-# counting them would grade the namespace by who looked at it.
+# The inspectors' calls (`INSPECTOR_CONSUMERS`) look at the namespace on a person's
+# behalf; counting them would grade the namespace by who looked at it.
 _AGENT_CALL = "consumer NOT IN {inspectors:Array(String)}"
 _LEDGER = f"{_LEDGER_ALL} AND {_AGENT_CALL}"
 # A hot key: a named key read HOT_KEY_READS times or more in the window. One fragment for
@@ -1102,7 +1102,8 @@ def render_table(out: NamespaceAuditOutput) -> str:
         f"gets {s.gets} / searches {s.searches} / sets {s.sets} (ratio {s.get_search_ratio})"
         + (f"; {s.typed_gets} procedure reads left out of the ratio" if s.typed_gets else "")
         + (
-            f"; {s.inspector_calls} dashboard and assistant calls not counted"
+            f"; {s.inspector_calls} dashboard, assistant and command-line inspection "
+            "calls not counted"
             if s.inspector_calls
             else ""
         ),

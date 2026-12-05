@@ -1,0 +1,235 @@
+"""`skill.decide` against a running server: what a fetch answers while a revision is
+published, what a read receipt names, and what two decisions of one draft leave.
+
+These tests fail when a fetch during a publish answers the text of one revision under
+the number or hash of another; when a receipt names anything but the revision its fetch
+served, or changes after another revision is published; when an inspector's look leaves
+a receipt; when two decisions of one draft share a `seq` or the served state is not the
+later one's; or when a reject or an archive leaves a state a read does not answer.
+
+Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*).
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import pytest
+
+from tests.integration._skills import Space, folder
+
+ROUNDS = 20
+
+
+@pytest.fixture
+def space(control_plane_url: str) -> Space:
+    return Space(control_plane_url, "skill-decide")
+
+
+def _published(space: Space, name: str, body: str, reviewer: str, after: int = 0) -> dict[str, Any]:
+    """Save `body` as the revision after `after` and publish it; the saved revision."""
+    saved = space.save(space.token("sa:skill-author"), folder(name, body), expected_revision=after)
+    assert space.publish(reviewer, name, saved).status_code == 200
+    return saved
+
+
+def test_a_fetch_during_a_publish_answers_one_revision_and_one_hash(space: Space) -> None:
+    name, reviewer = space.name(), space.person("reviewer@example.test")
+    viewer = space.token("sa:skill-reader", "viewer")
+    author = space.token("sa:skill-author")
+    saved = _published(space, name, "Revision 1.", reviewer)
+    # What each revision holds: a fetch answers one of these, whole.
+    known = {1: (saved["content_sha256"], folder(name, "Revision 1.")[0]["text"])}
+    answers: list[tuple[int, str, str]] = []
+    stop = threading.Event()
+
+    def fetch() -> None:
+        while not stop.is_set():
+            got = space.ok("skill.get", viewer, name=name)
+            assert got["found"], got
+            answers.append((got["revision"], got["content_sha256"], got["content"]))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        readers = [pool.submit(fetch) for _ in range(2)]
+        try:
+            for number in range(2, 8):
+                files = folder(name, f"Revision {number}.")
+                draft = space.save(author, files, expected_revision=number - 1)
+                known[number] = (draft["content_sha256"], files[0]["text"])
+                assert space.publish(reviewer, name, draft).status_code == 200
+        finally:
+            stop.set()
+        for reader in readers:
+            reader.result()
+
+    assert answers
+    for revision, sha, text in answers:
+        assert (sha, text) == known[revision], (revision, sha)
+    # A reader is never served an older revision after a newer one.
+    assert space.ok("skill.get", viewer, name=name)["revision"] == 7
+
+
+def _receipts(ch_client: Any, space: Space, name: str) -> list[tuple[int, str, str]]:
+    found = ch_client.query(
+        "SELECT version, content_sha256, operation FROM loom.read_receipts "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'skill' "
+        "AND item_key = {name:String} ORDER BY ts, version DESC",
+        parameters={"org": space.org, "ns": space.ns, "name": name},
+    )
+    return [tuple(row) for row in found.result_rows]
+
+
+def _landed(ch_client: Any, space: Space, name: str, count: int) -> list[tuple[int, str, str]]:
+    """The skill's receipts once `count` are stored: a receipt is written after the answer."""
+    deadline = time.monotonic() + 20
+    while len(rows := _receipts(ch_client, space, name)) < count:
+        assert time.monotonic() < deadline, f"{count} receipts of {name} never landed: {rows}"
+        time.sleep(0.2)
+    return rows
+
+
+def test_a_receipt_names_the_revision_served_after_an_earlier_one_is_published_again(
+    space: Space, ch_client: Any
+) -> None:
+    name, reviewer = space.name(), space.person("reviewer@example.test")
+    viewer = space.token("sa:skill-reader", "viewer")
+    first = _published(space, name, "Revision 1.", reviewer)
+    second = _published(space, name, "Revision 2.", reviewer, after=1)
+
+    # An inspector's look at the served revision is not a fetch.
+    looked = space.ok("skill.get", viewer, name=name, consumer="loom-cli-inspect")
+    assert looked["revision"] == 2
+    # A fetch is: one receipt, of the revision and hash it served.
+    assert space.ok("skill.get", viewer, name=name)["revision"] == 2
+    served_two = (2, second["content_sha256"], "skill.get")
+    assert _landed(ch_client, space, name, 1) == [served_two]
+
+    deleted = space.ok("skill.delete", reviewer, name=name, revision=2)
+    assert (deleted["deleted_revisions"], deleted["archived"]) == (1, True)
+    assert space.ok("skill.get", viewer, name=name)["found"] is False
+    again = space.publish(reviewer, name, first)
+    assert again.status_code == 200, again.text
+    assert (again.json()["published_revision"], again.json()["state"]) == (1, "published")
+    # The fetch that served revision 2 still says so.
+    assert _receipts(ch_client, space, name) == [served_two]
+
+    assert space.ok("skill.get", viewer, name=name)["revision"] == 1
+    assert _landed(ch_client, space, name, 2) == [
+        served_two,
+        (1, first["content_sha256"], "skill.get"),
+    ]
+
+
+def _raced(
+    space: Space, name: str, saved: dict[str, Any], publisher: str, rejecter: str
+) -> tuple[int, int]:
+    """The statuses of a publish and a reject of one draft, sent at once by two people."""
+    start = threading.Barrier(2)
+
+    def publish() -> int:
+        start.wait()
+        return space.publish(publisher, name, saved).status_code
+
+    def reject() -> int:
+        start.wait()
+        decision = {"decision": "reject", "revision": saved["revision"], "note": "Not yet."}
+        return space.post("skill.decide", rejecter, name=name, **decision).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        published, rejected = pool.submit(publish), pool.submit(reject)
+        return published.result(), rejected.result()
+
+
+def test_two_decisions_of_one_draft_leave_one_state(space: Space, ch_client: Any) -> None:
+    publisher, rejecter = space.person("ann@example.test"), space.person("ben@example.test")
+    author, viewer = space.token("sa:skill-author"), space.token("sa:skill-reader", "viewer")
+    for round_ in range(ROUNDS):
+        name = space.name(f"race-{round_}")
+        statuses = _raced(space, name, space.save(author, folder(name)), publisher, rejecter)
+        rows = space.acts(ch_client, name)
+        acts = [row["act"] for row in rows]
+        assert [row["seq"] for row in rows] == list(range(1, len(rows) + 1)), rows
+        # A publish wins either way: a reject of a published revision is refused, and a
+        # rejected draft is still published.
+        assert (acts, statuses) in (
+            (["save", "publish"], (200, 409)),
+            (["save", "reject", "publish"], (200, 200)),
+        ), (round_, acts, statuses)
+        got = space.ok("skill.get", viewer, name=name)
+        assert (got["found"], got["revision"], got["state"]) == (True, 1, "published")
+        assert got["approved_by"] == "human:ann@example.test"
+
+
+def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
+    space: Space, ch_client: Any
+) -> None:
+    name, reviewer = space.name(), space.person("reviewer@example.test")
+    author, viewer = space.token("sa:skill-author"), space.token("sa:skill-reader", "viewer")
+    saved = space.save(author, folder(name))
+
+    def decide(**fields: Any) -> Any:
+        return space.post("skill.decide", reviewer, name=name, **fields)
+
+    # A field that is not the decision's is refused before anything is read.
+    for fields in (
+        {"decision": "publish", "revision": 1},
+        {"decision": "reject", "revision": 1},
+        {"decision": "archive", "revision": 1},
+    ):
+        assert decide(**fields).status_code == 422, fields
+    unknown = {"decision": "reject", "note": "Not yet."}
+    assert decide(**unknown, revision=2).status_code == 404
+    missing = space.post("skill.decide", reviewer, name="never-saved", **unknown, revision=1)
+    assert missing.status_code == 404 and missing.json() == decide(**unknown, revision=2).json()
+    # Nothing is served, so there is nothing to archive.
+    assert decide(decision="archive").status_code == 409
+
+    rejected = decide(decision="reject", revision=1, note="Name the rollback tag.")
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json() == {
+        "namespace": space.ns,
+        "name": name,
+        "decision": "reject",
+        "revision": 1,
+        "content_sha256": saved["content_sha256"],
+        "state": "unpublished",
+        "revision_state": "rejected",
+        "published_revision": 0,
+    }
+    assert decide(decision="reject", revision=1, note="Again.").json() == rejected.json()
+    read = space.ok("skill.get", author, name=name, revision=1, history=True)
+    assert (read["revision_state"], read["open_draft"]) == ("rejected", None)
+    assert [(act["act"], act["note"]) for act in read["history"]] == [
+        ("save", ""),
+        ("reject", "Name the rollback tag."),
+    ]
+    assert space.ok("skill.get", viewer, name=name)["found"] is False
+
+    assert space.publish(reviewer, name, saved).status_code == 200
+    archived = decide(decision="archive", note="Replaced by the runbook.")
+    assert archived.status_code == 200, archived.text
+    assert archived.json() == {
+        "namespace": space.ns,
+        "name": name,
+        "decision": "archive",
+        "revision": 1,
+        "content_sha256": saved["content_sha256"],
+        "state": "archived",
+        "revision_state": "withdrawn",
+        "published_revision": 0,
+    }
+    assert decide(decision="archive").json()["state"] == "archived"
+    assert [row["act"] for row in space.acts(ch_client, name)] == [
+        "save",
+        "reject",
+        "publish",
+        "archive",
+    ]
+    # An archived skill reaches no reader below WRITER, by name or in a list.
+    assert space.ok("skill.get", viewer, name=name)["found"] is False
+    assert space.ok("skill.get", viewer, name=name, revision=1)["found"] is False
+    assert space.ok("skill.list", viewer, kind="team", state="all")["total"] == 0
+    assert space.ok("skill.get", author, name=name)["state"] == "archived"

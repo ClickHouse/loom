@@ -3110,6 +3110,12 @@ type SkillCheckOutput = wire.SkillCheckOutput
 // SkillCurrent is a model used by Loom operations.
 type SkillCurrent = wire.SkillCurrent
 
+// SkillDecideInput is the request to skill.decide.
+type SkillDecideInput = wire.SkillDecideInput
+
+// SkillDecideOutput is the response from skill.decide.
+type SkillDecideOutput = wire.SkillDecideOutput
+
 // SkillDeleteInput is the request to skill.delete.
 type SkillDeleteInput = wire.SkillDeleteInput
 
@@ -8856,6 +8862,17 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
+}
+
+// Decide calls skill.decide.
+func (s SkillService) Decide(ctx context.Context, in SkillDecideInput) (*SkillDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillDecideOutput](s.client, ctx, "skill.decide", in)
 }
 
 // Delete calls skill.delete.

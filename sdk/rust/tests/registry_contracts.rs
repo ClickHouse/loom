@@ -13841,6 +13841,16 @@ fn skill_get() {
         "skill.get:author"
     );
     assert_eq!(
+        encoded["approved_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:approved_by"
+    );
+    assert_eq!(
+        encoded["published_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.get:published_at"
+    );
+    assert_eq!(
         encoded["contributors"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.get:contributors"
@@ -13934,6 +13944,35 @@ fn skill_delete() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn skill_decide() {
+    let value: clickhouse_loom::SkillDecideInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"decision\":\"publish\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillDecideOutput = serde_json::from_str("{\"namespace\":\"sample\",\"name\":\"sample\",\"decision\":\"publish\",\"state\":\"published\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.decide:revision"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.decide:content_sha256"
+    );
+    assert_eq!(
+        encoded["revision_state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.decide:revision_state"
+    );
+    assert_eq!(
+        encoded["published_revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.decide:published_revision"
+    );
 }
 #[test]
 fn stewardship_assign() {
