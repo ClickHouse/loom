@@ -307,7 +307,8 @@ def old_blobs(diff: str) -> dict[str, tuple[str, bool]]:
     text as it was). A file arrives at the path of an add (its blob all zeros) and at
     the new path of a rename or a copy. A file with hunks and no `index` line, as in a
     diff not made by git, is absent, and so is a path two sections own (a series of
-    patches), whatever another section says of it."""
+    patches) or a section with no `diff --git` header names, whatever another section
+    says of it."""
     out: dict[str, tuple[str, bool]] = {}
     owned: set[str] = set()
     unplaced: set[str] = set()
@@ -328,14 +329,16 @@ def old_blobs(diff: str) -> dict[str, tuple[str, bool]]:
         if old and new and old != new:
             out.setdefault(old, (blob, False))
 
-    for line in diff.split("\n"):
-        line = line.removesuffix("\r")
+    lines = [x.removesuffix("\r") for x in diff.split("\n")]
+    for previous, line in zip(["", *lines], lines, strict=False):
         if line.startswith("diff --git "):
             close()
             old, new = _git_header_paths(line)
             blob, open_ = "", True
         elif not open_:
-            continue
+            # a section with no git header names no blob, whatever path it shares
+            if line.startswith("+++ ") and previous.startswith("--- "):
+                unplaced |= {_side_path(previous, "a/"), _side_path(line, "b/")} - {""}
         elif line.startswith("@@") or line.startswith("Binary files "):
             if blob:  # text to place needs the blob it is placed against
                 close()

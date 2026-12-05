@@ -2376,6 +2376,10 @@ def test_old_blobs_names_each_files_old_blob_under_both_its_paths() -> None:
     # a series of patches that changes one file twice names two old blobs for its lines
     again = modified.replace("1111111..2222222", "2222222..3333333")
     assert rb.old_blobs(modified + again) == {}
+    # and so does a section with no git header that changes the same file
+    bare = "--- a/src/x.cpp\n+++ b/src/x.cpp\n@@ -5 +5 @@\n-x\n+y\n"
+    for both in (modified + bare, bare + modified):
+        assert rb.old_blobs(both) == {}
 
 
 class _RetriesRepo(_WiringRepo):

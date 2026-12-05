@@ -1298,6 +1298,14 @@ async def _indexed_head(repo: Any, org: str, ns: str) -> str:
         return ""
 
 
+def _drift_paths(paths: list[str], prefixes: tuple[str, ...]) -> set[str]:
+    """The changed paths inside the indexed `prefixes`, tests aside: those a drift read
+    checks."""
+    return {
+        p for p in paths if p and (not prefixes or p.startswith(prefixes)) and not is_test_path(p)
+    }
+
+
 async def _drift(
     git_dir: str, side: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
 ) -> tuple[tuple[str, ...], str]:
@@ -1308,8 +1316,7 @@ async def _drift(
     section reads a source file among them as unread; no line is translated."""
     from server.code.app.index import gitrepo
 
-    src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
-    src = {p for p in src if not is_test_path(p)}
+    src = _drift_paths(paths, prefixes)
     if not src or side == rows_at:
         return (), ""
     if not rows_at:
@@ -1348,8 +1355,7 @@ async def _drift_of_sent(
     line, as in a diff not made by git, cannot be placed and is drifted."""
     from server.code.app.index import gitrepo
 
-    src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
-    src = {p for p in src if not is_test_path(p)}
+    src = _drift_paths(paths, prefixes)
     if not src or not diff.strip():
         return (), ""
     if not rows_at:
