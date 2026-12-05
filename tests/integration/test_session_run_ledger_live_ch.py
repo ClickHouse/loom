@@ -144,7 +144,7 @@ async def test_a_grade_lands_on_an_idle_closed_run(
         row = await fetch_run(ch, org, "ns", idle)
         assert row is not None
         assert (row["status"], row["duration_ms"]) == ("completed", 3_600_000)
-        assert json.loads(row["metadata"]) == {"pr": 7, "closed_by": "idle"}
+        assert json.loads(row["metadata"]) == {"pr": 7, "closed_by": "idle", "retain": "keep"}
         assert (await fetch_run(ch, org, "ns", busy) or {}).get("status") == "active"
         graded = await handle_run_grade(grade)
         assert (graded.graded, graded.skipped_active) == (1, 0)
@@ -233,12 +233,108 @@ async def test_a_sweep_racing_a_run_complete_keeps_the_callers_close(
         # the row before it still writes its own, which the caller's then outranks.
         assert closed == (0 if complete_lands == "after_the_pick" else 1)
         if complete_lands == "after_the_close":
-            assert await stored() == ("completed", {"pr": 7, "closed_by": "idle"}, 1.0)
+            idle_close = {"pr": 7, "closed_by": "idle", "retain": "keep"}
+            assert await stored() == ("completed", idle_close, 1.0)
             await callers_complete()
         demoted = float(settings.memory_expiry_demote_factor)
-        assert await stored() == ("failed", {"pr": 7}, demoted)
+        assert await stored() == ("failed", {"pr": 7, "retain": "demote"}, demoted)
     finally:
         for table in ("agent_runs", "memory"):
+            await ch.execute(
+                f"DELETE FROM loom.{table} WHERE org = {{org:String}}", params={"org": org}
+            )
+
+
+@pytest.mark.asyncio
+async def test_deferred_extraction_after_run_complete_expire_sets_expiry(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session's turns are queued for extraction, its run is closed with
+    `retain="expire"`, and the queue is replayed after the close, as a session end
+    orders them. Fails when the row extracted after the close has no `expires_at` on its
+    memory row or on its embeddings row, or when the replay writes the row the close
+    already reached a second time."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.llm import fake
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import extraction_queue as queue
+    from server.memory.app.write import handle_memory_set
+    from server.tasks.api.models_run import RunCompleteInput
+    from server.tasks.app.run import handle_run_complete
+    from server.tasks.store.runs import fetch_run
+
+    org = f"itest-late-{uuid.uuid4().hex[:8]}"
+    run_id = f"run-{uuid.uuid4().hex[:12]}"
+    ident = {"org": org, "namespace": "ns", "agent": AGENT, "run_id": run_id}
+    said = "The staging cluster keeps three replicas."
+    early, late = "t/fact/early", "staging_replicas"
+
+    def one_fact(user: str, *, agent_rules: bool = False) -> dict[str, Any]:
+        return {"facts": [{"key": late, "value": said, "source_message_indices": [0]}]}
+
+    async def stored(table: str) -> dict[str, tuple[Any, ...]]:
+        """Each live key's expiry and version in `table`, as a FINAL read sees them."""
+        rows = await ch.query_all(
+            f"SELECT memory_key, expires_at, version FROM loom.{table} FINAL "
+            "WHERE org = {org:String} AND tombstoned_at IS NULL",
+            params={"org": org},
+        )
+        return {str(r["memory_key"]): (r["expires_at"], int(r["version"])) for r in rows}
+
+    monkeypatch.setattr(fake, "_extract_facts_from_user_prompt", one_fact)
+    tables = ("agent_runs", "memory", "memory_embeddings", "memory_extraction_queue")
+    try:
+        await ch.insert(
+            "loom.agent_runs",
+            [_client_run(org, run_id, time.time_ns() - 60 * 10**9)],
+            settings={"async_insert": 0},
+        )
+        await handle_memory_set(
+            MemorySetInput(**ident, memory_key=early, value="the session noted a fact")
+        )
+        await queue.enqueue(
+            MemorySetFromMessagesInput(
+                **ident, messages=[{"role": "user", "content": said}], defer=True
+            ),
+            scope=WHOLE_NAMESPACE,
+        )
+        closed = await handle_run_complete(
+            RunCompleteInput(
+                org=org, namespace="ns", run_id=run_id, status="completed", retain="expire"
+            )
+        )
+        assert (closed.retain, closed.expiring) == ("expire", 1)
+        run = await fetch_run(ch, org, "ns", run_id)
+        assert run is not None and json.loads(run["metadata"]) == {"pr": 7, "retain": "expire"}
+        at_close = await stored("memory")
+        assert set(at_close) == {early} and at_close[early][0] is not None
+
+        claimed = await queue.claim_batch(
+            limit=10, lease_seconds=120, org_filter=org, namespace_filter="ns"
+        )
+        assert len(claimed) == 1, "the session's turns were queued once"
+        assert await queue.replay_row(claimed[0]) == 1
+
+        memory = await stored("memory")
+        assert set(memory) == {early, late}
+        assert memory[early] == at_close[early]  # the close's expiry, written once
+        expiry = memory[late][0]
+        assert isinstance(expiry, datetime) and expiry >= at_close[early][0]
+        row = await ch.query_one(
+            "SELECT on_expire, expire_reason FROM loom.memory FINAL "
+            "WHERE org = {org:String} AND memory_key = {key:String}",
+            params={"org": org, "key": late},
+        )
+        assert row == {
+            "on_expire": "demote",
+            "expire_reason": f"run {run_id} completed (retain=expire)",
+        }
+        # What search filters on: the extracted row's embeddings row carries the expiry.
+        embedded = await stored("memory_embeddings")
+        assert late in embedded and embedded[late][0] == expiry
+    finally:
+        for table in tables:
             await ch.execute(
                 f"DELETE FROM loom.{table} WHERE org = {{org:String}}", params={"org": org}
             )

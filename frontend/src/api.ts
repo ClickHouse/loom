@@ -728,16 +728,6 @@ export interface ReviewCounts {
   proposals?: number | null;
 }
 
-export type ResolveDecision = "revise" | "contract" | "allow";
-
-export interface AllowlistRow {
-  memory_key_a: string;
-  memory_key_b: string;
-  allowed_at: string;
-  allowed_by: string;
-  reason: string;
-}
-
 // ===== cost.budget_status =====
 
 export interface BudgetStatus {

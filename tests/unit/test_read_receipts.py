@@ -21,6 +21,7 @@ from server.memory.domain.read_receipts import (
     DOCUMENT,
     MEMORY,
     NOT_RECORDED,
+    SKILL,
     Item,
     Noted,
     Notes,
@@ -56,6 +57,7 @@ RECEIPTED = {
     "procedure.match",
     "knowledge.search",
     "knowledge.get",
+    "skill.get",
 }
 
 
@@ -462,7 +464,7 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     assert (row["actor"], row["user_id"], row["session_id"]) == ("svc-reader", "-", "-")
 
 
-def test_the_receipted_ops_without_a_user_or_session_field_are_the_five_the_page_names() -> None:
+def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_names() -> None:
     """Their receipts name the user and session the request named to the transport: the
     design page lists these ops, and that all but `search.query` have no agent field."""
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -477,6 +479,7 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_five_the_page
         "search.query",
         "memory.get_by_id",
         "memory.for_file",
+        "skill.get",
     }
     assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query"}
 
@@ -1587,6 +1590,9 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         note_row()
         note_document()
 
+    def note_skill() -> None:
+        rr.note_skill("n", "deploy-notes", revision=2, sha256=SHA)
+
     row = [_receipt(MEMORY, "n", "k", 7, SHA)]
     chunk = [_receipt(DOCUMENT, "n", "doc://a", 3, "", 11, 2)]
     document = [_receipt(DOCUMENT, "n", "doc://a", 3, "", 11)]
@@ -1664,6 +1670,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             chunk,
         ),
         "knowledge.get": (lookup, object(), note_document, document),
+        "skill.get": (lookup, object(), note_skill, [_receipt(SKILL, "n", "deploy-notes", 2, SHA)]),
     }
 
 
@@ -1712,6 +1719,7 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "memory.get_by_id",
             "memory.for_file",
             "procedure.match",
+            "skill.get",
         }
     )
     # An op labelled by name has no `run_id` for the transport to add, so it is a read:
@@ -1737,7 +1745,14 @@ def test_each_receipted_op_writes_what_its_answer_carried(
     async def _read(_input: Any) -> Any:
         note()
         # a row the answer does not carry: a candidate that did not rank
-        if name not in {"memory.get", "memory.get_by_id", "memory.bulk_get", "knowledge.get"}:
+        lookups = {
+            "memory.get",
+            "memory.get_by_id",
+            "memory.bulk_get",
+            "knowledge.get",
+            "skill.get",
+        }
+        if name not in lookups:
             rr.note_memory("n", "not_served", version=2, sha256=OTHER_SHA)
         return answer
 

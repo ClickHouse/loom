@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -57,6 +57,10 @@ import { sharedHasAutoResolved } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import { PageContainer } from "../../layout/PageContainer";
 
+// The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
+// and its client would be one more file the boot chunk names for every page load.
+const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ default: m.StewardshipPanel })));
+
 /**
  * Review queue — the memory decisions waiting for a person, one sub-tab each:
  *   - Conflicts:   pairs of memories that disagree on a value
@@ -70,6 +74,8 @@ import { PageContainer } from "../../layout/PageContainer";
  *   - Definitions: the names whose definitions differ (a viewer's read), then the shared
  *                  definitions, each with whether it is governed (admin only; every
  *                  other role sees what it needs)
+ *   - Stewardship: who answers for each shared memory, and what keeps a steward from acting
+ *                  (a viewer's read; an admin assigns)
  *   - Curator:     what in the namespace needs a person: the proposal queue in counts, the
  *                  facts to look at again, the startup budget and the pins (admin only;
  *                  every other role sees what it needs)
@@ -83,6 +89,7 @@ type QueueTab =
   | "proposals"
   | "duplicates"
   | "definitions"
+  | "stewardship"
   | "curator";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
@@ -93,6 +100,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   proposals: "Proposals",
   duplicates: "Duplicates",
   definitions: "Definitions",
+  stewardship: "Stewardship",
   curator: "Curator",
 };
 
@@ -192,6 +200,7 @@ export function ReviewQueue() {
     proposals: true,
     duplicates: true,
     definitions: true,
+    stewardship: true,
     curator: true,
   };
   // A tab the address asks for is held while the probe that offers it is unanswered.
@@ -203,6 +212,7 @@ export function ReviewQueue() {
     proposals: false,
     duplicates: false,
     definitions: false,
+    stewardship: false,
     curator: false,
   };
   const tabOffered = offered[tab];
@@ -278,7 +288,7 @@ export function ReviewQueue() {
       <PageHeader
         title="Review queue"
         tab={QUEUE_TABS[shown]}
-        description="Resolve conflicting memories, review proposed learnings, settle duplicates, and check shared definitions."
+        description="Resolve conflicting memories, review proposed learnings, settle duplicates, check shared definitions, and see who answers for each shared memory."
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
@@ -323,6 +333,9 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="definitions" icon="book">
             {QUEUE_TABS.definitions}
+          </TabTrigger>
+          <TabTrigger value="stewardship" icon="user">
+            {QUEUE_TABS.stewardship}
           </TabTrigger>
           <TabTrigger value="curator" icon="light-bulb">
             {QUEUE_TABS.curator}
@@ -375,6 +388,14 @@ export function ReviewQueue() {
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
           <DefinitionsPanel key={scopeKey} listReason={definitionsReason} />
+        </Tabs.Content>
+        <Tabs.Content value="stewardship">
+          {/* Keyed by namespace: another namespace's stewards are a new panel. Shown to every
+              role: the panel reads for a role that reaches the list, and tells any other what
+              it needs. It reads each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading stewardship" />}>
+            <StewardshipPanel key={scopeKey} />
+          </Suspense>
         </Tabs.Content>
         <Tabs.Content value="curator">
           {/* Keyed by namespace: another namespace's findings are a new panel. Shown to every

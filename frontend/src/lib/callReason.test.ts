@@ -80,6 +80,22 @@ describe("callReason", () => {
     expect(callReason("memory.pin", read, token(["WRITER"], ["*", "team"]), "team")).toMatch(/^Needs writer/);
     expect(callReason("memory.unpin", read, token(["WRITER"], ["*"]), "team")).toMatch(/^Needs admin/);
   });
+
+  // Fails when the register asks a reader for more than the read needs, or offers a writer
+  // the assignment the server keeps for an admin.
+  it("lets a viewer read stewardship and tells a writer that assigning needs an admin", () => {
+    const who = token(["USER"], []);
+    const viewer = { role: "viewer" as const, loading: false, rows: [row("viewer")] };
+    const writer = { role: "writer" as const, loading: false, rows: [row("writer")] };
+    expect(callReason("stewardship.list", viewer, who, "team")).toBeNull();
+    expect(callReason("stewardship.get", viewer, who, "team")).toBeNull();
+    expect(callReason("stewardship.assign", writer, who, "team")).toBe(
+      "Needs admin on team. An admin of it can grant that.",
+    );
+    expect(
+      callReason("stewardship.assign", { role: "admin", loading: false, rows: [row("admin")] }, who, "team"),
+    ).toBeNull();
+  });
 });
 
 describe("needsLine", () => {

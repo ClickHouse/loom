@@ -16,12 +16,12 @@ import { useIdentity, useStore } from "../../lib/state";
 import { NotServed } from "./NotServed";
 
 /** Whether this browser offers a folder to the file input. */
-const canPickFolder = "webkitdirectory" in document.createElement("input");
+export const canPickFolder = "webkitdirectory" in document.createElement("input");
 
-/** The most files one check takes (the server's bound on its input). */
+/** The most files one check or save takes (the server's bound on its input). */
 const MAX_FILES = 256;
 /** The most characters the server takes in one file. */
-const MAX_FILE_CHARS = 400_000;
+export const MAX_FILE_CHARS = 400_000;
 /** A character is four bytes at most: a larger file can never pass, so it is not read. */
 const MAX_FILE_BYTES = 4 * MAX_FILE_CHARS;
 
@@ -34,15 +34,15 @@ function longerThan(text: string, max: number): boolean {
   return false;
 }
 
-/** A folder that cannot be sent as it is: the message names what stopped the check. */
-class Stopped extends Error {}
+/** A folder that cannot be sent as it is: the message names what stopped the read. */
+export class Stopped extends Error {}
 
-/** A picked folder as the check takes it: each file's path inside the folder and its text,
+/** A picked folder as a check or a save takes it: each file's path inside it and its text,
  *  and the paths left out. The Library's folder rule decides what is left out: a path with a
  *  part that starts with a dot, and a `__MACOSX` folder, each listed once at its topmost
  *  part (a folder ends in `/`). A file that cannot be read, is not UTF-8 text or holds more
  *  than the server takes stops the read. */
-async function readFolder(picked: File[]): Promise<{ files: SkillFile[]; leftOut: string[] }> {
+export async function readFolder(picked: File[]): Promise<{ files: SkillFile[]; leftOut: string[] }> {
   const kept: { file: File; path: string }[] = [];
   const leftOut = new Set<string>();
   for (const file of picked) {
@@ -135,7 +135,7 @@ export function CheckFolder() {
   return (
     <>
       <Unavailable reason={reason}>
-        <Button type="primary" htmlType="button" iconLeft="folder-open" onClick={() => input.current?.click()}>
+        <Button type="secondary" htmlType="button" iconLeft="folder-open" onClick={() => input.current?.click()}>
           Check a folder
         </Button>
       </Unavailable>
@@ -198,7 +198,7 @@ export function CheckFolder() {
 }
 
 /** Whether the answer accepts the folder: only when the server says so and names no refusal. */
-function accepts(report: SkillCheckResponse): boolean {
+export function accepts(report: SkillCheckResponse): boolean {
   return report.ok === true && (report.refusals ?? []).length === 0;
 }
 
@@ -210,9 +210,6 @@ function verdict(report: SkillCheckResponse): string {
 
 /** The server's answer: the verdict, then its three lists, then what the folder declares. */
 function Report({ report }: { report: SkillCheckResponse }) {
-  const refusals = report.refusals ?? [];
-  const findings = report.findings ?? [];
-  const operations = report.operations ?? [];
   return (
     <div className="space-y-4">
       <div>
@@ -223,14 +220,7 @@ function Report({ report }: { report: SkillCheckResponse }) {
             : "Each line under Refused is a package rule the folder breaks."}
         </p>
       </div>
-      <section aria-labelledby="skill-check-checks">
-        <SectionHeading id="skill-check-checks" level={3} label="Checks" />
-        <div className="space-y-3">
-          <Notes label="Refused" notes={refusals} none="No package rule refuses the folder." />
-          <Notes label="Worth a look" notes={findings} none="Nothing to look at." />
-          <Operations operations={operations} />
-        </div>
-      </section>
+      <CheckLists report={report} />
       <MetaList>
         <MetaRow label="Name" mono>
           {report.name || "—"}
@@ -241,6 +231,22 @@ function Report({ report }: { report: SkillCheckResponse }) {
         </MetaRow>
       </MetaList>
     </div>
+  );
+}
+
+/** The check's three lists: the rules the text breaks, what a reviewer may want to read,
+ *  and the operations it names. `refused` names the first list: beside a save, a rule that
+ *  refuses is what blocks it. */
+export function CheckLists({ report, refused = "Refused" }: { report: SkillCheckResponse; refused?: string }) {
+  return (
+    <section aria-labelledby="skill-check-checks">
+      <SectionHeading id="skill-check-checks" level={3} label="Checks" />
+      <div className="space-y-3">
+        <Notes label={refused} notes={report.refusals ?? []} none="No package rule refuses it." />
+        <Notes label="Worth a look" notes={report.findings ?? []} none="Nothing to look at." />
+        <Operations operations={report.operations ?? []} />
+      </div>
+    </section>
   );
 }
 
@@ -273,7 +279,7 @@ function Operations({ operations }: { operations: SkillOperation[] }) {
     <div>
       <SectionHeading level={4} label={label} count={operations.length} />
       {operations.length === 0 ? (
-        <p className="m-0 text-sm text-text-muted">The folder's text names none.</p>
+        <p className="m-0 text-sm text-text-muted">Its text names none.</p>
       ) : (
         <ul aria-label={label} className="space-y-1 text-sm">
           {operations.map((o) => (
@@ -291,13 +297,13 @@ function Operations({ operations }: { operations: SkillOperation[] }) {
   );
 }
 
-/** What the folder rule kept out of the check, so nothing is left out unsaid. */
-function LeftOut({ paths }: { paths: string[] }) {
+/** What the folder rule kept out of what was sent, so nothing is left out unsaid. */
+export function LeftOut({ paths }: { paths: string[] }) {
   return (
     <div className="mt-4">
       <SectionHeading level={3} label="Not sent" count={paths.length} />
       <p className="m-0 mb-1 text-sm text-text-muted">
-        A path with a part that starts with a dot, and an archive tool's own folder, is left out of the check.
+        A path with a part that starts with a dot, and an archive tool's own folder, is left out.
       </p>
       <ul aria-label="Not sent" className="space-y-0.5 text-xs">
         {paths.map((p) => (

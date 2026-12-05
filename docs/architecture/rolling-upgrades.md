@@ -788,10 +788,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     named namespaces have had, so every run of the step, a resume's or a replay's
     included, covers them: a scope that holds a mirror is erased as a purge, in one pass
     over the named namespaces and their mirrors, and the census counts it the same way.
-    The last Loom step, `knowledge_mirrors.forget`, writes the mirrors `deleted`, and a
-    live one keeps the name in use. N-1 runs no mirror pass and counts no registry row;
-    N writes no mirror, so N-1 meets an empty registry, and the build that writes
-    mirrors (rule 54) runs beside N, which reads them.
+    After the Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes
+    the mirrors `deleted`, and a live one keeps the name in use. N-1 runs no mirror pass
+    and counts no registry row; N writes no mirror, so N-1 meets an empty registry, and
+    the build that writes mirrors (rule 54) runs beside N, which reads them.
     `tests/unit/test_knowledge_mirrors.py` and the mirrored cases in
     `tests/unit/test_knowledge_sources.py` and
     `tests/unit/test_knowledge_source_sync.py` check N's side.
@@ -1423,6 +1423,51 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `fail`, `unavailable`) ship together: a later outcome is a value N-1 would refuse to
     read back, so it takes two releases under rule 3. `tests/unit/test_suite_results.py`
     checks the gate; the mixed-version gate does not.
+
+92. **Copy rules** (`loom.memory_copy_rules`, created by the migration
+    `memory_copy_rules`): N serves `memory.copy_rule.set`, `memory.copy_rule.list` and
+    `memory.copy_rule.delete`; N-1 answers each as an unknown operation. N-1's erasure
+    saga has no step for the table (rule 14), so `memory.copy_rule.set` stores nothing
+    and answers 503 `OVERLOADED` with a 30-second retry until every live replica, in
+    every deployment on the store, runs that migration: no rule exists while an N-1 saga
+    can run. `list` and `delete` are not gated, since neither stores a rule. The gate
+    covers the roll forward only: after a rollback the rules stay stored, nothing reads
+    them, and a namespace erasure N-1 runs leaves the rules stored in the erased
+    namespace or reading from it (names, typed conditions and the owner's subject, no
+    memory value) until the erasure is run again on N. A condition a later build adds
+    makes a rule unreadable on this build, never wider: `list` serves it with
+    `readable: false` ([copy rules](copy-rules.md#rolling-upgrades)).
+    `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
+    not check this rule.
+
+93. **A skill's decisions and its published reads** (no migration): `skill.decide`
+    writes `publish`, `reject` and `archive` rows to `loom.skills`, acts the fold of N-1
+    already reads. N-1 serves no `skill.decide`, answers the decided rows to the writers
+    of the namespace, and serves no team skill below `writer`. While both builds serve,
+    a reader that a replica of N-1 answers gets the missing body for a published skill
+    and N's answer on a retry: a publish is served by N alone, which is the closed
+    direction, so no gate holds the rollout. N-1 writes no read receipt for a fetch and
+    answers no `approved_by` or `published_at`. Its reports count the calls of the
+    `loom skill` commands, which name the consumer `loom-cli-inspect`, as use of the
+    namespace until it is replaced. `loom skill publish`, `reject` and `archive` ask
+    `ops.capabilities` first and exit 2 on a replica without the op. A rollback to N-1
+    leaves the rows in place, read by writers and served to no reader.
+    `tests/unit/test_skill_reads_published.py` and `tests/unit/test_skill_decide.py`
+    check N's side; the mixed-version gate does not check this rule.
+
+94. **The mode a close applied** (`metadata.retain` on `loom.agent_runs`, no migration):
+    N's `run.complete` stores the retain mode it applied in `metadata.retain`, over a
+    value a client sent, and N's extraction worker applies a `demote` or `expire` it
+    reads there to the rows a deferred extraction writes under the closed run. N-1
+    stores no mode and leaves a client's `retain` key as sent; its worker reads no run.
+    So a run closed through N-1 reads as `keep` to N, and the rows a replay writes under
+    it keep their standing, as do the rows of a replay an N-1 worker makes, whichever
+    build closed the run. One case differs: a run closed through N-1 whose client sent
+    `retain` as its own metadata key with the value `demote` or `expire` reads to N as
+    closed with that mode. N-1 treats N's key as any other metadata, and nothing else
+    reads it, so a rollback leaves nothing behind. No gate holds the rollout.
+    `tests/unit/test_run_ledger.py` and `tests/unit/test_extraction_queue.py` check
+    N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

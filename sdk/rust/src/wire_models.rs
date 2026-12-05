@@ -1022,6 +1022,27 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &["agent", "run_id", "session_id", "user_id"],
     ),
+    (
+        "memory.copy_rule.set",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "memory.copy_rule.list",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "memory.copy_rule.delete",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("learnings.list", true, true, &["namespace", "org"], &[]),
     ("learnings.review", true, false, &["namespace", "org"], &[]),
     ("learnings.quality", true, true, &["org"], &[]),
@@ -2061,6 +2082,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("skill.get", true, true, &["namespace", "org"], &[]),
     ("skill.save", true, false, &["namespace", "org"], &[]),
     ("skill.delete", true, false, &["namespace", "org"], &[]),
+    ("skill.decide", true, false, &["namespace", "org"], &[]),
     (
         "stewardship.assign",
         true,
@@ -35364,6 +35386,371 @@ impl MemoryConsolidateInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryCopyRuleDeleteOutput {
+    pub rule_id: String,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCopyRuleDeleteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub rule_id: String,
+}
+impl MemoryCopyRuleDeleteInput {
+    pub fn new(rule_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            rule_id: rule_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryCopyRuleDeleteOutput>, crate::CallFailure> {
+        client.call("memory.copy_rule.delete", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CopyRule {
+    pub rule_id: String,
+    pub from_namespace: String,
+    pub conditions: std::collections::HashMap<String, Value>,
+    pub enabled: bool,
+    pub revision: Integer,
+    pub owner: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default = "default_copy_rule_readable")]
+    pub readable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCopyRuleListOutput {
+    #[serde(default = "default_memory_copy_rule_list_output_rules")]
+    pub rules: Vec<CopyRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCopyRuleListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rule_id: Option<Option<String>>,
+}
+impl Default for MemoryCopyRuleListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl MemoryCopyRuleListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            rule_id: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn rule_id(mut self, rule_id: impl Into<String>) -> Self {
+        self.rule_id = Some(Some(rule_id.into()));
+        self
+    }
+    pub fn rule_id_null(mut self) -> Self {
+        self.rule_id = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryCopyRuleListOutput>, crate::CallFailure> {
+        client.call("memory.copy_rule.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCopyRuleSetOutput {
+    pub rule: CopyRule,
+    pub revised: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CopyRuleConditionsPinned;
+impl Serialize for CopyRuleConditionsPinned {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value: Value = serde_json::from_str("true").expect("schema constant");
+        value.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for CopyRuleConditionsPinned {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let expected: Value = serde_json::from_str("true").expect("schema constant");
+        if value != expected {
+            return Err(serde::de::Error::custom("unexpected constant"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CopyRuleConditionsVerified;
+impl Serialize for CopyRuleConditionsVerified {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value: Value = serde_json::from_str("true").expect("schema constant");
+        value.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for CopyRuleConditionsVerified {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let expected: Value = serde_json::from_str("true").expect("schema constant");
+        if value != expected {
+            return Err(serde::de::Error::custom("unexpected constant"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CopyRuleConditions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub memory_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub key_prefix: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags_all: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags_any: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pinned: Option<Option<CopyRuleConditionsPinned>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub verified: Option<Option<CopyRuleConditionsVerified>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub updated_within_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub agent: Option<Option<String>>,
+}
+impl Default for CopyRuleConditions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CopyRuleConditions {
+    pub fn new() -> Self {
+        Self {
+            memory_type: None,
+            key_prefix: None,
+            tags_all: None,
+            tags_any: None,
+            pinned: None,
+            verified: None,
+            updated_within_days: None,
+            agent: None,
+        }
+    }
+    pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
+        self.memory_type = Some(Some(memory_type.into()));
+        self
+    }
+    pub fn memory_type_null(mut self) -> Self {
+        self.memory_type = Some(None);
+        self
+    }
+    pub fn key_prefix(mut self, key_prefix: impl Into<String>) -> Self {
+        self.key_prefix = Some(Some(key_prefix.into()));
+        self
+    }
+    pub fn key_prefix_null(mut self) -> Self {
+        self.key_prefix = Some(None);
+        self
+    }
+    pub fn tags_all(mut self, tags_all: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags_all = Some(tags_all.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tags_any(mut self, tags_any: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags_any = Some(tags_any.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn pinned(mut self, pinned: CopyRuleConditionsPinned) -> Self {
+        self.pinned = Some(Some(pinned));
+        self
+    }
+    pub fn pinned_null(mut self) -> Self {
+        self.pinned = Some(None);
+        self
+    }
+    pub fn verified(mut self, verified: CopyRuleConditionsVerified) -> Self {
+        self.verified = Some(Some(verified));
+        self
+    }
+    pub fn verified_null(mut self) -> Self {
+        self.verified = Some(None);
+        self
+    }
+    pub fn updated_within_days(mut self, updated_within_days: impl Into<Integer>) -> Self {
+        self.updated_within_days = Some(Some(updated_within_days.into()));
+        self
+    }
+    pub fn updated_within_days_null(mut self) -> Self {
+        self.updated_within_days = Some(None);
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(Some(agent.into()));
+        self
+    }
+    pub fn agent_null(mut self) -> Self {
+        self.agent = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCopyRuleSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub rule_id: String,
+    pub from_namespace: String,
+    pub conditions: CopyRuleConditions,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub enabled: Option<bool>,
+}
+impl MemoryCopyRuleSetInput {
+    pub fn new(
+        rule_id: impl Into<String>,
+        from_namespace: impl Into<String>,
+        conditions: CopyRuleConditions,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            rule_id: rule_id.into(),
+            from_namespace: from_namespace.into(),
+            conditions,
+            enabled: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = Some(enabled);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryCopyRuleSetOutput>, crate::CallFailure> {
+        client.call("memory.copy_rule.set", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryCopyToOutput {
     pub copied: bool,
     #[serde(default = "default_memory_copy_to_output_target_memory_id")]
@@ -59090,6 +59477,150 @@ impl SkillCheckInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideOutputDecision {
+    #[serde(rename = "publish")]
+    Publish,
+    #[serde(rename = "reject")]
+    Reject,
+    #[serde(rename = "archive")]
+    Archive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideOutputState {
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "unpublished")]
+    Unpublished,
+    #[serde(rename = "archived")]
+    Archived,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideOutputRevisionState {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "draft")]
+    Draft,
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillDecideOutput {
+    pub namespace: String,
+    pub name: String,
+    pub decision: SkillDecideOutputDecision,
+    #[serde(default = "default_skill_decide_output_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_skill_decide_output_content_sha256")]
+    pub content_sha256: String,
+    pub state: SkillDecideOutputState,
+    #[serde(default = "default_skill_decide_output_revision_state")]
+    pub revision_state: SkillDecideOutputRevisionState,
+    #[serde(default = "default_skill_decide_output_published_revision")]
+    pub published_revision: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideInputDecision {
+    #[serde(rename = "publish")]
+    Publish,
+    #[serde(rename = "reject")]
+    Reject,
+    #[serde(rename = "archive")]
+    Archive,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillDecideInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub decision: SkillDecideInputDecision,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub revision: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub approved_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl SkillDecideInput {
+    pub fn new(name: impl Into<String>, decision: SkillDecideInputDecision) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            decision,
+            revision: None,
+            approved_sha256: None,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn revision(mut self, revision: impl Into<Integer>) -> Self {
+        self.revision = Some(revision.into());
+        self
+    }
+    pub fn approved_sha256(mut self, approved_sha256: impl Into<String>) -> Self {
+        self.approved_sha256 = Some(approved_sha256.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SkillDecideOutput>, crate::CallFailure> {
+        client.call("skill.decide", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillDeleteOutput {
@@ -59285,6 +59816,10 @@ pub struct SkillGetOutput {
     pub unserved_files: Vec<SkillFileEntry>,
     #[serde(default = "default_skill_get_output_author")]
     pub author: String,
+    #[serde(default = "default_skill_get_output_approved_by")]
+    pub approved_by: String,
+    #[serde(default = "default_skill_get_output_published_at")]
+    pub published_at: Option<String>,
     #[serde(default = "default_skill_get_output_contributors")]
     pub contributors: Vec<String>,
     #[serde(default = "default_skill_get_output_open_draft")]
@@ -70265,6 +70800,12 @@ fn default_memory_consolidate_output_tokens_in() -> Integer {
 fn default_memory_consolidate_output_tokens_out() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_copy_rule_readable() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_copy_to_output_target_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -73219,6 +73760,18 @@ fn default_skill_operation_toolsets() -> Vec<String> {
 fn default_skill_check_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_decide_output_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_decide_output_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_decide_output_revision_state() -> SkillDecideOutputRevisionState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_decide_output_published_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_skill_get_output_found() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -73288,6 +73841,12 @@ fn default_skill_get_output_unserved_files() -> Vec<SkillFileEntry> {
 }
 fn default_skill_get_output_author() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_get_output_approved_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_get_output_published_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_get_output_contributors() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

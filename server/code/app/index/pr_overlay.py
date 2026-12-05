@@ -10,11 +10,12 @@ new-side hunk overlaps its span) or `unchanged`, and binds the files' call
 sites against the index's name table WITH the PR's own definitions added —
 so an added function is a seed and a caller inside the PR is an edge.
 
-The post-image comes from one of two places. A caller holding the PR's
-checkout sends it (`pr_files` / `pr_diff`, set for the request by
-`reads_post_image`): then no git is read, so any Loom on the service answers,
-one with no mirror (yet) included. Otherwise it is `refs/pull/N/head` on
-the bare mirror, diffed against its merge-base with the entry's branch.
+The post-image comes from one of two places. A caller holding the PR's checkout
+sends it (`pr_files` / `pr_diff`, set for the request by `reads_post_image`):
+then no diff is read from git, so any Loom on the service places the PR's
+lines, one with no mirror (yet) included; the brief of an open PR still reads
+the indexed head's blobs for drift. Otherwise it is `refs/pull/N/head` on the
+bare mirror, diffed against its merge-base with the entry's branch.
 
 Nothing is written. The read paths merge the overlay's rows over the index's
 at request time and say so (`overlay: true`); `epistemic` is untouched — an

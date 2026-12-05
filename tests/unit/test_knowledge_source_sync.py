@@ -11,7 +11,7 @@ import contextlib
 import dataclasses
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1046,6 +1046,96 @@ def test_a_remove_during_the_turn_stops_it_before_the_next_write(
         "https://docs.example.com/document/d/doc1/edit"
     ]
     assert "decks" not in world.states
+
+
+def _as_the_turn_lease_is_taken(
+    world: _World, monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]
+) -> None:
+    """Run `change` each time a turn's lease is taken: after the pass read every source
+    and state, before the turn starts."""
+
+    @contextlib.asynccontextmanager
+    async def _cluster(name: str, **kw: Any) -> AsyncIterator[Any]:
+        world.lease = SimpleNamespace(held=True)
+        change()
+        yield world.lease
+
+    monkeypatch.setattr(leases, "cluster_lease", _cluster)
+
+
+def test_a_poll_turn_keeps_a_wait_and_a_request_written_after_the_pass_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn starts from the state its pass read: the wait another copy's
+    turn recorded since starts over, or the request made since is overwritten."""
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    world.files.append(_file("bad1", DOCS, REV2))
+    world.file_answers["bad1"] = httpx.Response(503)
+    asked = "2026-11-01T00:00:00.000001+00:00"
+
+    def _meanwhile() -> None:
+        written = {"file_waits": {"bad1": [REV2, 1, "http_503"]}, "requested_at": asked}
+        detail = json.dumps({**_detail(world), **written})
+        world.states["decks"] = {**world.states["decks"], "detail": detail}
+
+    _as_the_turn_lease_is_taken(world, monkeypatch, _meanwhile)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    # The file's second pass waiting, not its first again; the turn did not finish, so
+    # the request stays.
+    assert detail["file_waits"] == {"bad1": [REV2, 2, "http_503"]}
+    assert detail["requested_at"] == asked
+
+
+def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn runs, or its state row is written, after the wait for the
+    namespace's sources lease failed at the turn's start."""
+    from server.core.errors import OverloadedError
+
+    world.sources = [_source("aaa"), _source("bbb")]
+    world.files = [_file("doc1", DOCS, REV1)]
+    asked = json.dumps({"requested_at": "2026-11-01T00:00:00.000001+00:00"})
+    world.states["aaa"] = {"state_value": "", "detail": asked}
+    real = source_ops.sources_lease
+    taken: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _busy_once(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        taken.append(namespace)
+        if len(taken) == 1:  # the first turn's start
+            raise OverloadedError("another change to the document sources is running; retry")
+        async with real(org, namespace, **kw):
+            yield
+
+    monkeypatch.setattr(source_ops, "sources_lease", _busy_once)
+    result = asyncio.run(source_sync.run_sync())
+    # The second source's turn ran and recorded itself; the first listed and wrote
+    # nothing, and its request waits for the next pass.
+    assert _detail(world, "bbb")["status"] == "ok" and len(_listings(world)) == 1
+    assert [inp.tags[-1] for inp, _ in world.upserts] == ["source:bbb"]
+    assert world.states["aaa"] == {"state_value": "", "detail": asked}
+    assert (result.synced, result.failed) == (1, 1)
+    assert result.errors == [f"{ORG}/{NS}/aaa: OverloadedError"]
+
+
+def test_a_source_replaced_before_its_turn_starts_is_not_synced(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn lists or fetches with a registration that was removed and added
+    again after the pass read it."""
+    world.files = [_file("doc1", DOCS, REV1)]
+
+    def _replaced() -> None:
+        world.sources = [_source(source_id="id-added-again")]
+
+    _as_the_turn_lease_is_taken(world, monkeypatch, _replaced)
+    result = asyncio.run(source_sync.run_sync())
+    assert world.requests == [] and world.upserts == []
+    assert "decks" not in world.states
+    assert (result.synced, result.failed) == (0, 0)
 
 
 def test_a_synced_document_s_address_grounds_as_a_citation() -> None:
@@ -3436,7 +3526,7 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     )
     result = source_sync.PassResult()
     run = source_sync.Pass(source_sync._budget(), left=5)
-    turn = asyncio.run(source_sync._sync_turn(src, world.states[src.name], run, result))
+    turn = asyncio.run(source_sync._sync_turn(src, run, result))
     assert turn is not None and turn.status == status and not turn.complete
     assert result.failed == len(result.errors) == expected_failures
     # A refused credential is its org's to rotate: it is left out of the tally.

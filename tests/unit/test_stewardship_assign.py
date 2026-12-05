@@ -343,6 +343,20 @@ async def test_a_missing_item_can_be_ended(world: _World) -> None:
         await _assign(steward=ANA, review_every_days=90)
 
 
+async def test_an_end_that_names_nobody_drops_the_steward(world: _World) -> None:
+    """The dashboard ends an item with steward '' and the interval 0 in one call: the
+    ended item keeps no steward, so putting it back with an interval alone names nobody."""
+    await _assign(steward=ANA, review_every_days=90)
+    ended = await _assign(steward="", review_every_days=0)
+    assert ended.changed and ended.item is not None
+    assert (ended.item.steward, ended.item.review_every_days) == ("", 0)
+    assert world.assigns()[-1] == ("glossary/sla", "", 0)
+    assert (await _list()).items == []
+    back = await _assign(review_every_days=90)
+    assert back.item is not None
+    assert (back.item.steward, back.item.problem) == ("", "unassigned")
+
+
 async def test_a_reassignment_keeps_the_reviews(world: _World) -> None:
     """An assignment appends a row and updates none: the review recorded under the
     earlier steward is still the item's last review."""
