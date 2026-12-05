@@ -1532,10 +1532,13 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     that ended in its call with no last line and no
     report, such as one whose pytest refused an option of the command, is
     pending like an open one, and drops a later run in the same way.
-    The session has one result file, and no hook runs between two
-    commands: where the session's next pytest run ends before a hook has
-    read the file, that run's report replaces the pending run's, which is
-    then not counted. The SessionStart hook runs again after a compaction
+    The session has one result file, read at two points: by this hook
+    after a shell command that starts a test runner, and by the launcher
+    at SessionEnd. The launcher runs after every tool call and reads the
+    file after no other. Where the session's next pytest run ends before
+    the hook has read the file, that run's report replaces the pending
+    run's, which is then not counted. The SessionStart hook runs again
+    after a compaction
     and empties the file: a pending run that ended before the compaction,
     with its report not yet read, is not counted either.
     At SessionEnd `loom-session-memory` hands one `memory.set` to the
