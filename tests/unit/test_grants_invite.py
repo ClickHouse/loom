@@ -616,7 +616,8 @@ async def test_a_repository_takes_only_its_own_roles_by_invitation(
 @pytest.mark.asyncio
 async def test_the_held_handle_reads_see_another_replicas_write() -> None:
     """`grants.invite` reads a handle right after a grant or a sign-up another replica
-    took: both reads run with sequential consistency."""
+    took, and a namespace right after its registration: each read runs with sequential
+    consistency."""
     seen: list[bool] = []
 
     class _CH:
@@ -625,7 +626,8 @@ async def test_the_held_handle_reads_see_another_replicas_write() -> None:
 
     await mod.namespaces_repo.account_handle("acme", "robin", ch=_CH())  # type: ignore[arg-type]
     await mod.grants_repo.granted_spelling("acme", "robin", ch=_CH())  # type: ignore[arg-type]
-    assert seen == [True, True]
+    await mod.namespaces_repo.is_active("acme", "team", ch=_CH())  # type: ignore[arg-type]
+    assert seen == [True, True, True]
 
 
 @pytest.mark.asyncio
@@ -850,6 +852,22 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
     assert sent[1]["To"] == "info@xn--bcher-kva.example"
     # A header with a line break is refused by the email library: reported as not sent.
     assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
+
+
+@pytest.mark.parametrize(
+    ("maker", "lead"),
+    [
+        ("ann", "ann invited you"),
+        ("sa:bot-7f3a", "You are invited"),
+        ("user:42", "You are invited"),
+    ],
+)
+def test_the_mail_names_a_person_who_invited_and_no_service_account(maker: str, lead: str) -> None:
+    msg = invite_mail._message(
+        "m@example.com", inviter=maker, namespace="ns", role="writer", url="u", expires_at=0
+    )
+    assert msg["Subject"] == f"{lead} to ns on Loom"
+    assert msg.get_content().startswith(f"{lead} to the Loom namespace ns")
 
 
 @pytest.mark.asyncio

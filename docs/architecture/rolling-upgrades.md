@@ -1227,6 +1227,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     a pack already writes, under each row's own namespace, so a rollback leaves nothing
     behind. No gate holds the rollout.
     `tests/unit/test_context_pack_other_namespaces.py` checks N's side, and the
+    mixed-version gate does not check this rule.
 
 80. **Namespace invitations** (`loom.namespace_invites`, migration
     `123_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
