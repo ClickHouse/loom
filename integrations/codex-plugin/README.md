@@ -40,17 +40,18 @@ Client-side redaction of common credentials is best effort; MCP tool arguments
 and manually saved session briefs bypass it.
 
 The plugin runs Node.js, Git and grep locally, keeps credentials and state under
-`~/.loom/`, and writes temporary state that can contain prompt and reply text.
-The test gate chooses a Python interpreter without starting it. At session start
-the plugin tries to remove most temporary state untouched for a day; it can
-remain longer, especially when no new session starts. Queued writes and the
-shunt log have different retention rules. The `loom-status` skill can install Node.js after
-you agree, and `improve-loom-for-my-repo` searches public issues and asks before
-filing a report. The full
-[data-handling disclosure](https://loom.clickhouse.com/docs/features/integrations/claude-code/#data-handling)
+`~/.loom/`, and writes temporary state that can contain prompt and reply text. The test
+gate chooses a Python interpreter without starting it. At session start the plugin tries
+to remove most temporary state untouched for a day; it can remain longer, especially
+when no new session starts. Queued writes and the shunt log have different retention
+rules. The `loom-status` skill can install Node.js after you agree, and
+`improve-loom-for-my-repo` searches public issues and asks before filing a report. The
+full [data-handling
+disclosure](https://loom.clickhouse.com/docs/features/integrations/claude-code/#data-handling)
 lists what each hook sends, local commands, retention, outside services and off
 switches. Codex's capture differences are listed below; it does not run the
-duplicate-entry check of `~/.claude.json`.
+duplicate-entry check of `~/.claude.json`. Its fixed MCP entry also skips the native
+client process queries and the `loom-mcp-project-<hash>.json` checkout file.
 
 ## Install
 
@@ -75,19 +76,21 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 [Codex setup](https://loom.clickhouse.com/docs/features/integrations/codex/) (a `[mcp_servers.loom]` override in
 `~/.codex/config.toml`, or `loom install --client codex`).
 
-Then run the `loom-setup` skill (`$loom-setup`) once in each repository: it
-writes a short block into `AGENTS.md`. Without that block the agent rarely
-searches the index. It writes nothing under `LOOM_MODE=memory` or in a checkout no
-index holds. Where the Loom the session talks to holds the checkout's own
+Where the Loom the session talks to holds the checkout's own
 repository (the one at its `origin` remote) in its code index, each prompt is
-searched there and up to three pointers are added to it, and the block says
-that the pointers arrive with a prompt and the search is for a task they do
-not cover. Anywhere else no prompt text is sent to the code index.
-`LOOM_PROMPT_PACK=off` stops the pointers, and the block then says
-`loom_code_search` is for code the agent's own search misses and for a task
-that names no file or symbol: run the skill again after setting or unsetting
-it. Either text names `loom_code_edit_context` for reading two or more
-definitions the agent can name in one call. Codex has no install option, so the variable is the setting: unset or
+searched there and up to three pointers are added to it. Such a checkout
+needs no instruction block once its index is ready: the pointer block of a
+search answer says what to do with it.
+Anywhere else no prompt text is sent to the code index, and
+`LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the
+`loom-setup` skill (`$loom-setup`) once in the repository: it writes a short block into
+`AGENTS.md`, which says `loom_code_search` is for code the agent's own search
+misses and for a task that names no file or symbol, and names
+`loom_code_edit_context` for reading two or more definitions the agent can
+name in one call. Without that block the agent rarely searches the index.
+The skill writes nothing under `LOOM_MODE=memory` or in a checkout no index
+holds, and where prompts get pointers it removes the block it finds: run it
+again after setting or unsetting the variable. Codex has no install option, so the variable is the setting: unset or
 `auto`, `on` (search whatever index Loom matched to the checkout, a fork's
 parent's or the configured repository's too), or `off`. The `loom-status`
 skill's `pointers` line says why a prompt does or does not get them. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks
@@ -128,7 +131,7 @@ end-of-task review), `loom-code` (route-then-read on an indexed repository),
 `loom-mentor` (which plane and op a hint points at), `loom-optimize` (rework
 a namespace from its audit with redirects), `loom-session` (save or resume a
 session brief, on request only), `loom-setup` (write the instruction block
-into the repository's `AGENTS.md`), `loom-status` (why Loom is quiet) and
+into the repository's `AGENTS.md`, or remove it where prompts get pointers), `loom-status` (why Loom is quiet) and
 `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
 name (`$loom-memory`) or let the description trigger it.
 

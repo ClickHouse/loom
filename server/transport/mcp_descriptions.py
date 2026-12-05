@@ -107,7 +107,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Don't call for natural-language recall — that's "
         "loom_search. On `found: false`, fall through to loom_search; "
         "the key might have a slightly different name.\n"
-        "ARGS: Just the memory_key. Server fills the identity tuple. "
+        "ARGS: memory_key. "
         "`fields: [value, tags, status, …]` returns only those output "
         "fields (plus `found`) when the whole row is not needed. "
         "`follow: true` serves the live canonical of a duplicate row "
@@ -502,7 +502,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
         "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. The attestation binds to the memory's content: a "
+        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "returned with the text the user confirmed (a search hit carries none); "
+        "a 409 means the memory changed: show the current "
+        "text and ask again, never resend the returned hash unseen. "
+        "The attestation binds to the memory's content: a "
         "later edit shows it as `stale` until re-verified. Address by "
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
@@ -916,10 +920,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the grade; a regrade replaces the verdict."
     ),
     "memory.proposals": (
-        "List facts on trial (written with memory.set proposed=true) with the "
-        "graded runs that relied on each — passes, fails — and what the "
-        "namespace's proposal policy says (`ready`: accept / reject). "
-        "`count_only` answers just how many wait."
+        "List facts on trial (memory.set proposed=true) with the graded runs "
+        "that relied on each — passes, fails — and `ready`: `accept` = enough "
+        "passes for a person to review, `reject` = at the fail limit. "
+        "`actor` is the proposer; `memory_keys` lists named keys only; "
+        "`count_only` only counts."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject a list of proposals. "
@@ -1093,6 +1098,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`namespaces`) as one list, each row naming its namespace. Use for inventory "
         "questions; for semantic recall use loom_search."
     ),
+    "knowledge.source.live": (
+        "Read one exact selected document from an approved source worker in a protected "
+        "session. This experimental operation returns fresh content without storing it. "
+        "Use stored document search for indexed copies. Send it alone, not in a "
+        "JSON-RPC batch."
+    ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
         "`include_superseded=true` reads a soft-deleted one).\n"
@@ -1127,6 +1138,28 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "section, read that — and it costs a fraction of knowledge.get. "
         "`structured=false` means the document has no headings; fall back to "
         "knowledge.get or loom_search."
+    ),
+    # The first sentence is the op's row in the help catalog: it carries the shape of one
+    # citation, which the row's argument list cannot show for a list of objects.
+    "knowledge.citations.check": (
+        "Verify document citations without a model: is each exact quote in the revision "
+        "it cites; citations=[{ref:{key,version},quote}]. "
+        "Build `ref` from a knowledge hit: `key` is the hit's `source_uri`, `version` its "
+        "`revision`, and `namespace` its `namespace` when the hit names one. One "
+        'citation: {"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": '
+        '"keeps every pinned row"}.\n'
+        "Each citation answers `found`, `not_in_cited_revision`, or `unchecked` with a "
+        "`reason`. The match is exact and on whole words at the quote's edges, after runs "
+        "of whitespace and Unicode compatibility forms are folded (superscripts and "
+        "subscripts are kept): copy the quote from the hit's `content`, in whole words. A "
+        "retyped or paraphrased quote reads `not_in_cited_revision`, with the reason "
+        "`partial_word` when its characters are there only inside longer words. `found` "
+        "means the words are in the document, not that they support the claim. "
+        "`missing` means Loom stores no live document at that address in the namespace; "
+        "a connected source's documents are not compared.\n"
+        "Keep `recheck` and `text_sha256` of a `found` answer to check again without the "
+        "quote: send `recheck` in place of `quote`, and `text_sha256` as `ref.sha256`.\n"
+        "Code citations go to code.verify_citations."
     ),
     "knowledge.bulk_add": (
         "Ingest many documents in one call. Use for genuine bulk "
@@ -1358,9 +1391,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "unexecuted, and `unlinked`: the ones no coverage run measured and "
         "no call chain links a test to. The one test file named after a "
         "Python module you changed carries `named_for` and comes ahead of "
-        "the call-chain rows. A change linked to tests only through other "
-        "definitions names at most four of them, and `tests_unnamed` is a "
-        "lower bound on the rest. `obligations` is true while `tests` "
+        "the call-chain rows. At most four leads (a chain through other "
+        "definitions, a `test_map` row, a neighbour) are named, and "
+        "`tests_unnamed` is a lower bound on the rest. `obligations` is true while `tests` "
         "or `untested` is non-empty: run the tests; write a test for the "
         "untested rows or say why not. A green `stem_partner`, `test_map` or "
         "`file_neighbor` test is about the file and may not run the changed "
@@ -1380,6 +1413,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Find indexed text. Batch code and test prefixes in `pattern`. "
         "Path filters scope the batch. Bodies are on by default. "
         "Set `include_body: false` for excerpts, `context_lines: 0` for locations. "
+        "With bodies, a `lead` block first names the callers, tests and changing PRs of "
+        "the definition the pattern names, else the first such one. "
         "Omitted match text is in its excerpt at the same path and line. "
         "Use code.search for behavior. "
         "Use literal strings or one RE2 string with `regex: true`. "
@@ -1444,7 +1479,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "tree. If it abstains, trust it and grep."
     ),
     "code.symbol": (
-        "Find an exact definition by name or path:line. Get signature, doc comment "
+        "Find an exact definition by name or path:line. Leads with its callers through "
+        "overrides, test coverage and the PRs that changed it. Get signature, doc comment "
         "and body, with compiler precision where SCIP is available. Includes recent "
         "PRs, tested usage examples and linked lessons. `example_context_lines` adds "
         "source around usage sites. "
@@ -1545,10 +1581,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.review_brief": (
         "A merged PR's review brief, built once at merge and read as a "
-        "point: `sections` paths (class of every changed file; verdict "
+        "point. `verdict` answers first: gaps (`verdict_causes` names each) "
+        "| no_source_change | nothing_to_check | covered_no_gaps, each only "
+        "when every check it rests on ran in full | unsettled "
+        "(`verdict_causes` names each check that did not). "
+        "`sections` paths (class of every changed file; verdict "
         "test_only | no_src | src), symbols (touched functions with hop-1 "
-        "callers and fan-in), tests (coverage_claim per function and "
-        "setting — verdict uncovered | covered | partly_covered | unknown — "
+        "callers and fan-in; the registrations, factories, constructors and "
+        "one-line definitions the PR adds that nothing else calls are counts "
+        "in `collapsed`), "
+        "tests (coverage_claim per function and setting, its strongest tier "
+        "and that tier's test paths — verdict uncovered | covered | "
+        "partly_covered | unknown — "
         "plus the test file this change belongs in), settings (facts of "
         "every setting the diff declares, changes or a new test uses; "
         "verdict randomized when CI randomizes one), history (each "
@@ -2179,19 +2223,21 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
 # derived from core text so revision and memory guidance stay consistent.
 CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.symbol": (
-        "Inspect a definition by name, path:symbol, or path:line. Includes source and links. "
-        "For an edit, use code.edit_context. Set `include_examples: false` to omit examples. "
-        "`uses_brief: true` summarizes callers. Check freshness and source elision."
+        "Inspect a definition by name, path:symbol, or path:line. Callers via overrides, "
+        "tests and changing PRs lead, then source and links. "
+        "For an edit, use code.edit_context. `include_examples: false` omits examples. "
+        "Check freshness and source elision."
     ),
     "code.grep": (
-        "Batch exact code and test literals with path_globs. Keep default bodies for edits. "
+        "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
+        "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
-        "Omitted match text is in its excerpt at the same path and line. "
+        "Omitted match text is in its excerpt. "
         "Use mode=files for paths only and regex=true for RE2.\n\n"
         "Scope with `path_prefix` or `path_globs`. "
         "For locations, set `include_body: false`, `context_lines: 0`. "
         "Use code.search for behavior, code.edit_context for a known definition. "
-        "Prefixes and misses can return related source and notes. "
+        "Prefixes and misses can return related source. "
         "`definitions_partial` flags missing source. Check coverage."
     ),
     # The coding tier lists blast radius with the sentences a coding session
@@ -2350,8 +2396,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.symbol": (
         "Exact lookup of a function, class or enum by (qualified) name: definition, "
-        "signature, doc comment and body, with the PRs that last touched it. Cite the "
-        "path and span it returns. `uses_brief: true` adds the top call sites."
+        "signature, doc comment and body, led by its callers, test coverage and the PRs "
+        "that changed it. Cite the path and span it returns."
     ),
 }
 

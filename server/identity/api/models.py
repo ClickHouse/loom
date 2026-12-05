@@ -193,10 +193,12 @@ class NamespaceRegisterInput(BaseModel):
     captured_conflict_policy: Literal["manual_review", "resolver_update"] | None = None
     # Minimum resolver confidence for an opted-in captured-to-captured update.
     captured_conflict_confidence: float | None = Field(default=None, ge=0.5, le=1.0)
-    # How proposals (facts written with memory.set
-    # proposed=true) are decided. None keeps the stored policy; the default
-    # ({"mode": "manual"}) clears it. Only an owner-set `auto` lets loom accept
-    # or reject a proposal on its graded runs without a person.
+    # The owner's rule for proposals (facts written with memory.set
+    # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
+    # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
+    # one. A human administrator who is not its proposer accepts a proposal with
+    # `memory.proposal_decide`. None keeps the stored policy; the default
+    # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat this namespace's code-linked memories when their code changes:
     # `retire_removed` (the default: search leaves out a memory whose code is all gone,
@@ -310,6 +312,9 @@ class NamespaceGetOutput(BaseModel):
     captured_conflict_policy: str = "manual_review"
     captured_conflict_confidence: float = 0.98
     # How proposals (`memory.set proposed=true`) are decided; the manual default when unset.
+    # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
+    # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
+    # (0 = never), and no policy accepts one; the manual default when unset.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.

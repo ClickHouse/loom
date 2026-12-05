@@ -97,12 +97,30 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class UnknownBranchError(LoomServerError):
+    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
+    branch the caller can read. `branches` lists the ones the caller can read; retry
+    with one of them."""
+
+    code = "UNKNOWN_BRANCH"
+    status_code = 404
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        repository: str = "",
+        branch: str = "",
+        branches: list[str] | None = None,
+    ) -> None:
+        super().__init__(message, repository=repository, branch=branch, branches=branches or [])
+
+
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
-    the definition's text, or an erasure that landed while a `namespace.restore` ran. A
-    mismatch returns the live hash so the caller can retry without a separate read; for
-    `approved_sha256`, show the current text again and approve that, never resend the
-    returned hash unseen."""
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that
+    landed while a `namespace.restore` ran. A mismatch returns the live hash so the
+    caller can retry without a separate read; for `approved_sha256`, show the current
+    text again and approve that, never resend the returned hash unseen."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -201,8 +219,8 @@ class WrongCellError(LoomServerError):
 
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
-    during the call (an update's or a rotate's probe, a sync request); act on the
-    current one."""
+    during the call (an update's or a rotate's probe, a sync request, a push
+    confirmation); act on the current one."""
 
     code = "SOURCE_REPLACED"
     status_code = 409
@@ -254,9 +272,9 @@ class GrantBusyError(LoomServerError):
 
 
 class OverloadedError(LoomServerError):
-    """503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared
-    memory, the document bucket's transfers or streams, an override's lock, a
-    namespace's document-source lease or definition-promotion claim, the blacklist's
+    """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
+    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared
+    memory, the document bucket's transfers or streams, an override's lock, the blacklist's
     regex matchers, or a conversation delete or compaction stayed contended. The pool:
     every pooled connection was busy past `ch_pool_wait_ms`; ClickHouse's memory: a
     statement found the server's or the ClickHouse user's memory, which every query
@@ -342,8 +360,9 @@ class BackendUnavailableError(LoomServerError):
     """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the
     router's directory failed, or the git mirror an `at_commit` read needs is not ready yet
     or git did not answer. The router's lookup and operator API send the code for their
-    directory. `retry_after_s` is the wait: 1 s, unless the router named one or the mirror
-    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way).
+    directory. `retry_after_s` is the wait: 1 s, unless the router named one, the mirror
+    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way),
+    or a credit retraction's mutation check asks for 5 s.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

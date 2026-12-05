@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.core import ch_params
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store.conflicts import (
     allowlist_exists,
     allowlist_insert,
@@ -15,6 +17,7 @@ from server.memory.store.conflicts import (
     allowlist_remove,
     count_conflict_backlog,
     latest_resolver_pair_audit,
+    ids_in_scope,
     list_conflicted,
     lookup_keys_for_ids,
     lookup_target,
@@ -117,6 +120,39 @@ async def test_list_conflicted_filters_and_paginates() -> None:
     assert "ORDER BY version DESC" in sql
     assert params["bv"] == 1000
     assert params["limit"] == 50
+
+
+@pytest.mark.asyncio
+async def test_ids_in_scope_reads_more_ids_than_one_parameter_carries() -> None:
+    """A page's contradicting ids have no cap, and ClickHouse refuses a parameter past
+    its field limit: every statement binds a slice that fits, under the same scope, and
+    the answer is the visible ids of all of them."""
+    ids = [str(uuid.UUID(int=i)) for i in range(2000)]
+    assert not ch_params.fits(ids)
+    inside = set(ids[::2])
+
+    class _Scoped(StubCH):
+        async def query_all(self, sql, params=None):
+            await super().query_all(sql, params)
+            return [{"mid": i} for i in params["ids"] if i in inside]
+
+    ch = _Scoped()
+    scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
+    # Given twice and out of order: each id is bound once.
+    assert await ids_in_scope(ch, "o", "ns", [*reversed(ids), *ids], scope) == inside
+    sent = [params["ids"] for _, params in ch.query_all_calls]
+    assert len(sent) > 1 and all(ch_params.fits(part) for part in sent)
+    assert [i for part in sent for i in part] == ids
+    assert all("u" in params.values() for _, params in ch.query_all_calls)
+    assert len({sql for sql, _ in ch.query_all_calls}) == 1
+
+
+@pytest.mark.asyncio
+async def test_ids_in_scope_of_no_id_sends_no_statement() -> None:
+    ch = StubCH()
+    scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
+    assert await ids_in_scope(ch, "o", "ns", [], scope) == set()
+    assert ch.query_all_calls == []
 
 
 @pytest.mark.asyncio

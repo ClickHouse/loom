@@ -164,6 +164,12 @@ def _ttl() -> int:
     return int(settings.mentor_ttl_seconds)
 
 
+def profile_read_applies(org: str, namespace: str) -> bool:
+    """Whether a profile is read for this scope: the mentor is on (TTL above 0) and the
+    org and namespace are set. Nothing reads a profile otherwise."""
+    return _ttl() > 0 and bool(org) and bool(namespace)
+
+
 def _session(session_key: str, *, clock: Callable[[], float]) -> dict[str, Any]:
     now = clock()
     st = _sessions.get(session_key)
@@ -372,12 +378,12 @@ async def mentor_profile(
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
     clock: Callable[[], float] = time.monotonic,
 ) -> MentorProfile | None:
-    """The cached profile for this agent and window; None when the TTL is 0
-    (the mentor is off), when the read failed, or while a failure is still
+    """The cached profile for this agent and window; None when no profile is read
+    (`profile_read_applies`), when the read failed, or while a failure is still
     remembered. Never raises."""
-    ttl = _ttl()
-    if ttl <= 0 or not org or not namespace:
+    if not profile_read_applies(org, namespace):
         return None
+    ttl = _ttl()
     agent = str(agent or "-")
     identity = (str(org), str(namespace), agent)
     now = clock()
@@ -405,9 +411,7 @@ def warm_profile(org: str, namespace: str, agent: str) -> None:
     call or pack reads the result. Never blocks the caller."""
     key = (str(org), str(namespace), str(agent or "-"))
     if (
-        _ttl() <= 0
-        or not org
-        or not namespace
+        not profile_read_applies(org, namespace)
         or (*key, WINDOW_SECONDS_DEFAULT) in _cache
         or key in _inflight
     ):
@@ -516,9 +520,7 @@ def call_hint(
     try:
         if not public_diagnostics():
             return None
-        if _ttl() <= 0:
-            return None
-        if not org or not namespace:
+        if not profile_read_applies(org, namespace):
             return None
         if agent in _SILENT_CALLERS or str(arguments.get("consumer") or "") in _SILENT_CALLERS:
             return None

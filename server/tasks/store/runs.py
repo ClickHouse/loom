@@ -1,6 +1,6 @@
 """SQL for the run ledger: `loom.agent_runs` and the reads a run derives from
 the planes that carry its `run_id` / `session_id` (`loom.memory`,
-`loom.search_trace_log`, `loom.agent_turn_usage`).
+`loom.search_trace_log`, `loom.agent_turn_usage`, `loom.read_receipts`).
 
 `loom.agent_runs` is a ReplacingMergeTree on (org, namespace, run_id): every
 write is a whole version row (`run_row` fills the columns a partial row
@@ -16,17 +16,21 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import sequential_reads
+from server.core.ch import caller_shaped, sequential_reads
 from server.core.leases import key_exists
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.observability import degradations, provider_health
+from server.memory.domain.read_receipts import MEMORY
+from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.tasks.domain.reliance import Served
 from server.tasks.store.rows import RunLedgerRow
 
 log = logging.getLogger(__name__)
 
 # Cap on the keys a derived read returns.
 DERIVED_LIMIT = 500
+# The recorded (hash, version) pairs of one item an answer keeps.
+RECEIPT_PAIRS = 32
 
 RUN_COLUMNS = (
     "org",
@@ -136,8 +140,7 @@ def _keeper_failed(e: BaseException, what: str = "Keeper claim failed") -> None:
     if what not in _keeper_errors_logged:
         _keeper_errors_logged.add(what)
         log.warning("run.begin: %s, checking the run row only: %s", what, e)
-    with provider_health.unrecorded():
-        degradations.note("run_claims", "row_check_only", e)
+    degradations.partial("run_claims", "row_check_only", e)
 
 
 async def claim_run(
@@ -181,8 +184,7 @@ async def _claim_holder(ch: Any, key: str) -> RunClaim | NoClaim:
         )
     except Exception as e:  # noqa: BLE001 — unreadable counts as another user's claim
         log.debug("run.begin: claim %s not readable: %s", key, e)
-        with provider_health.unrecorded():
-            degradations.note("run_claims", "claim_unreadable", e)
+        degradations.partial("run_claims", "claim_unreadable", e)
         return RunClaim(won=False, user_id="", session_id="", unreadable=True)
     if row is None:
         return NoClaim.RELEASED
@@ -458,6 +460,58 @@ async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[st
     return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
 
 
+async def receipted_items(
+    ch: Any, org: str, ns: str, run_id: str, reported: list[str]
+) -> tuple[list[Served], bool]:
+    """The items the run's receipts name in the namespace, the reported ones first, then
+    last served first, each with its highest recorded (hash, version) pairs; and whether
+    the answer is cut (more than DERIVED_LIMIT items, or more than RECEIPT_PAIRS pairs of
+    one)."""
+    # One row an item, so the cap never splits one, and a report holds no more keys than
+    # the cap: a cut answer keeps every reported item's receipts. The pairs are sorted
+    # before they are cut, or which of them survive would differ between two calls.
+    # No time bound: a read can carry the run's id before its row is written and after
+    # it closes.
+    # A run id on a read is client input and the aggregate grows with the receipts that
+    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
+    with caller_shaped("one run id for each run"):
+        rows = await ch.query_all(
+            """
+            SELECT kind, item_key, max(ts) AS last_served,
+                   arraySlice(
+                       arrayReverseSort(p -> (p.2, p.1), groupUniqArray((content_sha256, version))),
+                       1, {pairs:UInt32}
+                   ) AS seen
+            FROM loom.read_receipts
+            WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
+            GROUP BY kind, item_key
+            ORDER BY (kind = {memory:String} AND has({reported:Array(String)}, item_key)) DESC,
+                     last_served DESC, kind, item_key
+            LIMIT {lim:UInt32}
+            """,
+            params={
+                "org": org,
+                "ns": ns,
+                "rid": run_id,
+                "reported": reported,
+                "memory": MEMORY,
+                "pairs": RECEIPT_PAIRS + 1,
+                "lim": DERIVED_LIMIT + 1,
+            },
+        )
+    cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
+    served = [
+        Served(
+            str(r["kind"]),
+            str(r["item_key"]),
+            [(str(sha256), int(version)) for sha256, version in r["seen"][:RECEIPT_PAIRS]],
+            r["last_served"],
+        )
+        for r in rows[:DERIVED_LIMIT]
+    ]
+    return served, cut
+
+
 async def run_cost(
     ch: Any, org: str, ns: str, session_id: str, since: datetime, until: datetime
 ) -> tuple[int, int, float]:
@@ -507,6 +561,7 @@ async def live_memories_by_key(
 __all__ = [
     "DERIVED_LIMIT",
     "LIST_ORDERS",
+    "RECEIPT_PAIRS",
     "RUN_COLUMNS",
     "RUN_TEXT_MATCH",
     "count_runs",
@@ -515,6 +570,7 @@ __all__ = [
     "list_runs",
     "live_memories_by_key",
     "observation_count",
+    "receipted_items",
     "run_cost",
     "run_row",
     "runs_to_grade",

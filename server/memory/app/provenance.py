@@ -32,3 +32,11 @@ def capture_origin() -> str:
     auth = current_auth()
     origin = str(getattr(auth, "capture_origin", "") or "") if auth is not None else ""
     return origin if origin in {"claude-code", "codex"} else ""
+def label_actor() -> str:
+    """The principal an agent's usage label (`used`, `evidence`, `harm`) is stamped
+    with: the token's actor, '-' with no auth. Never '', which marks the server's own
+    usage events, so a caller's retraction never reaches them. Case-folded
+    (`trust.fold_principal`): a subject is one principal in any case, so
+    `run.retract_credit` and a user erasure match the spellings, folded the same way,
+    exactly and through the `actor` index."""
+    return trust.fold_principal(writer_actor() or "-")

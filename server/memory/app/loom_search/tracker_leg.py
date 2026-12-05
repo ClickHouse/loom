@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.observability import degradations
+
 if TYPE_CHECKING:
     from server.tracker.app.dupcheck import DuplicateCheckPlan
 
@@ -202,6 +204,7 @@ async def prepare_tracker_search(
             namespaces = await readable_tracker_namespaces(org, "", [], cap)
             return TrackerSearchPlan(org, tuple(namespaces), deadline, cap) if namespaces else None
     except Exception as e:  # noqa: BLE001 — fail open: the memory legs answer
+        degradations.partial("loom_search", "tracker_dropped", e)
         logger.info("loom_search tracker discovery skipped on %s: %s", org, type(e).__name__)
         return None
 
@@ -210,7 +213,11 @@ async def tracker_leg(
     query: str, *, plan: TrackerSearchPlan | None, top_k: int = TRACKER_LEG_TOP_K
 ) -> dict[str, Any] | None:
     """Search the prepared targets within the original discovery-and-read deadline."""
-    if plan is None or asyncio.get_running_loop().time() >= plan.deadline:
+    if plan is None:
+        return None
+    if asyncio.get_running_loop().time() >= plan.deadline:
+        # named as the timeout inside the leg is
+        degradations.partial("loom_search", "tracker_dropped", TimeoutError())
         return None
     try:
         async with asyncio.timeout_at(plan.deadline):
@@ -220,9 +227,11 @@ async def tracker_leg(
 
             out = await execute_duplicate_check(plan.duplicate)
             if out.tracker_unavailable:
+                degradations.partial("loom_search", "tracker_dropped", "tracker_unavailable")
                 return None
             return lean_tracker_section(out, defect_report_shape(query) or {})
     except Exception as e:  # noqa: BLE001 — fail open: the memory legs answer
+        degradations.partial("loom_search", "tracker_dropped", e)
         logger.info("loom_search tracker leg skipped on %s: %s", plan.org, type(e).__name__)
         return None
 
@@ -254,7 +263,14 @@ async def _similar_section(
     results: list[dict[str, Any]] = []
     served: list[str] = []
     for namespace, output in zip(plan.namespaces, outputs, strict=True):
-        if isinstance(output, BaseException) or output.tracker_unavailable:
+        if isinstance(output, BaseException):
+            degradations.partial("loom_search", "tracker_dropped", output)
+            logger.info(
+                "loom_search tracker search failed on %s: %s", namespace, type(output).__name__
+            )
+            continue
+        if output.tracker_unavailable:
+            degradations.partial("loom_search", "tracker_dropped", "tracker_unavailable")
             continue
         served.append(namespace)
         for row in output.items:

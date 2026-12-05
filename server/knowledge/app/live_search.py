@@ -16,6 +16,7 @@ from server.core.diagnostics import private_work
 from server.knowledge.app import connected_accounts, live_provider_search, session_admission
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.knowledge.store import sources as source_store
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -130,6 +131,7 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                         break
                 return LiveResult(tuple(contributions), deadline) if contributions else None
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
+            degradations.partial("knowledge", "live_results_dropped")
             return None
 
 
@@ -146,4 +148,5 @@ async def publish(result: LiveResult | None) -> LiveResult | None:
                 return None
             return result
         except Exception:  # noqa: BLE001 — expired or revoked live results leave indexed search intact
+            degradations.partial("knowledge", "live_results_dropped")
             return None

@@ -36,6 +36,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.memory.app.recall_credit import is_measurement_label
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,8 @@ async def handle_code_review_brief(input: Any) -> Any:
     sections: dict[str, dict[str, Any]] = {}
     tokens_used, budget = 0, int(input.token_budget)
     decisions: dict[str, bool] = {}
+    # (verdict, verdict_causes); '' when no brief was found
+    answer: tuple[rb.BriefVerdict | Literal[""], list[str]] = ("", [])
     if payload is not None:
         served = payload
         if rb.RATIONALE in rb.tier_sections(tier, list(input.sections)):
@@ -134,6 +137,12 @@ async def handle_code_review_brief(input: Any) -> Any:
             budget=int(input.token_budget or 0),
         )
         decisions = dict(payload.get("decisions") or rb.decisions_of(payload.get("sections") or {}))
+        # Over every section the brief holds, the tier's or not, and this read's rationale
+        answer = rb.brief_verdict(
+            served.get("sections") or {},
+            overlay_note=str(payload.get("overlay_note") or ""),
+            version=int(payload.get("v") or 0),
+        )
         pr_number = int(payload.get("pr_number") or pr_number)
         merge_sha = "" if is_open else str(payload.get("merge_sha") or merge_sha)
     overlay_fields: dict[str, Any] = {}
@@ -177,6 +186,8 @@ async def handle_code_review_brief(input: Any) -> Any:
         consumer=input.consumer,
     )
     return CodeReviewBriefOutput(
+        verdict=answer[0],
+        verdict_causes=answer[1],
         pr_number=pr_number,
         merge_sha=merge_sha,
         source=source,
@@ -311,7 +322,8 @@ async def _rationale_section(
     from server.memory.app.code_plane_reads import decisions_for_paths
 
     most = settings.code_review_brief_rationale_paths
-    rows = ((payload.get("sections") or {}).get("paths") or {}).get("rows") or []
+    paths_sec = (payload.get("sections") or {}).get("paths") or {}
+    rows = paths_sec.get("rows") or []
     paths = [str(r["path"]) for r in sorted(rows, key=lambda r: r.get("class") != PATH_CLASS_SRC)]
     try:
         trunk = trunk_namespace(org, ns)
@@ -331,6 +343,7 @@ async def _rationale_section(
         if any(rb.row_names(d) for d in found):
             diff, cut = await _pr_diff(org, ns, payload, pr_number=pr_number, is_open=is_open)
     except Exception as e:  # noqa: BLE001 — the stored sections serve without this one
+        degradations.partial("memory", "rationale_unread", e)
         logger.warning("code.review_brief: rationale read failed: %s", e)
         return rb.failed_section("decisions_for_paths", e)
     return rb.rationale_section(
@@ -342,8 +355,10 @@ async def _rationale_section(
         paths_full=read.paths_full,
         links_skipped=read.links_skipped,
         refused=read.refused,
-        # the stored list may hold fewer paths than the PR changed once it is this long
-        paths_maybe_cut=len(rows) >= rb.IMPACT_SEED_FILES,
+        # the stored rows are the first `PATHS_ROWS` of `rows_total`; a brief of payload
+        # version 1 stored impact's list, which may stop at its seed files
+        paths_maybe_cut=len(rows) < int(paths_sec.get("rows_total") or 0)
+        or (int(payload.get("v") or 0) < 2 and len(rows) >= rb.IMPACT_SEED_FILES),
         # a brief stored without a diff or a file list says nothing of the PR's paths
         no_paths=not rows,
         budget_tokens=settings.code_review_brief_rationale_tokens,
@@ -379,6 +394,7 @@ async def _pr_diff(
             git_dir, "diff", "--no-renames", base, head, max_bytes=rb.MAX_DIFF_CHARS, check=True
         )
     except Exception as e:  # noqa: BLE001 — a diff that cannot be read leaves the check unknown
+        degradations.partial("git_mirror", "diff_unread", e)
         logger.info("code.review_brief: diff for the rationale check of PR %s: %s", pr_number, e)
         return None, False
 
@@ -406,6 +422,7 @@ async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple
         head = await history_bound.pull_head(repo, org, ns, git_dir, cfg.git_branch, pr_number)
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
         logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
+        degradations.partial("git_mirror", "open_head_unread", e)
         head = ""
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
@@ -444,7 +461,9 @@ async def _build_open(
         title = str((item or {}).get("title") or "")
         author = str((item or {}).get("author") or "")  # the author feeds the revert prior
     except Exception as e:  # noqa: BLE001 — the title and author are decoration
+        degradations.partial("code.review_brief", "pr_item_unread", e)
         logger.debug("code.review_brief: items row for PR %s skipped: %s", pr_number, e)
+        store = False  # a brief built without its items row is served, not kept
     try:
         if img is None:
             files = await gitrepo.diff_name_only(cfg.git_dir, base, head_sha)
@@ -466,6 +485,7 @@ async def _build_open(
         )
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: open build failed for PR %s: %s", pr_number, e)
+        degradations.partial("code.review_brief", "brief_missing", e)
         return None
 
 
@@ -518,6 +538,7 @@ async def _build_on_miss(
         )
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: on-demand build failed for PR %s: %s", pr_number, e)
+        degradations.partial("code.review_brief", "brief_missing", e)
         return None, "missing"
     return payload, source
 
@@ -550,4 +571,5 @@ async def _mirror_facts(
             merge_sha[:12],
             e,
         )
+        degradations.partial("git_mirror", "brief_missing", e)
         return None

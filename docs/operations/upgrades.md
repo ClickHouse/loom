@@ -143,10 +143,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes only orphan row links: rows of `entity_triple_rows` and `entity_edge_rows`
-   in each erasure's scope whose memory has no live row and no row written since the
-   erasure's census. Without `--resume` it counts them and exits 1 if any are left.
-   Data written after the erasure stays.
+   deletes two things in each erasure's scope: orphan row links (rows of
+   `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
+   written since the erasure's census) and read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   counts them and exits 1 if any are left. Data written after the erasure stays. A run
+   that stops on a store error has not checked the erasures after it
+   ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -371,6 +374,46 @@ upgrade does not make older writers participate in those fences
     past attach's last scan. Name the new user with `--ch-allow-user`
     ([attaching the first cell](./cell-attach.md)).
 
+19. Moving to a build whose erasure reaches the usage labels' principal and run
+    (`120_usage_label_provenance.sql`), a roll forward after a rollback included: once the
+    newer build serves alone, run again each erasure that completed while a replica of an
+    older build served since the newer build first served. An older build's saga does not
+    know the label columns and its census does not count them, so it verifies clean while a
+    user erasure leaves the user's principal and run on the labels the newer build stamped
+    in `loom.memory_usage_events`, and a namespace erasure leaves the namespace's events
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 72). As in step 10, a
+    user erasure requested again also erases what the user wrote since. This counts the
+    labels one user's principal is still on, for each spelling the erasure covers, where
+    `<person>`, `<end user>` and `<service account>` are `human:<spelling>`,
+    `human:user:<spelling>` and `process:<spelling>` (a service-account token under the
+    user's spelling, such as a trusted caller acting for the user or a
+    `loom mint-token --subject <spelling>` token), case-folded as a label stamps them
+    (`python3 -c 'print("human:<spelling>".casefold())'`). ClickHouse's `lowerUTF8` is not
+    case folding: it keeps `ß`, and lowers a capital sigma at a word's end to `ς`.
+
+    ```sql
+    SELECT count() FROM loom.memory_usage_events
+    WHERE org = '<org>' AND actor IN ('<person>', '<end user>', '<service account>')
+    ```
+
+20. Moving to a build whose SCIM user delete erases the user's worker sources: once the
+    newer build serves every replica, send again each delete an older replica answered
+    409 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 73). The older
+    build answers it for a user who owns worker sources and finishes none of the user's
+    source erasure, and the 409 is not retryable, so a provider does not send it again.
+    Send `DELETE /scim/v2/Users/<id>` again with the SCIM token for every delete the
+    older build answered 409. The query below lists the deleted users whose recorded
+    subject itself owns a worker source; an owner a verified alias ties to a deleted
+    user is found only from those refused deletes. A delete sent again for a deleted user
+    finishes the erasure and answers 404.
+
+    ```sql
+    SELECT DISTINCT u.id FROM loom.scim_users AS u FINAL ARRAY JOIN u.subjects AS subject
+    WHERE u.deleted = 1 AND subject IN (
+        SELECT owner_subject FROM loom.knowledge_sources
+        WHERE source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')
+    ```
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
@@ -397,6 +440,21 @@ once the newer build serves
 A user erasure the previous build runs leaves what a summary of the user's memories
 fed; request again each one run without `purge` once the newer build serves, as in step
 10; a purge it completed is not found again (rule 37).
+An erasure the previous build runs leaves the user's principal and run on the usage
+labels, or the namespace's usage events; run it again once the newer build serves, as in
+step 19 (rule 72).
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
+for the deployment (`loom settings set read_receipts_enabled false`, which every replica
+applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
+environment) and run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
+(`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
+table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
+first replica of the previous build serves, for the rows written in between: that
+build's erasure has no step for the table
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
+newer build serves alone again, `loom settings reset read_receipts_enabled` turns
+receipts back on.
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

@@ -17,22 +17,21 @@ from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
 from server.erasure.store import census as erasure_census
-from server.erasure.store import ledger
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope
+from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.sources import retire_sources_of
+from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
@@ -90,18 +89,11 @@ async def _step_verify_residue(
     return 0
 
 
-async def _recorded_at() -> datetime:
-    """When the running saga's erasure was recorded (now outside a saga)."""
-    erasure_id, _ = current_saga()
-    row = await ledger.fetch_request_status(erasure_id) if erasure_id else None
-    return as_aware_utc(row["requested_at"] if row else None) or datetime.now(UTC)
-
-
 async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     """A code namespace's repository index — every
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
     work begun before the erasure was recorded may still write it."""
-    await erasing.refuse_while_in_use(org, namespaces_of(namespace), _recorded_at)
+    await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
     return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
@@ -143,6 +135,14 @@ async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
     return n + await ledger_steps.delete_search_misses_by_user(org, spellings)
 
 
+async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
+    """The receipts of the user's reads: as the end user, or as the token's subject under
+    any spelling the directory ties to the user."""
+    return await ledger_steps.delete_read_receipts_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
     """The user's code links, erased under the link worker's queue lease, which every
     cursor write is under: no pass then publishes a cursor it read before the erasure."""
@@ -164,6 +164,29 @@ async def _step_tombstone_documents_by_ns(org: str, namespace: _NS) -> int:
     await _step_erase_blobs_by_ns(org, namespace)
     await memory_steps.delete_ingestions_by_namespace(org, namespace)
     return await memory_steps.tombstone_documents_by_namespace(org, namespace)
+
+
+async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's usage events, under its credit-retraction claim, which a
+    retraction holds until its compensation can no longer land: none lands after this."""
+    saga, _ = current_saga()
+    async with run_feedback.retractions_held(org, namespaces_of(namespace), saga=saga):
+        return await ledger_steps.delete_usage_events_by_namespace(org, namespace)
+
+
+async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
+    """The usage labels the user posted, under every spelling of their principal, in the
+    namespaces that held one when read, each under its credit-retraction claim as for a
+    namespace. A label posted in another namespace after the read is left alone: the
+    census counts the user's labels across the org, so the saga runs the step again, and
+    the rerun claims that namespace."""
+    spellings = await folded_spellings(org, user_id)
+    namespaces = await ledger_steps.usage_label_namespaces(org, spellings)
+    if not namespaces:
+        return 0
+    saga, _ = current_saga()
+    async with run_feedback.retractions_held(org, namespaces, saga=saga):
+        return await ledger_steps.scrub_usage_labels_by_user(org, spellings, namespaces)
 
 
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
@@ -285,6 +308,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
+    ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
+    ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
@@ -309,6 +334,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
+    ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),
@@ -356,6 +382,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("shared_embeddings.tombstone", memory_steps.tombstone_shared_embeddings_by_user),
     ("shared.tombstone", memory_steps.tombstone_shared_by_user),
     ("agent_events.scrub", memory_steps.scrub_events_by_user),
+    ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
@@ -39,6 +39,8 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { optionalLazy } from "./lib/optionalLazy";
+import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
 import {
   useStore,
@@ -92,7 +94,6 @@ const Documents = lazy(() => import("./views/Documents").then((m) => ({ default:
 const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
 const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
 const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
-const Help = lazy(() => import("./views/Help").then((m) => ({ default: m.Help })));
 const Sharing = lazy(() => import("./views/Sharing").then((m) => ({ default: m.Sharing })));
 const Browse = lazy(() => import("./views/Browse").then((m) => ({ default: m.Browse })));
 const CodeView = lazy(() => import("./views/Code").then((m) => ({ default: m.CodeView })));
@@ -132,17 +133,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
 }));
-// A stale chunk the reload handler (lib/staleChunk.ts) takes resolves to nothing: no card.
-const SessionExpiredBar = lazy<() => ReactElement | null>(() =>
-  sessionCard.then((m) => ({ default: m?.default ?? (() => null) })),
+const SessionExpiredBar = optionalLazy(
+  () => sessionCard,
+  (m) => m.default,
 );
-// The health problems banner shows on a degraded deployment only: its own chunk, and none
-// (it is best-effort) when that chunk cannot load.
-const ProblemsBanner = lazy<() => ReactElement | null>(() =>
-  import("./components/ProblemsBanner").then(
-    (m) => ({ default: m?.ProblemsBanner ?? (() => null) }),
-    () => ({ default: () => null }),
-  ),
+// The health problems banner shows on a degraded deployment only, from its own chunk.
+const ProblemsBanner = optionalLazy(
+  () => import("./components/ProblemsBanner"),
+  (m) => m.ProblemsBanner,
 );
 
 // The skip controls, shown on focus.
@@ -269,6 +267,9 @@ export default function App() {
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
       if (!v) {
+        // A /help entry an earlier build pushed: its page on the docs site.
+        const docs = helpAddressDocs(window.location);
+        if (docs) return window.location.replace(docs);
         // An /assistant entry (an earlier build pushed it): the landing page, the assistant over it.
         if (assistantAddress()) void loadDockRuntime().then((m) => m.openFromAssistantAddress(true));
         return;
@@ -751,8 +752,6 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Spending />; // file unchanged, just relabelled
     case "admin:agents":
       return <Agents />;
-    case "help":
-      return <Help />;
     case "admin:users":
       return <AdminUsersView />;
     case "admin:settings":

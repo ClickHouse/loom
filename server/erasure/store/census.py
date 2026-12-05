@@ -11,6 +11,7 @@ re-opens `documents.tombstone`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
@@ -18,15 +19,23 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import object_store, pg
+from server.core.ch import class_timeout_s, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store.mutations import namespaces_of, ns_list_predicate, purge_mode
+from server.erasure.store.mutations import (
+    namespaces_of,
+    ns_list_predicate,
+    purge_mode,
+    recorded_at,
+)
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    RECEIPT_READER_UP_TO,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -41,11 +50,17 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    label_actors,
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
-from server.erasure.store.steps_pg import PG_CENSUS, pg_residue
+from server.erasure.store.steps_pg import pg_census, pg_residue
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.source_bindings import (
+    NATIVE_ACCOUNT_BINDING,
+    WORKER_HISTORY,
+    worker_owner_rows,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -321,6 +336,26 @@ _CENSUS: tuple[Substrate, ...] = (
         UID,
         "memory_exposures.delete",
         "memory_exposures.delete",
+    ),
+    # Which revision of an item a read's answer carried: the namespace's items, and in
+    # the user scope the reads the user made (as the end user or the token's subject)
+    # up to the second the erasure was recorded in. The user's later calls keep adding rows.
+    Substrate(
+        "loom.read_receipts",
+        "1",
+        RECEIPT_READER_UP_TO,
+        "read_receipts.delete",
+        "read_receipts.delete",
+    ),
+    # The usage ledger names, on an agent's label, the run and the principal that posted
+    # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
+    # the user posted (the counts stay, as the totals summed them).
+    Substrate(
+        "loom.memory_usage_events",
+        "1",
+        LABEL_ACTOR,
+        "memory_usage_events.delete",
+        "memory_usage_events.scrub",
     ),
     Substrate("loom.search_trace_log", "1", None, "search_trace_log.delete", None),
     Substrate(
@@ -722,7 +757,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "length (`audit.input_subject`)."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
-    "loom.memory_usage_events": "usage ledger keyed by memory_id; counts only.",
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
@@ -849,8 +883,7 @@ async def connected_source_residue(
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM loom.knowledge_sources "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND owner_subject = {owner:String} AND credential_mode = 'connected' "
-        "AND source_kind = {kind:String}",
+        f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
         params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
     )
     if row is None or "n" not in row:
@@ -858,28 +891,45 @@ async def connected_source_residue(
     return int(row["n"])
 
 
-def _pg_census() -> dict[str, str]:
-    """The Postgres authority's substrates, counted only under that authority."""
-    return PG_CENSUS if pg.enabled() else {}
+async def worker_source_residue(
+    org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> int:
+    """An owner's worker rows in every namespace, counted raw with sequential
+    consistency, so a namespace the erasure's listing missed still counts."""
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM loom.knowledge_sources WHERE {worker_owner_rows(before)}",
+            params={"org": org, "owner": subject, "before": before},
+        )
+    if row is None or "n" not in row:
+        raise RuntimeError("worker_source_census_unavailable")
+    return int(row["n"])
+
+
+def _pg_census(scope_type: str) -> dict[str, str]:
+    """The Postgres authority's substrates a scope counts, only under that authority."""
+    return pg_census(scope_type) if pg.enabled() else {}
 
 
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
-    ClickHouse tables, then the Postgres authority's (`pg:`), counted in both scopes."""
-    return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census()]
+    ClickHouse tables, then the Postgres authority's (`pg:`)."""
+    return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census(scope_type)]
 
 
-# Census tables a namespace lookup leaves out: none is ordered by (org, namespace), so
-# each would be scanned, and each row sits beside rows the lookup reads already. The
-# link queue and the LLM cache are a week-long queue and cache, not ordered by org;
-# a code link goes with its loom.memory row, and an upload records who uploaded which
-# original, with no content.
+# Census tables a namespace lookup leaves out: each row sits beside rows the lookup reads
+# already. The link queue and the LLM cache are a week-long queue and cache, not ordered
+# by org; a code link goes with its loom.memory row; an upload records who uploaded which
+# original, and a usage event a request's use of a memory, with no content.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
         "loom.llm_response_cache",
         "loom.memory_code_links",
         "loom.blob_uploads",
+        "loom.memory_usage_events",
     }
 )
 
@@ -901,7 +951,7 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
         step = s.owner(scope_type)
         if step is not None:
             out.setdefault(step, []).append(s.table)
-    for table, step in _pg_census().items():
+    for table, step in _pg_census(scope_type).items():
         out.setdefault(step, []).append(table)
     return {k: tuple(v) for k, v in out.items()}
 
@@ -975,8 +1025,12 @@ async def table_residue(
             # only, and pass while those filed under another remain.
             raise TypeError("a user-scope census needs the user's spellings (census_spellings)")
         params["uid"] = scope_value
-        # The spellings a step keyed by spelling deletes under (`search_misses`), lower-cased.
+        # The spellings a step keyed by spelling deletes under (`search_misses`), lower-cased,
+        # and the principals the user's usage labels carry (`LABEL_ACTOR`).
         params["spellings"] = list(spellings)
+        params["label_actors"] = label_actors(spellings)
+        # Where the count of the user's read receipts stops (`RECEIPT_READER_UP_TO`).
+        params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the
     # live ones.
@@ -994,14 +1048,27 @@ async def table_residue(
         if purge:
             live = "1"
         final = " FINAL" if live != "1" and sub.final else ""
-        row = await ch.query_one(
-            f"SELECT count() AS n FROM {table}{final} "
-            f"WHERE org = {{org:String}} AND {pred} AND {live}",
-            params=params,
-        )
+        with _count_deadline(scope_type):
+            row = await ch.query_one(
+                f"SELECT count() AS n FROM {table}{final} "
+                f"WHERE org = {{org:String}} AND {pred} AND {live}",
+                params=params,
+            )
         out[table] = int((row or {}).get("n") or 0)
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
+
+
+def _count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
+    """The deadline one table's count runs under. Few sort keys order a user's rows, so a
+    user-scope count can read every row the org has in a table, and `loom.read_receipts`
+    has one for each item a read served: it takes the DDL class's deadline, as a step's
+    delete does, where the read deadline would fail the census of a large org. With
+    `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands. A
+    namespace's count keeps the read deadline."""
+    if scope_type == "namespace":
+        return contextlib.nullcontext()
+    return statement_timeout(class_timeout_s("ddl"))
 
 
 async def evidence_census(
@@ -1061,18 +1128,20 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 
 
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
-    """Offline restore purges all account and connected-source history in this deployment."""
-    from server.core.ch import set_query_tag
+    """Offline restore purges all account and connected-source history in this deployment;
+    worker rows are counted too, so the census cannot pass while worker history exists."""
+    from server.core.ch import sequential_reads, set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
     client = ch or _default_client()
     total = 0
-    for table, predicate in (
-        ("loom.connected_accounts", "1"),
-        ("loom.knowledge_sources", "credential_mode = 'connected'"),
-    ):
-        row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
-        if row is None or "n" not in row:
-            raise RuntimeError("connected_restore_census_unavailable")
-        total += int(row["n"])
+    with sequential_reads():
+        for table, predicate in (
+            ("loom.connected_accounts", "1"),
+            ("loom.knowledge_sources", f"credential_mode = 'connected' OR {WORKER_HISTORY}"),
+        ):
+            row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
+            if row is None or "n" not in row:
+                raise RuntimeError("connected_restore_census_unavailable")
+            total += int(row["n"])
     return total

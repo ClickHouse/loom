@@ -32,6 +32,7 @@ from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import hit_item, note_row
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
@@ -53,10 +54,13 @@ from server.memory.domain.context_layout import (
     one_item,
     served_rows,
 )
+from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import states_reason
 from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import _SearchHit
@@ -220,6 +224,9 @@ class _PackState:
     # order; None for an item that is no stored row. The rows whose line the rendered pack
     # still holds are what the op records as served (`served_rows`).
     item_rows: dict[str, list[tuple[str, str] | None]] = field(default_factory=dict)
+    # Beside `item_rows`, what a read receipt records for each item line: the row by its
+    # key, or at the version of the search hit the line was printed from.
+    item_receipts: dict[str, list[Item | None]] = field(default_factory=dict)
     # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
     cut: list[str] = field(default_factory=list)
 
@@ -232,12 +239,20 @@ class _PackState:
         source_count: int = 0,
         extra_meta: dict[str, Any] | None = None,
         rows: list[tuple[str, str] | None] | None = None,
+        receipts: list[Item | None] | None = None,
     ) -> None:
+        """`receipts` names each of `rows` at the version its line was printed from; a
+        section that passes none names its rows by key, for the notes of its read."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
             return
         self.item_rows[name] = list(rows or [])
+        self.item_receipts[name] = (
+            [Item(MEMORY, *row) if row else None for row in self.item_rows[name]]
+            if receipts is None
+            else list(receipts)
+        )
         if name in RECALLED_SECTIONS:
             body = escape_data(body)
         trimmed, was_truncated = _trim(
@@ -421,6 +436,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
         recent = await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
     except Exception as e:  # noqa: BLE001 — recall is best-effort
+        degradations.partial("context.pack", "startup_recall_dropped", e)
         log.warning("context.pack startup recall failed: %s", e)
         return
 
@@ -440,6 +456,8 @@ async def _pack_startup_recall(st: _PackState) -> None:
     hits = list(by_key.values())[:k]
     if not hits:
         return
+    for h in hits:
+        note_row(h.row)  # the revision this recall read
 
     evidence = [
         EvidenceItem(
@@ -553,6 +571,7 @@ async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
             scope=request_scope(),
         )
     except Exception as e:  # noqa: BLE001 — authorship labels are best-effort; lines say by=unknown
+        degradations.partial("context.pack", "authors_unknown", e)
         log.warning("context.pack: memory authors unavailable: %s", e)
         return {}
 
@@ -677,6 +696,7 @@ async def _pack_decisions_from_hits(
         if not narrowed:
             records = await _decision_records(get_client(), input.org, input.namespace, keys)
     except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
+        degradations.partial("context.pack", "decision_records_unread", e)
         log.warning("context.pack: decision records unavailable: %s", e)
     lines: list[str] = []
     citations: list[str] = []
@@ -712,8 +732,10 @@ async def _pack_decisions_from_hits(
         "\n".join(lines),
         citations=citations,
         # An abstaining search's rows are no answer: the answer marks them so, and a
-        # client drops them (the prompt-recall hook does), so none counts as served.
+        # client drops them (the prompt-recall hook does), so none counts as served. The
+        # text still prints them, so each has its receipt.
         rows=None if abstained else [hit_row(h, input.namespace) for h in decision_hits],
+        receipts=[hit_item(h, input.namespace) for h in decision_hits],
         source_count=len(decision_hits),
     )
 
@@ -753,6 +775,7 @@ async def _pack_memories(st: _PackState) -> None:
         auto_touch=False,
         quality_filter=True,  # facts, not junk
         bodies="full",  # the pack budgets tokens itself, not the excerpt tier
+        short_summaries=True,  # a summary's head, so it leaves the budget to the rest
         recipe=(
             "quality"
             if input.mode == "debug"
@@ -823,6 +846,7 @@ async def _pack_memories(st: _PackState) -> None:
                     code_rev=str(getattr(h, "code_rev", "") or ""),
                     code_written=str(getattr(h, "created_at", "") or ""),
                     changed_in=session_change.changed_in(tags_of[id(h)]),
+                    rest_call=rest_call(h),
                 )
             )
         packed = pack_evidence(
@@ -835,12 +859,17 @@ async def _pack_memories(st: _PackState) -> None:
             # Keep relevance (rank) order in the packed block; the event
             # date rides each line as a label, not as a sort key.
         )
+        # Two rows of one key share a citation and one is printed: the receipt names that
+        # one, at its own version.
+        hit_behind = {id(item): h for item, h in zip(evidence, hits, strict=True)}
+        printed = [hit_item(hit_behind[id(item)], input.namespace) for item in packed.kept]
         st.put(
             "memories",
             packed.rendered,
             citations=packed.citations,
             # see _pack_decisions_from_hits: an abstaining search shows no answer
             rows=None if out.abstain else [row_of[c] for c in packed.citations],
+            receipts=printed,
             source_count=packed.source_count,
             extra_meta={
                 "evidence_groups": packed.groups,
@@ -1049,6 +1078,7 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
     try:
         return await work
     except Exception as error:  # noqa: BLE001 — a failed optional section leaves other sections available
+        degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
         return None
 
@@ -1170,6 +1200,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
+        item_receipts={name: list(items) for name, items in prefix.item_receipts.items()},
         cut=list(prefix.cut),
     )
 
@@ -1184,6 +1215,7 @@ def _put_optional(
     try:
         put(staged)
     except Exception as error:  # noqa: BLE001 — a failed optional renderer leaves its prefix intact
+        degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
         return st
     if contributions is not None and staged != st:
@@ -1240,7 +1272,9 @@ def _render_checked_pack(
             f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
     )
-    out._served_rows = served_rows(rendered, [name for name, _ in present], st.item_rows)
+    shown = [name for name, _ in present]
+    out._served_rows = served_rows(rendered, shown, st.item_rows)
+    out._served_items = served_rows(rendered, shown, st.item_receipts)
     return out
 
 
@@ -1291,12 +1325,16 @@ class CheckedPack:
             if self._direct is not None:
                 try:
                     direct = await self._direct.ordinary()
-                except Exception:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                    degradations.partial("context.pack", "knowledge_dropped", exc)
+                    self._direct.discard()
                     self._direct = None
             if self._stack is not None:
                 try:
                     stack = await self._stack.ordinary()
-                except Exception:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
+                    degradations.partial("context.pack", "memory_stack_dropped", exc)
+                    self._stack.discard()
                     self._stack = None
             self._output = _render_checked_pack(self._prefix, stack, direct)
             self._ordinary_ready = True
@@ -1324,12 +1362,16 @@ class CheckedPack:
                     if self._direct is not None:
                         try:
                             direct = await self._direct.current()
-                        except Exception:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                        except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                            degradations.partial("context.pack", "knowledge_dropped", exc)
+                            self._direct.discard()
                             self._direct, failed = None, True
                     if self._stack is not None:
                         try:
                             stack = await self._stack.current()
-                        except Exception:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                        except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
+                            degradations.partial("context.pack", "memory_stack_dropped", exc)
+                            self._stack.discard()
                             self._stack, failed = None, True
                     if failed or not self.fresh():
                         return await self._fallback()
@@ -1368,7 +1410,8 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
                 )
             )
             scopes.update(request.namespaces)
-        except Exception:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
+        except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
+            degradations.partial("context.pack", "knowledge_scope_dropped", err)
             log.warning("context.pack: knowledge scope unavailable")
     if input.include_knowledge and st.wanted("memory_stack"):
         scopes.add(input.namespace)

@@ -1991,6 +1991,108 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSyncNowOutput>, crate::CallFailure> {
         self.call("knowledge.source.sync_now", &request, options)
     }
+    /// Call `knowledge.source.live`.
+    pub fn knowledge_source_live(
+        &self,
+        request: crate::KnowledgeSourceLiveInput,
+    ) -> Result<crate::KnowledgeSourceLiveOutput, crate::Error> {
+        self.knowledge_source_live_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.live` with per-request options and metadata.
+    pub fn knowledge_source_live_with_options(
+        &self,
+        request: crate::KnowledgeSourceLiveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceLiveOutput>, crate::CallFailure> {
+        self.call("knowledge.source.live", &request, options)
+    }
+    /// Call `knowledge.source.worker_profiles`.
+    pub fn knowledge_source_worker_profiles(
+        &self,
+        request: crate::WorkerProfilesInput,
+    ) -> Result<crate::WorkerProfilesOutput, crate::Error> {
+        self.knowledge_source_worker_profiles_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_profiles` with per-request options and metadata.
+    pub fn knowledge_source_worker_profiles_with_options(
+        &self,
+        request: crate::WorkerProfilesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerProfilesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_profiles", &request, options)
+    }
+    /// Call `knowledge.source.worker_approve`.
+    pub fn knowledge_source_worker_approve(
+        &self,
+        request: crate::WorkerApproveInput,
+    ) -> Result<crate::WorkerApproveOutput, crate::Error> {
+        self.knowledge_source_worker_approve_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_approve` with per-request options and metadata.
+    pub fn knowledge_source_worker_approve_with_options(
+        &self,
+        request: crate::WorkerApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerApproveOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_approve", &request, options)
+    }
+    /// Call `knowledge.source.worker_enroll`.
+    pub fn knowledge_source_worker_enroll(
+        &self,
+        request: crate::WorkerEnrollInput,
+    ) -> Result<crate::WorkerEnrollOutput, crate::Error> {
+        self.knowledge_source_worker_enroll_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_enroll` with per-request options and metadata.
+    pub fn knowledge_source_worker_enroll_with_options(
+        &self,
+        request: crate::WorkerEnrollInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerEnrollOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_enroll", &request, options)
+    }
+    /// Call `knowledge.source.worker_preview`.
+    pub fn knowledge_source_worker_preview(
+        &self,
+        request: crate::WorkerPreviewInput,
+    ) -> Result<crate::WorkerPreviewOutput, crate::Error> {
+        self.knowledge_source_worker_preview_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_preview` with per-request options and metadata.
+    pub fn knowledge_source_worker_preview_with_options(
+        &self,
+        request: crate::WorkerPreviewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerPreviewOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_preview", &request, options)
+    }
+    /// Call `knowledge.source.worker_register`.
+    pub fn knowledge_source_worker_register(
+        &self,
+        request: crate::WorkerRegisterInput,
+    ) -> Result<crate::WorkerRegisterOutput, crate::Error> {
+        self.knowledge_source_worker_register_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_register` with per-request options and metadata.
+    pub fn knowledge_source_worker_register_with_options(
+        &self,
+        request: crate::WorkerRegisterInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerRegisterOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_register", &request, options)
+    }
     /// Call `connection.list`.
     pub fn connection_list(
         &self,
@@ -2109,6 +2211,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeGapsDraftOutput>, crate::CallFailure> {
         self.call("knowledge.gaps.draft", &request, options)
+    }
+    /// Call `knowledge.citations.check`.
+    pub fn knowledge_citations_check(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+    ) -> Result<crate::KnowledgeCitationsCheckOutput, crate::Error> {
+        self.knowledge_citations_check_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.citations.check` with per-request options and metadata.
+    pub fn knowledge_citations_check_with_options(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCitationsCheckOutput>, crate::CallFailure> {
+        self.call("knowledge.citations.check", &request, options)
     }
     /// Call `knowledge.query_history.add`.
     pub fn knowledge_query_history_add(
@@ -3659,6 +3778,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OpsHealthOutput>, crate::CallFailure> {
         self.call("ops.health", &request, options)
     }
+    /// Call `ops.incidents`.
+    pub fn ops_incidents(
+        &self,
+        request: crate::OpsIncidentsInput,
+    ) -> Result<crate::OpsIncidentsOutput, crate::Error> {
+        self.ops_incidents_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `ops.incidents` with per-request options and metadata.
+    pub fn ops_incidents_with_options(
+        &self,
+        request: crate::OpsIncidentsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OpsIncidentsOutput>, crate::CallFailure> {
+        self.call("ops.incidents", &request, options)
+    }
     /// Call `ops.projection_failures.list`.
     pub fn ops_projection_failures_list(
         &self,
@@ -4628,6 +4764,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RunGetOutput>, crate::CallFailure> {
         self.call("run.get", &request, options)
     }
+    /// Call `run.reliance`.
+    pub fn run_reliance(
+        &self,
+        request: crate::RunRelianceInput,
+    ) -> Result<crate::RunRelianceOutput, crate::Error> {
+        self.run_reliance_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.reliance` with per-request options and metadata.
+    pub fn run_reliance_with_options(
+        &self,
+        request: crate::RunRelianceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunRelianceOutput>, crate::CallFailure> {
+        self.call("run.reliance", &request, options)
+    }
     /// Call `run.list`.
     pub fn run_list(
         &self,
@@ -4661,6 +4814,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunGradeOutput>, crate::CallFailure> {
         self.call("run.grade", &request, options)
+    }
+    /// Call `run.retract_credit`.
+    pub fn run_retract_credit(
+        &self,
+        request: crate::RunRetractCreditInput,
+    ) -> Result<crate::RunRetractCreditOutput, crate::Error> {
+        self.run_retract_credit_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.retract_credit` with per-request options and metadata.
+    pub fn run_retract_credit_with_options(
+        &self,
+        request: crate::RunRetractCreditInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunRetractCreditOutput>, crate::CallFailure> {
+        self.call("run.retract_credit", &request, options)
     }
     /// Call `calibration.get`.
     pub fn calibration_get(

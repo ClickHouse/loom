@@ -13,6 +13,11 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
+from server.core.principals import USER
+from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
+
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
@@ -186,6 +191,43 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A receipt of a read the user made: as the end user the read ran as, or as the token's
+# subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
+# columns keep the case the token gave them, so both are lower-cased here.
+RECEIPT_READER = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    " OR has({spellings:Array(String)}, lowerUTF8(actor)))"
+)
+# What a census counts of them: the reads stamped up to the second the erasure was
+# recorded in (`mutations.recorded_at`). That second counts: `ts` holds whole seconds, and
+# a read answered earlier in it came before the erasure. The saga's step deletes every one
+# it finds; a user who is still reading writes more behind it, and those are not the
+# erasure's to delete, so a re-verify of the completed erasure runs the step up to that
+# second.
+RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A namespace's receipts that a re-verify of its completed erasure counts and deletes:
+# those stamped before the second the census finished in (`verified_at`). That second
+# counts as later, as for an orphan row link: keeping one receipt is safer than deleting
+# a reused namespace's.
+RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
+# A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
+# `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
+LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+
+
+def label_actors(spellings: Iterable[str]) -> list[str]:
+    """The principals a label the user posted carries: each of the user's spellings, as a
+    person (`human:<spelling>`), as an end user (`human:user:<id>`), and as a
+    service-account token under that spelling (`process:<spelling>`), such as a trusted
+    caller acting for the user (`X-Loom-On-Behalf-Of` replaces only the subject, so the
+    bearer's kind stays) or a `loom mint-token --subject <spelling>` token; case-folded as
+    `label_actor` stamps them (`fold_principal`). Sorted: a mutation's tag hashes the
+    values bound, so a rerun whose spellings came in another order finds its own pending
+    mutation."""
+    kinds = (HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
+    return sorted({fold_principal(f"{kind}{s}") for kind in kinds for s in spellings})
+
+
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or
 # the identity of a retired row it owes the record of.
 PAYLOAD_UID = (

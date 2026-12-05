@@ -1,7 +1,7 @@
 // The API client is split by plane behind the `api.ts` barrel, so a view's client rides
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
-import { getResponse, post, postFile } from "../api";
+import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
@@ -115,12 +115,17 @@ export type KnowledgeRestoreResult = {
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an
- *  erasure reached. */
+ *  erasure reached. Taking back a restore that a purging erasure overlapped waits out its
+ *  publishers inside the call, so it gets the long-call bound. */
 export async function restoreKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
 ): Promise<KnowledgeRestoreResult> {
-  return post("/v1/knowledge.restore", { org: id.org, namespace: id.namespace, source_uri: sourceUri });
+  return post(
+    "/v1/knowledge.restore",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }
 
 /** Why a document did not move (`knowledge.move`'s `reason`). */
@@ -160,12 +165,12 @@ export async function moveKnowledge(
   for (let i = 0; i < sourceUris.length && !signal?.aborted; i += MOVE_MAX) {
     let r: KnowledgeMoved;
     try {
-      r = await post<KnowledgeMoved>("/v1/knowledge.move", {
-        org: id.org,
-        namespace: id.namespace,
-        to_namespace: to,
-        source_uris: sourceUris.slice(i, i + MOVE_MAX),
-      });
+      // Taking back a copy a write or an erasure overtook, or a failed one, waits out its publishers in the call.
+      r = await post<KnowledgeMoved>(
+        "/v1/knowledge.move",
+        { org: id.org, namespace: id.namespace, to_namespace: to, source_uris: sourceUris.slice(i, i + MOVE_MAX) },
+        AbortSignal.timeout(LONG_CALL_MS),
+      );
     } catch (error) {
       onCall?.([]);
       return { found: true, results, error };
@@ -204,6 +209,8 @@ export interface KnowledgeDocument {
   ingested_at?: string | null;
   superseded?: boolean | null;
   doc_id?: string | null;
+  /** The document's revision: 0 for one that has no revision number. */
+  revision?: number | null;
 }
 
 export async function getKnowledge(
@@ -215,6 +222,39 @@ export async function getKnowledge(
     namespace: id.namespace,
     source_uri: sourceUri,
   });
+}
+
+// The characters of a quote one knowledge.citations.check citation takes (its `quote`
+// bounds; the least is counted after runs of whitespace become one space).
+export const QUOTE_MIN = 12;
+export const QUOTE_MAX = 2000;
+
+export interface QuoteAnswer {
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  /** Why nothing was compared, when the verdict is `unchecked`; `partial_word` on
+   *  `not_in_cited_revision` when the quote's characters stand only inside longer words. */
+  reason: string;
+}
+
+/** POST /v1/knowledge.citations.check for one quote of one document: whether the words are
+ *  in the document's live text, which must still be at `revision`. */
+export async function checkQuote(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  revision: number,
+  quote: string,
+  signal?: AbortSignal,
+): Promise<QuoteAnswer> {
+  const out = await post<{ citations: QuoteAnswer[] }>(
+    "/v1/knowledge.citations.check",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      citations: [{ ref: { key: sourceUri, version: revision }, quote }],
+    },
+    signal,
+  );
+  return out.citations[0];
 }
 
 /** How often agents opened each document over `days` (`knowledge.get` reads; the dashboard's own previews left out). */

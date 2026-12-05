@@ -412,6 +412,7 @@ async def device_approve(request: Request) -> Response:
             "family": device["family"],
             "requested_from": device["address"],
             "approved_from": client_address(request),
+            **({"roles": device["roles"]} if approved else {}),  # what the approval minted
         },
     )
     if not approved:

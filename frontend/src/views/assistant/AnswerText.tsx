@@ -14,11 +14,7 @@ import { CodeBlock } from "./CodeBlock";
  * keeping the page's heading outline its own.
  */
 export function AnswerText({ text, cite }: { text: string; cite?: CitationRenderer }) {
-  return (
-    <div className="space-y-2 text-sm text-text break-words">
-      {renderBlocks(text, (line) => inline(line, undefined, cite))}
-    </div>
-  );
+  return <div className="space-y-2 text-sm text-text break-words">{renderBlocks(text, cite)}</div>;
 }
 
 type Block =
@@ -106,9 +102,8 @@ function startsTable(lines: string[], i: number): boolean {
   return lines[i].includes("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]) && lines[i + 1].includes("-");
 }
 
-/** `text`'s blocks, each line's inline Markdown drawn by `spans`: `inline` for an answer;
- *  the Help page passes one that also draws links into the docs. */
-export function renderBlocks(text: string, spans: (line: string) => ReactNode[]): ReactNode[] {
+/** `text`'s blocks, each line's inline Markdown drawn by `inline`. */
+function renderBlocks(text: string, cite?: CitationRenderer): ReactNode[] {
   return parseBlocks(text).map((b, k) => {
     switch (b.kind) {
       case "code":
@@ -119,7 +114,7 @@ export function renderBlocks(text: string, spans: (line: string) => ReactNode[])
           <List key={k} className={`${b.ordered ? "list-decimal" : "list-disc"} pl-5 space-y-1`}>
             {b.items.map((item, j) => (
               <li key={j} className="whitespace-pre-wrap">
-                {spans(item)}
+                {inline(item, cite)}
               </li>
             ))}
           </List>
@@ -131,11 +126,11 @@ export function renderBlocks(text: string, spans: (line: string) => ReactNode[])
           <div key={k} className="overflow-x-auto">
             <Table
               size="sm"
-              headers={b.header.map((h) => ({ label: spans(h) }))}
+              headers={b.header.map((h) => ({ label: inline(h, cite) }))}
               rows={b.rows.map((row, j) => ({
                 id: String(j),
                 items: Array.from({ length: width }, (_, c) => ({
-                  label: <span className="whitespace-normal">{spans(row[c] ?? "")}</span>,
+                  label: <span className="whitespace-normal">{inline(row[c] ?? "", cite)}</span>,
                 })),
               }))}
             />
@@ -145,7 +140,7 @@ export function renderBlocks(text: string, spans: (line: string) => ReactNode[])
       default:
         return (
           <p key={k} className={`whitespace-pre-wrap${b.strong ? " font-semibold" : ""}`}>
-            {spans(b.text)}
+            {inline(b.text, cite)}
           </p>
         );
     }
@@ -182,7 +177,7 @@ export function citationNumbers(text: string): Map<string, number> {
             ? // Only the cells renderBlocks draws: a row's cells up to the header's count.
               [...b.header, ...b.rows.flatMap((row) => row.slice(0, b.header.length))]
             : [];
-    for (const line of lines) inline(line, undefined, count);
+    for (const line of lines) inline(line, count);
   }
   return numbers;
 }
@@ -213,7 +208,7 @@ export function numberedCitations(
             e.preventDefault();
             const row = document.getElementById(`${prefix}-${n}`);
             row?.scrollIntoView?.({ block: "nearest" });
-            row?.querySelector<HTMLElement>("button, [tabindex]")?.focus();
+            row?.querySelector<HTMLElement>("a[href], button, [tabindex]")?.focus();
           }}
         >
           {n}
@@ -231,51 +226,21 @@ const INLINE = new RegExp(
   "g",
 );
 
-// With a link renderer, also `[label](target)` and `![alt](target)`, last: where a code span
-// or emphasis starts first it wins, and a link inside emphasis is read in its content. A
-// label is never empty and may hold one level of brackets, single-backtick code spans and a
-// backtick that closes nothing, so such a code span that opens in a label and closes past it
-// stays code. Links do not nest: a link inside a link's label is the link, and the outer
-// brackets and target are text; an image's alt shows a link in it as its label.
-const INLINE_LINKS = new RegExp(
-  `${INLINE.source}|(!?)\\[((?:[^\\[\\]\\n\`]|\`[^\`\\n]*\`|\`(?![^\`\\n]*\`)|\\[[^\\[\\]\\n]*\\])+)\\]\\(([^)\\s]+)(?:\\s+"[^"]*")?\\)`,
-  "g",
-);
-
-/** How a page draws one link: its label already drawn, whether it is an image, its target. */
-export type LinkRenderer = (label: ReactNode[], image: boolean, target: string) => ReactNode;
-
 /** How a page draws one citation marker (the panel and the search's card draw its number,
  *  `numberedCitations`). */
 export type CitationRenderer = (marker: string) => ReactNode;
 
-/** A line's inline Markdown as React nodes; anything else, HTML included, is text. An
- *  answer gets no links: only a caller that passes `link` (the Help page) draws them. A
- *  citation shows as written unless a caller passes `cite`. */
-export function inline(text: string, link?: LinkRenderer, cite?: CitationRenderer): ReactNode[] {
+/** A line's inline Markdown as React nodes; anything else, HTML and links included, is
+ *  text. A citation shows as written unless a caller passes `cite`. */
+export function inline(text: string, cite?: CitationRenderer): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let k = 0;
-  for (const m of text.matchAll(link ? INLINE_LINKS : INLINE)) {
+  for (const m of text.matchAll(INLINE)) {
     const at = m.index ?? 0;
     if (at > last) out.push(text.slice(last, at));
-    const [whole, citation, , code, strong, strong2, em, em2, image, label, target] = m;
-    if (link && label !== undefined) {
-      const isImage = image === "!";
-      let nested = false;
-      const inner: LinkRenderer = (l, img, t) => {
-        if (img) return link(l, img, t);
-        if (isImage) return l;
-        nested = true;
-        return link(l, img, t);
-      };
-      const drawn = inline(label, inner);
-      out.push(
-        <Fragment key={k++}>
-          {nested ? ["[", ...drawn, whole.slice(label.length + 1)] : link(drawn, isImage, target)}
-        </Fragment>,
-      );
-    } else if (citation) {
+    const [whole, citation, , code, strong, strong2, em, em2] = m;
+    if (citation) {
       out.push(
         cite ? (
           <Fragment key={k++}>{cite(citation)}</Fragment>
@@ -292,9 +257,9 @@ export function inline(text: string, link?: LinkRenderer, cite?: CitationRendere
         </code>,
       );
     } else if (strong ?? strong2) {
-      out.push(<strong key={k++}>{inline(strong ?? strong2, link, cite)}</strong>);
+      out.push(<strong key={k++}>{inline(strong ?? strong2, cite)}</strong>);
     } else if (em ?? em2) {
-      out.push(<em key={k++}>{inline(em ?? em2, link, cite)}</em>);
+      out.push(<em key={k++}>{inline(em ?? em2, cite)}</em>);
     } else {
       out.push(whole);
     }

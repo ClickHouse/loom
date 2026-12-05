@@ -107,10 +107,13 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
-   it. A successful ClickHouse insert requires the same acknowledged hash-only audit
-   receipt as an embedded insert. Receipt failure returns `BACKEND_UNAVAILABLE` after
-   the committed row's safety follow-ups finish; the memory remains written. Under
-   Postgres, the commit already includes the revision audit row.
+   it. A `proposed=true` row is stamped `proposed` with `requires_review` before this
+   insert (`_stamp_lifecycle`), as an embedded row is before its dual write, so a proposal
+   of any type or sensitivity waits for review. A successful ClickHouse insert requires
+   the same acknowledged hash-only audit receipt as an embedded insert. Receipt failure
+   returns `BACKEND_UNAVAILABLE` after the committed row's safety follow-ups finish; the
+   memory remains written. Under Postgres, the commit already includes the revision audit
+   row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
    batched call where the embedder supports it.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
@@ -1147,7 +1150,8 @@ and shared duplicate selection by phrase completion.
    the side legs, which the assembler folds in later, find no shared row. A pool with no
    shared definition reads nothing more; one whose source cannot be read loses every shared
    definition, noted on `memory.search`'s `degraded`. A parked next page applies the same
-   check, and so does `memory.search_trace`, whose response has no `degraded`.
+   check, and so does `memory.search_trace`, whose response carries the note in the
+   `degraded` the transport adds to every response.
 
 6. **Fuse and rank** (`fusion.py`, `ranking.py`). The per-mode rank expression
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,
@@ -1325,7 +1329,10 @@ usage fold's counters on `memory` are batched lightweight updates; see
 Under the ClickHouse authority, every memory version insert holds a Keeper fence per
 identity key. `memory.lock`, `memory.unlock` and `memory.verify` check that the source
 row is still the head inside the fence, and answer 503 `ADMISSION_CONTENDED` with
-no version written when it moved. All value inserts take the same fences, including
+no version written when it moved. `memory.verify` first compares `if_match_sha256`, when
+sent, with the hash of the head it read and answers 409 `PRECONDITION_FAILED` on
+another; the fence covers a head that moves after that comparison. All value inserts
+take the same fences, including
 unconditional writes and batches, so the check and insert cannot interleave with another
 replica's version insert. A re-read outside the fence provides no such guarantee.
 The check compares values and metadata as well as versions, since writers can draw
@@ -1512,7 +1519,17 @@ a resumed run too (a row an older build checkpointed holds no actor, and its res
 names the resuming process); the body's `requester` goes in their subject.
 `erasure_recovery` replays sagas stuck `in_progress` and names itself on the
 `erasure.recovered` row; after `max_attempts` it marks the request `failed` and emits
-`erasure.abandoned`. Configured external backends (Langfuse traces and ClickStack rows)
+`erasure.abandoned`. A usage events step that finds a namespace's credit-retraction claim
+held (`run_feedback.ClaimBusyError`) judges it by the holder its last take attempt read
+(`leases.LeaseBusy.holder`), and each erasure step's holder names its erasure id. When
+another erasure's step holds it, the attempt is not counted (`saga._gives_back_attempt`):
+that step keeps it for at most one mutation wait, and claims are taken in namespace order,
+so none waits on another in a cycle. When a credit retraction holds it, the attempt
+counts, so steady retraction traffic still ends the saga abandoned. A run that finds the
+claim held by another run of the same saga writes nothing and answers `in_progress`, and
+`_recover_one` does not abandon it. The exhausted sweep (`list_unabandoned_exhausted`)
+still can, when that run checkpointed an earlier step at the attempts budget before it
+stepped aside. Configured external backends (Langfuse traces and ClickStack rows)
 are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
 promoted rows in `loom.shared` (`shared.tombstone`); a user erasure matches them by
 provenance. A namespace scope that holds a document mirror is erased as a purge, in one

@@ -25,6 +25,7 @@ from server.code.api.models_common import (
     _drop_unset_overlay,
     _drop_unset_resolved_by,
     _drop_unset_symbol_context,
+    _lead_first,
     _lead_namespaces,
     _LessonsOut,
     _PrPostImage,
@@ -115,7 +116,8 @@ class CodeSymbolInput(_CodeIdentity):
     # team rules (over MCP the caller's memory home by default); one the caller cannot
     # read is skipped.
     lesson_namespaces: list[str] = Field(default_factory=list, max_length=4)
-    # Estimated-token cap for definitions and `uses_brief`; 0 (default) is unlimited.
+    # Estimated-token cap for definitions, `uses_brief` and the `lead` block; 0 (default)
+    # is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Definitions carry `fan_in` when the weekly stats are enabled; min_fan_in drops the
     # rest, sort_by='fan_in' puts the most-called definition of an overloaded/ambiguous
@@ -173,6 +175,12 @@ class CodeSymbolInput(_CodeIdentity):
     # How many callers, callees, tests and citing documents (each) the `neighbours`
     # block lists per definition.
     neighbour_k: int = Field(default=5, ge=1, le=20)
+    lead: bool = Field(
+        default=True,
+        description="Lead with the first definition's callers through overrides, test "
+        "coverage and changing PRs; default true.",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
     @field_validator("namespaces")
     @classmethod
@@ -246,8 +254,22 @@ class CodeSymbolOutput(BaseModel):
             data.pop("edit_targets", None)
         if not data.get("read_sources"):
             data.pop("read_sources", None)
-        return data
+        return _lead_first(data)
 
+    # code.symbol only (code.edit_context never reads it), first on the wire: for the
+    # first function, method, class or type definition outside test files and documents,
+    # what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}:
+    # `callers` {count, files, through_overrides, dispatch, top: [{path, line, caller,
+    # via_override, via}] (<= 3), truncated, epistemic} is code.callers one hop across
+    # virtual dispatch; `tested` {verdict, tests, strongest_tier, measured: executed |
+    # unexecuted, top: [{test_path, tier}]} is code.coverage_claim; `changed_by` {prs,
+    # level: function | file, fixes, reverts, top: [{pr_number, title, merged_at,
+    # touches_symbol, is_fix, is_revert}]} is code.symbol_history. A leg that did not
+    # answer is {unread: deadline | busy | failed | policy | ambiguous | unresolved}.
+    # Absent when `lead` is false, no definition qualifies, the answer does not serve it,
+    # no time is left to start a leg, or the block does not fit what the uses brief and
+    # the definitions leave of `token_budget`.
+    lead: list[dict[str, Any]] = Field(default_factory=list)
     # Up to 10 name matches, or the members matched by file clues, fitted to
     # `token_budget`. Empty when only candidates or presence were found.
     definitions: list[CodeUnit]
@@ -263,8 +285,8 @@ class CodeSymbolOutput(BaseModel):
     hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     # Source pointers when nothing resolved, or other hits outside a file-clue target.
     candidates: list[dict[str, Any]] = Field(default_factory=list)
-    # Estimated tokens of the answer: definitions, uses, cited documents, neighbours
-    # and hierarchy blocks together.
+    # Estimated tokens of the answer: lead, definitions, uses, cited documents,
+    # neighbours and hierarchy blocks together.
     tokens_returned: int = 0
     # Id of this call's trace row; pass it to `code.outcome`. Empty when no trace
     # row was written (a miss or a presence answer).
@@ -594,10 +616,14 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # An OPEN pull request whose head the mirror holds. With no `files` / `diff` the
     # PR's own range (merge-base .. head) is the diff; either way its post-image is
     # parsed and merged over the index: the functions the PR ADDS become seeds
-    # (`touched_symbols` rows with `via: "added"`, tier `overlay`) and the call sites
-    # inside the PR count as hop-1 callers. `overlay: true` on the answer; 0 = the index
-    # only.
+    # (`touched_symbols` rows with `via: "added"`, tier `overlay`), the call sites
+    # inside the PR count as hop-1 callers, and the lines the diff adds are placed on the
+    # head's functions. `overlay: true` on the answer; 0 = the index only.
     pr_number: int = Field(default=0, ge=0)
+    # The mirror commit the diff's new side is parsed at when `pr_number` is 0 (an open
+    # PR's overlay is its new side), so a line the diff adds sits in the function of the
+    # index that spans it there; '' with no `pr_number` places no added line.
+    new_side_sha: str = Field(default="", max_length=64, json_schema_extra=MCP_HIDDEN)
 
 
 class CodeImpactOutput(_LessonsOut):
@@ -616,10 +642,10 @@ class CodeImpactOutput(_LessonsOut):
     # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
     # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
     # definition; a test-map row of a seed or impacted path is `why: "test_map"`
-    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. A change
-    # linked to tests only by `static_call` rows at two or more hops and `file_neighbor`
-    # rows lists at most four of them; code.test_gate's `tests_unnamed` says how many more
-    # there are.
+    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. At most
+    # four leads (`static_call` rows at two or more hops, `test_map` and `file_neighbor`
+    # rows) are listed beside the other rows; code.test_gate's `tests_unnamed` says how
+    # many more there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
@@ -667,7 +693,12 @@ class CodeImpactOutput(_LessonsOut):
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that predates constructor
     # calls through factories), truncated (the walk or its page stopped short
-    # of the graph)}.
+    # of the graph), unmapped_changes (diff shape: a changed source line sits in
+    # no function, such as module-level code, a class body, a file with no
+    # definition, or a line the diff adds with no new side read or in a function the
+    # index holds no row of), new_side_unread (diff shape: the new side of a changed
+    # source file was asked for and not read), new_side_failed (with new_side_sha: a read
+    # of it failed, and a later call may read it)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)

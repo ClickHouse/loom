@@ -263,6 +263,16 @@ citations by `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT`, and harm subtracts w
 `LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT`, floored at the write-time value. See
 [retrieval and ranking](../../concepts/retrieval-and-ranking.md).
 
+An agent's label (`used`, `evidence` or `harm` from `run.complete`, `memory.outcome` or
+`memory.outcome_run`) carries the `run_id` it was posted under and the `actor` that
+posted it; the server's own events carry neither. `run.retract_credit` cancels a run's
+labels with compensating events of negated `event_count`, so the totals sum them away and
+the next fold writes the reinforcement back from what is left, keeping as its last
+activity the later of the last recall, the newest credit that still counts, and the
+memory's own last write. `evidence_count` and `recall_count` on `loom.memory` only ever
+grow, so a retraction lowers the search boost and leaves the list score. See
+[taking back a run's credit](../runs.md#taking-back-a-runs-credit).
+
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
 the loop (`server/memory/app/recall_credit.py`). How often agents were shown a memory is
 kept apart, in `loom.memory_served_daily` (`server/memory/app/served_reads.py`): every agent
@@ -289,6 +299,28 @@ below `recall_count`, which a bulk import can seed with no reads behind it); the
 inspector's **Last recalled** shows them. `memory.health` counts a row as recalled, not
 silent, on its own recall credit or a served row on any live copy of its key within
 `silent_after_days`.
+
+**A team on the coding plugins** sees `recall_count` stay at 0 unless its tokens name a
+consumer. The session primer and prompt recall are `context.pack` calls, whose memory
+search runs with `auto_touch` off, and the pre-edit block is `memory.for_file`: neither
+writes a credit. The model's own `loom_search` runs a memory search that can, but a credit
+needs a named consumer: a token minted with `loom mint-token --consumer <name>`, or a
+`consumer` field on the call, which every op takes and no MCP tool lists. With one, a
+search over MCP reads inside the session's run and is credited; a read over HTTP is
+credited inside a run or session, or once the consumer has posted `run.complete`,
+`memory.outcome` or `memory.outcome_run` within
+`LOOM_MEMORY_REINFORCEMENT_CLOSER_WINDOW_DAYS` (14). `namespace.summary`'s
+`recent_recalls` counts `memory.search` calls alone, so it stays at 0 for that team too.
+What does move:
+
+- `served_count` and `last_served_at`: the primer, prompt recall and `loom_search` add a
+  served row for each key they return. `memory.for_file` names no agent, so the pre-edit
+  block adds one only for a named consumer.
+- `memory.health`'s `recalled_ever`, `silent` and `silent_share`, which read a served row
+  as a recall.
+- `evidence_count`, when a later write merges into the row: an extraction or a
+  `memory.bulk_set` entry that restates it, or a `memory.set` that restates it under the
+  `auto_reinforce` conflict policy.
 
 ## Settings
 

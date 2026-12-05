@@ -106,12 +106,15 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
     # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
-    # store's recordings).
+    # store's recordings; `mcp`: a source worker's registration, which this build lists,
+    # inspects, reads live and removes; its other operations refuse it with
+    # `SOURCE_WORKER_OWNED`).
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
     # Whether the caller is this connected source's canonical owner; false when that cannot
-    # be verified. Its private details may still be withheld (no items, empty sync).
+    # be verified or for a worker source. Its private details may still be withheld (no
+    # items, empty sync).
     owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -452,7 +455,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
     # Whether the caller is this connected source's canonical owner; false when that cannot
-    # be verified. Its private details may still be withheld (no items, empty sync).
+    # be verified or for a worker source. Its private details may still be withheld (no
+    # items, empty sync).
     owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -549,9 +553,10 @@ class KnowledgeSourceRemoveInput(BaseModel):
     them over its next passes. With `delete_documents` true it also takes a source
     already retired (removed keeping its documents, or retired with its namespace), so
     those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may, a connected source's owner with writer, and for a crawl source
-    only an admin who also holds the org-wide role; `confirm` must equal the name. A
-    mirrored source always queues retirement of its own copies, regardless of
+    namespace admin may, a connected or worker source's owner with writer, and for a
+    crawl source only an admin who also holds the org-wide role; `confirm` must equal
+    the name. A worker source keeps its stored registration. A mirrored source, a
+    worker source included, always queues retirement of its own copies, regardless of
     `delete_documents`, and answers no document count. A crawl source an offline restore
     retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
 
@@ -570,8 +575,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
 class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # Live documents queued for retirement; always zero for a mirrored source because its
-    # counts are withheld, or without `delete_documents` for a namespace source.
+    # Live documents queued for retirement; always zero for a mirrored source (a worker
+    # source included) because its counts are withheld, and without `delete_documents`
+    # for a namespace source.
     documents_pending: int = 0
 
 

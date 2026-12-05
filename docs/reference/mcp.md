@@ -53,7 +53,9 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
   its instruction block names the search only for code the agent's own search misses
   and for a task that names no file or symbol, and the pre-edit read for two or more
-  definitions the agent can name. Any other value, and the header on
+  definitions the agent can name; where the prompt hook brings the index's pointers
+  with the prompt there is no block, and a search answer's pointers ask for a search
+  only when none of them fits. Any other value, and the header on
   another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
   list still loads its tools. A `plugin` connection's `tools/list` follows this
   header, so its `cacheScope` is `private`.
@@ -207,8 +209,9 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   to a loopback host, or an app scheme (`cursor://…`). The sign-in page names
   the host the authorization goes to.
 - Each refresh re-checks that the account is still active and re-derives its
-  roles, so a released account, or a subject removed from
-  `LOOM_PLATFORM_ADMINS`, does not keep its access by refreshing.
+  roles, so a released account, or a subject that neither
+  `LOOM_PLATFORM_ADMINS` nor the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names
+  any more, does not keep its access by refreshing.
 
 [Security](../architecture/security.md) covers the token model behind this.
 
@@ -303,13 +306,19 @@ What a client gets with and without a plugin is in
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
   told of (`did_you_mean`). A token whose claim covers every namespace is not
   refused on the name it gives, so its call runs on that name and nothing is
-  resolved. Over HTTP a namespace is taken as given.
+  resolved. Over HTTP a namespace is taken as given, but for a branch spelled
+  `<repository or namespace>@<branch>`, which a code call resolves on both transports
+  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity, and
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
-  row), and reads are labelled with it but not filtered. The run closes on
+  row), and reads are labelled with it but not filtered, the reads that write a
+  read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
+  `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
+  of its own and records the session's run in `metadata.session_run`, so the
+  reads filed under the session's run while it is open are tied to it. The session's run closes on
   `DELETE /mcp`, or when the `mcp_session_run_sweep` worker finds no call of the
   token under it for `LOOM_MCP_SESSION_RUN_IDLE_SECONDS` (default 1800); a
   deployment that runs no background workers anywhere keeps idle runs open. The
@@ -348,7 +357,11 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   the dashboard-only fields (`_HIDDEN_OP_PROPS` in
   `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`;
   `namespace` stays as an optional property. Hidden fields stay accepted by
-  name.
+  name. `loom_memory_get` lists `agent`, `user_id` and `session_id`, each with
+  its description, on every toolset and profile. On the assistant toolset each
+  names the search hit's own field, as on its other reads; on every other
+  toolset each names the value in a hit's `next`, the call that reads that
+  exact row, since a lean result drops a hit's `session_id`.
 - **Annotations.** `readOnlyHint`, `destructiveHint` and `idempotentHint` are
   derived from the registry (role, idempotency, audit, destructive verbs in the
   name). `readOnlyHint` is true only for an idempotent viewer op that is
@@ -458,9 +471,11 @@ paging and abstain fields. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
-`explain: true` on the call returns the full shape. HTTP, the SDKs and the
-`assistant` toolset always get the full result (on `assistant`, a `memory.search` without
-its per-hit score breakdown).
+`explain: true` on the call returns the full shape. A result served from a fallback or
+a partial read keeps `degraded` at the top
+([degraded answers](./http-api.md#degraded-answers)). HTTP, the SDKs and the `assistant`
+toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
+score breakdown).
 
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
@@ -511,10 +526,15 @@ that serves it, and give it a `viewer` token in any case. On it:
   `insights.query` answers open analytical questions in SQL over the tables
   `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
-  read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for the
-  missing `agent` until the call names the writer: a search hit's `agent`, `user_id` and
-  `session_id`. The listing offers those arguments on every memory read, and `agent` on
-  `mentor.brief`. `memory.get` falls back to the row under any agent.
+  read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a
+  missing `agent` until the call names the writer, a search hit's `agent`. The listing
+  offers `agent`, `user_id` and `session_id` on every memory read, each naming the search
+  hit's own field, and `agent` on `mentor.brief`. An assistant result is not lean, so a
+  hit on a row of `loom.memory` carries its writer's `agent` and its `session_id`; its
+  `user_id` is empty unless the search's point read fills it, and a hit served short names
+  it in `next`. A shared hit's `agent` is `_shared`, and `memory.get` reads no shared
+  copy. `memory.get` falls back to the key's row under any agent of the caller's user, so a
+  read named by a shared hit's fields reads that row or none.
 - **Reads do not record usage.** `memory.search` runs with `auto_touch: false` and
   `memory.ask` with `reinforce: false`, whatever the call sends, so an investigation does
   not raise the recall counts that rank results; `memory.ask` also runs with

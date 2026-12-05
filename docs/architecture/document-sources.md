@@ -8,7 +8,8 @@ access that follows the store's own permissions. The caller's view of today's so
 in [knowledge: document sources](../features/knowledge.md#document-sources); parsing is
 in [document extraction](document-extraction.md). Optional provider notifications
 request the same sync path; [source push](source-push.md) describes their setup,
-authentication and lifecycle.
+authentication and lifecycle. [The MCP source client](mcp-source-client.md) is the
+internal client a future MCP source will use; no source calls it yet.
 
 ## What changes
 
@@ -39,7 +40,23 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took.
+took. A worker source registration goes inactive with its config and items unchanged,
+its credentials cleared, as are a crawl row's selected addresses, approval and
+registrant, and its copies queued for retirement like a mirrored source's: they carry
+the sync worker's actor and the source's `source-id` tag, which mirror retirement finds
+them by ([stored copies](mcp-source-worker-boundary.md#stored-copies-and-refresh)). A
+namespace erasure purges every mirror the namespace has had, worker copies included.
+
+`knowledge.source.remove` removes a worker source as namespace retirement does: its
+owner, with the writer role, or the namespace's administrator writes it inactive, its
+credentials cleared, its stored registration kept and its copies queued for retirement,
+and answers `documents_pending` 0, as for any mirrored source.
+`knowledge.source.check`, `update`, `rotate`, `sync_now`, `push_configure`,
+`push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
+which does not clear on retry, and `add` refuses the name of a removed one the same way.
+`knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
+marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `config`,
+`sync` and documents, with `owned_by_caller` false even for its owner.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
@@ -619,9 +636,11 @@ the public fallback. No reranking provider receives the provisional pools.
   source's status, a worker's pass notes, logs, spans and metrics, the extractor
   service's logs and traces) carries codes only (exceptions 3 and 4 apart).
   Worker pass summaries exclude mirrored turns' completed-source counts, document
-  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED`, for
-  every cause; returned turn details remain private. Mirrored per-file failures emit
-  no log record, since the number of records would disclose a document figure.
+  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED` and
+  counts as failed in the pass's per-org tally of turns, for every cause, a refused
+  credential included; returned turn details remain private. `ops.incidents`'
+  `sources` counts no mirrored source. Mirrored per-file failures emit no log record,
+  since the number of records would disclose a document figure.
   A sync turn enters its private diagnostic scope before taking its source lease or
   listing files; retirement enters it before reading its queue. That scope suppresses
   client and provider instrumentation, database
@@ -928,10 +947,10 @@ inputs alone expose no mirrored document.
 A request keeps a monotonic mirror mark in its existing work bag, shared with child
 legs. An unbound direct helper serves no mirrored content. Active registrations, mirror
 bindings and listing starts are read in sequence before candidate permissions. A failed
-unconditional read marks `mirror_unread`; a failed candidate read invalidates the whole
-mirror plan without that marker. Checked adapters cover search, get, outline, download
-and listing. Other readers, marked-request sinks and session protections remain
-prerequisites to enabling mirrored sources.
+unconditional read names `knowledge: mirror_unread` in the answer's `degraded`; a failed
+candidate read invalidates the whole mirror plan without that marker. Checked adapters
+cover search, get, outline, download and listing. Other readers, marked-request sinks
+and session protections remain prerequisites to enabling mirrored sources.
 
 `documents.access_keys` and its bloom index select coarse candidates under the
 ClickHouse authority. Owner and group buckets retain candidates needing identity
@@ -990,22 +1009,25 @@ to someone else), a grant to one view of the file only (`view`), and a permissio
 or role the sync does not know admit nobody. A missing registry or listing row admits
 nobody. A leg whose per-request reads (the statements it issues whatever matched, the
 reader's canonical subject and verified emails among them) fail shows no mirrored
-document and marks the answer `degraded: mirror_unread`; a read it issues only for
-candidates (the lists, the members rows, the heads) that fails drops every mirrored
-result without the marker, so the marker says nothing about what matched. Each leg reads
-the registry row and the listing row first and then the members rows and the lists,
-under `sequential_reads()`, so a lagging replica cannot pair a fresh listing row with an
-older list. It computes the addresses the reader may see before its `LIMIT`, so a page
-is never cut short by the check, and caches no admitted set. No score depends on a
-document the reader may not see: a mirror's chunks add nothing to any corpus statistic
-(the lexical leg's document counts, lengths and term frequencies), and a mirror leg
-scores its lexical hits with fixed corpus constants, which depend on no document, so a
-namespace fed only by mirrored sources still ranks by both legs. Under the Postgres
-authority each leg judges the addresses it is about to answer by their heads, so a
-narrowing or a retirement committed and not yet published already applies, and a missing
-head drops the address; a leg that cannot read the heads shows no mirrored document. The
-implementing pull request measures the leg on a mirror of a million documents under both
-storage authorities and puts the figures here.
+document and lists `knowledge: mirror_unread` in the answer's `degraded`; a read it
+issues only for candidates (the lists, the members rows, the heads) that fails drops
+every mirrored result without the marker, so the marker says nothing about what matched.
+For the same reason a repository-docs search, its renewal or a listing that passes
+`knowledge_repo_docs_timeout_s` under a plan that reads mirrors is dropped without
+`knowledge: repo_docs_dropped` or `repo_docs_unlisted`: its candidate checks run inside
+that bound. Each leg reads the registry row and the listing row first and then the
+members rows and the lists, under `sequential_reads()`, so a lagging replica cannot pair
+a fresh listing row with an older list. It computes the addresses the reader may see
+before its `LIMIT`, so a page is never cut short by the check, and caches no admitted
+set. No score depends on a document the reader may not see: a mirror's chunks add
+nothing to any corpus statistic (the lexical leg's document counts, lengths and term
+frequencies), and a mirror leg scores its lexical hits with fixed corpus constants,
+which depend on no document, so a namespace fed only by mirrored sources still ranks by
+both legs. Under the Postgres authority each leg judges the addresses it is about to
+answer by their heads, so a narrowing or a retirement committed and not yet published
+already applies, and a missing head drops the address; a leg that cannot read the heads
+shows no mirrored document. The implementing pull request measures the leg on a mirror
+of a million documents under both storage authorities and puts the figures here.
 
 ### Every complete listing reads the lists again
 
@@ -1100,9 +1122,11 @@ against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised 
 | A stolen connected credential changes the store                                   | Only read scopes are accepted; the credential is sealed and never returned.                                                                                                                                                                                                                                                                                                                                                                                                                                                             | the connect callback; `server/core/secrets_at_rest.py`                                 |
 
 Out of scope: response timing, and when a pass reaches the namespace sources, which the
-mirrored sources' turns before them delay; a resource limit (memory, rows read) that a
-mirror's size can trip on a per-request statement, which like timing depends on how much
-the mirror holds; how fast the shared pass gets to a connected owner's own source, which
+mirrored sources' turns before them delay; under a plan that reads mirrors, whether
+`degraded` lists the repository-docs leg's own render notes, which follows whether the
+leg answered within its bound and so, like timing, can depend on documents the caller may
+not see; a resource limit (memory, rows read) that a mirror's size can trip on a
+per-request statement, which like timing depends on how much the mirror holds; how fast the shared pass gets to a connected owner's own source, which
 its fresh or stale code and per-item status reflect; that a namespace erasure is still
 retrying, which a namespace admin sees whatever its cause; a worker an orchestrating
 agent starts outside a flagged session's process tree; a person who hands their own
@@ -1238,16 +1262,22 @@ Account restore cleanup discovers raw account and connected-source history, incl
 replaced registrations and source-only orphan owners. It stops every proven random
 Keeper key under its exact owner lease, queues every historical source id, clears only
 matching current registrations, and physically deletes account and source history with
-raw residue verification. Ordinary disconnect still refuses another live generation.
-The cleanup runs before publication in `loom reconcile` for either restored store. For a
+raw residue verification. Ordinary disconnect still refuses another live generation. The
+cleanup runs before publication in `loom reconcile` for either restored store. For a
 ClickHouse-only deployment, stop every serving process, restore its configured stores,
-then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The script
-accepts only the configured deployment and preserves its authority and cell checks;
-it does not attach cleanup to the generic loader's arbitrary database or scratch target.
-Recent worker activity refuses cleanup. Local completion precedes bounded best-effort
-provider revocation outside leases, and revocation failure cannot restore credentials.
-Complete the separate mirror-content restore cleanup before serving; account cleanup
-alone does not prove every mirror document, chunk, head and original was erased.
+then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The
+script accepts only the configured deployment and preserves its authority and cell
+checks; it does not attach cleanup to the generic loader's arbitrary database or scratch
+target. Recent background-worker activity refuses cleanup, and so does any source row
+carrying a source-worker marker. Owner erasure is not in the erasure ledger that
+`loom reconcile` replays, so a restore can bring back the worker rows of an owner whose
+deletion erased them after the restore point; native rows go because the cleanup deletes
+every connected row, while worker rows are bound to Postgres worker accounts it does not
+clean up, so skipping them would keep erased rows. Local completion precedes bounded
+best-effort provider revocation outside leases, and revocation failure cannot restore
+credentials. Complete the separate mirror-content restore cleanup before serving;
+account cleanup alone does not prove every mirror document, chunk, head and original was
+erased.
 
 A source N-1 can operate on (`shared`, `access: namespace`, with items today's config
 can express) keeps today's columns as they are: `kind`, its credential in
@@ -1320,6 +1350,39 @@ statements and census keys against these, and its tests pin each one:
   mean an end-user principal and never guesses a sign-in subject from an id or email.
   Source retirement remains queued until the existing mirror retirement worker finishes;
   account cleanup alone does not certify that every source copy or crawl entry is erased.
+  Native account cleanup and its census match native connected rows only, never a row
+  carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
+  `worker`): such a row belongs to a worker connection, not to the native account.
+  Owner erasure, which SCIM user deletion runs, erases worker rows apart: after it stops
+  and revokes every account it covers, it takes each owner whose worker rows it covers
+  (an owner it names, one whose native account it found, or one a verified alias ties to
+  it in that owner's org, including an owner with no native account), deletes the
+  owner's Postgres worker accounts, challenges and reader links, then every raw version
+  of the owner's worker rows, active or not, in each namespace of the org under that
+  namespace's source lease, and counts what is left in every namespace with sequential
+  consistency; a row left answers 503 and a retry runs it again. A registration holds
+  the owner's account row, under the namespace's knowledge lock taken shared, until its
+  registry write has landed or can no longer land, so the account delete, which takes
+  that lock exclusively, either comes first and the registration is refused, or waits
+  and the registry scan after it finds the row. A registration whose write went
+  unanswered holds the row until the write can no longer land, at most the source
+  lease's TTL and its send bound; an owner erasure meanwhile may answer 503 having
+  deleted nothing, and succeeds on retry. The collection's enrollment and approval
+  writers and its live reads can stall or be refused in that time too
+  ([source registration](mcp-source-worker-boundary.md#source-registration)). The native
+  rows go last. As for the Postgres rows, a source registered at or after the owner's
+  revocation cutoff is kept (its `created_at`, carried to every version, decides), and
+  an owner with no revocation keeps every row. A registration's `created_at` is taken
+  before its last caller check, so a cutoff that lands after that check reaches its row.
+  A team reader's link to an erased source is the reader's row: it names only the opaque
+  source id and stays until the reader's own deletion or the namespace's erasure. Before
+  it deletes a namespace's worker rows, owner erasure queues each registration's copies
+  for the mirror retirement worker, as it does for a connected source; a copied source's
+  sync state lives under the mirror, which the namespace's erasure takes.
+  `knowledge.source.worker_register` creates active worker rows
+  ([source registration](mcp-source-worker-boundary.md#source-registration)), which hold
+  no credential; every other writer writes a worker row only inactive, clearing its
+  credentials, since namespace retirement rewrites active rows only.
 - A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
   authenticate as a mirrored reader. The copies only they presented drop out of the
   union, so the next complete turn writes an empty permission list for them and they stop
@@ -1400,8 +1463,8 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                        |
 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 50000   | a source's stored documents plus the new ones a turn writes, at most 200,000; at it a turn tries no new file |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected sources in one namespace                                                                |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected sources                                                                              |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                     |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                   |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                  |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound   |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                     |
@@ -1574,9 +1637,9 @@ Each implementing pull request lists its own; these pin the model:
     - A namespace whose documents are all mirrored ranking by both legs.
   - The check fails closed:
     - A leg that cannot read the listing row or the owning source's registry row showing
-      no mirrored document, marked `degraded: mirror_unread`, and one that cannot read
-      the lists, the members rows or the heads dropping mirrored results without the
-      marker.
+      no mirrored document, its `degraded` naming `knowledge: mirror_unread`, and one
+      that cannot read the lists, the members rows or the heads dropping mirrored
+      results without the marker.
     - The same `degraded` marker for a query that matches a hidden document and one that
       matches nothing while a mirror read fails.
     - A failed list, members or heads read with one hidden candidate answering exactly

@@ -403,8 +403,10 @@ Then:
   without its own calibration (`calibration.get` reads `source: cluster`) reads code
   on the embedder's boot calibration, which is derived from prose. On an embedding
   model that scores a right code hit lower than a right prose answer, answerable
-  searches then read `medium` or `high`, and the coding-agent plugins send no search
-  pointers for them.
+  searches then read `medium` or `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the
+  coding-agent plugins send one search pointer there, the first pick, only for a bug
+  report whose answer the pick model words `high` or `medium`
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
@@ -662,22 +664,30 @@ memory the workers process has. The full index of such a tree takes about an hou
   batch for `scip_apply`. With `--tier <producer>` it also records the command's exit as
   that compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
   command's output, stderr included, to stdout.
-- **TypeScript dependencies are automatic.** Fresh checkouts install dependencies
-  before compiler indexing, including development dependencies containing type
-  definitions. Loom uses npm, pnpm, Yarn (classic or modern) or Bun according to the
-  lockfile, enforces existing lockfiles and disables lifecycle scripts and executable
-  package-manager hooks. Plain scripts without a package manifest need no install.
-  Dependency manifest/lockfile changes trigger a refresh before the next index; a failed
-  or interrupted install is retried without advancing the compiler watermark.
+- **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
+  compiler indexing, including development dependencies containing type definitions. Loom
+  uses npm, pnpm, Yarn (classic or modern) or Bun according to the lockfile and disables
+  lifecycle scripts and executable package-manager hooks. npm, pnpm, Yarn classic and Bun
+  enforce an existing lockfile. Modern Yarn keeps each locked resolution that `package.json`
+  still matches, resolves each range no locked entry matches, and may rewrite the lockfile's
+  format version and builtin patch hashes, so a lockfile from another Yarn release installs.
+  It checks the locked checksums only when their cache key matches the shipped Yarn's
+  (`10c0`), and recomputes them otherwise. Plain scripts without a package manifest need no
+  install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
+  failed or interrupted install is retried without advancing the compiler watermark.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
-  project-specific configuration. `workers.status` names the failed installer and its
-  exit code, and the entry's tier-health record (`code.index_status`) holds the end of
-  the installer's output. Server credentials are not passed into the installer environment,
+  project-specific configuration. `workers.status` names the failed installer and its exit
+  code, and the entry's tier-health record (`code.index_status`) holds the end of the
+  installer's output. Server credentials are not passed into the installer environment,
   except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository.
   The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
   `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
-  fails the TypeScript pass even when the link points inside the repository.
+  fails the TypeScript pass even when the link points inside the repository. The indexer
+  also runs Yarn to list a yarn workspace's projects, with the repository's Yarn binary
+  ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's rc
+  file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
+  found only through a relative PATH entry.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`
@@ -741,8 +751,8 @@ memory the workers process has. The full index of such a tree takes about an hou
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
 over the repository's module graph, and the TypeScript tier installs the packages its
-lockfile names. Treat every compiler-tier run as running code the repository's authors
-wrote, on the host that runs it.
+manifest and lockfile name. Treat every compiler-tier run as running code the repository's
+authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
 dependency installs and the compiler-tier harnesses) inside one boundary built on
@@ -1270,6 +1280,10 @@ bare clone. Set `embed_reuse_from` to the main branch's namespace so identical c
 reuse embeddings, whether they are embedded during the index or later by `--phase embed`
 and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
+
+A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
+registry row records the namespace it was added from (`base_namespace`), which is its
+`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
 
 ## Repairs
 

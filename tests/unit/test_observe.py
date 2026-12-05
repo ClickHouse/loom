@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import ObserveCrystallizeInput, ObserveRecordInput
 from server.memory.app import observe as observe_handlers
 from server.memory.app.observe import handle_observe_crystallize, handle_observe_record
@@ -175,48 +176,154 @@ async def test_record_idempotent_key_on_same_content(install_ch):
 @pytest.mark.asyncio
 async def test_crystallize_marks_pending_observations_ready(install_ch, monkeypatch):
     ch = install_ch(StubCH())
-    ch.query_all_returns.append([{"memory_key": "obs:sess-1:abcd1234"}])
+    keys = ["obs:sess-1:abcd1234", "obs:sess-1:efgh5678"]
+    ch.query_all_returns.append([{"memory_key": k} for k in keys])
 
     from server.memory import store as memory_repo
 
-    fake_row = memory_repo.MemoryRow(
-        memory_id="11111111-1111-1111-1111-111111111111",
-        org="o",
-        namespace="n",
-        agent="a",
-        user_id="-",
-        session_id="sess-1",
-        memory_key="obs:sess-1:abcd1234",
-        memory_type="episodic",
-        value={"kind": "file_edit", "narrative": "[file_edit] tool=Edit"},
-        confidence=1.0,
-        version=123,
-        pinned=False,
-        created_at=__import__("datetime").datetime(2026, 6, 12),
-        expires_at=None,
-        tags=[OBSERVATION_TAG, "file_edit"],
-        entities=["x.py"],
-    )
+    def _row(i, key):
+        return memory_repo.MemoryRow(
+            memory_id=f"1111111{i}-1111-1111-1111-111111111111",
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            session_id="sess-1",
+            memory_key=key,
+            memory_type="episodic",
+            value={"kind": "file_edit", "narrative": "[file_edit] tool=Edit"},
+            confidence=1.0,
+            version=123,
+            pinned=False,
+            created_at=__import__("datetime").datetime(2026, 6, 12),
+            expires_at=None,
+            tags=[OBSERVATION_TAG, "file_edit"],
+            entities=["x.py"],
+        )
 
-    async def _fake_get_by_key(identity, key, **kw):
-        assert key == "obs:sess-1:abcd1234"
-        return fake_row
+    reads = []
 
-    monkeypatch.setattr(memory_repo, "get_by_key", _fake_get_by_key)
+    async def _fake_get_many_by_keys(identity, memory_keys, **kw):
+        reads.append((list(memory_keys), kw))
+        return [_row(i, k) for i, k in enumerate(memory_keys)]
+
+    async def _no_point_reads(*a, **kw):
+        raise AssertionError("crystallize reads its rows in one bulk read")
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _fake_get_many_by_keys)
+    monkeypatch.setattr(memory_repo, "get_by_key", _no_point_reads)
 
     out = await handle_observe_crystallize(
         ObserveCrystallizeInput(org="o", namespace="n", agent="a", session_id="sess-1")
     )
-    assert out.enqueued == 1
+    assert out.enqueued == 2
+    assert [r[0] for r in reads] == [keys]
+    assert reads[0][1]["strong"] is True
+    assert reads[0][1]["scope"] is WHOLE_NAMESPACE
     assert len(ch.insert_calls) == 1
-    written = ch.insert_calls[0][1][0]
-    assert CRYSTALLIZE_READY_TAG in written["tags"]
-    assert OBSERVATION_TAG in written["tags"]
-    assert "file_edit" in written["tags"]
+    written = ch.insert_calls[0][1]
+    assert [w["memory_key"] for w in written] == keys
+    for w in written:
+        assert CRYSTALLIZE_READY_TAG in w["tags"]
+        assert OBSERVATION_TAG in w["tags"]
+        assert "file_edit" in w["tags"]
+        assert w["entities"] == ["x.py"]
     scan_sql = ch.query_all_calls[0][0]
     assert "memory_type = 'episodic'" in scan_sql
     assert "has(tags, {obs_tag:String})" in scan_sql
     assert "NOT has(tags, {ready_tag:String})" in scan_sql
+
+
+@pytest.mark.asyncio
+async def test_crystallize_reads_a_large_flush_in_field_sized_slices(install_ch, monkeypatch):
+    """At the 2000-row cap with a long session id, neither the keys nor the read's
+    (memory_id, version) pairs go over one ClickHouse field."""
+    from server.core.ch_params import FIELD_BYTES, format_bind_value
+    from server.memory import store as memory_repo
+
+    ch = install_ch(StubCH())
+    sid = "s" * 120
+    keys = [f"obs:{sid}:{i:08x}" for i in range(2000)]
+    ch.query_all_returns.append([{"memory_key": k} for k in keys])
+    batches: list[list[str]] = []
+
+    async def _fake_get_many_by_keys(identity, memory_keys, **kw):
+        batches.append(list(memory_keys))
+        return []
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _fake_get_many_by_keys)
+
+    await handle_observe_crystallize(
+        ObserveCrystallizeInput(
+            org="o", namespace="n", agent="a", session_id=sid, max_observations=2000
+        )
+    )
+    assert [k for b in batches for k in b] == keys
+    assert len(batches) > 2, "a 120-character session id needs more than two slices"
+    widest_pairs = [("6e4944f5-4215-48e7-bd69-36d08ac79a8d", 2**64 - 1)]
+    for batch in batches:
+        assert len(format_bind_value(batch, top_level=False).encode()) <= FIELD_BYTES
+        pairs = format_bind_value(widest_pairs * len(batch), top_level=False)
+        assert len(pairs.encode()) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+async def test_crystallize_at_the_cap_reads_two_slices_and_writes_sixteen_rows_at_a_time(
+    install_ch, monkeypatch
+):
+    """2,000 keys under a UUID session id are read in two slices and written 16 rows at a
+    time, and every row is counted."""
+    import datetime as _dt
+    import uuid
+
+    from server.memory import store as memory_repo
+
+    sid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    keys = [f"obs:{sid}:{i:08x}" for i in range(2000)]
+    reads: list[int] = []
+    writes: list[int] = []
+
+    async def _fake_get_many_by_keys(identity, memory_keys, **kw):
+        reads.append(len(memory_keys))
+        return [
+            memory_repo.MemoryRow(
+                memory_id=str(uuid.UUID(int=i + 1)),
+                org="o",
+                namespace="n",
+                agent="a",
+                user_id="-",
+                session_id=sid,
+                memory_key=k,
+                memory_type="episodic",
+                value={"kind": "file_edit"},
+                confidence=1.0,
+                version=1,
+                pinned=False,
+                created_at=_dt.datetime(2026, 6, 12),
+                expires_at=None,
+                tags=[OBSERVATION_TAG],
+            )
+            for i, k in enumerate(memory_keys)
+        ]
+
+    async def _fake_insert(rows, read, **kw):
+        assert [r["memory_key"] for r in rows] == [h.memory_key for h in read]
+        writes.append(len(rows))
+        return len(rows)
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _fake_get_many_by_keys)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", _fake_insert)
+    ch = install_ch(StubCH())
+    ch.query_all_returns.append([{"memory_key": k} for k in keys])
+
+    out = await handle_observe_crystallize(
+        ObserveCrystallizeInput(
+            org="o", namespace="n", agent="a", session_id=sid, max_observations=2000
+        )
+    )
+    assert reads == [1024, 976]
+    assert set(writes) == {16} and sum(writes) == 2000
+    assert out.enqueued == 2000
 
 
 @pytest.mark.asyncio

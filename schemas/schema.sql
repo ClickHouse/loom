@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 197 tables + 5 views + 19 materialized views.
+-- Counts: 198 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (197)
+-- Tables (198)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -925,7 +925,8 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `exclude_generated` Bool DEFAULT false,
     `scip_producer` LowCardinality(String) DEFAULT '',
     `row_kind` LowCardinality(String) DEFAULT '',
-    `git_proxy_identity` String DEFAULT ''
+    `git_proxy_identity` String DEFAULT '',
+    `base_namespace` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -3164,7 +3165,13 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_events
     `event_count` Int32,
     `ts` DateTime DEFAULT now(),
     `agent` LowCardinality(String) DEFAULT '',
-    `consumer` LowCardinality(String) DEFAULT ''
+    `consumer` LowCardinality(String) DEFAULT '',
+    `run_id` String DEFAULT '',
+    `actor` LowCardinality(String) DEFAULT '',
+    `credited_at` DateTime DEFAULT ts,
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX actor_bloom_idx actor TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX credited_at_minmax credited_at TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -3940,6 +3947,35 @@ CREATE TABLE IF NOT EXISTS loom.query_nodes
 ENGINE = AggregatingMergeTree
 ORDER BY (org, namespace, query_hash)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.read_receipts
+CREATE TABLE IF NOT EXISTS loom.read_receipts
+(
+    `ts` DateTime DEFAULT now(),
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `kind` LowCardinality(String),
+    `item_key` String,
+    `version` UInt64 DEFAULT 0,
+    `content_sha256` String DEFAULT '',
+    `doc_version` UInt64 DEFAULT 0,
+    `chunk_idx` Int32 DEFAULT -1,
+    `operation` LowCardinality(String),
+    `request_id` String DEFAULT '',
+    `run_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `token_id` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (org, namespace, kind, item_key, ts)
+TTL ts + toIntervalDay(190)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
 -- loom.revoked_tokens
 CREATE TABLE IF NOT EXISTS loom.revoked_tokens
