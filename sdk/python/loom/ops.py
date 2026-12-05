@@ -247,6 +247,9 @@ OpName = Literal[
     "memory.bulk_set",
     "memory.clear",
     "memory.consolidate",
+    "memory.copy_rule.delete",
+    "memory.copy_rule.list",
+    "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
     "memory.dedup_collapse",
@@ -663,6 +666,9 @@ OP_NAMES: tuple[str, ...] = (
     "memory.bulk_set",
     "memory.clear",
     "memory.consolidate",
+    "memory.copy_rule.delete",
+    "memory.copy_rule.list",
+    "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
     "memory.dedup_collapse",
@@ -3364,6 +3370,42 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "stable",
         15000,
+        True,
+        False,
+    ),
+    "memory.copy_rule.delete": OpSpec(
+        "memory.copy_rule.delete",
+        "MemoryCopyRuleDeleteInput",
+        "MemoryCopyRuleDeleteBody",
+        "MemoryCopyRuleDeleteOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "memory.copy_rule.list": OpSpec(
+        "memory.copy_rule.list",
+        "MemoryCopyRuleListInput",
+        "MemoryCopyRuleListBody",
+        "MemoryCopyRuleListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "memory.copy_rule.set": OpSpec(
+        "memory.copy_rule.set",
+        "MemoryCopyRuleSetInput",
+        "MemoryCopyRuleSetBody",
+        "MemoryCopyRuleSetOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
         True,
         False,
     ),
@@ -14951,6 +14993,99 @@ class MemoryConsolidateResult(TypedDict, total=False):
     cluster_size: Required[int]
 
 
+class MemoryCopyRuleDeleteInput(TypedDict, total=False):
+    "Delete a copy rule. No memory is deleted."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: Required[str]
+
+
+class MemoryCopyRuleDeleteBody(TypedDict, total=False):
+    "Delete a copy rule. No memory is deleted."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: Required[str]
+
+
+class MemoryCopyRuleDeleteOutput(TypedDict, total=False):
+    rule_id: Required[str]
+    deleted: Required[bool]
+
+
+class MemoryCopyRuleListInput(TypedDict, total=False):
+    "List the namespace's copy rules by id, or the one named."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: NotRequired[Optional[str]]
+
+
+class MemoryCopyRuleListBody(TypedDict, total=False):
+    "List the namespace's copy rules by id, or the one named."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: NotRequired[Optional[str]]
+
+
+class MemoryCopyRuleListOutput(TypedDict, total=False):
+    rules: NotRequired[list["CopyRule"]]
+
+
+class CopyRule(TypedDict, total=False):
+    rule_id: Required[str]
+    from_namespace: Required[str]
+    conditions: Required[dict[str, Any]]
+    enabled: Required[bool]
+    revision: Required[int]
+    owner: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    readable: NotRequired[bool]
+
+
+class MemoryCopyRuleSetInput(TypedDict, total=False):
+    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: Required[str]
+    from_namespace: Required[str]
+    conditions: Required["CopyRuleConditions"]
+    enabled: NotRequired[bool]
+
+
+class CopyRuleConditions(TypedDict, total=False):
+    "Predicates over the source namespace's live memories; every one given must hold."
+
+    memory_type: NotRequired[Optional[str]]
+    key_prefix: NotRequired[Optional[str]]
+    tags_all: NotRequired[list[str]]
+    tags_any: NotRequired[list[str]]
+    pinned: NotRequired[Optional[Literal[True]]]
+    verified: NotRequired[Optional[Literal[True]]]
+    updated_within_days: NotRequired[Optional[int]]
+    agent: NotRequired[Optional[str]]
+
+
+class MemoryCopyRuleSetBody(TypedDict, total=False):
+    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: Required[str]
+    from_namespace: Required[str]
+    conditions: Required["CopyRuleConditions"]
+    enabled: NotRequired[bool]
+
+
+class MemoryCopyRuleSetOutput(TypedDict, total=False):
+    rule: Required["CopyRule"]
+    revised: Required[bool]
+
+
 class MemoryCopyToInput(TypedDict, total=False):
     "Self-service copy of a memory into another namespace."
 
@@ -19804,6 +19939,8 @@ class WorklistItem(TypedDict, total=False):
     last_served_at: Required[Optional[str]]
     used_count: Required[int]
     harm_count: Required[int]
+    verified_by: NotRequired[str]
+    verified_at: NotRequired[Optional[str]]
 
 
 class ObserveCrystallizeInput(TypedDict, total=False):

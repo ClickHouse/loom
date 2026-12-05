@@ -788,10 +788,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     named namespaces have had, so every run of the step, a resume's or a replay's
     included, covers them: a scope that holds a mirror is erased as a purge, in one pass
     over the named namespaces and their mirrors, and the census counts it the same way.
-    The last Loom step, `knowledge_mirrors.forget`, writes the mirrors `deleted`, and a
-    live one keeps the name in use. N-1 runs no mirror pass and counts no registry row;
-    N writes no mirror, so N-1 meets an empty registry, and the build that writes
-    mirrors (rule 54) runs beside N, which reads them.
+    After the Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes
+    the mirrors `deleted`, and a live one keeps the name in use. N-1 runs no mirror pass
+    and counts no registry row; N writes no mirror, so N-1 meets an empty registry, and
+    the build that writes mirrors (rule 54) runs beside N, which reads them.
     `tests/unit/test_knowledge_mirrors.py` and the mirrored cases in
     `tests/unit/test_knowledge_sources.py` and
     `tests/unit/test_knowledge_source_sync.py` check N's side.
@@ -1424,7 +1424,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     read back, so it takes two releases under rule 3. `tests/unit/test_suite_results.py`
     checks the gate; the mixed-version gate does not.
 
-92. **Namespace invitations** (`loom.namespace_invites`, migration
+92. **Copy rules** (`loom.memory_copy_rules`, created by the migration
+    `memory_copy_rules`): N serves `memory.copy_rule.set`, `memory.copy_rule.list` and
+    `memory.copy_rule.delete`; N-1 answers each as an unknown operation. N-1's erasure
+    saga has no step for the table (rule 14), so `memory.copy_rule.set` stores nothing
+    and answers 503 `OVERLOADED` with a 30-second retry until every live replica, in
+    every deployment on the store, runs that migration: no rule exists while an N-1 saga
+    can run. `list` and `delete` are not gated, since neither stores a rule. The gate
+    covers the roll forward only: after a rollback the rules stay stored, nothing reads
+    them, and a namespace erasure N-1 runs leaves the rules stored in the erased
+    namespace or reading from it (names, typed conditions and the owner's subject, no
+    memory value) until the erasure is run again on N. A condition a later build adds
+    makes a rule unreadable on this build, never wider: `list` serves it with
+    `readable: false` ([copy rules](copy-rules.md#rolling-upgrades)).
+    `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
+    not check this rule.
+
+93. **Namespace invitations** (`loom.namespace_invites`, migration
     `131_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1

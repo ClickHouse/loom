@@ -1194,6 +1194,18 @@
               "body",
               "options"
             ],
+            "copy_rule_delete": [
+              "body",
+              "options"
+            ],
+            "copy_rule_list": [
+              "body",
+              "options"
+            ],
+            "copy_rule_set": [
+              "body",
+              "options"
+            ],
             "copy_to": [
               "body",
               "options"

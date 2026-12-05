@@ -71,6 +71,22 @@ source of the same name resumes none of an earlier one's listing. It lives where
 [storage layout](storage-layout.md#cursors) places it (`loom.code_index_state` today,
 Postgres `cursors` from wave 3).
 
+A sync pass reads every source's state once, to order the turns, and no turn runs on
+that read. A turn takes the source's turn lease and then, under the namespace's sources
+lease, reads the registration and the namespace's state row again; it lists, waits and
+records from that read, so a file's wait, a child page or a request written since the
+pass began is kept. A source removed or replaced since the pass listed it gets no turn.
+A sources lease busy past its wait ends the turn before it starts: nothing is written,
+the pass counts the source as failed, and the next pass tries again. A mirrored source's
+own state row is read where its turn reads it, under the mirror.
+
+A sync request's `requested_at` is stamped to the microsecond, with the fraction always
+written. A turn that completes clears the request it read at its start, compared by
+equality, so a request recorded during the turn has another stamp and waits for the
+next turn. A call that records none leaves the request the turn read, and the turn
+clears it: a `sync_now` without `full` or `loom knowledge sync --full` over a waiting
+full request, and a provider notification over any waiting request.
+
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
@@ -1544,10 +1560,11 @@ statements and census keys against these, and its tests pin each one:
   named namespace's mirrors as more names of the same erasure: a scope that holds a
   mirror is erased as a purge, in one pass over the named namespaces and their mirrors,
   since no token reads or restores an `acl-` name, and the census counts it the same
-  way. The last Loom step, `knowledge_mirrors.forget`, writes the mirrors `deleted`, so
-  the name registered again gets a new mirror; the registry keeps them, so a resume or a
-  replay after a restore still reaches them. A `user_id` erasure touches no mirror row
-  (the sync writes them as `-`), and its census and export name none.
+  way. After the Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget`
+  writes the mirrors `deleted`, so the name registered again gets a new mirror; the
+  registry keeps them, so a resume or a replay after a restore still reaches them. A
+  `user_id` erasure touches no mirror row (the sync writes them as `-`), and its census
+  and export name none.
 - Each namespace step resolves its mirrors once and persists `mirror_marked` in
   `loom.erasure_requests` and, under the Postgres authority, `loom.erasure_ledger`
   before counting or deleting that scope. Failure-tail verification does the same;

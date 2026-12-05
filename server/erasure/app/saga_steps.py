@@ -267,9 +267,9 @@ async def erased_scope(
 
 
 async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
-    """The last Loom step, before the backends and the census: writes the named
-    namespaces' live mirrors `deleted`, so the name registered again gets a new one; a
-    scope of only mirrors forgets none."""
+    """After every Loom step that erases a mirror's rows, before the backends and the
+    census: writes the named namespaces' live mirrors `deleted`, so the name registered
+    again gets a new one; a scope of only mirrors forgets none."""
     found = await _mirrors_of(org, namespace, live_only=True)
     await knowledge_mirrors.forget_mirrors(org, found)
     return len(found)
@@ -483,4 +483,6 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
+    # Last: a rule saved while the saga ran is deleted by it.
+    ("copy_rules.delete", ledger_steps.delete_copy_rules_by_namespace),
 )
