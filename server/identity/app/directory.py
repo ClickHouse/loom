@@ -52,9 +52,7 @@ class IdentityDirectory:
 
         try:
             return await repo_registry.registered(org, namespace)
-        except (
-            Exception
-        ) as e:  # any read failure is an outage: the gate answers 503 unless a grant admits
+        except Exception as e:  # an unread registry is an outage: a 503 unless a grant admits
             log.warning(
                 "repository registry read failed for %s/%s: %s",
                 log_value(org),

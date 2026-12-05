@@ -729,19 +729,15 @@ async def test_a_reads_admin_check_answers_a_retry_while_the_registry_is_unreada
     write does: with the registry unreadable and no grant, a 503 to retry, never drafts
     hidden or shown on a guess. The assistant's role line says `unknown`."""
     from server.assistant.app import runtime
-    from server.auth import context
     from server.core.errors import BackendUnavailableError
     from server.memory.app import learning_access
 
     empty = AsyncMock(return_value=grant_cache.GrantMap({}))
     monkeypatch.setattr(grant_cache, "grant_map", empty)
-    context.set_current_auth(_admin())
-    try:
+    with acting_as(_admin()):
         assert await learning_access.private_candidates_visible(ORG, STANDARD)
         assert await runtime._gate_role(_admin(), ORG, STANDARD) == "admin"
         monkeypatch.setattr(repo_registry, "registered", AsyncMock(side_effect=OSError("down")))
         with pytest.raises(BackendUnavailableError):
             await learning_access.private_candidates_visible(ORG, STANDARD)
         assert await runtime._gate_role(_admin(), ORG, STANDARD) == "unknown"
-    finally:
-        context.set_current_auth(None)
