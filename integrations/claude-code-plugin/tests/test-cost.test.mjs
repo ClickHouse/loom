@@ -234,6 +234,9 @@ test("a run that follows commands which name no test runner is a file run", () =
     `cat >> src/parser.py <<'E'\nclass Finder:\n    found = False\nE\ntimeout 590 python -m pytest -q ${FILE}`,
     `git checkout src/parser.py; sed -i 's/a/b/' src/parser.py; echo 'x = 1' >> /tmp/t.py; pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt`,
     `rm /tmp/ex.py; pytest ${FILE}`,
+    // A quote or a parenthesis left open in a script's own text is not the
+    // shell's, and the run's own quotes close.
+    `python - <<'E'\nprint("it's (")\nE\npytest ${FILE} -q | grep "passed"`,
   ]) {
     assert.deepEqual(fileRun(command), whole, command);
   }
@@ -323,6 +326,17 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `git diff --stat &&\npytest ${FILE}`,
     `cat /tmp/names.txt | pytest ${FILE}`,
     `sleep 600 & pytest ${FILE}`,
+    `git stash -q; (pytest ${FILE})`,
+    `git stash -q; (\npytest ${FILE})`,
+    // Or in a group that waits on an earlier command, or in a shell that a failed command ends.
+    `python /tmp/edit.py && (git diff --stat; pytest ${FILE})`,
+    `set -e\npython /tmp/edit.py\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    `set -o errexit; python /tmp/edit.py; pytest ${FILE}`,
+    `if ! python /tmp/edit.py; then exit 1; fi; pytest ${FILE}`,
+    // Text in a quoted argument is no run.
+    `git commit -qm "parser: keep the prefix; python -m pytest ${FILE}"`,
+    `echo "source .venv/bin/activate; pytest ${FILE}" > check.sh`,
+    `echo 'git diff --stat; pytest ${FILE}' >> notes.txt`,
     // Quotes are not read: a `|` or a parenthesis in one ends the run's part there.
     `pytest ${FILE} -q 2>&1 | grep -E "passed|failed"`,
     `pytest ${FILE} -k "parse and (empty or nested)" -q`,
