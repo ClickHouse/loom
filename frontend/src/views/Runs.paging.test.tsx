@@ -84,8 +84,6 @@ describe("Runs paging, sorting and search on the server", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
-    // The page keeps its agent filter in the address: each test starts from one that names none.
-    window.history.replaceState(null, "", "/runs");
     useStore.setState({
       authed: true,
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },

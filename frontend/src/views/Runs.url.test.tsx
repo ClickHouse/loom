@@ -224,8 +224,8 @@ describe("Runs keeps the open run in its address", () => {
   });
 });
 
-// The agent filter is the page's address too: `?agent=<name>` opens the page on that agent's
-// runs, and the Curator tab's "Pass history" link names the curator's.
+// The agent filter starts from the page's address: `?agent=<name>` opens the page on that
+// agent's runs, and the Curator tab's "Pass history" link names the curator's.
 describe("Runs starts from the agent its address names", () => {
   // A curator pass's row, a run a caller filed under the curator's name, and what the page
   // asked run.list for.
@@ -299,6 +299,24 @@ describe("Runs starts from the agent its address names", () => {
     expect(asked().at(-1)).toEqual(["", ""]);
   });
 
+  // Fails when a pick on the page is written to the address: the address opens an agent's
+  // runs with nothing folded away, another list than the pick shows while the fold is on.
+  it("a pick on the page leaves the address naming no agent", async () => {
+    const other = row({ run_id: "r-other", agent: "reporter", goal: "file the report" });
+    vi.mocked(listRunsPage).mockImplementation(async (_id, opts) => {
+      const runs = [listed, other].filter((r) => !opts?.agent || r.agent === opts.agent);
+      return { runs, total: runs.length, paged: true };
+    });
+    show(HOME);
+    await screen.findByRole("button", { name: "file the report" });
+    await userEvent.click(screen.getByRole("button", { name: "Agent" }));
+    // Click UI's Select items carry no option role; they are addressed by value.
+    await userEvent.click(document.querySelector<HTMLElement>('[cui-select-item][data-value="reporter"]')!);
+    await waitFor(() => expect(asked().at(-1)).toEqual(["reporter", "with"]));
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
+    expect(address()).toBe(HOME);
+  });
+
   // Fails when the address of the namespace switched to keeps the agent of the one left,
   // while its list shows every agent.
   it("a namespace switch drops the agent", async () => {
@@ -308,6 +326,20 @@ describe("Runs starts from the agent its address names", () => {
     await screen.findByRole("button", { name: "fix the thing" });
     expect(address()).toBe("/runs?namespace=other");
     expect(asked().at(-1)?.[0]).toBe("");
+  });
+
+  // Fails when the namespace boot settles on, which is no switch and leaves the address as
+  // it is, lists every agent while the address names one.
+  it("a namespace settled at boot keeps the agent the address names", async () => {
+    const linked = "/runs?agent=loom-curator";
+    show(linked);
+    await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    act(() => useStore.getState().bootIdentity({ org: "dev", namespace: "joined", agent: "loom-ui" }));
+    await waitFor(() => expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[0].namespace).toBe("joined"));
+    expect(asked().at(-1)).toEqual([PASS_AGENT, ""]);
+    await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    expect(screen.getByRole("button", { name: "Agent" })).toHaveTextContent(PASS_AGENT);
+    expect(address()).toBe(linked);
   });
 
   // Fails when the page without the key starts filtered or unfolded.

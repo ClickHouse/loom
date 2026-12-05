@@ -129,17 +129,16 @@ class CuratorLastPass(BaseModel):
 
 
 class CuratorStatusOutput(BaseModel):
-    """Whether the curator's scheduled pass runs in the namespace, with its newest pass,
-    and each section asked for; a section not asked for is null."""
+    """The state of the scheduled pass and each section asked for.
+
+    The state comes with the namespace's newest pass; a section not asked for is null."""
 
     # The curator mode the namespace's registry row holds, `off` for a namespace that set
     # none or takes none; '' from a build that does not state it.
     mode: str = ""
-    # Whether the scheduled pass runs in the namespace, the first that holds: `off` (the
-    # mode is `off`), `deployment_off` (the mode is on, and the deployment's switch is off
-    # or a replica is below the mode's migration), `waiting` (on, with no pass yet),
-    # `overdue` (the next pass is more than 600 s late), `failed` (the newest pass
-    # failed), `ok`. Null from a build that does not state it.
+    # Whether the scheduled pass runs in the namespace: the first of `off`,
+    # `deployment_off`, `waiting`, `overdue`, `failed`, `ok` that holds; null from a build
+    # that does not state it.
     state: State | None = None
     # When the next pass is due: the newest pass's start plus the cadence, or the time of
     # the call for a namespace with no pass. Null when the state is `off` or

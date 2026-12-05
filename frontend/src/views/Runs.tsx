@@ -602,8 +602,8 @@ export function Runs() {
   const [retry, setRetry] = useState(0);
   const [filter, setFilter] = useState<Filter>("");
   // Filter by agent; the options are every agent the pages read so far showed, so the
-  // select does not collapse to its own choice. The address names the filter (`?agent=`),
-  // so a link opens the page on one agent's runs.
+  // select does not collapse to its own choice. The filter starts from the address
+  // (`?agent=`), so a link opens the page on one agent's runs.
   const [agent, setAgent] = useState(() => urlParam("agent") ?? "");
   const [agents, setAgents] = useState<string[]>([]);
   const [groupBy, setGroupBy] = useState(false);
@@ -666,17 +666,19 @@ export function Runs() {
     setPage(0);
   };
 
-  // The agent picked is the address's, so a reload or a copied link shows the same runs.
+  // A pick takes the agent out of the address: the address opens an agent's runs with the
+  // fold off, which is not the list a pick shows while the fold is on.
   const pickAgent = (next: string) => {
     setAgent(next);
     setPage(0);
-    setViewParam("agent", next || null);
+    setViewParam("agent", null);
   };
 
   const scope = `${identity.org}\n${identity.namespace}`;
-  // Another namespace is another list: its first page, every agent, nothing on screen,
-  // before its first read or paint. The open run is the address's: a switch dropped it
-  // there, with the agent, so the run of the namespace left is never asked of this one.
+  // Another namespace is another list: its first page, nothing on screen, before its first
+  // read or paint. The open run and the agent are the address's. A switch dropped both
+  // there, so the run of the namespace left is never asked of this one and its list starts
+  // on every agent; the namespace boot settles on keeps what a link named.
   const [shownFor, setShownFor] = useState(scope);
   if (shownFor !== scope) {
     setShownFor(scope);
@@ -684,7 +686,7 @@ export function Runs() {
     setAgents([]);
     setPage(0);
     setLocal(false); // the next read may reach a build that pages
-    setAgent("");
+    setAgent(urlParam("agent") ?? "");
     setOpened(linkedRun());
     setDetail(null);
   }

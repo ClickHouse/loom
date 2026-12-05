@@ -565,10 +565,10 @@ The Runs page keeps the open run in its address: opening a run writes `run`, clo
 removes it, and neither adds a history entry. A reload reopens the run, and so does Back
 from a document or the recall history opened from it. Switching namespace removes `run`.
 
-The page keeps its agent filter in the address too: picking an agent writes `agent`,
-**Every agent** and **Clear filters** remove it, and so does switching namespace. An
-address that names an agent opens the page on that agent's runs, with the runs that have
-no memory activity shown.
+An address that names an agent opens the page on that agent's runs, with the runs that
+have no memory activity shown. The page does not write its agent filter to the address:
+picking an agent, **Every agent** and **Clear filters** remove `agent`, and so does
+switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read

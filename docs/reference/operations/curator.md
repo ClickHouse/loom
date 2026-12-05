@@ -24,7 +24,7 @@ Report what in a namespace needs a person and what its sessions start with.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `mode` | `str` | The curator mode the namespace's registry row holds, `off` for a namespace that set none or takes none; '' from a build that does not state it. |
-| `state` | `Literal['off', 'deployment_off', 'waiting', 'ok', 'failed', 'overdue'] \| None` | Whether the scheduled pass runs in the namespace, the first that holds: `off` (the mode is `off`), `deployment_off` (the mode is on, and the deployment's switch is off or a replica is below the mode's migration), `waiting` (on, with no… |
+| `state` | `Literal['off', 'deployment_off', 'waiting', 'ok', 'failed', 'overdue'] \| None` | Whether the scheduled pass runs in the namespace: the first of `off`, `deployment_off`, `waiting`, `overdue`, `failed`, `ok` that holds; null from a build that does not state it. |
 | `next_due_at` | `str \| None` | When the next pass is due: the newest pass's start plus the cadence, or the time of the call for a namespace with no pass. |
 | `last_pass` | `CuratorLastPass \| None` | The newest pass, whatever the mode is now; null when the namespace has none. |
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |

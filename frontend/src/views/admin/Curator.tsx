@@ -15,7 +15,7 @@ import {
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { errorLine } from "../../lib/errorWords";
-import { fmtInt, listTimeTitle, relativeTime } from "../../lib/format";
+import { fmtInt, listTimeTitle, parseChTime, relativeTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
@@ -98,8 +98,16 @@ function LastPass({ pass }: { pass: PassFacts }) {
   );
 }
 
-/** A time the state names, relative with the UTC time beside it: a due time can be past. */
-const due = (time: string | null | undefined) => (time ? `${relativeTime(time)} (${listTimeTitle(time)})` : "soon");
+/** When the state's pass is due: relative, with the UTC time beside it. A time that is not
+ *  ahead reads "now", since the worker's next tick takes the pass; `late` says how long ago
+ *  it was due, which only the overdue state does. */
+function due(time: string | null | undefined, late: boolean): string {
+  const at = parseChTime(time);
+  if (!at) return "soon";
+  // Within a second ahead is the two clocks' skew, as `relativeTime` reads it.
+  if (!late && at.getTime() - Date.now() <= 1000) return "now";
+  return `${relativeTime(time)} (${listTimeTitle(time)})`;
+}
 
 /** What each state says, and the badge that leads it. A state this build has no words for
  *  draws the last pass and the link alone. */
@@ -154,7 +162,9 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
         {words && (
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <Badge text={words.badge} state={words.tone} size="sm" />
-            <p className="m-0 min-w-0 flex-1 text-sm">{words.say(due(status.next_due_at))}</p>
+            <p className="m-0 min-w-0 flex-1 text-sm">
+              {words.say(due(status.next_due_at, status.state === "overdue"))}
+            </p>
           </div>
         )}
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}

@@ -444,40 +444,45 @@ describe("CuratorPanel's scheduled pass", () => {
   });
 
   // Fails when a state is said in another's words: an off namespace told a pass is due, a
-  // stopped worker shown as on, a failed pass shown as counted.
+  // stopped worker shown as on, a failed pass shown as counted. `due` is the hours from now
+  // to the time the server names: none where no pass will run, the time of the call for a
+  // namespace with no pass.
   it.each([
     {
       state: "off",
       badge: "Off",
       says: /^No scheduled pass reads this namespace\. .* computed each time the tab opens, in either mode\.$/,
+      due: null,
       pass: null,
     },
     {
       state: "deployment_off",
       badge: "Not running",
       says: /^An operator has not turned the curator on for this deployment, so no scheduled pass runs\./,
+      due: null,
       pass: null,
     },
-    { state: "waiting", badge: "On", says: /^The first pass is due in 22h \(.+ UTC\)\.$/, pass: null },
+    { state: "waiting", badge: "On", says: /^The first pass is due now\.$/, due: 0, pass: null },
     {
       state: "overdue",
       badge: "Overdue",
       says: /^A pass was due 2h ago \(.+ UTC\)\. The worker is behind or stopped\.$/,
+      due: -2.5,
       pass: /^Last pass 1h ago: still running$/,
     },
     {
       state: "failed",
       badge: "Failed",
       says: /^The last pass failed\. The next is due in 22h \(.+ UTC\)\.$/,
+      due: 22.5,
       pass: /^Last pass 1h ago: failed: it never finished$/,
     },
-  ])("says the $state state in its own words", async ({ state, badge, says, pass }) => {
-    const stopped = state === "off" || state === "deployment_off";
+  ])("says the $state state in its own words", async ({ state, badge, says, due, pass }) => {
     await show({
       ...FULL,
       mode: state === "off" ? "off" : "findings",
       state,
-      next_due_at: stopped ? null : at(state === "overdue" ? -2.5 : 22.5),
+      next_due_at: due === null ? null : at(due),
       last_pass:
         state === "overdue"
           ? lastPass({ status: "active", outcome: "" })
@@ -492,6 +497,21 @@ describe("CuratorPanel's scheduled pass", () => {
     // The findings are computed whatever the state: every card is under the line.
     expect(cards()).toEqual(["Scheduled pass", ...CARDS]);
     expect(passCard().getByRole("button", { name: "Pass history" })).toBeVisible();
+  });
+
+  // Fails when a due time already reached is said as a time ago: until a pass is two ticks
+  // late the state is not `overdue`, and the worker's next tick takes it.
+  it.each([
+    { state: "ok", pass: lastPass(), says: /^The next pass is due now\.$/ },
+    {
+      state: "failed",
+      pass: lastPass({ status: "failed", outcome: "error" }),
+      says: /^The last pass failed\. The next is due now\.$/,
+    },
+  ])("says a due time the $state state has reached as now", async ({ state, pass, says }) => {
+    await show({ ...FULL, mode: "findings", state, next_due_at: at(-0.05), last_pass: pass });
+    expect(passCard().getByText(says)).toBeInTheDocument();
+    expect(passCard().queryByText(/ago \(/)).toBeNull();
   });
 
   // Fails when a state or an outcome a later server names breaks the tab or is shown as one

@@ -131,8 +131,8 @@ The first line is the [state](../architecture/curator.md#whether-the-pass-runs):
 `deployment_off` (an operator has not turned the curator on for the deployment),
 `waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass
 is due. The second is the namespace's newest pass, when it has one: its run id, its
-start, how it ended and what it counted. A server on a build without the state prints
-neither.
+start, how it ended and what it counted. Against a server on a build without the state,
+neither line is printed.
 
 Then it prints one line per section and one per finding: why the fact is listed, its key and
 the operation that fixes it. No fact's value is printed. `--json` prints the

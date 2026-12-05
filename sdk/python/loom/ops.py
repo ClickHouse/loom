@@ -10035,7 +10035,7 @@ class CuratorStatusBody(TypedDict, total=False):
 
 
 class CuratorStatusOutput(TypedDict, total=False):
-    "Whether the curator's scheduled pass runs in the namespace, with its newest pass,"
+    "The state of the scheduled pass and each section asked for."
 
     mode: NotRequired[str]
     state: NotRequired[
