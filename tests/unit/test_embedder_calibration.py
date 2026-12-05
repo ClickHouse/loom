@@ -291,7 +291,7 @@ async def test_per_ns_probe_defaults_to_module_question_fact_corpus(monkeypatch)
 
 
 class _Counting(_HashEmbedder):
-    """Counts query embeddings and the most in flight; `fail` raises on that query."""
+    """Counts every embedding and the most in flight; `fail` raises on that text."""
 
     def __init__(self, fail: str = "") -> None:
         self.fail, self.calls, self.now, self.peak = fail, 0, 0, 0

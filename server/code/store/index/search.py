@@ -343,10 +343,9 @@ class SearchMixin(CodeRepoBase):
         """(documented units, pool) for `code.calibrate`'s probes: the first live chunk of
         up to `documented` source functions that have a doc comment, each with that
         comment and the function's name, and up to `pool` live function chunks,
-        documented or not. Both are read
-        in a hash order of their ids, so a rerun on an unchanged index reads the same
-        rows. The documented functions' chunks are read in slices of ids that each fit
-        one HTTP form field."""
+        documented or not. Both are read in a hash order of their ids, so a rerun on an
+        unchanged index reads the same rows. The documented functions' chunks are read in
+        slices of ids that each fit one HTTP form field."""
         from server.core.vectors.code_tables import code_vector_table
 
         table = code_vector_table(model)

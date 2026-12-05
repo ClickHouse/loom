@@ -310,7 +310,8 @@ def derive_thresholds(
 
 
 # not a setting: code.calibrate sends up to 1,000 pairs a phase through the model client
-# every search embeds its query on; 16 calls in flight leave it the rest of its connections.
+# every search embeds its query on; 16 calls in flight a calibration leave it the rest of
+# its connections.
 _PROBE_PAIRS_IN_FLIGHT = 8
 
 

@@ -225,9 +225,8 @@ Each search resolves thresholds in three tiers:
 - With adaptivity off and a real embedder other than `text-embedding-3-small` (the model
   the scalar gates were tuned for), boot logs a warning. You own re-benching.
 - The `recalibration` worker (weekly, `LOOM_RECALIBRATION_ENABLED`, on the leader)
-  re-runs the probe, publishes the result as the cluster calibration,
-  warns on a drift of 0.05 or more, and re-probes namespace corpora with at least 5
-  similar and 3 distractor pairs.
+  re-runs the probe, publishes the result as the cluster calibration and warns on a
+  drift of 0.05 or more. Per-namespace calibrations come only from `code.calibrate`.
 
 **Why.** Deriving thresholds from the model's own distribution makes an embedder swap a
 configuration change. The cost: thresholds are statistical. A namespace corpus whose

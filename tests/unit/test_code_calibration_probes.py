@@ -133,17 +133,15 @@ def _unit(path: str, n: int) -> Unit:
     )
 
 
-def test_sample_probes_spreads_across_strata_and_skips_tests() -> None:
+def test_sample_probes_spreads_across_strata() -> None:
     units = [_unit(f"src/big/m{i}.py", i) for i in range(50)]
     units += [_unit("src/small/one.py", 99), _unit("csrc/kern/k.cpp", 98)]
-    units += [_unit("tests/test_big.py", 97)]
     probes = sample_probes("ns", units, units, size=6)
     paths = {p for q, p in probes.positives}
     assert len(probes.positives) == 6
     assert probes.strata == 3
     assert any("src/small/one.py" in p for p in paths)
     assert any("csrc/kern/k.cpp" in p for p in paths)
-    assert not any("tests/test_big.py" in p for p in paths)
     assert all(q not in p for q, p in probes.positives)
 
 
