@@ -295,7 +295,8 @@ def test_no_message_repeats_a_value_of_the_package() -> None:
         (
             "SKILL.md",
             f"---\nname: {canary.upper()}\ndescription: [{canary}]\nlicense: {{a: {canary}}}\n"
-            f"metadata:\n  owner: 7\nmodel: {canary}\n---\n!`{canary}`\n<!-- {canary} -->\n",
+            f"metadata:\n  owner: [{canary}]\nmodel: {canary}\n---\n!`{canary}`\n"
+            f"<!-- {canary} -->\n",
         ),
         (f"{canary}.sh", canary),
     ]

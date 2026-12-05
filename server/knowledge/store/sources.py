@@ -3,8 +3,8 @@ each source's sync state (a `loom.code_index_state` row under
 `knowledge_source:<name>`).
 
 Both tables are ReplacingMergeTree(version): every write is a full version row and every
-read uses FINAL. A registry row changes only on add, a worker source's registration,
-update, rotate, remove and the retirement when its namespace goes (`code.repo.remove`,
+read uses FINAL. A registry row changes only on add, a worker source's registration or
+assignment, update, rotate, remove and the retirement when its namespace goes (`code.repo.remove`,
 `namespace.delete`, `collection.delete`, the erasure step `knowledge_sources.retire`),
 all under the namespace's lease, and on `loom secrets reseal`. The reseal also takes the
 lease, reads the row again under it, leaves one that was erased since its scan, and
@@ -29,8 +29,10 @@ from typing import Any, Literal, NamedTuple
 
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.assigned_source import decode_assigned_source
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
@@ -71,7 +73,7 @@ _COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, config_json, items_json, "
     "credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, "
     "options_json, registrant_subject, approval_enc, crawl_generation, "
-    "crawl_customer_id, crawl_credential_hash, "
+    "crawl_customer_id, crawl_credential_hash, worker_subject, "
     "created_by, active, pending_delete, created_at, "
     "updated_at"
 )
@@ -251,6 +253,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         crawl_generation=str(row.get("crawl_generation") or ""),
         crawl_customer_id=str(row.get("crawl_customer_id") or ""),
         crawl_credential_hash=str(row.get("crawl_credential_hash") or ""),
+        worker_subject=str(row.get("worker_subject") or ""),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -395,11 +398,13 @@ async def active_count(
     ch: _CHClient | None = None,
 ) -> int:
     """The namespace's active sources of one quota class: with `connected`, the sources on a
-    person's own account, connected and worker sources alike; otherwise the rest."""
+    person's own account, connected and worker sources alike; otherwise the rest, a
+    source assigned to a worker subject among them, which has no owner."""
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-        "AND (credential_mode IN ('connected', 'worker')) = {connected:Bool} "
+        "AND (credential_mode IN ('connected', 'worker') AND owner_subject != '') "
+        "= {connected:Bool} "
         "AND ({owner:String} = '' OR owner_subject = {owner:String})",
         params={"org": org, "ns": namespace, "connected": connected, "owner": owner_subject},
     )
@@ -506,7 +511,8 @@ def _history_columns(src: KnowledgeSource, history: WorkerSourceHistory) -> dict
 
 def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
     """The columns whose bytes another build may own. A worker row is written here only
-    inactive; `insert_worker_registration` writes the one active worker row."""
+    inactive; `insert_worker_registration` and `insert_assigned_source` write the
+    active ones."""
     if is_worker_source(src):
         history = src.worker_history
         if src.active or history is None:
@@ -549,6 +555,57 @@ async def insert_worker_registration(src: KnowledgeSource, *, ch: _CHClient | No
     await _insert(src, _history_columns(src, history), ch=ch)
 
 
+async def insert_assigned_source(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
+    """Write a source assigned to a worker subject, new or changed: the only writer of an
+    active assigned row, and only of one that decodes as a current assignment."""
+    history = src.worker_history
+    if not src.active or history is None:
+        raise ValueError("only an active assigned source may be written here")
+    # Raises AssignedSourceRefused, a ValueError, for anything but a current assignment.
+    decode_assigned_source(src)
+    await _insert(src, _history_columns(src, history), ch=ch)
+
+
+async def is_agent_home(
+    org: str, namespace: str, *, tag: str, agent: str, ch: _CHClient | None = None
+) -> bool:
+    """Whether the namespace's directory row is active, carries `tag` and names `agent`
+    as its owner: the row `auth.agents.ensure_namespace` writes for an agent's own
+    namespace."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        "AND has(tags, {tag:String}) AND owner_email = {agent:String} LIMIT 1",
+        params={"org": org, "ns": namespace, "tag": tag, "agent": agent},
+    )
+    return row is not None
+
+
+async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a live grant `subject` made to another subject
+    (`grants.share_agent` writes the lending agent as `granted_by`). The admin grant an
+    agent's own namespace starts with names the agent on both sides and is no share."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespace_grants FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND granted_by = {{by:String}} AND subject != {{by:String}} AND {LIVE_GRANT} LIMIT 1",
+        params={"org": org, "ns": namespace, "by": subject},
+    )
+    return row is not None
+
+
+async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds an active source assigned to a worker subject."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT 1 AS x FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
 async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
     now = naive_utc_now_seconds()
     row = {
@@ -568,6 +625,7 @@ async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | 
         "crawl_generation": src.crawl_generation,
         "crawl_customer_id": src.crawl_customer_id,
         "crawl_credential_hash": src.crawl_credential_hash,
+        "worker_subject": src.worker_subject,
         "created_by": src.created_by,
         "active": src.active,
         "pending_delete": src.pending_delete,
@@ -878,10 +936,14 @@ __all__ = [
     "directory_row",
     "every_copy",
     "get_source",
+    "holds_assigned",
     "inactive_namespaces",
+    "insert_assigned_source",
     "insert_source",
     "insert_worker_registration",
+    "is_agent_home",
     "latest_source",
+    "lent_by",
     "list_sources",
     "pending_delete_sources",
     "read_states",

@@ -518,6 +518,7 @@ NARROW_REFUSED_OPS = frozenset(
     {
         "knowledge.source.live",
         "knowledge.source.worker_approve",
+        "knowledge.source.worker_assign",
         "knowledge.source.worker_enroll",
         "knowledge.source.worker_preview",
         "knowledge.source.worker_profiles",
