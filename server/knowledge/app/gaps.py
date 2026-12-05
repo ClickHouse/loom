@@ -216,6 +216,12 @@ def every_replica_erases_gaps() -> bool:
     return instances.every_live_replica_at(GAPS_MIGRATION)
 
 
+def listed() -> bool:
+    """Whether `knowledge.gaps.list` shows this request a stored build: gaps are on, every
+    replica erases them and the request may keep query text."""
+    return settings.knowledge_gaps_enabled and every_replica_erases_gaps() and _capturing()
+
+
 async def handle_knowledge_gaps_list(input: KnowledgeGapsListInput) -> KnowledgeGapsListOutput:
     """The namespace's gaps of its latest finished build, most askers first. Empty while
     gaps are off; 503 while an older replica serves (the rollout gate of

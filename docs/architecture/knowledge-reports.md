@@ -36,12 +36,14 @@ Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at mos
 distinct ones, never copied text. Each reference, and the report's `run_id`, is checked as
 the caller would read what it points at (`server/knowledge/app/report_refs.py`): a run of
 the namespace, the reflection memory at that key under the report's identity tuple, and a
-gap of the latest build, which only namespace admins read. A write that cites one the
-caller cannot read is refused as not found, and a read serves only those the caller can
-read then. Related reports name other report ids of the namespace that the caller reads
-as `get` decides it: their own, or any for a maintainer. Another reporter's report is
-refused as a missing one is, so a link never says whether an id exists. The rules are in
-`server/knowledge/domain/reports.py`; a broken report is a 422.
+gap of the latest build, which only namespace admins read, and only while
+`knowledge.gaps.list` shows them one (`listed` in `server/knowledge/app/gaps.py`): with
+gaps or query capture off, a build stored until its TTL ends is not read. A write that
+cites one the caller cannot read is refused as not found, and a read serves only those
+the caller can read then. Related reports name other report ids of the namespace that
+the caller reads as `get` decides it: their own, or any for a maintainer. Another
+reporter's report is refused as a missing one is, so a link never says whether an id
+exists. The rules are in `server/knowledge/domain/reports.py`; a broken report is a 422.
 
 The reporter is the person the token stands for, as knowledge gaps count askers
 (`token_person` and `folded_person` in `server/knowledge/app/people.py`): the token's end

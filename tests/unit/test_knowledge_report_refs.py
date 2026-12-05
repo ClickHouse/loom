@@ -1,6 +1,6 @@
 """A report reference is readable when what it points at exists for the caller: a run of
 the namespace, the reflection memory at that key under the report's identity tuple, and a
-gap of the latest build, for an admin only."""
+gap of the latest build, for an admin only and while `knowledge.gaps.list` shows it."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app import report_refs
+from server.settings import settings
 
 ROW = {"org": "o", "namespace": "ns", "agent": "a", "user_id": "bob", "session_id": "s1"}
 
@@ -34,6 +36,9 @@ def held(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     monkeypatch.setattr("server.tasks.app.run.run_exists", run_exists)
     monkeypatch.setattr("server.memory.app.handlers.readable_version", readable_version)
     monkeypatch.setattr(report_refs.gaps_store, "gap_for_draft", gap_for_draft)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+    monkeypatch.setattr(gaps_app, "current_capture_level", lambda: "query")
     return asked
 
 
@@ -49,4 +54,23 @@ def test_each_kind_is_read_as_its_own_op_reads_it(held: list[tuple[str, ...]]) -
 def test_a_gap_is_read_only_by_an_admin(held: list[tuple[str, ...]]) -> None:
     assert asyncio.run(report_refs.readable(ROW, ["gap:g1", "run:r1"], admin=False)) == ["run:r1"]
     # Not even looked up for a caller who may not read it.
+    assert not [a for a in held if a[0] == "gap"]
+
+
+@pytest.mark.parametrize(
+    "switch",
+    [
+        ("settings", "knowledge_gaps_enabled", False),
+        ("gaps", "current_capture_level", lambda: "off"),
+        ("gaps", "every_replica_erases_gaps", lambda: False),
+    ],
+    ids=["gaps off", "capture off", "older replica"],
+)
+def test_a_stored_gap_is_not_read_while_the_gap_list_shows_none(
+    held: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch, switch: tuple[str, str, Any]
+) -> None:
+    # The build that holds g1 is still stored: it expires by its TTL, never shown meanwhile.
+    owner, name, value = switch
+    monkeypatch.setattr(settings if owner == "settings" else gaps_app, name, value)
+    assert asyncio.run(report_refs.readable(ROW, ["gap:g1", "run:r1"], admin=True)) == ["run:r1"]
     assert not [a for a in held if a[0] == "gap"]

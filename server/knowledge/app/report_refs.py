@@ -3,8 +3,8 @@
 A run is one of the namespace's runs, read as `run.get` reads it. A reflection is the
 reflection memory at that key (`reflection:<run_id>`), read under the report's identity
 tuple as `memory.get` would serve it. A gap is in the namespace's latest gap build, and
-only its admins read one, as `knowledge.gaps.list` is theirs: a gap's samples are other
-people's questions. Nothing a reference points at is served or copied.
+only its admins read one, while `knowledge.gaps.list` shows them a build: a gap's samples
+are other people's questions. Nothing a reference points at is served or copied.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.knowledge.app import gaps
 from server.knowledge.store import gaps as gaps_store
 
 
@@ -43,5 +44,9 @@ async def _readable(row: dict[str, Any], ref: str, *, admin: bool) -> bool:
         )
         return await readable_version(lookup) is not None
     if kind == "gap":
-        return admin and await gaps_store.gap_for_draft(org, namespace, ident) is not None
+        return (
+            admin
+            and gaps.listed()
+            and await gaps_store.gap_for_draft(org, namespace, ident) is not None
+        )
     return False
