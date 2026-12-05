@@ -244,6 +244,7 @@ OpName = Literal[
     "memory.dedup_collapse",
     "memory.dedup_list",
     "memory.dedup_resolve",
+    "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.delete",
     "memory.delete_version",
@@ -647,6 +648,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.dedup_collapse",
     "memory.dedup_list",
     "memory.dedup_resolve",
+    "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.delete",
     "memory.delete_version",
@@ -3304,6 +3306,18 @@ OPS: dict[str, OpSpec] = {
         400,
         True,
         False,
+    ),
+    "memory.definitions.disputes": OpSpec(
+        "memory.definitions.disputes",
+        "MemoryDefinitionsDisputesInput",
+        "MemoryDefinitionsDisputesBody",
+        "MemoryDefinitionsDisputesOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
     ),
     "memory.definitions.list": OpSpec(
         "memory.definitions.list",
@@ -14641,6 +14655,47 @@ class MemoryDedupResolveOutput(TypedDict, total=False):
     canonical_tombstoned: NotRequired[bool]
     duplicate_tombstoned: NotRequired[bool]
     ignored_args: NotRequired[list[str]]
+
+
+class MemoryDefinitionsDisputesInput(TypedDict, total=False):
+    "Names whose current definitions differ; none is preferred, so show both or ask which applies."
+
+    org: Required[str]
+    namespace: Required[str]
+    term: NotRequired[Optional[str]]
+
+
+class MemoryDefinitionsDisputesBody(TypedDict, total=False):
+    "Names whose current definitions differ; none is preferred, so show both or ask which applies."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    term: NotRequired[Optional[str]]
+
+
+class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
+    disputes: Required[list["DefinitionDispute"]]
+    compared: Required[int]
+    skipped: Required[int]
+    capped: Required[bool]
+    unread_names: NotRequired[list[str]]
+
+
+class DefinitionDispute(TypedDict, total=False):
+    names: Required[list[str]]
+    claims: Required[list["DefinitionClaim"]]
+
+
+class DefinitionClaim(TypedDict, total=False):
+    "One live namespace-wide definition that holds a disputed name."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    version: Required[int]
+    content_sha256: Required[str]
+    term: Required[str]
+    aliases: NotRequired[list[str]]
+    body: NotRequired[Optional[str]]
 
 
 class MemoryDefinitionsListInput(TypedDict, total=False):

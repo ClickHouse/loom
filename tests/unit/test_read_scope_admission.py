@@ -198,6 +198,21 @@ def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace())
 
 
+async def test_a_narrowed_token_is_refused_the_dispute_read() -> None:
+    """Every claim is a namespace-wide row, which a token bounded to one user never
+    reads: the op is refused at admission, and its locate still binds the scope, so a
+    narrowed scope that reached it would match no row."""
+    from server.memory.store.definition_claims import definition_claims
+
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(
+            OPERATIONS_BY_NAME["memory.definitions.disputes"], PINNED, SimpleNamespace()
+        )
+    ch = _CH()
+    assert await definition_claims("o", "n", scope=U1, limit=501, names_max=16384, ch=ch) == []
+    _bound_to_u1(ch)
+
+
 def test_a_read_naming_another_user_is_refused_at_admission() -> None:
     with pytest.raises(AuthInsufficientError):
         gates.read_scope(OPERATIONS_BY_NAME["memory.list"], PINNED, SimpleNamespace(user_id="u2"))
@@ -343,7 +358,14 @@ def test_the_gate_refuses_an_unpinned_own_user_token_on_an_unscoped_op() -> None
 
 def _readers() -> list[Any]:
     from server.memory.app import curation, profile_search
-    from server.memory.store import conflicts, history, reads, session_briefs, worklist
+    from server.memory.store import (
+        conflicts,
+        definition_claims,
+        history,
+        reads,
+        session_briefs,
+        worklist,
+    )
     from server.tasks.store import runs
 
     return [
@@ -361,6 +383,7 @@ def _readers() -> list[Any]:
         conflicts.list_conflicted,
         conflicts.count_review,
         conflicts.conflicted_keys,
+        definition_claims.definition_claims,
         session_briefs.current,
         session_briefs.by_revision,
         session_briefs.listing,

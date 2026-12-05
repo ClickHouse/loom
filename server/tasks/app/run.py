@@ -20,7 +20,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -81,8 +81,8 @@ log = logging.getLogger(__name__)
 
 _METADATA_LIMIT = 8_000
 
-# One idle-sweep pass: how many session runs it closes at most, how many at once,
-# and how long it starts new closes for (the worker's deadline is twice this).
+# One idle-sweep pass: how many runs each of its two legs closes at most, how many at
+# once, and how long the pass starts new closes for (the worker's deadline is twice this).
 IDLE_CLOSE_BATCH = 500
 IDLE_CLOSES_AT_ONCE = 8
 IDLE_CLOSE_BUDGET_S = 120.0
@@ -354,13 +354,58 @@ async def close_session_run(org: str, run_id: str, *, reason: str) -> bool:
     return closed
 
 
-async def close_idle_session_runs(idle_seconds: int) -> int:
-    """Complete the implicit session runs no call of their token reached within
-    the idle window; the next pass takes what one pass leaves. Returns how many closed."""
+async def close_idle_runs(session_idle_seconds: int, client_idle_seconds: int) -> tuple[int, int]:
+    """One sweep pass, both legs under one deadline: the implicit session runs
+    (`close_idle_session_runs`), then the runs a client opened
+    (`close_idle_client_runs`; a window of 0 turns that leg off). Returns how many
+    of each closed."""
     deadline = time.monotonic() + IDLE_CLOSE_BUDGET_S
+    sessions = await close_idle_session_runs(session_idle_seconds, deadline)
+    clients = 0
+    if client_idle_seconds > 0:
+        clients = await close_idle_client_runs(client_idle_seconds, deadline)
+    return sessions, clients
+
+
+async def close_idle_session_runs(idle_seconds: int, deadline: float | None = None) -> int:
+    """Complete the implicit session runs no call of their token reached within
+    the idle window; the next pass takes what one pass leaves. Returns how many closed.
+    `deadline` is the `time.monotonic()` after which no close starts (default: this
+    call's own budget)."""
+    if deadline is None:
+        deadline = time.monotonic() + IDLE_CLOSE_BUDGET_S
     stale = await runs_store.idle_session_runs(
         get_client(), idle_seconds=idle_seconds, limit=IDLE_CLOSE_BATCH
     )
+
+    async def close(row: RunLedgerRow) -> bool:
+        return await _complete_session_run(row, reason="idle", idle_seconds=idle_seconds)
+
+    return await _close_each(stale, close, deadline)
+
+
+async def close_idle_client_runs(idle_seconds: int, deadline: float | None = None) -> int:
+    """Complete the runs a client opened with `run.begin` and never completed, once
+    no request has named them within the idle window; the next pass takes what one
+    pass leaves. Returns how many closed. `deadline` as in `close_idle_session_runs`."""
+    if deadline is None:
+        deadline = time.monotonic() + IDLE_CLOSE_BUDGET_S
+    picked = await runs_store.idle_client_runs(
+        get_client(), idle_seconds=idle_seconds, limit=IDLE_CLOSE_BATCH
+    )
+
+    async def close(row: RunLedgerRow) -> bool:
+        return await _complete_idle_client_run(row, idle_seconds)
+
+    return await _close_each(picked, close, deadline)
+
+
+async def _close_each(
+    rows: list[RunLedgerRow],
+    close_one: Callable[[RunLedgerRow], Awaitable[bool]],
+    deadline: float,
+) -> int:
+    """Close `rows` a few at a time until `deadline`; how many closed."""
     slots = asyncio.Semaphore(IDLE_CLOSES_AT_ONCE)
 
     async def close(row: RunLedgerRow) -> bool:
@@ -368,12 +413,52 @@ async def close_idle_session_runs(idle_seconds: int) -> int:
             if time.monotonic() >= deadline:
                 return False
             try:
-                return await _complete_session_run(row, reason="idle", idle_seconds=idle_seconds)
+                return await close_one(row)
             except Exception as e:  # noqa: BLE001 — one run's close must not hold up the rest
-                log.warning("session run %s: idle close failed: %s", row["run_id"], e)
+                log.warning("run %s: idle close failed: %s", row["run_id"], e)
                 return False
 
-    return sum(await asyncio.gather(*(close(row) for row in stale)))
+    return sum(await asyncio.gather(*(close(row) for row in rows)))
+
+
+async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> bool:
+    """Complete one client run the sweep picked, while its row is the version the
+    sweep read and no request has named it within the idle window. The close judges
+    nothing and lasts until the last request the event ledger holds for the run."""
+    ch = get_client()
+    org, namespace, run_id = str(picked["org"]), str(picked["namespace"]), str(picked["run_id"])
+    version = int(picked["version"])
+    with sequential_reads():
+        existing = await runs_store.fetch_run(ch, org, namespace, run_id, version=version)
+    if existing is None or existing.get("status") != "active":
+        return False
+    started = to_naive_utc(existing["started_at"])
+    last = await runs_store.last_request_at(ch, org, run_id, started)
+    last = None if last is None else to_naive_utc(last)
+    if last is not None and last >= _now() - timedelta(seconds=idle_seconds):
+        return False
+    await _complete(
+        ch,
+        RunCompleteInput(
+            org=org,
+            namespace=namespace,
+            run_id=run_id,
+            status="completed",
+            # The sweep cannot say how the run's work went.
+            outcome="none",
+            retain="keep",
+            # At least 1: 0 means "from the start until now".
+            duration_ms=max(1, (last - started) // timedelta(milliseconds=1)) if last else 1,
+            metadata={"closed_by": "idle"},
+        ),
+        existing,
+        # The worker has no request scope: count every write under the run's id.
+        scope=WHOLE_NAMESPACE,
+        # One above the row the sweep read: a begin or complete that landed since
+        # carries the clock's version and stands under FINAL, whatever the insert order.
+        version=version + 1,
+    )
+    return True
 
 
 async def _complete_session_run(
@@ -649,9 +734,11 @@ async def _complete(
     *,
     drop_claim: bool = True,
     scope: ReadFilters | None = None,
+    version: int | None = None,
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
-    `scope` bounds what it counts as written (default: the request's read scope)."""
+    `scope` bounds what it counts as written (default: the request's read scope);
+    `version` replaces the server's as the closed row's version."""
     now = _now()
     started = existing.get("started_at")
     duration_ms = int(input.duration_ms or 0)
@@ -709,6 +796,9 @@ async def _complete(
     retain_mode, retention = await _retain_run_rows(ch, input, now)
 
     meta = _parse_metadata(existing.get("metadata"))
+    # `closed_by` names who wrote the close it sits on: a close that replaces that one
+    # carries its own or none.
+    meta.pop("closed_by", None)
     # `session_run` is the server's, written at the begin: a close cannot set or change it.
     meta.update({k: v for k, v in input.metadata.items() if k != SESSION_RUN})
     if input.recalled_keys:
@@ -729,6 +819,8 @@ async def _complete(
             "metadata": _metadata_json(meta),
         }
     )
+    if version is not None:
+        row["version"] = version
     await runs_store.insert_runs(ch, [row])
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)

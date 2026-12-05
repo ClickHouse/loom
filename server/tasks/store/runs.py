@@ -93,15 +93,24 @@ def run_row(row: RunLedgerRow) -> dict[str, Any]:
     return out
 
 
-async def fetch_run(ch: Any, org: str, ns: str, run_id: str) -> RunLedgerRow | None:
+async def fetch_run(
+    ch: Any, org: str, ns: str, run_id: str, *, version: int | None = None
+) -> RunLedgerRow | None:
+    """The run's row; with `version`, only while that is still its newest version."""
+    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id}
+    unchanged = ""
+    if version is not None:
+        unchanged = "AND version = {version:UInt64}"
+        params["version"] = version
     row: RunLedgerRow | None = await ch.query_one(
         f"""
         SELECT {_RUN_SELECT}
         FROM loom.agent_runs FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{rid:String}}
+          {unchanged}
         LIMIT 1
         """,
-        params={"org": org, "ns": ns, "rid": run_id},
+        params=params,
     )
     return row
 
@@ -495,6 +504,52 @@ async def busy_lately(
     return bool((row or {}).get("busy"))
 
 
+async def idle_client_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[RunLedgerRow]:
+    """Up to `limit` active runs a client opened, in every org, begun and last written
+    more than `idle_seconds` ago, each with its `version`, in random order so runs
+    that fail to close cannot hold the front. A worker's own rows and the
+    transport's session runs are left out. Whether a request named a run since is not
+    read here: `last_request_at` answers it for one run."""
+    # No event-ledger CTE: a `run_id IN` set of more than a few dozen ids stops the
+    # ledger's bloom index from pruning, and the read would scan the month's partition.
+    rows: list[RunLedgerRow] = await ch.query_all(
+        """
+        WITH candidates AS (
+            SELECT org, namespace, run_id FROM loom.agent_runs
+            WHERE status = 'active' AND environment != 'worker'
+              AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')
+              AND started_at < now64(3) - INTERVAL {idle:UInt32} SECOND
+        )
+        SELECT org, namespace, run_id, version FROM loom.agent_runs FINAL
+        WHERE (org, namespace, run_id) IN candidates
+          AND status = 'active' AND environment != 'worker'
+          AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')
+          AND started_at < now64(3) - INTERVAL {idle:UInt32} SECOND
+          AND version < toUInt64(toUnixTimestamp64Nano(now64(9) - INTERVAL {idle:UInt32} SECOND))
+        ORDER BY rand()
+        LIMIT {lim:UInt32}
+        """,
+        params={"idle": idle_seconds, "lim": limit},
+    )
+    return rows
+
+
+async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> datetime | None:
+    """When the newest request the event ledger holds under `run_id` in `org` was made,
+    at `since` or later, whatever its token or namespace; None when it holds none."""
+    row = await ch.query_one(
+        (
+            """
+        SELECT maxOrNull(ts) AS last FROM {masked_events}
+        WHERE org = {org:String} AND run_id = {rid:String} AND ts >= {since:DateTime64(3)}
+        """
+        ).replace("{masked_events}", MASKED_EVENTS),
+        params={"org": org, "rid": run_id, "since": since},
+    )
+    last: datetime | None = (row or {}).get("last")
+    return last
+
+
 async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
     """Distinct keys memory.search returned under the run, from the trace log."""
     rows = await ch.query_all(
@@ -616,7 +671,9 @@ __all__ = [
     "RUN_TEXT_MATCH",
     "count_runs",
     "fetch_run",
+    "idle_client_runs",
     "insert_runs",
+    "last_request_at",
     "list_runs",
     "live_memories_by_key",
     "observation_count",
