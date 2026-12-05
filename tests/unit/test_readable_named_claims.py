@@ -15,6 +15,7 @@ from server.auth import authz
 from server.auth.context import readable_named_claims
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
+from tests.unit.principals import acting_as
 
 ORG = "o"
 RESTRICTED = frozenset({"secret"})
@@ -276,8 +277,5 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) 
     assert asyncio.run(_gate_reads(admin, "team"))
     assert asyncio.run(readable_named_claims(admin, ORG)) == []
     assert asyncio.run(readable_named_claims(admin, "other")) == ["team", "home"]
-    context.set_current_auth(admin)
-    try:
+    with acting_as(admin):
         assert asyncio.run(context.resolve_my_namespaces(ORG)) == ["docs"]
-    finally:
-        context.set_current_auth(None)

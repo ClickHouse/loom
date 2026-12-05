@@ -303,15 +303,15 @@ authenticated call, from `gates.authorize` in both transports:
    name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its writes.
    A third-party client's sign-in session (an OAuth session that is not Loom's own,
    `first_party` false) has none of this authority.
-   For a read, a repository is an entry this process's configuration or registry
-   snapshot holds (`NamespaceDirectory.code_entry`). For a write, it is also a namespace
-   with an active registry row read at the write (`NamespaceDirectory.is_repository`), so
-   one another replica added a moment ago is one. A registry that cannot be read covers
-   nothing at writer or above: unless a grant admits it, the check answers 503 to retry,
-   a write's or a read's admin check alike (who sees unapproved drafts, say), as a grant
-   map past its stale window does, so a default pick or a listing that asks the gate
-   never passes the namespace over as refused. A directory row's `kind` makes no
-   repository.
+   For a viewer check, a repository is an entry this process's configuration or registry
+   snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
+   read's admin check), it is also a namespace with an active registry row read at the
+   check (`NamespaceDirectory.is_repository`), so one another replica added a moment
+   ago is one. A registry that cannot be read covers nothing there: unless a grant
+   admits the check, it answers 503 to retry (who sees unapproved drafts, say, as well
+   as a write), as a grant map past its stale window does, so a default pick or a
+   listing that asks the gate never passes the namespace over as refused. A directory
+   row's `kind` makes no repository.
    Where neither the claims nor platform authority cover the namespace, a live grant in
    `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
