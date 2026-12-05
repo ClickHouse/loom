@@ -568,7 +568,7 @@ class _Visits:
         for task in self.running:
             # A request that raised just before the cancel: read its error so it is not
             # reported as never retrieved; the cancel is what ends the turn.
-            if task.done() and not task.cancelled():
+            if not task.cancelled():
                 task.exception()
         self.running.clear()
 
@@ -584,8 +584,9 @@ class _Visits:
 
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
     """Visit the due resources, `knowledge_source_worker_copy_concurrency` at once. Once a
-    request ends the turn, raises, or the pass is out of time, no new one starts; those in
-    flight finish and their answers apply before the turn goes on or the error is raised."""
+    request ends the turn, raises, or the pass is out of time or stopped, no new one starts;
+    those in flight finish and their answers apply before the turn goes on or the error is
+    raised. After a stop they write nothing: each write and retirement checks it first."""
     visits = _Visits(settings.knowledge_source_worker_copy_concurrency)
     try:
         await _start_due(work, due, now, visits)

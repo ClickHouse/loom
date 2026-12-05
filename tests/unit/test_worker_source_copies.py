@@ -44,6 +44,7 @@ from server.knowledge.domain.mcp_worker_source import (
 )
 from server.operations.base import Role
 from server.settings import settings
+from server.workers import pass_context
 
 _WORKER = UUID(int=3)
 _CONNECTION = UUID(int=4)
@@ -1301,6 +1302,49 @@ async def test_the_refusal_that_ended_the_turn_stands_against_a_later_one(
     result, _ = await world.turn(detail)
     assert worker.started == ["doc:0", "doc:1"]
     assert result.status == "reconnect" and not world.retired
+
+
+def _count_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The resources a turn has started a request for, recorded as each task is made."""
+    begun: list[str] = []
+    visit = source_sync_worker._Turn.visit
+
+    def counted(self, copy, now):
+        begun.append(copy.item.id)
+        return visit(self, copy, now)
+
+    monkeypatch.setattr(source_sync_worker._Turn, "visit", counted)
+    return begun
+
+
+@pytest.mark.asyncio
+async def test_a_turn_out_of_time_starts_nothing_more_while_one_is_in_flight(
+    world, monkeypatch
+) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:3])
+    begun = _count_starts(monkeypatch)
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: bool(begun))
+    result, _ = await world.turn()
+    assert worker.started == ["doc:0"] and [w["uri"] for w in world.written] == [_uri("doc:0")]
+    assert source_sync.TurnMark.PASS_BOUND in result.marks and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_pass_starts_nothing_more_and_raises_once_in_flight_ends(
+    world, monkeypatch
+) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:3])
+    begun = _count_starts(monkeypatch)
+
+    def check_stop() -> None:
+        if begun:
+            raise pass_context.PassStopped
+
+    monkeypatch.setattr(source_sync_worker.pass_context, "check_stop", check_stop)
+    with pytest.raises(pass_context.PassStopped):
+        await world.turn()
+    # doc:0 was in flight: it finished before the stop was raised, and nothing else began.
+    assert worker.started == ["doc:0"] and worker.inflight == 0 and not world.listings
 
 
 @pytest.mark.asyncio
