@@ -1033,7 +1033,12 @@ mod tests {
         // Windows expectations require native execution, not Unix oracle fixtures.
         assert_eq!(resolve(&file).unwrap(), file);
         assert_eq!(resolve(&verbatim).unwrap(), verbatim);
-        assert_eq!(resolve(&root_relative).unwrap(), file);
+        // Root-relative paths use the cwd drive, which may differ from the temp drive.
+        let root_absolute = std::path::absolute(&root_relative).unwrap();
+        assert_eq!(
+            resolve(&root_relative).unwrap(),
+            resolve(&root_absolute).unwrap()
+        );
         let absolute = std::path::absolute(&drive_relative).unwrap();
         assert_eq!(
             resolve(&drive_relative).unwrap(),
