@@ -700,7 +700,7 @@ with the session's run, and a run opened through it names no session run. It sto
 drops the server's on a begin sent again, and its truncation marker drops the key. No
 gate holds the rollout for this: a run opened through an older replica is read by its
 own id alone. A build without the published reads of a skill writes no receipt for a
-`skill.get` (rule 87).
+`skill.get` (rule 88).
 
 An older build also takes the caller of the session's run from every argument a call
 names, where this build reads the keys the op's input declares (rule 78). Through an

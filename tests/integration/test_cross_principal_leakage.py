@@ -144,6 +144,8 @@ _SKIP_OPS = {
     # brief as tenant A; a delete would remove the canary).
     "session.brief_save",
     "session.brief_delete",
+    # The stewardship plane's write, behind the admin gate test_stewardship covers.
+    "stewardship.assign",
     # The code plane's writes.
     "code.refresh",
     "code.reindex",
@@ -215,6 +217,8 @@ _GROUPS = (
     "code.",
     # A session brief carries a session's goal, decisions and paths
     "session.",
+    # Who answers for which memory: the keys, the stewards and who assigned them
+    "stewardship.",
 )
 # The end user tenant A's saved-message canary belongs to.
 _SAVED_USER = "saved-canary-user"
@@ -441,6 +445,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         # fingerprint.
         "selection": [{"type": "resource", "id": "canary"}],
         "fingerprint": "a" * 64,
+        # The canary memory tenant A put under stewardship.
+        "target_kind": "memory",
+        "target_key": seed.keys[0],
     }
     out: dict[str, Any] = {}
     for fname, field in model.model_fields.items():
@@ -662,6 +669,39 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
             "subject": f"{n_gr}@canary.invalid",
             "role": "viewer",
             "granted_by": "alice",
+        },
+    )
+    assert r.status_code == 200, r.text
+    # Stewardship plane: the first canary memory answers to a steward named by a
+    # nonce, who needs a writer grant to be named; stewardship.list and
+    # stewardship.get as B on namespace A must show neither.
+    n_st = _canary()
+    s.nonces.append(n_st)
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "grants.create",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "subject": f"{n_st}@canary.invalid",
+            "role": "writer",
+            "granted_by": "alice",
+        },
+    )
+    assert r.status_code == 200, r.text
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "stewardship.assign",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "target_kind": "memory",
+            "target_key": s.keys[0],
+            "agent": "a",
+            "steward": f"{n_st}@canary.invalid",
+            "review_every_days": 90,
         },
     )
     assert r.status_code == 200, r.text
@@ -993,6 +1033,17 @@ def test_positive_control_tenant_a_finds_its_own_canary(control_plane_url, seed,
         },
     )
     assert r.status_code == 200 and r.json().get("found") is True
+    # The stewardship reads name the canary steward to tenant A.
+    target = {"target_kind": "memory", "target_key": seed.keys[0], "agent": "a"}
+    for op, body in (("stewardship.list", {}), ("stewardship.get", target)):
+        r = _post(
+            control_plane_url,
+            tokens["a_writer"],
+            op,
+            {"org": seed.org, "namespace": seed.ns_a, **body},
+        )
+        assert r.status_code == 200, r.text
+        assert seed.leaked(r.text), f"tenant A cannot see its own steward through {op}"
 
 
 @pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org"])

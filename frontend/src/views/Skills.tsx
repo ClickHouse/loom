@@ -1,7 +1,7 @@
 // The Skills page: the skills this server holds, a skill's own page, and a check of a folder
 // against the package rules. Every name, description, count and state shown is the server's:
 // the page keeps no record of its own.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -33,6 +33,7 @@ import { readBackLabel } from "../lib/place";
 import { urlParam, useIdentity, useStore } from "../lib/state";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
+import { useUrlParam } from "../lib/useUrlParam";
 import { AnswerText, inline } from "./assistant/AnswerText";
 import { CodeBlock } from "./assistant/CodeBlock";
 import { CheckFolder } from "./skills/CheckFolder";
@@ -56,16 +57,9 @@ function builtinName(address: string): string | null {
 }
 
 export function Skills() {
-  // The skill whose page is open is the address's (`?skill=`), read on every render: a row
-  // opened here, Back and Forward, a reload and a copied link all show the same page.
-  const [, setMoves] = useState(0);
-  useStore((s) => s.navSeq); // a navigation renders the page again
-  useEffect(() => {
-    const onPop = () => setMoves((n) => n + 1);
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
-  const address = urlParam("skill");
+  // The skill whose page is open is the address's (`?skill=`): a row opened here, Back and
+  // Forward, a reload and a copied link all show the same page.
+  const address = useUrlParam("skill");
   return address === null ? <SkillList /> : <SkillPage key={address} address={address} />;
 }
 
