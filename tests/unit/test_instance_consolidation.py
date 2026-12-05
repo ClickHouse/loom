@@ -293,6 +293,7 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
     from types import SimpleNamespace
 
     from server.cli import instance
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
 
     rows = [_ns("acme", "team", "sa:ci"), _ns("acme", "notes", "bob@x")]
     p = _plan(rows, subjects={"sa:ci", "bob@x"})
@@ -305,21 +306,22 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
         records=lambda name: rows if name == "namespaces" else [],
         rows=lambda name: 0,
     )
-    instance._print_plan(bundle, p, {"acme": EMPTY})
-    lines = {
-        ln.split()[1]: ln for ln in capsys.readouterr().out.splitlines() if " namespace " in ln
-    }
-    assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
-    assert "owned by the import" not in lines["acme/notes"]
-    for owner, ownerless in (("process:cli:instance", True), ("carol", False)):
-        resumed = TargetOrg({"team": {"owner_email": owner}}, frozenset())  # its earlier row
-        instance._print_plan(bundle, p, {"acme": resumed})
-        assert ("owned by the import" in capsys.readouterr().out) is ownerless, owner
-    finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
-    p.namespaces = [replace(d, approval=True) for d in p.namespaces]
-    instance._print_plan(bundle, p, {"acme": finished})
-    out = capsys.readouterr().out
-    assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
+    with pipeline_actor(cli_actor("instance")):  # as the CLI's dispatch runs it
+        instance._print_plan(bundle, p, {"acme": EMPTY})
+        lines = {
+            ln.split()[1]: ln for ln in capsys.readouterr().out.splitlines() if " namespace " in ln
+        }
+        assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
+        assert "owned by the import" not in lines["acme/notes"]
+        for owner, ownerless in (("process:cli:instance", True), ("carol", False)):
+            resumed = TargetOrg({"team": {"owner_email": owner}}, frozenset())  # its earlier row
+            instance._print_plan(bundle, p, {"acme": resumed})
+            assert ("owned by the import" in capsys.readouterr().out) is ownerless, owner
+        finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
+        p.namespaces = [replace(d, approval=True) for d in p.namespaces]
+        instance._print_plan(bundle, p, {"acme": finished})
+        out = capsys.readouterr().out
+        assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
     assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
 
 
@@ -716,6 +718,26 @@ def test_names_and_flags_the_map_refuses() -> None:
     ):
         with pytest.raises(MapError, match=f"{re.escape(where)}: expected a name"):
             parse_map(entry)
+
+
+async def test_a_run_reads_a_tables_column_types_once() -> None:
+    """The typed insert reads a table's columns once a run, and gives each row the columns
+    the table has, a DateTime read back from its ISO text."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    reads: list[str] = []
+
+    async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        reads.append(params["t"])
+        return [{"name": "org", "type": "String"}, {"name": "at", "type": "DateTime64(3)"}]
+
+    run: Any = SimpleNamespace(ch=SimpleNamespace(query_all=query_all), types={})
+    row = {"org": "o", "at": "2026-01-01T00:00:00", "gone": 1}
+    for _ in range(2):
+        assert await imp._typed(run, "t1", [row]) == [{"org": "o", "at": datetime(2026, 1, 1)}]
+    assert reads == ["t1"]
 
 
 def test_an_accounts_namespace_follows_its_subjects_entry() -> None:

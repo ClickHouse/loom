@@ -494,7 +494,8 @@ async def _typed(run: _Run, table: str, rows: list[dict[str, Any]]) -> list[dict
 
 
 class _Run:
-    """One apply: the plan, the bundle and what was written, for the receipt."""
+    """One run of the import: the plan, the bundle and, for the apply's receipt, what was
+    written. The dry run's row checks build one too (`check`)."""
 
     def __init__(self, ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> None:
         from server.memory.app.provenance import writer_actor
@@ -896,7 +897,7 @@ async def _memories(run: _Run) -> None:
         d, row = got
         k, t = (d.source_org, d.source), (d.target_org, d.target)
         if d.action == "create":
-            run.held[t][key_in_namespace(m)] = is_namespace_definition(row)
+            run.held[t][key_in_namespace(row)] = is_namespace_definition(row)
             await _batched(run, batch, d, row)
             continue
         merged[k] += 1

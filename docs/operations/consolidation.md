@@ -200,7 +200,11 @@ subjects: # "<org>/<subject>": rule
     map only the same person. A mapping names a live account, grant subject or namespace
     owner of the target org, never one the target deleted or revoked outright, under any
     spelling the gate folds onto it, nor an address the target's single sign-on refuses:
-    one SCIM deactivated, or one whose account the target revoked.
+    one SCIM deactivated, or one whose account the target revoked. A mapped account's
+    namespace is an ordinary one that lands as its `namespaces` entry says, by default
+    under its own name, owned by the account it maps to. A `namespaces` entry for a
+    claimed or dropped account refuses the plan: `claim` gives a claimed one another
+    handle.
   - **Single sign-on accounts.** A single sign-on account has no password to prove the
     person, so it needs a mapping, or `sso_same_issuer: true` when both deployments use
     the same identity provider, which also carries its links. An account single sign-on

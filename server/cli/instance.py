@@ -79,8 +79,9 @@ def _cmd_export(args: argparse.Namespace) -> int:
 def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     from server.cli.instance_import import carried, source_key
     from server.cli.instance_plan import proposal_yaml
-    from server.memory.domain.provenance import cli_actor
+    from server.memory.app.provenance import writer_actor
 
+    importer = writer_actor()  # the owner the import writes (`_Run.actor`)
     content = carried(bundle)
     owners = {
         (r["org"], r["namespace"]): r.get("owner_email") for r in bundle.records("namespaces")
@@ -103,7 +104,7 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
         owner = owners.get((d.source_org, d.source))
         # A row an earlier run wrote (the plan refused any other) keeps an owner it landed.
         landed = targets[d.target_org].namespaces.get(d.target) if d.action == "create" else None
-        kept = landed is not None and landed.get("owner_email") != cli_actor("instance")
+        kept = landed is not None and landed.get("owner_email") != importer
         if d.action == "create" and not (
             d.account or done or kept or subjects.get((d.source_org, owner))
         ):

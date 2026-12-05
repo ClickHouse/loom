@@ -25,7 +25,9 @@ file (YAML):
 
 An account with no rule lands as a claimable password account under its own handle: the
 person's first single sign-on on the target asks for their old Loom password once and
-links it (`docs/operations/sso.md#accounts`), and `loom sso adopt` links it too.
+links it (`docs/operations/sso.md#accounts`), and `loom sso adopt` links it too. A
+claimed or dropped account's namespace goes with it, and a namespaces entry for it refuses
+the plan; mapped onto a target account, its namespace follows its namespaces entry.
 """
 
 from __future__ import annotations
