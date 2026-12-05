@@ -2302,6 +2302,44 @@ impl crate::Client {
         self.call("knowledge.source.worker_enroll", &request, options)
             .await
     }
+    /// Call `knowledge.source.worker_link`.
+    pub async fn knowledge_source_worker_link(
+        &self,
+        request: crate::WorkerLinkInput,
+    ) -> Result<crate::WorkerLinkOutput, crate::Error> {
+        self.knowledge_source_worker_link_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_link` with per-request options and metadata.
+    pub async fn knowledge_source_worker_link_with_options(
+        &self,
+        request: crate::WorkerLinkInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerLinkOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_link", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker_unlink`.
+    pub async fn knowledge_source_worker_unlink(
+        &self,
+        request: crate::WorkerUnlinkInput,
+    ) -> Result<crate::WorkerUnlinkOutput, crate::Error> {
+        self.knowledge_source_worker_unlink_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_unlink` with per-request options and metadata.
+    pub async fn knowledge_source_worker_unlink_with_options(
+        &self,
+        request: crate::WorkerUnlinkInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerUnlinkOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_unlink", &request, options)
+            .await
+    }
     /// Call `knowledge.source.worker_preview`.
     pub async fn knowledge_source_worker_preview(
         &self,

@@ -3221,6 +3221,11 @@ settings:
   # that has it. [restart]
   # knowledge_source_worker_copies_enabled: false
 
+  # Let a writer share a live worker source with the collection and its members link
+  # their own accounts to it. Turn it on only once every replica runs a build that has
+  # it. [restart]
+  # knowledge_source_worker_team_reads_enabled: false
+
   # Copies and access checks a process's copy turn sends at once; 1 sends one at a time.
   # Raise it only with each worker's `concurrent_per_org` at least this times
   # `knowledge_source_worker_turn_concurrency` plus room for live reads. [restart]

@@ -124,6 +124,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     )
     p_remove.set_defaults(func=_cmd_remove)
     _register_worker_setup(ssub)
+    _register_worker_links(ssub)
 
 
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
@@ -215,6 +216,29 @@ def _register_worker_setup(ssub: Any) -> None:
         help="The file holding worker-preview's answer; - reads it from stdin",
     )
     p_register.set_defaults(func=_cmd_worker_register)
+
+
+def _register_worker_links(ssub: Any) -> None:
+    p_link = _worker_parser(
+        ssub,
+        "worker-link",
+        "Link your own enrolled worker account to a team worker source, to read it live",
+    )
+    _common(p_link, _COLLECTION)
+    p_link.add_argument("--name", required=True, help="The team worker source's name")
+    p_link.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_link.set_defaults(func=_cmd_worker_link)
+    p_unlink = _worker_parser(
+        ssub,
+        "worker-unlink",
+        "Unlink your own worker account from a worker source, or, as an administrator, a reader's",
+    )
+    _common(p_unlink, _COLLECTION)
+    p_unlink.add_argument("--name", required=True, help="The worker source's name")
+    p_unlink.add_argument(
+        "--reader", default=None, help="The reader's sign-in subject; default: yourself"
+    )
+    p_unlink.set_defaults(func=_cmd_worker_unlink)
 
 
 def _common(
@@ -489,6 +513,16 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
         "connection_generation": args.connection_generation,
     }
     return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
+
+
+def _cmd_worker_link(args: argparse.Namespace) -> int:
+    body = {"name": args.name, "connection_id": args.connection_id}
+    return _call(args, "knowledge.source.worker_link", body, has_status=True)
+
+
+def _cmd_worker_unlink(args: argparse.Namespace) -> int:
+    body = {"name": args.name, **({} if args.reader is None else {"reader": args.reader})}
+    return _call(args, "knowledge.source.worker_unlink", body, has_status=True)
 
 
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:

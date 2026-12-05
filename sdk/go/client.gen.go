@@ -1586,6 +1586,12 @@ type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
 // KnowledgeSourceWorkerItem is a model used by Loom operations.
 type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
+// KnowledgeSourceWorkerLinkInput is the request to knowledge.source.worker_link.
+type KnowledgeSourceWorkerLinkInput = wire.KnowledgeSourceWorkerLinkInput
+
+// KnowledgeSourceWorkerLinkOutput is the response from knowledge.source.worker_link.
+type KnowledgeSourceWorkerLinkOutput = wire.KnowledgeSourceWorkerLinkOutput
+
 // KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
 type KnowledgeSourceWorkerPreviewInput = wire.KnowledgeSourceWorkerPreviewInput
 
@@ -1606,6 +1612,12 @@ type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOut
 
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
+
+// KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
+type KnowledgeSourceWorkerUnlinkInput = wire.KnowledgeSourceWorkerUnlinkInput
+
+// KnowledgeSourceWorkerUnlinkOutput is the response from knowledge.source.worker_unlink.
+type KnowledgeSourceWorkerUnlinkOutput = wire.KnowledgeSourceWorkerUnlinkOutput
 
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput = wire.KnowledgeSuitesGetInput
@@ -3506,6 +3518,12 @@ type WorkerEnrollInput = wire.WorkerEnrollInput
 // WorkerEnrollOutput is a model used by Loom operations.
 type WorkerEnrollOutput = wire.WorkerEnrollOutput
 
+// WorkerLinkInput is a model used by Loom operations.
+type WorkerLinkInput = wire.WorkerLinkInput
+
+// WorkerLinkOutput is a model used by Loom operations.
+type WorkerLinkOutput = wire.WorkerLinkOutput
+
 // WorkerMode is a model used by Loom operations.
 type WorkerMode = wire.WorkerMode
 
@@ -3532,6 +3550,12 @@ type WorkerRegisterInput = wire.WorkerRegisterInput
 
 // WorkerRegisterOutput is a model used by Loom operations.
 type WorkerRegisterOutput = wire.WorkerRegisterOutput
+
+// WorkerUnlinkInput is a model used by Loom operations.
+type WorkerUnlinkInput = wire.WorkerUnlinkInput
+
+// WorkerUnlinkOutput is a model used by Loom operations.
+type WorkerUnlinkOutput = wire.WorkerUnlinkOutput
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
 type WorkingMemoryAppendInput = wire.WorkingMemoryAppendInput
@@ -6302,6 +6326,17 @@ func (s KnowledgeService) SourceWorkerEnroll(ctx context.Context, in KnowledgeSo
 	return callOperation[KnowledgeSourceWorkerEnrollOutput](s.client, ctx, "knowledge.source.worker_enroll", in)
 }
 
+// SourceWorkerLink calls knowledge.source.worker_link.
+func (s KnowledgeService) SourceWorkerLink(ctx context.Context, in KnowledgeSourceWorkerLinkInput) (*KnowledgeSourceWorkerLinkOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerLinkOutput](s.client, ctx, "knowledge.source.worker_link", in)
+}
+
 // SourceWorkerPreview calls knowledge.source.worker_preview.
 func (s KnowledgeService) SourceWorkerPreview(ctx context.Context, in KnowledgeSourceWorkerPreviewInput) (*KnowledgeSourceWorkerPreviewOutput, error) {
 	if in.Namespace == "" {
@@ -6335,6 +6370,20 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
+}
+
+// SourceWorkerUnlink calls knowledge.source.worker_unlink.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceWorkerUnlink(ctx context.Context, name string, opts ...Option[KnowledgeSourceWorkerUnlinkInput]) (*KnowledgeSourceWorkerUnlinkOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerUnlinkOutput](s.client, ctx, "knowledge.source.worker_unlink", in)
 }
 
 // SuitesGet calls knowledge.suites.get.

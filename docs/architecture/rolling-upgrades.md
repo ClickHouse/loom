@@ -1408,6 +1408,28 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `source_worker/tests/test_enrollment_http.py` check N's side, and the mixed-version gate
     does not check this rule.
 
+91. **Team worker sources** (`knowledge_source_worker_team_reads_enabled`, no migration):
+    with the setting on, N registers a `live` worker source with the
+    `current_team_access` reader policy and writes team reader links
+    (`knowledge.source.worker_link`) in `loom.mcp_worker_source_readers`, which every
+    build since migration `017` has. N-1 refuses a registration with `team_access` as
+    `unavailable`, so a preview made on N answers that on an N-1 replica and the caller
+    previews again, and it answers `knowledge.source.worker_link` and
+    `knowledge.source.worker_unlink` as unknown operations. N-1's `knowledge.source.live`
+    serves a team read from the source and link rows N writes with every check N makes but
+    one: the owner's standing. On an N-1 replica a reader keeps reading, through their
+    own account only, after the owner was deactivated, revoked or lost the writer role,
+    until owner erasure deletes the registration. So the operator turns the setting on
+    only once every replica runs N; it is off by default, so the rollout itself writes no
+    team source or link. Whatever the setting, N's `knowledge.source.worker_unlink`
+    unlinks a reader and N's live read makes every check. Before a rollback to N-1, remove
+    every team source with N or accept the gap above while N-1 serves; turning the setting
+    off stops new team sources and links but not reads of those that exist.
+    `tests/unit/test_mcp_worker_setup_link.py`,
+    `tests/unit/test_mcp_worker_setup_register.py` and
+    `tests/unit/test_mcp_worker_authority.py` check N's side, and the mixed-version gate
+    does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

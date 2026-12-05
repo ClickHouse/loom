@@ -72,6 +72,8 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             bob.connection_generation,
             4,
         )
+        self.owner_stands = True
+        self.owner_standing_reads: list[str] = []
 
     def _history(self, config: dict) -> WorkerSourceHistory:
         """The raw columns a worker-aware build stores for this registration."""
@@ -112,6 +114,10 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self.approval_reads.append((mode, team))
         return self.approval
 
+    async def _owner_standing(self, source: KnowledgeSource) -> bool:
+        self.owner_standing_reads.append(source.owner_subject)
+        return self.owner_stands
+
     def _authority(self) -> CurrentRead:
         return CurrentRead(
             self.request,
@@ -120,6 +126,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             self._connection,
             self._enrollment,
             self._approval,
+            self._owner_standing,
         )
 
     async def test_grant_and_exact_selection_precede_approval_lookup(self) -> None:
@@ -324,6 +331,25 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scope.connection_generation, 5)
         self.assertEqual(scope.enrollment_generation, 4)
 
+    async def test_team_read_needs_the_owners_standing_and_an_owners_read_does_not(
+        self,
+    ) -> None:
+        self.assertEqual((await self._authority().resolve()).requester, "alice")
+        self.assertEqual(self.owner_standing_reads, [])
+        self.standing = ReaderStanding("bob")
+        self.assertEqual((await self._authority().resolve()).requester, "bob")
+        self.assertEqual(self.owner_standing_reads, ["alice"])
+        # A deactivated, revoked or demoted owner stops every team read, before the
+        # selection is consulted, so a selected and an unselected ID read alike.
+        self.owner_stands = False
+        self.approval_reads.clear()
+        for resource in (self.request.resource_id, "urn:exact:other"):
+            with self.subTest(resource=resource):
+                self.request = replace(self.request, resource_id=resource)
+                with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                    await self._authority().resolve()
+        self.assertEqual(self.approval_reads, [])
+
     async def test_team_needs_an_exact_current_source_enrollment(self) -> None:
         self.standing = ReaderStanding("bob")
         original = self.bob_enrollment
@@ -379,6 +405,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self,
         *,
         revoke_for_publication: bool = False,
+        owner_leaves_for_publication: bool = False,
         unlink_during_body: bool = False,
         retire_during_body: bool = False,
         rewrite_during_body: bool = False,
@@ -493,6 +520,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             lambda _: channel,
             self._approval,
             fence_delivery,
+            self._owner_standing,
         )
         auth = AuthInfo(
             subject="bob",
@@ -536,6 +564,10 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(max(0, deadline - loop.time()) + 0.01)
                     if revoke_for_publication:
                         self.connections["bob"] = replace(self.connections["bob"], active=False)
+                    if owner_leaves_for_publication:
+                        # A deactivated owner or a lost writer grant; the owner's worker
+                        # account row stays active until erasure.
+                        self.owner_stands = False
                     await send({"type": "http.response.start", "status": 200, "headers": []})
                     body = True
                     await send(
@@ -574,6 +606,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         ):
             if (
                 revoke_for_publication
+                or owner_leaves_for_publication
                 or unlink_during_body
                 or retire_during_body
                 or rewrite_during_body
@@ -610,6 +643,12 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         attempts, published = await self._live_publication(revoke_for_publication=True)
         self.assertEqual(len(attempts), 1)
         self.assertEqual(published, [])
+
+    async def test_a_team_document_is_withheld_once_the_owner_loses_standing(self) -> None:
+        attempts, published = await self._live_publication(owner_leaves_for_publication=True)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(published, [])
+        self.assertEqual(set(self.owner_standing_reads), {"alice"})
 
     async def test_team_unlink_during_body_recheck_cannot_publish_document(self) -> None:
         attempts, published = await self._live_publication(unlink_during_body=True)
@@ -676,7 +715,13 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         )
         status = "unavailable" if enrolled else "denied"
         directory = protected.LiveSourceDirectory(
-            self._source, self._connection, self._enrollment, worker, approval, AsyncMock()
+            self._source,
+            self._connection,
+            self._enrollment,
+            worker,
+            approval,
+            AsyncMock(),
+            self._owner_standing,
         )
         auth = AuthInfo(
             subject="bob",

@@ -663,6 +663,18 @@ async def owner_writes(org: str, namespace: str, subject: str) -> bool:
     return role is not None and role >= Role.WRITER
 
 
+async def worker_owner_standing(src: KnowledgeSource) -> bool:
+    """A worker source owner's directory standing since the registration, and a writer
+    grant: what a copy turn needs, and what a team reader's every read needs of the owner."""
+    created = src.created_at or datetime.fromtimestamp(0, UTC)
+    since = int(created.replace(tzinfo=created.tzinfo or UTC).timestamp())
+    try:
+        await _standing(src.org, src.owner_subject, since)
+    except ValidationError:  # a lost standing, or auth off: no owner to read for
+        return False
+    return await owner_writes(src.org, src.namespace, src.owner_subject)
+
+
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:
     from server.knowledge.app import sources as source_ops
 
