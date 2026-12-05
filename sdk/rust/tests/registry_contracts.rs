@@ -4167,6 +4167,11 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:managed_by"
     );
+    assert_eq!(
+        encoded["worker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:worker"
+    );
 }
 #[test]
 fn knowledge_source_add() {
