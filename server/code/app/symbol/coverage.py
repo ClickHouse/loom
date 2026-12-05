@@ -196,14 +196,18 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     (`scip_ctor_calls`) and no compiler-tier file is marked stale, since a file whose
     document a run skipped may hold the only factory call and has no edge to show it.
     The marks are read on every call the bit is set, outside the cache: a delta may mark
-    a file at any time, and a cached yes would outlive the mark. A failed marks read
-    says no, for that call only; a failed state read says no to both and is named in
-    `degraded` on every answer that serves it."""
+    a file at any time, and a cached yes would outlive the mark. Both reads are every
+    request's, so they run outside a best-effort block, as `_ctor_state` does: a full
+    lane would otherwise refuse the marks read and report incomplete coverage for a
+    namespace with no mark. A failed marks read says no, for that call only; a failed
+    state read says no to both and is named in `degraded` on every answer that serves
+    it."""
     scip_bit, ts_ok = await _ctor_state(repo, org, ns)
     if not scip_bit:
         return False, ts_ok
     try:
-        marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
+        with shared_work():
+            marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
     except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
         logger.debug("scip stale-marks read skipped: %s", e)
         return False, ts_ok
