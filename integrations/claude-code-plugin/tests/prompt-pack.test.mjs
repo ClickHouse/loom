@@ -383,6 +383,11 @@ test("the first result of a picked answer is a place when it is source outside t
     ...INTENT.not_source_paths.map((path) => at("other", path, 6, 47)),
   ];
   for (const first of dropped) assert.deepEqual(picks([first, method]), [], `${first.kind} ${first.path}`);
+  // A prompt that names the file lifts the rule on its path, as for any place.
+  for (const path of ["setup.py", "tests/test_defaults.py"]) {
+    const named = at("other", path, 6, 47);
+    assert.deepEqual(picks([named, method], `${path} sets the wrong mode`), [named, method], path);
+  }
   // It is a range as any place is: a definition inside it that the prompt names is the pointer.
   const source = at("other", "pkg/core/function.py", 1053, 1227);
   const skeleton = at("class_skeleton", "pkg/core/function.py", 1053, 1172, "Derivative");

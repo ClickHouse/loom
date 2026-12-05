@@ -691,9 +691,9 @@ file lifts the rule on its path, not the rule on definitions. A test counts when
 request asks for tests or the prompt names the test's file. For a request that asks for tests
 module-level code, and a unit of a source file the index could not parse, count too: a
 pytest fixture in `conftest.py` and a CI definition written as assignments are
-module-level code outside any test directory. The same units count as the first result
-of a [picked answer](#model-picked-pointers-for-a-bug-report), as do the lines of a
-class outside its methods, which the index chunks as it chunks module-level code. The
+module-level code outside any test directory. The same units, among them the lines of a
+class outside its methods (the index chunks them as it chunks module-level code), count
+as the first result of a [picked answer](#model-picked-pointers-for-a-bug-report). The
 pick model's candidates hold such units, and it read the request against them before it
 put that one first; a fix can be made outside any definition, in a setting or a class
 attribute. The results below the first are held to definitions: the reply marks none of

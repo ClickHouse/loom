@@ -574,7 +574,7 @@ function namesFile(text, path) {
  *  before it put this one first; a fix can be made outside any definition,
  *  in a setting or a class attribute. The rules on the path hold for that
  *  unit, and a file's preamble is no place there either. */
-function isPlace(unit, asks, text, firstPick = false) {
+function isPlace(unit, asks, text, firstPick) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
