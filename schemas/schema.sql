@@ -2327,7 +2327,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_sources
     `approval_enc` String DEFAULT '',
     `crawl_generation` String DEFAULT '',
     `crawl_customer_id` String DEFAULT '',
-    `crawl_credential_hash` String DEFAULT ''
+    `crawl_credential_hash` String DEFAULT '',
+    `worker_subject` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)

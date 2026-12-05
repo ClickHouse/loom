@@ -1,12 +1,12 @@
 """code.symbol_history: the regression history of one function, assembled at read time from
 the PR record and the tracker record.
 
-Resolve the symbol (name, `path:line`, or symbol_id) to its definition; read the merged PRs
-that touched its file (with linked issues, reverts and inline review comments inside the
-span); when the tracker namespace bound to this code namespace admits the current principal,
-ask it which of those PRs' diffs actually name the function, their test presence, CI result
-and first release, the issues traced back to them, and the open issues that name the function
-now. Without a tracker, the answer is the file-level floor and says so.
+Resolve the symbol (name, `path:symbol`, `path:line`, or symbol_id) to its definition; read
+the merged PRs that touched its file (with linked issues, reverts and inline review comments
+inside the span); when the tracker namespace bound to this code namespace admits the current
+principal, ask it which of those PRs' diffs actually name the function, their test presence,
+CI result and first release, the issues traced back to them, and the open issues that name
+the function now. Without a tracker, the answer is the file-level floor and says so.
 """
 
 from __future__ import annotations

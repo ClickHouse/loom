@@ -1243,11 +1243,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     rollout. `tests/unit/test_namespace_curator_mode.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
-81. **Regression suites** (`loom.knowledge_suites`, migration
-    `124_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
+81. **A source assigned to a worker subject** (`worker_subject` on
+    `loom.knowledge_sources`, migration `124_knowledge_source_worker_subject.sql`): N
+    writes a worker row with `access` `namespace`, no owner and the subject that syncs
+    it ([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
+    N-1 does not know the column. It lists the row as a worker source with its details
+    withheld, skips it in its sync, refuses its other ops with `SOURCE_WORKER_OWNED`,
+    and never writes it active: its only rewrite retires the row, which leaves
+    `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
+    `knowledge.source.worker_assign` answers 503 `OVERLOADED` (`retry_after_s` 30) while
+    any live process of any deployment on the ClickHouse service reports a schema
+    version below the migration, or no heartbeat has been read; the gate reads the
+    number from one constant, which `tests/unit/test_assigned_source.py` holds to the
+    migration's file name. The gate covers the roll forward only. N-1's
+    `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
+    rollback below N is unsupported while one is active: remove each with
+    `knowledge.source.remove` first. This statement lists them:
+    `SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != ''`.
+    The mixed-version gate does not check this rule.
+
+82. **Regression suites** (`loom.knowledge_suites`, migration
+    `125_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
     namespace erasure it runs has no step for the table. So `knowledge.suites.publish`
     answers 503 `OVERLOADED` while any live replica of any deployment on the store is
-    below schema version 124, or no heartbeat has been read (`machines.fleet_at`): no
+    below schema version 125, or no heartbeat has been read (`machines.fleet_at`): no
     suite is written until every replica can erase one. `knowledge.suites.get` and
     `knowledge.suites.list` are not held. A rollback after suites exist leaves the rows
     in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that

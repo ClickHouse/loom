@@ -1424,6 +1424,9 @@ type KnowledgeSourceAddInput = wire.KnowledgeSourceAddInput
 // KnowledgeSourceAddOutput is the response from knowledge.source.add.
 type KnowledgeSourceAddOutput = wire.KnowledgeSourceAddOutput
 
+// KnowledgeSourceAssignedItem is a model used by Loom operations.
+type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
+
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
@@ -1528,6 +1531,12 @@ type KnowledgeSourceWorkerApproveInput = wire.KnowledgeSourceWorkerApproveInput
 
 // KnowledgeSourceWorkerApproveOutput is the response from knowledge.source.worker_approve.
 type KnowledgeSourceWorkerApproveOutput = wire.KnowledgeSourceWorkerApproveOutput
+
+// KnowledgeSourceWorkerAssignInput is the request to knowledge.source.worker_assign.
+type KnowledgeSourceWorkerAssignInput = wire.KnowledgeSourceWorkerAssignInput
+
+// KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
+type KnowledgeSourceWorkerAssignOutput = wire.KnowledgeSourceWorkerAssignOutput
 
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
@@ -6097,6 +6106,17 @@ func (s KnowledgeService) SourceWorkerApprove(ctx context.Context, in KnowledgeS
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerApproveOutput](s.client, ctx, "knowledge.source.worker_approve", in)
+}
+
+// SourceWorkerAssign calls knowledge.source.worker_assign.
+func (s KnowledgeService) SourceWorkerAssign(ctx context.Context, in KnowledgeSourceWorkerAssignInput) (*KnowledgeSourceWorkerAssignOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerAssignOutput](s.client, ctx, "knowledge.source.worker_assign", in)
 }
 
 // SourceWorkerEnroll calls knowledge.source.worker_enroll.

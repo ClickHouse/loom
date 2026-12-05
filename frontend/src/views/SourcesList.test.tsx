@@ -306,6 +306,41 @@ describe("SourcesList", () => {
     expect(await screen.findByText("worker source")).toBeInTheDocument();
   });
 
+  it("names who syncs and who manages an assigned source, and offers no action on it", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...LISTED.sources[0]!,
+          kind: "mcp",
+          credential_mode: "worker",
+          items: [{ id: "page-1" }],
+          worker_subject: "sa:fleet:scout",
+          managed_by: "sa:host-control",
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const name = await screen.findByRole("button", { name: "design-docs" });
+    const row = name.closest("li")!;
+    expect(row).toHaveTextContent("Synced by sa:fleet:scout. Managed by sa:host-control.");
+    // The row is changed where it was assigned: no Edit, Check, credential or Push item.
+    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Sync state is not shown for worker sources")).not.toBeInTheDocument();
+  });
+
+  it("keeps a worker row that names no manager as an unassigned worker source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, kind: "mcp", credential_mode: "worker", worker_subject: "", managed_by: "" }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("Sync state is not shown for worker sources")).toBeInTheDocument();
+    expect(screen.queryByText(/Synced by/)).not.toBeInTheDocument();
+  });
+
   it("offers a writer no Add where the deployment turned self-service off", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, self_service: false, sources: [] });
