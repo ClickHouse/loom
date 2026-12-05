@@ -5474,7 +5474,7 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items, probed with the credential before anything is stored (knowledge.source.add).",
+             "help": "Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add).",
              "metavar": "add"
             },
             {
