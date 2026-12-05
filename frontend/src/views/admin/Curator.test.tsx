@@ -9,7 +9,13 @@ import {
   type RunRow,
   type WhoAmI,
 } from "../../api";
-import { curatorStatus, type CuratorFinding, type CuratorLastPass, type CuratorStatus } from "../../api/curator";
+import {
+  curatorStatus,
+  type CuratorFinding,
+  type CuratorLastPass,
+  type CuratorSetup,
+  type CuratorStatus,
+} from "../../api/curator";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
@@ -536,6 +542,91 @@ describe("CuratorPanel's scheduled pass", () => {
     await show({ ...FULL, state: null, last_pass: lastPass() });
     expect(cards()).toEqual(CARDS);
     expect(screen.queryByText(/^Last pass/)).toBeNull();
+  });
+
+  const need = (code: string, needed_for: string, changed_by: string, met: boolean): CuratorSetup => ({
+    code,
+    title: `Title of ${code}`,
+    needed_for,
+    met,
+    changed_by,
+  });
+  const SETUP = [
+    need("deployment_on", "pass", "operator", false),
+    need("mode", "pass", "namespace_admin", true),
+    need("model_on", "opinions", "org_admin", false),
+    need("guide", "opinions", "namespace_admin", false),
+    // A role a later server names is shown by its code.
+    need("drafts_on", "drafts", "reviewer", false),
+  ];
+  /** Clears the panel and the read it made, for the next one in the same test. */
+  const again = () => {
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+  };
+  const unmet = () =>
+    passCard()
+      .queryAllByRole("listitem")
+      .map((item) => item.textContent);
+
+  // Fails when a met entry is listed, when an unmet one is listed without who can change
+  // it, or when a mode that asks no model lists what only the opinions need.
+  it("lists unmet setup entries with who can change them", async () => {
+    await show({ ...FULL, mode: "assist", state: "deployment_off", next_due_at: null, setup: SETUP });
+    expect(passCard().getByText("Not met yet:")).toBeInTheDocument();
+    expect(unmet()).toEqual([
+      "Title of deployment_on. An operator of this deployment can change this.",
+      "Title of model_on. An org admin can change this.",
+      "Title of guide. A namespace admin can change this.",
+      "Title of drafts_on. reviewer can change this.",
+    ]);
+    expect(passCard().queryByText(/Title of mode\./)).toBeNull();
+    again();
+    // A mode that asks no model needs what a pass needs, and nothing more.
+    await show({ ...FULL, mode: "findings", state: "deployment_off", next_due_at: null, setup: SETUP });
+    expect(unmet()).toEqual(["Title of deployment_on. An operator of this deployment can change this."]);
+    again();
+    // Off asks for no pass, and a list with every entry met is not drawn.
+    await show({ ...FULL, mode: "off", state: "off", next_due_at: null, setup: SETUP });
+    expect(unmet()).toEqual([]);
+    again();
+    const met = SETUP.map((entry) => ({ ...entry, met: true }));
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), setup: met });
+    expect(unmet()).toEqual([]);
+    expect(passCard().queryByText("Not met yet:")).toBeNull();
+  });
+
+  // Fails when an assist pass does not say how its model work ended, its calls or its
+  // cost, when the spend is not set against the curator's share, or when a pass that calls
+  // no model gets the line.
+  it("shows the model work of an assist pass and its spend against the curator's share", async () => {
+    const assist = lastPass({ mode: "assist", model: "over_cap", llm_calls: 3, spend_usd: 0.12 });
+    const budget = { cap_usd: 0.4, spent_24h_usd: 0.5, curator_cap_usd: 0.1, curator_spent_24h_usd: 0.12 };
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget });
+    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
+      "Model work of the last pass: the curator's share of the daily cost cap was spent; 3 calls, $0.1200. " +
+        "The curator spent $0.1200 of its $0.1000 share of the daily cost cap in the last 24 hours.",
+    );
+    again();
+    // A code this build has no words for is shown as it is; no cap and an unread budget say so.
+    const later = lastPass({ mode: "assist", model: "queued", llm_calls: 1, spend_usd: 0 });
+    const uncapped = { ...budget, cap_usd: 0, curator_cap_usd: 0 };
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: later, budget: uncapped });
+    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
+      "Model work of the last pass: queued; 1 call, $0.0000. " +
+        "The curator spent $0.1200 in the last 24 hours. This namespace has no daily cost cap.",
+    );
+    again();
+    const unread = { ...budget, unavailable: "unreadable" };
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget: unread });
+    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
+      /3 calls, \$0\.1200\. The curator's spend could not be read\.$/,
+    );
+    again();
+    // A pass in a mode that calls no model has no model work.
+    const findings = lastPass({ model: "not_called", llm_calls: 0, spend_usd: 0 });
+    await show({ ...FULL, mode: "findings", state: "ok", next_due_at: at(22.5), last_pass: findings, budget });
+    expect(passCard().queryByText(/^Model work/)).toBeNull();
   });
 
   // Fails when a role below admin is shown a finding or a card, is not shown the newest

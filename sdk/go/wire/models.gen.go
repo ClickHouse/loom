@@ -3789,6 +3789,15 @@ type CostSummaryRow struct {
 	CacheSavedUsd *float64         `json:"cache_saved_usd,omitempty"`
 }
 
+// CuratorBudget is a model used by Loom operations.
+type CuratorBudget struct {
+	CapUsd             *float64 `json:"cap_usd,omitempty"`
+	Spent24HUsd        *float64 `json:"spent_24h_usd,omitempty"`
+	CuratorCapUsd      *float64 `json:"curator_cap_usd,omitempty"`
+	CuratorSpent24HUsd *float64 `json:"curator_spent_24h_usd,omitempty"`
+	Unavailable        *string  `json:"unavailable,omitempty"`
+}
+
 // CuratorCode is a model used by Loom operations.
 type CuratorCode struct {
 	Code  string `json:"code"`
@@ -3865,6 +3874,15 @@ type CuratorProposals struct {
 	Unavailable *string `json:"unavailable,omitempty"`
 }
 
+// CuratorSetup is a model used by Loom operations.
+type CuratorSetup struct {
+	Code      string `json:"code"`
+	Title     string `json:"title"`
+	NeededFor string `json:"needed_for"`
+	Met       bool   `json:"met"`
+	ChangedBy string `json:"changed_by"`
+}
+
 // CuratorStatusInput is the request to curator.status.
 type CuratorStatusInput struct {
 	Org       string    `json:"org"`
@@ -3884,6 +3902,7 @@ type CuratorStatusOutput struct {
 	State       Optional[string]           `json:"state,omitempty"`
 	NextDueAt   Optional[string]           `json:"next_due_at,omitempty"`
 	LastPass    Optional[CuratorLastPass]  `json:"last_pass,omitempty"`
+	Setup       *[]CuratorSetup            `json:"setup,omitempty"`
 	Proposals   Optional[CuratorProposals] `json:"proposals,omitempty"`
 	Flagged     Optional[CuratorFindings]  `json:"flagged,omitempty"`
 	Stale       Optional[CuratorFindings]  `json:"stale,omitempty"`
@@ -3891,6 +3910,7 @@ type CuratorStatusOutput struct {
 	Pin         Optional[CuratorFindings]  `json:"pin,omitempty"`
 	Unpin       Optional[CuratorFindings]  `json:"unpin,omitempty"`
 	Opinions    Optional[CuratorOpinions]  `json:"opinions,omitempty"`
+	Budget      Optional[CuratorBudget]    `json:"budget,omitempty"`
 }
 
 // DatasetClarificationOut is a model used by Loom operations.

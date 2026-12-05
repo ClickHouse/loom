@@ -13543,6 +13543,11 @@ fn curator_status() {
         "curator.status:last_pass"
     );
     assert_eq!(
+        encoded["setup"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "curator.status:setup"
+    );
+    assert_eq!(
         encoded["proposals"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:proposals"
@@ -13576,6 +13581,11 @@ fn curator_status() {
         encoded["opinions"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:opinions"
+    );
+    assert_eq!(
+        encoded["budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:budget"
     );
 }
 #[test]

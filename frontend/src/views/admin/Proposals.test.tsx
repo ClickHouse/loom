@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
+import { curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
 import type { MemoryById, MemoryProposal } from "../../api";
 import { useStore } from "../../lib/state";
@@ -20,6 +21,9 @@ vi.mock("../../api", async (importOriginal) => {
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
   };
 });
+
+// The read of the model's opinions, which the panel makes for a role that reaches it.
+vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
 
 const P: MemoryProposal = {
   content_sha256: "a".repeat(64),
@@ -53,6 +57,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   signIn("admin");
   listed = [];
+  // No opinion unless a test says so.
+  vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [] } });
   vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
     whole(listed.find((p) => p.memory_id === id) ?? P),
   );
@@ -462,6 +468,93 @@ describe("ProposalsPanel", () => {
     const text = within(dialog).getByText("The complete proposal text");
     expect(advice.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  const opinion = (memory_id: string, over: Partial<CuratorOpinion> = {}): CuratorOpinion => ({
+    memory_id,
+    // Titles no client could hold: the words on screen are the server's.
+    verdict: { code: "does_not_fit", title: "Does not fit, the server says" },
+    reason: { code: "not_durable", title: "True for one task only" },
+    earlier_guide: false,
+    ...over,
+  });
+  const opinionLine = (key: string) =>
+    within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
+
+  it("shows the model opinion apart from the advice for an admin", async () => {
+    const advised: MemoryProposal = { ...P, advice: "accept", advice_reasons: [READY] };
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    await show([advised, plain]);
+    // One read, for the opinions on the rows listed.
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({
+      sections: ["opinions"],
+      memoryIds: ["m1", "m2"],
+    });
+    // The last line of the Fact cell, after the advice and outside its badge and chips.
+    const line = await waitFor(() => {
+      const found = opinionLine("deploy_window");
+      if (!found) throw new Error("no opinion line yet");
+      return found;
+    });
+    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    const advice = screen.getByText(READY.title);
+    expect(advice.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.contains(advice)).toBe(false);
+    expect(advice.parentElement?.contains(line)).toBe(false);
+    expect(line.parentElement?.lastElementChild).toBe(line);
+    // The advice is what the server sent with the proposal: the opinion changes none of it.
+    expect(screen.getByText("Ready to accept")).toBeInTheDocument();
+    // A row without an opinion has no line, and the list says nothing about evidence.
+    expect(opinionLine("standup_time")).toBeNull();
+    expect(screen.queryByText(/not evidence/)).toBeNull();
+
+    // The review shows it as its own fact, after the advice, and says once what it is.
+    const dialog = await open();
+    const said = fact(dialog, "Model opinion");
+    expect(said).toHaveTextContent("Does not fit, the server says. True for one task only.");
+    expect(said).toHaveTextContent("An opinion is not evidence.");
+    expect(said).not.toHaveTextContent("earlier guide");
+    const dialogAdvice = fact(dialog, "Advice");
+    expect(dialogAdvice).not.toHaveTextContent("Does not fit");
+    expect(dialogAdvice.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).getAllByText(/An opinion is not evidence\./)).toHaveLength(1);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it.each(["viewer", "writer"] as const)("makes no opinions call below admin: %s", async (role) => {
+    signIn(role);
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    await show([P]);
+    expect(opinionLine("deploy_window")).toBeNull();
+    const dialog = await open();
+    expect(curatorStatus).not.toHaveBeenCalled();
+    expect(within(dialog).queryByText("Model opinion")).toBeNull();
+  });
+
+  it("says when the opinion was given under an earlier guide", async () => {
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1", { earlier_guide: true })] } });
+    await show([P]);
+    await waitFor(() =>
+      expect(opinionLine("deploy_window")).toHaveTextContent(
+        /^Model opinion: Does not fit, the server says\. Given under an earlier guide\.$/,
+      ),
+    );
+    const said = fact(await open(), "Model opinion");
+    expect(said).toHaveTextContent("Given under an earlier guide. An opinion is not evidence.");
+  });
+
+  it("leaves the rows as they are when the opinions cannot be read", async () => {
+    vi.mocked(curatorStatus).mockRejectedValue(new Error("no answer"));
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(opinionLine("deploy_window")).toBeNull();
+    const dialog = await open();
+    expect(within(dialog).queryByText("Model opinion")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("shows no advice for an answer without the fields", async () => {

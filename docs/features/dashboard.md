@@ -165,10 +165,15 @@ a proposal; an admin of the namespace who did not propose it does. The same dial
 the extraction
 [coverage sweep](memory/extraction.md#operator-extraction-policy) to always, never, or
 left to Loom, which runs it only on fact-dense turns. **Curator** sets the
-[namespace's curator mode](../architecture/curator.md#the-namespaces-mode): **Off**, or
+[namespace's curator mode](../architecture/curator.md#the-namespaces-mode): **Off**,
 **Findings only, no model**, under which a scheduled pass reports what in the namespace
-needs a person. The pass runs only where the deployment's operator has turned the
-curator on. On a person's own namespace the control is disabled and says why.
+needs a person, or **Findings and model opinions, uses a model**, under which the pass
+also asks the deployment's model whether each pending proposal fits the namespace's
+guide. Before that third mode is saved, the dialog says what is sent to the model
+provider, how much the curator's share of the namespace's daily cost cap allows in 24
+hours, and each thing the curator still needs, with who can change it. Saving is allowed
+while some are missing. The pass runs only where the deployment's operator has turned
+the curator on. On a person's own namespace the control is disabled and says why.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
@@ -622,7 +627,12 @@ names stays over what the count says. A proposal opens from its key in the list,
 key. Under a proposal's text the tab shows the [advice](memory/writing.md#proposals) on it,
 **Ready to accept** or **Suggest rejecting**, and the reasons for it in the server's words;
 the review shows the same as **Advice**, below the graded runs. The advice decides nothing:
-both decisions stay in the review. A server that sends no advice shows none.
+both decisions stay in the review. A server that sends no advice shows none. In a
+namespace whose curator mode uses a model, an admin also sees the
+[model's opinion](memory/writing.md#a-models-opinion-on-a-proposal) on a proposal that
+has one: a line **Model opinion** under the advice, apart from it, and the same with its
+reason in the review, which says that an opinion is not evidence. An opinion given under
+an earlier revision of the guide says so. Below admin the tab shows no opinion.
 
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the
 proposals that waited longest. It counts the list, and says which end it shows when the list
@@ -662,9 +672,13 @@ opens. A section the server could not compute says why, and a section with no fi
 says **Nothing to do**. Above the cards, **Scheduled pass** says
 [whether the curator's scheduled pass runs](../architecture/curator.md#whether-the-pass-runs)
 in the namespace: off, not turned on for the deployment, waiting for its first pass,
-overdue, failed, or on with the time the next pass is due. It shows when the newest pass
-ran and how it ended, and **Pass history** opens the [Runs page](runs.md#curator-passes)
-on the curator's passes. Every role sees the tab: below admin it shows when the newest
+overdue, failed, or on with the time the next pass is due. Under that it lists
+[what the curator still needs](../architecture/curator.md#what-the-curator-needs) in the
+namespace, each with who can change it: an operator of the deployment, an org admin or a
+namespace admin. It shows when the newest pass ran and how it ended and, for a pass that
+asked a model, how that ended, the calls it made, what they cost and what the curator
+spent in 24 hours against its share of the namespace's daily cost cap. **Pass history**
+opens the [Runs page](runs.md#curator-passes) on the curator's passes. Every role sees the tab: below admin it shows when the newest
 pass ran and how it ended, and names the role the report needs.
 On a deployment whose server does not serve the report, the tab says in one line that the
 curator's findings are not available there.
