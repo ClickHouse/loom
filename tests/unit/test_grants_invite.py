@@ -10,6 +10,7 @@ import contextlib
 import smtplib
 import threading
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -414,6 +415,10 @@ async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_addr
     assert to_one == [True, True, True, False]
     by_one = [await mod._may_mail("o", "bea", f"p{i}@example.com") for i in range(21)]
     assert by_one == [True] * 20 + [False]
+    # Each limit is counted only once the one before it admits: the refused attempts
+    # spent no org or mailbox room.
+    kinds = Counter(r["kind"] for r in auth_attempts.rows)
+    assert kinds == {"invite.mail.inviter": 23, "invite.mail.org": 23, "invite.mail.address": 23}
     # An address at its limit spends none of an inviter's, whatever `+tag` it carries.
     tagged = [await mod._may_mail("o", "cid", f"m+{i}@example.com") for i in range(20)]
     assert tagged == [False] * 20
@@ -686,9 +691,9 @@ async def test_a_repository_takes_only_its_own_roles_by_invitation(
 
 @pytest.mark.asyncio
 async def test_the_held_handle_reads_see_another_replicas_write() -> None:
-    """`grants.invite` reads a handle right after a grant or a sign-up another replica
-    took, and a namespace right after its registration: each read runs with sequential
-    consistency."""
+    """`grants.invite` reads a handle or an email's account right after a grant, a sign-up
+    or a link another replica took, and a namespace right after its registration: each
+    read runs with sequential consistency."""
     seen: list[bool] = []
 
     class _CH:

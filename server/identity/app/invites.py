@@ -140,8 +140,6 @@ async def _held(org: str, person: str) -> str | None:
     from server.auth.aliases import verified_owner
 
     if "@" in person:
-        # One read: the account's handle as stored, an email itself or not, whether that
-        # or the account's verified contact email was typed.
         return await verified_owner(org, person)
     handle = await namespaces_repo.account_handle(org, person)
     return handle or await grants_repo.granted_spelling(org, person)
@@ -257,12 +255,10 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
 
 
 def _mailbox(email: str) -> str:
-    """The mailbox an address reaches, its `+tag` dropped, so tagged spellings share one
-    limit."""
+    """The key of an address's mail limit: its local part without a `+tag` or dots, which
+    a provider may ignore, and its domain in IDNA's ASCII form, as the email is sent. Two
+    people folded together share a limit, past which the link is still made."""
     local, _, domain = email.lower().rpartition("@")
-    # A provider may ignore dots and a `+tag` in the local part, so every such spelling
-    # counts as one; two people's addresses folded together only share a limit, past
-    # which the link is still made. The domain in IDNA's ASCII form, as the email is sent.
     box = local.split("+", 1)[0].replace(".", "")
     return f"{box}@{idna.encode(domain).decode('ascii')}"
 
