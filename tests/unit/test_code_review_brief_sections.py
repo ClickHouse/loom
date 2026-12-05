@@ -208,14 +208,15 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
             ("setting", "pr_cooccurrence"),
         )
     ]
-    home = {"kind": "home", "verdict": "add_case_to"}
-    tests = secs()
-    tests["tests"]["rows"] = [*claims, home]
-    assert rb.brief_verdict(tests) == ("unsettled", ["tests:cooccurrence_only:2"])
-    tests = secs(tests=("covered", ["not_claimed:1"]), history=("clean", ["not_read:1"]))
-    tests["rationale"]["verdict"] = ""
-    tests["tests"]["rows"] = claims
-    assert rb.brief_verdict(tests) == (
+    # the test home's row is advice, never a claim
+    home = {"kind": "home", "verdict": "add_case_to", "home": "02994_parts.sql"}
+    brief = secs()
+    brief["tests"]["rows"] = [*claims, home]
+    assert rb.brief_verdict(brief) == ("unsettled", ["tests:cooccurrence_only:2"])
+    brief = secs(tests=("covered", ["not_claimed:1"]), history=("clean", ["not_read:1"]))
+    brief["rationale"]["verdict"] = ""
+    brief["tests"]["rows"] = claims
+    assert rb.brief_verdict(brief) == (
         "unsettled",
         [
             "tests:not_claimed:1",
@@ -224,13 +225,13 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
             "rationale:not_requested",
         ],
     )
-    tests = secs()
-    tests["tests"]["rows"] = [*claims[:2], home]
-    assert rb.brief_verdict(tests) == ("covered_no_gaps", [])
+    brief = secs()
+    brief["tests"]["rows"] = [*claims[:2], home]
+    assert rb.brief_verdict(brief) == ("covered_no_gaps", [])
     # a gap still answers first
-    tests = secs(tests="uncovered")
-    tests["tests"]["rows"] = [*claims, {"kind": "symbol", "verdict": "uncovered"}]
-    assert rb.brief_verdict(tests) == ("gaps", ["uncovered_symbol"])
+    brief = secs(tests="uncovered")
+    brief["tests"]["rows"] = [*claims, {"kind": "symbol", "verdict": "uncovered"}]
+    assert rb.brief_verdict(brief) == ("gaps", ["uncovered_symbol"])
     # every gap is named, and a gap answers before anything else
     assert rb.brief_verdict(
         secs(

@@ -120,15 +120,15 @@ class CodeReviewBriefOutput(BaseModel):
     # The brief's answer, read off its sections before any of them: gaps (act on
     # `verdict_causes`) | no_source_change | nothing_to_check (its source lines are all
     # blank lines in no function) | covered_no_gaps, each only when every
-    # check it rests on ran in full | unsettled; '' when no brief was found.
+    # check it rests on ran in full (covered_no_gaps also when no coverage claim rests on a
+    # co-changed test alone) | unsettled; '' when no brief was found.
     verdict: Literal[
         "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
     ] = ""
     # The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`,
     # `rationale_check`), or each check that did not run in full or decide, as
-    # `<section>:<verdict or cause>` (`tests:not_claimed:3`, `rationale:not_requested`), and
-    # claims covered only by a test file that changed with the source
-    # (`tests:cooccurrence_only:<n>`).
+    # `<section>:<verdict or cause>` (`tests:not_claimed:3`, `tests:cooccurrence_only:2`,
+    # `rationale:not_requested`).
     verdict_causes: list[str] = Field(default_factory=list)
     # The PR the brief is of (from the stored brief when the request named only `merge_sha`).
     pr_number: int = 0

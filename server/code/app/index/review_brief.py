@@ -666,7 +666,7 @@ def brief_verdict(
       language the call graph is not built for, `symbols:<verdict>`) is `unsettled`;
     - `covered_no_gaps`: every claim says `covered_by` on a coverage run or a test that
       names or includes its subject, the regression record is clean or file-level, every
-      setting is known and the rationale clear.
+      setting is known and the rationale `clear` or `none`.
 
     `rationale` is never stored: it counts where this read served it, so a read without
     it (the trivial tier, or `sections` that leave it out) answers `gaps`, `unsettled` or
@@ -712,20 +712,19 @@ def brief_verdict(
         return "no_source_change", []
     # A test file that only changed in the same PRs as the source is a lead, not proof:
     # the claim op says `covered_by` for it, the brief does not settle on it
+    tests = sections.get("tests") or {}
     co_changed = sum(
         1
-        for r in (sections.get("tests") or {}).get("rows") or []
-        if r.get("kind") in ("symbol", "setting")
-        and r.get("verdict") == COVERED_BY
-        and r.get("strongest_tier") == PR_COOCCURRENCE
+        for r in tests.get("rows") or []
+        if r.get("verdict") == COVERED_BY and r.get("strongest_tier") == PR_COOCCURRENCE
     )
-    checks = [
+    tests_causes = list(tests.get("causes") or [])
+    if co_changed:
+        tests_causes.append(f"{COOCCURRENCE_ONLY}:{co_changed}")
+    checks = [f"tests:{c}" for c in tests_causes] + [
         f"{n}:{c}"
-        for n in ("tests", "history", "settings")
-        for c in [
-            *((sections.get(n) or {}).get("causes") or []),
-            *([f"{COOCCURRENCE_ONLY}:{co_changed}"] if n == "tests" and co_changed else []),
-        ]
+        for n in ("history", "settings")
+        for c in (sections.get(n) or {}).get("causes") or []
     ]
     if v[RATIONALE] not in _SETTLED_RATIONALE:
         checks.append(f"rationale:{v[RATIONALE] or 'not_requested'}")
