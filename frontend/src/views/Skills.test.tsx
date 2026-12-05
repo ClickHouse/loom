@@ -138,6 +138,32 @@ describe("Skills", () => {
     expect(await screen.findByRole("list", { name: "Built into this server" })).toBeInTheDocument();
   });
 
+  // Fails if a namespace's skill, which has no page, draws with a control: it would open
+  // the not-found state for a skill the list has just named.
+  it("lists a namespace's skill with nothing to open", async () => {
+    const team: SkillRow = {
+      namespace: "ns",
+      name: "deploy-notes",
+      kind: "team",
+      description: "How this team deploys.",
+    };
+    vi.mocked(listSkills).mockResolvedValueOnce({ skills: [team, ...BUILTINS], total: 4, next_cursor: "" });
+    const { container } = render(<Skills />);
+
+    const held = await screen.findByRole("list", { name: "Skills" });
+    const row = within(held).getByRole("listitem");
+    expect(within(row).getByText("ns")).toBeInTheDocument();
+    expect(within(row).getByText("How this team deploys.")).toBeInTheDocument();
+    expect(within(row).queryByRole("button")).toBeNull();
+    await userEvent.click(within(row).getByText("deploy-notes"));
+    expect(new URLSearchParams(window.location.search).get("skill")).toBeNull();
+    expect(vi.mocked(getSkill)).not.toHaveBeenCalled();
+    // A built-in still opens.
+    const builtin = screen.getByRole("list", { name: "Built into this server" });
+    expect(within(builtin).getAllByRole("button")).toHaveLength(BUILTINS.length);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   // Fails if a list that could not be read draws as an empty one, or prints a count.
   it("shows the error and no count when the list cannot be read", async () => {
     vi.mocked(listSkills).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
