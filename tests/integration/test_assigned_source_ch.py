@@ -54,7 +54,7 @@ def _row(org: str, source_id: str = "11111111-2222-4333-8444-555555555555") -> A
 
 
 @pytest.mark.asyncio
-async def test_an_assigned_row_reads_back_with_every_column() -> None:
+async def test_an_assigned_row_reads_back_with_every_column(worker_source_org: Any) -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.auth.self_signup import provision_account
     from server.core.ch import get_client, own_write_reads
@@ -63,7 +63,7 @@ async def test_an_assigned_row_reads_back_with_every_column() -> None:
     from server.knowledge.store import sources
 
     ch = get_client()
-    org = unique_org("assigned-source")
+    org = worker_source_org(unique_org("assigned-source"))
     row = _row(org)
     try:
         await ch.connect()
@@ -140,9 +140,9 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Respons
 
 
 def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    org = unique_org("assigned-op")
+    org = worker_source_org(unique_org("assigned-op"))
     # The agent's home as its first exchange leaves it (`provision_account`): the
     # directory row and the agent's own admin grant.
     ch_client.insert(
@@ -302,7 +302,7 @@ def _scan_from(entry: Any) -> Any:
 
 @pytest.mark.asyncio
 async def test_removal_leaves_no_live_copy_and_no_hit(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     from server.core import pg
     from server.core.ch import get_client
@@ -315,7 +315,7 @@ async def test_removal_leaves_no_live_copy_and_no_hit(
     from server.knowledge.store import source_retirements as queue
     from server.memory.domain.provenance import pipeline_actor
 
-    org = unique_org("assigned-removal")
+    org = worker_source_org(unique_org("assigned-removal"))
     _agent_home(ch_client, org)
     at = {"org": org, "namespace": HOME}
     host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
@@ -444,7 +444,7 @@ async def test_the_queue_scan_reads_a_namespace_home_entry() -> None:
 
 @pytest.mark.recovery
 @pytest.mark.asyncio
-async def test_two_passes_retire_each_copy_once() -> None:
+async def test_two_passes_retire_each_copy_once(worker_source_org: Any) -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
@@ -460,7 +460,7 @@ async def test_two_passes_retire_each_copy_once() -> None:
     from server.operations.base import Role
 
     ch = get_client()
-    org = unique_org("assigned-passes")
+    org = worker_source_org(unique_org("assigned-passes"))
     # An id that sorts at the head of the queue, which other tests' entries share.
     source_id = "00000000-0000-4000-8000-" + uuid.uuid4().hex[:12]
     copies = [assigned_uri(source_id, f"page-{n}") for n in range(200)]

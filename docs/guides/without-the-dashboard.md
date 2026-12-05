@@ -81,10 +81,11 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))              | `agent.client.namespace.worklist(...)`                                                                                |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                      | `agent.conflicts.list()`, `.resolve(...)`                                                                             |
 | Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                            | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                         |
-| Review queue (definitions)        | `memory.definitions.list`                                                                                                      | `agent.client.memory.definitions_list()`                                                                              |
+| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`                                                                       | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                   |
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`         | `agent.audit.list(...)`, `agent.profile.*`                                                                            |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                           | `agent.cost.summary(...)`                                                                                             |
 | Runs                              | `run.list`, `run.get`, `run.reliance`                                                                                          | `agent.run.*`                                                                                                         |
+| Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))              | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                            |
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                        | `agent.code.*`                                                                                                        |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                          | `agent.erasure.*`                                                                                                     |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                          | `agent.tasks.*`                                                                                                       |
@@ -162,3 +163,20 @@ The row is the namespace's stored owner and tags with the new mode, so every oth
 setting keeps its stored value. A person's own namespace takes only `off`, and a pass
 also needs the deployment's own switch
 ([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
+
+## Regression suites
+
+An administrator of a namespace keeps each of its
+[regression suites](../features/regression-suites.md) in a JSON file. Fetch the current
+revision into a file, edit it, and publish it:
+
+```console
+$ loom call knowledge.suites.list
+$ loom call knowledge.suites.get suite=finance | jq '{suite: "finance", expected_revision: .revision, memory_keys, memory_key_prefixes, cases}' > suite.json
+$ loom call knowledge.suites.publish --data @suite.json | jq -e '.conflict | not'
+```
+
+A publish that lost to a newer revision answers 200 with `conflict: true` and writes
+nothing, so a job checks the answer, as the last command does. In Python the calls are
+`await agent.client.knowledge.suites_list()`, `.suites_get({"suite": "finance"})` and
+`.suites_publish({...})`.

@@ -1234,6 +1234,23 @@ fn memory_definitions_list() {
     assert!(encoded.is_object());
 }
 #[test]
+fn memory_definitions_disputes() {
+    let value: clickhouse_loom::MemoryDefinitionsDisputesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryDefinitionsDisputesOutput =
+        serde_json::from_str("{\"disputes\":[],\"compared\":1,\"skipped\":1,\"capped\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["unread_names"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.definitions.disputes:unread_names"
+    );
+}
+#[test]
 fn memory_bulk_set() {
     let value: clickhouse_loom::MemoryBulkSetInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"entries\":[]}",
@@ -13716,5 +13733,77 @@ fn skill_save() {
         encoded["current"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.save:current"
+    );
+}
+#[test]
+fn knowledge_suites_publish() {
+    let value: clickhouse_loom::KnowledgeSuitesPublishInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\",\"expected_revision\":1,\"memory_keys\":[],\"memory_key_prefixes\":[],\"cases\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSuitesPublishOutput =
+        serde_json::from_str("{\"written\":false,\"revision\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["conflict"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.publish:conflict"
+    );
+}
+#[test]
+fn knowledge_suites_get() {
+    let value: clickhouse_loom::KnowledgeSuitesGetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSuitesGetOutput =
+        serde_json::from_str("{\"found\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.get:revision"
+    );
+    assert_eq!(
+        encoded["memory_keys"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:memory_keys"
+    );
+    assert_eq!(
+        encoded["memory_key_prefixes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:memory_key_prefixes"
+    );
+    assert_eq!(
+        encoded["cases"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:cases"
+    );
+    assert_eq!(
+        encoded["written_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.get:written_by"
+    );
+    assert_eq!(
+        encoded["written_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.get:written_at"
+    );
+}
+#[test]
+fn knowledge_suites_list() {
+    let value: clickhouse_loom::KnowledgeSuitesListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSuitesListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["suites"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.list:suites"
     );
 }

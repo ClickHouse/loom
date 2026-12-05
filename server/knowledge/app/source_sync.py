@@ -93,8 +93,8 @@ import dataclasses
 import functools
 import logging
 import time
-from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections import Counter, defaultdict, deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -501,9 +501,41 @@ async def _sync_mirrored(
         detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
         return str(detail.get("last_synced_at") or "")
 
-    order = sorted(mirrored, key=synced_at)
+    order = _in_turn(mirrored, synced_at)
     turns = InFlight(settings.knowledge_source_worker_turn_concurrency)
     await turns.run(functools.partial(_start_mirrored, order, states, run, result))
+
+
+def _in_turn(
+    sources: list[KnowledgeSource], synced_at: Callable[[KnowledgeSource], str]
+) -> list[KnowledgeSource]:
+    """The sources synced longest ago first. Among those last synced at the same time (all
+    the never-synced ones, say), the orgs take turns, and within an org its namespaces, so
+    one tenant's many sources never hold a pass's turns from the others. Sources of one
+    namespace keep the order given."""
+    tied: dict[str, dict[str, dict[str, list[KnowledgeSource]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(list))
+    )
+    for src in sources:
+        tied[synced_at(src)][src.org][src.namespace].append(src)
+    order: list[KnowledgeSource] = []
+    for at in sorted(tied):
+        orgs = tied[at]
+        order += _round_robin(
+            _round_robin(orgs[org][ns] for ns in sorted(orgs[org])) for org in sorted(orgs)
+        )
+    return order
+
+
+def _round_robin(lists: Iterable[list[KnowledgeSource]]) -> list[KnowledgeSource]:
+    """The first of each list, then the second of each, and so on; a list used up drops
+    out, so the work is one step per source."""
+    queues = [deque(x) for x in lists]
+    out: list[KnowledgeSource] = []
+    while queues:
+        out += [q.popleft() for q in queues]
+        queues = [q for q in queues if q]
+    return out
 
 
 async def _start_mirrored(

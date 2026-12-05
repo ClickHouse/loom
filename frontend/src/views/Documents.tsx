@@ -46,6 +46,7 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCall } from "../lib/canCall";
 import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
 import { RowSkeleton } from "../components/Skeleton";
+import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
@@ -1779,7 +1780,13 @@ export function Documents() {
               emptyAdd
             )
           }
-        />
+        >
+          {/* A skill folder is not a document: the page that lists skills is one link away. */}
+          <p className="mt-3 text-xs text-text-muted">
+            Instructions an agent loads are skills, not documents.{" "}
+            <SkillsLink>See the skills this server holds</SkillsLink>
+          </p>
+        </ListState>
       )}
 
       {rows !== null &&

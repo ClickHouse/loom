@@ -53,7 +53,10 @@ refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisi
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.
-`memory.consolidate` never takes it and the conflict resolver never judges one. Its
+`memory.consolidate` never takes it and the conflict resolver never judges one. Two
+definitions under different keys that hold one name with different text are listed by
+`memory.definitions.disputes`, which prefers neither and marks no row
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)). Its
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and

@@ -472,6 +472,25 @@ impl crate::Client {
         self.call("memory.definitions.list", &request, options)
             .await
     }
+    /// Call `memory.definitions.disputes`.
+    pub async fn memory_definitions_disputes(
+        &self,
+        request: crate::MemoryDefinitionsDisputesInput,
+    ) -> Result<crate::MemoryDefinitionsDisputesOutput, crate::Error> {
+        self.memory_definitions_disputes_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.definitions.disputes` with per-request options and metadata.
+    pub async fn memory_definitions_disputes_with_options(
+        &self,
+        request: crate::MemoryDefinitionsDisputesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryDefinitionsDisputesOutput>, crate::CallFailure> {
+        self.call("memory.definitions.disputes", &request, options)
+            .await
+    }
     /// Call `memory.bulk_set`.
     pub async fn memory_bulk_set(
         &self,
@@ -7227,5 +7246,60 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::SkillSaveOutput>, crate::CallFailure> {
         self.call("skill.save", &request, options).await
+    }
+    /// Call `knowledge.suites.publish`.
+    pub async fn knowledge_suites_publish(
+        &self,
+        request: crate::KnowledgeSuitesPublishInput,
+    ) -> Result<crate::KnowledgeSuitesPublishOutput, crate::Error> {
+        self.knowledge_suites_publish_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.publish` with per-request options and metadata.
+    pub async fn knowledge_suites_publish_with_options(
+        &self,
+        request: crate::KnowledgeSuitesPublishInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesPublishOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.publish", &request, options)
+            .await
+    }
+    /// Call `knowledge.suites.get`.
+    pub async fn knowledge_suites_get(
+        &self,
+        request: crate::KnowledgeSuitesGetInput,
+    ) -> Result<crate::KnowledgeSuitesGetOutput, crate::Error> {
+        self.knowledge_suites_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.get` with per-request options and metadata.
+    pub async fn knowledge_suites_get_with_options(
+        &self,
+        request: crate::KnowledgeSuitesGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesGetOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.get", &request, options).await
+    }
+    /// Call `knowledge.suites.list`.
+    pub async fn knowledge_suites_list(
+        &self,
+        request: crate::KnowledgeSuitesListInput,
+    ) -> Result<crate::KnowledgeSuitesListOutput, crate::Error> {
+        self.knowledge_suites_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.list` with per-request options and metadata.
+    pub async fn knowledge_suites_list_with_options(
+        &self,
+        request: crate::KnowledgeSuitesListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesListOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.list", &request, options).await
     }
 }

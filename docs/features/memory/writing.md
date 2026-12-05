@@ -354,6 +354,11 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
 
+`memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
+after its commit, and the `memory.set` of a key with no live row can answer before that: its
+proposal is listed once it is published
+([publication](../../architecture/storage-authority.md#publication)).
+
 Each listed proposal names who proposed it: `actor` is the identity the server recorded
 for the write, `human:<subject>` or `process:<subject>` from the writer's token, or a
 pipeline's own actor (such as `process:session_contrast`) for a proposal the server wrote,

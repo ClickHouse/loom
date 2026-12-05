@@ -1177,6 +1177,17 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, "namespace") });
+      case "/v1/skill.list":
+        return json({
+          skills: ["loom", "loom-code", "loom-memory"].map((name) => ({
+            namespace: "",
+            name,
+            kind: "builtin",
+            description: `What an agent does with ${name}.`,
+          })),
+          total: 3,
+          next_cursor: "",
+        });
       case "/v1/run.list":
         if (!options.runRows) break;
         return json(runListFixture(runRowsFixture(options.runRows, ns), body));
@@ -1846,6 +1857,7 @@ export const ROUTES = [
   "/repositories",
   "/flow",
   "/library",
+  "/skills",
   "/conversations",
   "/graph",
   "/spaces",

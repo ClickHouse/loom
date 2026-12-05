@@ -91,8 +91,8 @@ export const RECORDERS = {
   UserPromptSubmit: ["loom-run", "loom-namespace-health"],
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
-  PreCompact: ["loom-capture", "loom-working-memory", "loom-session-brief", "loom-file-context"],
-  Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory"],
+  PreCompact: ["loom-capture", "loom-working-memory", "loom-session-memory", "loom-session-brief", "loom-file-context"],
+  Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory", "loom-session-memory"],
   SessionEnd: ["loom-capture", "loom-conversation", "loom-run", "loom-session-memory", "loom-session-brief"],
 };
 
