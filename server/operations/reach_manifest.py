@@ -593,7 +593,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.suites.results": ("sdk_method",),
+    "knowledge.suites.results": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.suites.submit_results": ("sdk_method",),
     "knowledge.synthesize": ("sdk_method",),
     "knowledge.update_metadata": (
