@@ -128,7 +128,7 @@ async def load_target(
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
-    lowered = sorted({str(r["name"]).lower() for r in landings})
+    lowered = sorted({str(r["name"]).lower() for r in landings if r["event_type"] == LANDED})
     # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
@@ -217,7 +217,7 @@ def build_plan(
         rules=rules,
         namespace_rows=rows,
         selected=bundle.manifest["namespaces"],
-        named=named,
+        subjects_by_namespace=named,
         revoked=_revoked(bundle),
         targets=targets,
         signs_in=signs_in,

@@ -78,7 +78,7 @@ def _plan(
         rules=parse_map(rules),
         namespace_rows=rows,
         selected={o: sorted(r["namespace"] for r in rows if r["org"] == o) for o in orgs},
-        named=every if by_namespace is None else by_namespace,
+        subjects_by_namespace=every if by_namespace is None else by_namespace,
         revoked=revoked or set(),
         targets=targets or {"acme": target or EMPTY},
         signs_in=signs_in or {},
@@ -888,6 +888,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         + ", ".join(
             f"('instance.import', 't', '{n}', '{json.dumps(s)}')" for n, s in landed.items()
         )
+        # A merge into the target's own namespace lands no account: mallory is not landed.
+        + """, ('instance.import.merge', 't', 'mallory', '{"source": "s/o/m"}')"""
     )
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "

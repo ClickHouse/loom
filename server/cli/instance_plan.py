@@ -735,18 +735,18 @@ def plan(
     rules: MapFile,
     namespace_rows: Iterable[Mapping[str, Any]],
     selected: Mapping[str, list[str]],
-    named: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
+    subjects_by_namespace: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
     revoked: set[str],
     targets: Mapping[str, TargetOrg],
     signs_in: Mapping[str, list[str]],
 ) -> Plan:
     """The decisions for every source org in `selected` (org → exported namespaces) of
-    deployment `source`. `named` is, per source org and namespace, the subjects it names
-    by kind: `grant` subjects, its `owner`, its memories' end users (`user:<id>`), each
-    decided where the namespace needs it (`_needs`); `targets` the target state of each
-    target org; `signs_in` whom each email signs in as on the target; `revoked` the bundle's
-    revocations, lower-cased: the source subjects revoked outright and the emails its
-    single sign-on refuses, revoked or deactivated by SCIM."""
+    deployment `source`. `subjects_by_namespace` is, per source org and namespace, the
+    subjects it names by kind: `grant` subjects, its `owner`, its memories' end users
+    (`user:<id>`), each decided where the namespace needs it (`_needs`); `targets` the
+    target state of each target org; `signs_in` whom each email signs in as on the
+    target; `revoked` the bundle's revocations, lower-cased: the source subjects revoked
+    outright and the emails its single sign-on refuses, revoked or deactivated by SCIM."""
     p = Plan(
         bundle=bundle,
         orgs={},
@@ -808,7 +808,7 @@ def plan(
         lands = {d.source: d for d in p.namespaces if d.source_org == org}
         needed = {
             s
-            for ns, kinds in named.get(org, {}).items()
+            for ns, kinds in subjects_by_namespace.get(org, {}).items()
             for kind, subs in kinds.items()
             if _needs(lands.get(ns), kind)
             for s in subs
@@ -844,7 +844,7 @@ def plan(
         "subjects": handles
         | {
             f"{o}/{s}"
-            for o, by_ns in named.items()
+            for o, by_ns in subjects_by_namespace.items()
             for kinds in by_ns.values()
             for subs in kinds.values()
             for s in subs
