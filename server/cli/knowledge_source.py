@@ -236,7 +236,7 @@ def _register_worker_links(ssub: Any) -> None:
     _common(p_unlink, _COLLECTION)
     p_unlink.add_argument("--name", required=True, help="The worker source's name")
     p_unlink.add_argument(
-        "--reader", default=None, help="The reader's sign-in subject; default: yourself"
+        "--reader", default=None, help="Any verified spelling of the reader; default: yourself"
     )
     p_unlink.set_defaults(func=_cmd_worker_unlink)
 

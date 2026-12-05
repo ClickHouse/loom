@@ -415,8 +415,9 @@ async def _assert_links_found_by_spelling(case: _Case) -> None:
         (scope.source_id, "Erin@Corp.Example"),
         (scope.source_id, "frank@corp.example"),
         (scope.source_id, "erin.personal@example.org"),
-        # A subject spelled beyond ASCII.
+        # Two subjects that differ only in a capital beyond ASCII: two people.
         (scope.source_id, "ÉLODIE@corp.example"),
+        (scope.source_id, "élodie@corp.example"),
         # The same reader's link to another source of the collection.
         (other_source, "erin@corp.example"),
     ]
@@ -448,8 +449,8 @@ async def _assert_links_found_by_spelling(case: _Case) -> None:
         )
         assert set(found) == {"Erin@Corp.Example"}
         assert found["Erin@Corp.Example"].active
-        # Its ASCII letters fold under any database collation; the accented capital
-        # matches itself whether or not the collation folds it.
+        # Only ASCII letters fold, as in the directory: the accented capital never
+        # matches its lower case, whatever the database's locale.
         accented = await readers.active_spelled_on(
             conn, scope.org, scope.namespace, scope.source_id, ["Élodie@Corp.Example"]
         )

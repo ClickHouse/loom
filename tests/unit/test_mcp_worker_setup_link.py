@@ -32,6 +32,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, Wo
 from server.knowledge.store import pg_mcp_worker_readers as readers
 from server.knowledge.store.pg_mcp_worker_approvals import LIVE, SNAPSHOT, WorkerApproval
 from server.knowledge.store.pg_mcp_worker_enrollment import AccountState, WriteOrigin
+from server.knowledge.store.pg_mcp_worker_readers import ascii_lower
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -127,11 +128,13 @@ class _Links:
 
     async def active_spelled_on(self, conn, org, namespace, source_id, spellings):
         assert (conn.org, conn.namespace) == (org, namespace)
-        lowered = {spelling.lower() for spelling in spellings}
+        lowered = {ascii_lower(spelling) for spelling in spellings}
         return {
             key[3]: link
             for key, (link, _) in self.rows.items()
-            if key[:3] == (org, namespace, source_id) and link.active and key[3].lower() in lowered
+            if key[:3] == (org, namespace, source_id)
+            and link.active
+            and ascii_lower(key[3]) in lowered
         }
 
     async def revoke_on(self, conn, key, *, expected_link_generation, origin):
@@ -197,8 +200,8 @@ class _Team:
         assert org == "org"
         self.events.append("spellings")
         for person in self.people:
-            if subject.lower() in {spelling.lower() for spelling in person}:
-                return [subject, *(s for s in person if s.lower() != subject.lower())]
+            if ascii_lower(subject) in {ascii_lower(spelling) for spelling in person}:
+                return [subject, *(s for s in person if ascii_lower(s) != ascii_lower(subject))]
         return [subject]
 
     async def _member(self, auth, org, namespace) -> str:
@@ -537,6 +540,14 @@ async def test_an_administrator_unlinks_any_reader_and_a_member_cannot(team) -> 
     # The unlinking administrator is the row's last writer.
     _, origin = team.links.rows[("org", "team", _SOURCE, "bob")]
     assert origin == WriteOrigin("assistant", "session", "human:dana", "asserted")
+
+
+@pytest.mark.asyncio
+async def test_a_capital_beyond_ascii_names_another_reader(team) -> None:
+    # The directory folds ASCII letters only, so "Élodie" is not "élodie".
+    team.subject, team.auth = "élodie@example.test", _auth("élodie@example.test")
+    assert (await team.unlink(reader="Élodie@Example.test")).status == "denied"
+    assert "admin" in team.events and team.links.writes == []
 
 
 @pytest.mark.asyncio

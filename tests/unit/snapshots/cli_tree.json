@@ -6318,7 +6318,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The reader's sign-in subject; default: yourself",
+               "help": "Any verified spelling of the reader; default: yourself",
                "metavar": null
               }
              ]

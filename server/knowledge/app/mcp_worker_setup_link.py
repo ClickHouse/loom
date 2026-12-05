@@ -241,7 +241,7 @@ async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> list[str]:
     A link is keyed by the subject its writer signed in as, which may be any of them."""
     subject = await require_worker_member(auth, input.org, input.namespace)
     spellings = await aliases.verified_spellings(input.org, input.reader or subject)
-    if subject.lower() not in {spelling.lower() for spelling in spellings}:
+    if readers.ascii_lower(subject) not in {readers.ascii_lower(s) for s in spellings}:
         await require_worker_setup_admin(auth, input.org, input.namespace)
     return sorted(spellings)
 

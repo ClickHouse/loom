@@ -70,7 +70,7 @@ class TestWorkerReaderDirectory(unittest.IsolatedAsyncioTestCase):
         self.assertIn("agent = $6, session_id = $7, actor = $8, source_class = $9", query)
         self.assertEqual(tuple(bound), (*self.key.parameters(), 7, "agent", "-", "bob", "asserted"))
 
-    async def test_a_readers_links_are_read_by_every_spelling_in_any_case(self) -> None:
+    async def test_a_readers_links_are_read_by_every_spelling_folding_ascii(self) -> None:
         row = {
             "subject": "Erin@Corp.Example",
             "selection_generation": 1,
@@ -81,18 +81,26 @@ class TestWorkerReaderDirectory(unittest.IsolatedAsyncioTestCase):
         }
         conn = Mock(is_in_transaction=Mock(return_value=True), fetch=AsyncMock(return_value=[row]))
         found = await readers.active_spelled_on(
-            conn, "org", "team", self.source, ["erin@corp.example", "Erin.Personal@Example.org"]
+            conn,
+            "org",
+            "team",
+            self.source,
+            ["erin@corp.example", "Erin.Personal@Example.org", "ÉLODIE@Corp.example"],
         )
         query, *bound = conn.fetch.await_args.args
         self.assertEqual(found, {"Erin@Corp.Example": readers.Link(1, self.connection, 2, 9, True)})
         self.assertIn("org = $1 AND namespace = $2 AND source_id = $3 AND active", query)
-        # Both sides fold case in Postgres; the spellings go as given.
-        self.assertIn(
-            'lower(subject COLLATE "default") = ANY(SELECT lower(s) FROM unnest($4::text[]) AS s)',
-            query,
-        )
+        # Both sides fold ASCII letters only: the spellings in Python, the subject under
+        # the "C" collation, so an accented capital stays as it is.
+        self.assertIn('lower(subject COLLATE "C") = ANY($4::text[])', query)
         self.assertEqual(
-            bound, ["org", "team", self.source, ["erin@corp.example", "Erin.Personal@Example.org"]]
+            bound,
+            [
+                "org",
+                "team",
+                self.source,
+                ["erin.personal@example.org", "erin@corp.example", "Élodie@corp.example"],
+            ],
         )
         # Outside an authority transaction it reads nothing.
         idle = Mock(is_in_transaction=Mock(return_value=False), fetch=AsyncMock())

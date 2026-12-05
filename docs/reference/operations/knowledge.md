@@ -1182,7 +1182,7 @@ Unlink a reader's worker account from a worker source: the caller's own link, or
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection the source is registered in. |
 | `name` | `str` | required | Name of the worker source. |
-| `reader` | `str \| None` | `None` | Sign-in subject of the reader to unlink; omit for the caller. |
+| `reader` | `str \| None` | `None` | Any verified spelling of the reader to unlink (sign-in subject or email); omit for the caller. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -5404,7 +5404,7 @@ export interface KnowledgeSourceWorkerUnlinkInput {
   namespace: string;
   /** Name of the worker source. */
   name: string;
-  /** Sign-in subject of the reader to unlink; omit for the caller. Another subject needs a collection administrator. */
+  /** Any verified spelling of the reader to unlink (sign-in subject or email); omit for the caller. Another reader needs a collection administrator. */
   reader?: string | null;
 }
 
