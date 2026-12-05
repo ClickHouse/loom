@@ -353,6 +353,78 @@ describe("ReviewQueue", () => {
     expect(listConflicts).toHaveBeenCalledTimes(1);
   }, 20000);
 
+  it("offers only the latest direction for a pair and ignores counts that overlap acceptance", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    let finishOldCount: (result: ReviewCounts) => void = () => {};
+    vi.mocked(countReview)
+      .mockImplementationOnce(() => new Promise<ReviewCounts>((resolve) => (finishOldCount = resolve)))
+      .mockResolvedValue({ total: 1 });
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [
+        { ...conflict("a"), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
+        { ...conflict("b"), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+        { ...conflict("c"), memory_id: "c", conflict_with: [], content_sha256: "c".repeat(64) },
+      ],
+      next_before_version: null,
+    });
+    const auditEvent = (memoryId: string, peerId: string, memorySha: string, peerSha: string, rowHash: string) => ({
+      ts: "2026-09-20T00:00:00Z",
+      event_type: "memory.conflict_resolver",
+      actor: "process:loom",
+      request_id: "",
+      row_hash: rowHash,
+      subject: JSON.stringify({
+        memory_id: memoryId,
+        content_sha256: memorySha,
+        pairs: [
+          {
+            peer_id: peerId,
+            peer_sha256: peerSha,
+            memory_sha256: memorySha,
+            action: "flag",
+            verdict: "update",
+            confidence: 0.99,
+            same_entity: true,
+            same_attribute: true,
+          },
+        ],
+      }),
+    });
+    // listAuditLog returns newest first. The newer judgement favors B; the older reverse
+    // direction must not make the same pair selectable a second time.
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        auditEvent("b", "a", hashB, hashA, "d".repeat(64)),
+        auditEvent("a", "b", hashA, hashB, "c".repeat(64)),
+      ],
+    });
+    vi.mocked(acceptResolverSuggestions).mockResolvedValue({
+      requested: 1,
+      resolved: 1,
+      stale: 0,
+      failed: 0,
+      results: [{ memory_id: "b", peer_id: "a", status: "resolved" }],
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("Resolver update suggestions", {}, WAIT);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledWith(
+      { org: ORG, namespace: "ns-a" },
+      [{ memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA, suggestion_hash: "d".repeat(64) }],
+    ), WAIT);
+    await waitFor(() => expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument(), WAIT);
+
+    // This request began before acceptance and may include the retired pair. It must not
+    // overwrite the fresh post-decision count.
+    await act(async () => finishOldCount({ total: 3 }));
+    expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument();
+  });
+
   it("does not send a confirmed bulk action after the namespace visit changes", async () => {
     const hashA = "a".repeat(64);
     const hashB = "b".repeat(64);

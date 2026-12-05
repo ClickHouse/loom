@@ -627,6 +627,8 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
     peer: ConflictRow;
     confidence: number;
   })[] = [];
+  // Audit rows arrive newest first. Resolver decisions are stored once per judged row,
+  // so use the unordered pair to keep only the latest direction of each decision.
   const latestPairSeen = new Set<string>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
@@ -638,7 +640,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       if (!raw || typeof raw !== "object") continue;
       const p = raw as Record<string, unknown>;
       const peerId = String(p.peer_id || "");
-      const pairKey = `${memoryId}/${peerId}`;
+      const pairKey = [memoryId, peerId].sort().join("/");
       if (latestPairSeen.has(pairKey)) continue;
       latestPairSeen.add(pairKey);
       const target = byId.get(memoryId);
@@ -716,7 +718,9 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         const dropped = removeResolvedRows(gone);
         if (dropped > 0) decided.current = true;
         setTotal((total) => (total === null ? total : Math.max(total - dropped, 0)));
-        for (const out of countsOut.current) out.taken += dropped;
+        // A count already in flight may have observed either side of this write. Discard
+        // every older answer and let the fresh read below become authoritative.
+        for (const out of countsOut.current) out.stale = true;
         refreshCounts(myVisit, myQueue);
       }
     } catch (e) {
