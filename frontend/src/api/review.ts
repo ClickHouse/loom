@@ -156,6 +156,12 @@ export async function retireDocumentDuplicate(id: Scope, canonicalUri: string, d
 
 // ===== Proposals (facts on trial) =====
 
+/** One reason for a proposal's advice: the server's code, and the words every client shows. */
+export interface ProposalAdviceReason {
+  code: string;
+  title: string;
+}
+
 /** The fields of `server/memory/api/models_proposals.py::MemoryProposal` the tab reads. */
 export interface MemoryProposal {
   content_sha256: string;
@@ -173,6 +179,11 @@ export interface MemoryProposal {
   graded_fails: number;
   /** By the policy thresholds: `accept` = enough passes for a person to review, `reject` = at the fail limit. */
   ready: "" | "accept" | "reject";
+  /** `ready` with `accept` emptied by a blocker: advice, not a decision. Absent from a
+   *  server a release behind. */
+  advice?: "" | "accept" | "reject";
+  /** Why, in the server's order and words; absent from a server a release behind. */
+  advice_reasons?: ProposalAdviceReason[];
 }
 
 /** How many proposals the Review queue asks for, newest first. */

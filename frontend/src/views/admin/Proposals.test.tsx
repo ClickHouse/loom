@@ -33,6 +33,8 @@ const P: MemoryProposal = {
   graded_fails: 0,
   ready: "accept",
 };
+/** A reason as the server words it. */
+const READY = { code: "policy_ready", title: "Meets the evidence thresholds" };
 const SCOPE = { org: "acme", namespace: "team" };
 const HOME = "/admin/review_queue?tab=proposals";
 const address = () => window.location.pathname + window.location.search;
@@ -147,10 +149,10 @@ async function open(key = P.memory_key, text = "The complete proposal text") {
 
 describe("ProposalsPanel", () => {
   it("reads the proposals when it opens, and accepts one", async () => {
-    await show([P]);
+    await show([{ ...P, advice: "accept", advice_reasons: [READY] }]);
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
     expect(screen.getByText("Deploys run on Tuesdays")).toBeInTheDocument();
-    expect(screen.getByText("ready to accept")).toBeInTheDocument();
+    expect(screen.getByText("Ready to accept")).toBeInTheDocument();
     expect(api.listProposals).toHaveBeenCalledTimes(1);
     expect(api.getMemoryById).not.toHaveBeenCalled();
     await open();
@@ -259,6 +261,81 @@ describe("ProposalsPanel", () => {
     await show([P, high], 140);
     expect(screen.getByText("sensitive")).toBeInTheDocument();
     expect(screen.getByText("The newest 2 proposals are listed; decide some to see the rest.")).toBeInTheDocument();
+  });
+
+  it("shows the advice badge and reason chips", async () => {
+    // Titles no client could hold: the words on screen are the server's, also for a code
+    // this build does not know.
+    const advised: MemoryProposal = {
+      ...P,
+      advice: "accept",
+      advice_reasons: [
+        { code: "policy_ready", title: "Thresholds met, the server says" },
+        { code: "from_a_later_server", title: "Words only the server knows" },
+      ],
+    };
+    const blocked: MemoryProposal = {
+      ...P,
+      memory_id: "m2",
+      memory_key: "standup_time",
+      advice: "",
+      advice_reasons: [READY, { code: "contradicts_fact", title: "A conflict is recorded" }],
+    };
+    const failing: MemoryProposal = {
+      ...P,
+      memory_id: "m3",
+      memory_key: "rollback_rule",
+      ready: "reject",
+      advice: "reject",
+      advice_reasons: [{ code: "policy_reject", title: "At the failed-run limit" }],
+    };
+    await show([advised, blocked, failing]);
+    const cells = (key: string) =>
+      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).getAllByRole("cell");
+    // In the Fact cell, after the preview: the badge, then the reasons in the server's order.
+    const cell = cells("deploy_window")[0];
+    const inOrder = [
+      "Deploys run on Tuesdays",
+      "Ready to accept",
+      "Thresholds met, the server says",
+      "Words only the server knows",
+    ].map((words) => within(cell).getByText(words));
+    for (let i = 1; i < inOrder.length; i++)
+      expect(inOrder[i - 1].compareDocumentPosition(inOrder[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The Graded runs cell holds the counts alone, and no client-side wording is left.
+    expect(cells("deploy_window")[3]).toHaveTextContent(/4 passed · 0 failed$/);
+    expect(screen.queryByText(/ready to (accept|reject)/)).toBeNull();
+    expect(within(cell).queryByText(READY.title)).toBeNull();
+    // A blocker empties the badge and stays on the row; a rejection is its own badge.
+    expect(within(cells("standup_time")[0]).queryByText("Ready to accept")).toBeNull();
+    expect(within(cells("standup_time")[0]).getByText(READY.title)).toBeInTheDocument();
+    expect(within(cells("standup_time")[0]).getByText("A conflict is recorded")).toBeInTheDocument();
+    expect(within(cells("rollback_rule")[0]).getByText("Suggest rejecting")).toBeInTheDocument();
+    expect(within(cells("rollback_rule")[0]).getByText("At the failed-run limit")).toBeInTheDocument();
+
+    // The review shows the same, after the graded runs and above the text.
+    const dialog = await open();
+    const advice = fact(dialog, "Advice");
+    expect(advice).toHaveTextContent("Ready to accept");
+    expect(advice).toHaveTextContent("Thresholds met, the server says");
+    expect(advice).toHaveTextContent("Words only the server knows");
+    const runs = fact(dialog, "Graded runs");
+    expect(runs.compareDocumentPosition(advice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const text = within(dialog).getByText("The complete proposal text");
+    expect(advice.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("shows no advice for an answer without the fields", async () => {
+    // A server a release behind: `ready` alone, which the tab does not turn into advice.
+    await show([P]);
+    expect(P.ready).toBe("accept");
+    expect(screen.queryByText(/ready to accept/i)).toBeNull();
+    const row = screen.getByRole("button", { name: P.memory_key }).closest("tr") as HTMLElement;
+    expect(within(row).getAllByRole("cell")[3]).toHaveTextContent(/4 passed · 0 failed$/);
+    const dialog = await open();
+    expect(within(dialog).queryByText("Advice")).toBeNull();
+    expect(within(dialog).queryByText(/ready to accept/i)).toBeNull();
   });
 
   it("says an accepted fact that contradicts another waits in Conflicts", async () => {

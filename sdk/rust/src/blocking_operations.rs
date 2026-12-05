@@ -6651,6 +6651,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CuratorStatusOutput>, crate::CallFailure> {
         self.call("curator.status", &request, options)
     }
+    /// Call `skill.check`.
+    pub fn skill_check(
+        &self,
+        request: crate::SkillCheckInput,
+    ) -> Result<crate::SkillCheckOutput, crate::Error> {
+        self.skill_check_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.check` with per-request options and metadata.
+    pub fn skill_check_with_options(
+        &self,
+        request: crate::SkillCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillCheckOutput>, crate::CallFailure> {
+        self.call("skill.check", &request, options)
+    }
     /// Call `stewardship.assign`.
     pub fn stewardship_assign(
         &self,
