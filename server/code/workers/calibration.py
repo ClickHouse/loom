@@ -37,8 +37,9 @@ from server.workers.status import record_pass, set_worker_identity
 
 logger = logging.getLogger("loom.workers.code_calibration")
 
-# One calibration is a run of sequential embedding calls: the pass gets an hour rather
-# than the 900 s default, so a slow provider does not cancel the same namespace every pass.
+# One calibration is up to ~4,000 embedding calls, 16 in flight: the pass gets an hour
+# rather than the 900 s default, so a slow provider does not cancel the same namespace
+# every pass.
 MAX_PASS_SECONDS = 3600.0  # not a setting: sized to one calibration, not to the interval
 
 # Namespaces (org, namespace) tried and the monotonic time of the attempt or failure; a

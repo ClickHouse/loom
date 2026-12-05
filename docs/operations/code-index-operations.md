@@ -408,10 +408,10 @@ Then:
   probes' 10th-percentile query-to-function cosine: functions of one repository share
   its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
   close to the right one read without it, and the distractor percentile alone would
-  abstain on many right answers. The cap is skipped when the
-  distractors' 90th percentile reaches the probes' 75th. That percentile is over the
-  probe pairs and does not bound abstention for unsampled functions or a query whose
-  correct hit never enters the candidate set. Run it for every code namespace, and again
+  abstain on many right answers. The cap is skipped when the distractors' 90th
+  percentile reaches the probes' 75th. The 10th-percentile cap is over the probe pairs
+  and does not bound abstention for unsampled functions or a query whose correct hit
+  never enters the candidate set. Run it for every code namespace, and again
   after a change of embedding model. A namespace without its own calibration
   (`calibration.get` reads `source: cluster`) reads code on the embedder's boot
   calibration, which is derived from prose. On an embedding model that scores a right

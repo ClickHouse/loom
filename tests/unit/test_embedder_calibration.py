@@ -222,7 +222,7 @@ async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch
 
     class NoDocumentedUnits:
         async def calibration_units(self, *args, **kwargs):
-            return [], []
+            return []
 
     # a namespace with no documented functions is calibrated on the fixed corpus
     monkeypatch.setattr(admin, "CodeRepo", NoDocumentedUnits)

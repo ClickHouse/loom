@@ -228,12 +228,16 @@ def _calibrate_with(monkeypatch, documented, pool, *, size=24):
     from server.code.app import admin
     from server.settings import settings
 
-    reads: list[tuple[str, str, str, int, int]] = []
+    reads: list[tuple[str, str, str, str, int]] = []
 
     class Repo:
-        async def calibration_units(self, org, ns, model, *, documented: int, pool: int):
-            reads.append((org, ns, model, documented, pool))
-            return documented_rows, pool_rows
+        async def calibration_units(self, org, ns, model, *, limit: int):
+            reads.append(("units", org, ns, model, limit))
+            return documented_rows
+
+        async def calibration_pool(self, org, ns, model, *, limit: int):
+            reads.append(("pool", org, ns, model, limit))
+            return pool_rows
 
     documented_rows, pool_rows = documented, pool
     insert = AsyncMock()
@@ -253,7 +257,10 @@ async def test_code_calibrate_samples_the_namespace(monkeypatch, tmp_path) -> No
     # the fixed corpus is not read when the namespace has enough probes
     monkeypatch.setattr(admin, "_PROBES_PATH", tmp_path / "absent.jsonl")
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
-    assert reads == [("org", "team", "probe-test-embedder", 120, 120)]
+    assert reads == [
+        ("units", "org", "team", "probe-test-embedder", 120),
+        ("pool", "org", "team", "probe-test-embedder", 120),
+    ]
     assert (result.probe_source, result.positives, result.distractors) == ("namespace", 24, 24)
     assert result.strata == 4
     # distractors at 0.2: noise floor 0.22, abstain 0.27; positives at 0.7
@@ -282,6 +289,32 @@ async def test_code_calibrate_caps_abstain_at_the_probes_p10(
     assert result.noise_floor <= result.abstain_threshold <= result.rerank_skip_above
 
 
+async def test_code_calibrate_clips_each_probe_text_to_the_embedders_input_limit(
+    monkeypatch,
+) -> None:
+    """A provider refuses a chunk over its input limit, which would fail the phase on
+    every rerun of the same draw; the probe embeds the chunk's head, as ingest does."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+    from server.embedding._provider import check_size
+
+    class _Limited(_Embedder):
+        max_input_tokens = 300
+
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            for text in texts:
+                check_size(text, self.max_input_tokens, self.model_name)
+            return await super().embed_many(texts)
+
+    body = "    total += 1\n" * 2000
+    documented = [dict(r, context_text=r["context_text"] + body) for r in _documented(40)]
+    pool = [dict(r, context_text=r["context_text"] + body) for r in _pool(40)]
+    admin, _, _ = _calibrate_with(monkeypatch, documented, pool)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Limited)
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    assert (result.probe_source, result.positives, result.distractors) == ("namespace", 24, 24)
+    assert result.abstain_threshold == pytest.approx(0.27)
+
+
 async def test_code_calibrate_names_an_unbuilt_embedder_by_its_kind(monkeypatch) -> None:
     from server.code.app import admin
     from server.core.errors import ValidationError
@@ -301,7 +334,7 @@ async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
 ) -> None:
     from server.code.api.models_ingest import CodeCalibrateInput
 
-    admin, _, _ = _calibrate_with(monkeypatch, _documented(5), _pool(40))
+    admin, reads, _ = _calibrate_with(monkeypatch, _documented(5), _pool(40))
     corpus = tmp_path / "probes.jsonl"
     corpus.write_text(
         "\n".join(
@@ -313,6 +346,8 @@ async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
     assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
     assert result.strata == 0
+    # under 20 documented units the fallback is certain: the pool is not read
+    assert [read[0] for read in reads] == ["units"]
 
 
 async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment() -> None:
@@ -327,7 +362,8 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
         [{"path": "a/x.py", "context_text": text, "symbol_id": "s1", "draw": 3}],
     )
     ch.on("SELECT path, context_text", [{"path": "b/y.py", "context_text": "b"}])
-    units, pool = await CodeRepo(ch).calibration_units("org", "ns", "m", documented=10, pool=7)
+    units = await CodeRepo(ch).calibration_units("org", "ns", "m", limit=10)
+    pool = await CodeRepo(ch).calibration_pool("org", "ns", "m", limit=7)
     assert units == [{"path": "a/x.py", "context_text": text, "doc": "Sum each row.", "name": "f"}]
     assert pool == [{"path": "b/y.py", "context_text": "b"}]
     docs, chunks, others = ch.calls

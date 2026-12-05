@@ -33,6 +33,18 @@ def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any
     return sorted(rows, key=order)
 
 
+def _function_chunks(model: str) -> str:
+    """FROM and WHERE of the live, embedded function chunks `code.calibrate` reads."""
+    from server.core.vectors.code_tables import code_vector_table
+
+    return f"""
+        FROM {code_vector_table(model)} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND embedding_model = {{model:String}} AND embedding_dim > 0
+          AND tombstoned_at IS NULL AND kind = 'function' AND context_text != ''
+    """
+
+
 class SearchMixin(CodeRepoBase):
     """code.search legs, corpus statistics and outcome signals."""
 
@@ -338,17 +350,12 @@ class SearchMixin(CodeRepoBase):
         return _nearest_first(rows, "path")
 
     async def calibration_units(
-        self, org: str, ns: str, model: str, *, documented: int, pool: int
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """(documented units, pool) for `code.calibrate`'s probes: the first live chunk of
-        up to `documented` source functions that have a doc comment, each with that
-        comment and the function's name, and up to `pool` live function chunks,
-        documented or not. Both are read in a hash order of their ids, so a rerun on an
-        unchanged index reads the same rows. The documented functions' chunks are read in
-        slices of ids that each fit one HTTP form field."""
-        from server.core.vectors.code_tables import code_vector_table
-
-        table = code_vector_table(model)
+        self, org: str, ns: str, model: str, *, limit: int
+    ) -> list[dict[str, Any]]:
+        """`code.calibrate`'s documented units: the first live chunk of up to `limit` source
+        functions that have a doc comment, each with that comment and the function's name,
+        in a hash order of their ids, so a rerun on an unchanged index reads the same
+        rows. The chunks are read in slices of ids that each fit one HTTP form field."""
         # Test files are dropped before the limit, so they cannot use up the budget.
         docs = await self._ch.query_all(
             """
@@ -360,22 +367,16 @@ class SearchMixin(CodeRepoBase):
             ORDER BY cityHash64(symbol_id)
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "limit": documented, "test_path_pattern": TEST_PATH_PATTERN},
+            {"org": org, "ns": ns, "limit": limit, "test_path_pattern": TEST_PATH_PATTERN},
         )
         doc_of = {str(r["symbol_id"]): (str(r["doc"]), str(r["name"])) for r in docs}
-        chunk_filter = f"""
-            FROM {table} FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}} AND embedding_dim > 0
-              AND tombstoned_at IS NULL AND kind = 'function' AND context_text != ''
-        """
         # At the 1,000-probe ceiling the ids fill ~180 KB, over the server's 128 KiB form
         # field: read them a slice at a time and merge on the one draw order.
         rows = await query_all_sliced(
             self._ch,
             f"""
             SELECT path, context_text, symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
-            {chunk_filter}
+            {_function_chunks(model)}
               AND symbol_ids[1] IN {{ids:Array(String)}}
             ORDER BY symbol_id, start_line
             LIMIT 1 BY symbol_id
@@ -384,7 +385,7 @@ class SearchMixin(CodeRepoBase):
             "ids",
         )
         rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
-        units = [
+        return [
             {
                 "path": r["path"],
                 "context_text": r["context_text"],
@@ -393,15 +394,21 @@ class SearchMixin(CodeRepoBase):
             }
             for r in rows
         ]
-        others = await self._ch.query_all(
+
+    async def calibration_pool(
+        self, org: str, ns: str, model: str, *, limit: int
+    ) -> list[dict[str, Any]]:
+        """`code.calibrate`'s distractor pool: up to `limit` live function chunks,
+        documented or not, in a hash order of their ids."""
+        rows = await self._ch.query_all(
             f"""
-            SELECT path, context_text {chunk_filter}
+            SELECT path, context_text {_function_chunks(model)}
             ORDER BY cityHash64(chunk_id)
             LIMIT {{limit:UInt32}}
             """,
-            {"org": org, "ns": ns, "model": model, "limit": pool},
+            {"org": org, "ns": ns, "model": model, "limit": limit},
         )
-        return units, [{"path": r["path"], "context_text": r["context_text"]} for r in others]
+        return [{"path": r["path"], "context_text": r["context_text"]} for r in rows]
 
     async def vector_search_chunks(
         self,
