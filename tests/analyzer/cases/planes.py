@@ -1254,6 +1254,18 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.delete_candidate_through(ORG, NS, _UUID, 1)
 
 
+async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a namespace's regression suites (every head, one head, one revision)
+    and the read that says which origin runs still exist."""
+    from server.knowledge.store import suites
+    from server.tasks.store import runs
+
+    await suites.heads(ORG, NS, ch=ch)
+    await suites.head(ORG, NS, "billing", ch=ch)
+    await suites.head(ORG, NS, "billing", 2, ch=ch)
+    await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
+
+
 def cases() -> list[Case]:
     out = [
         Case(
@@ -1455,6 +1467,7 @@ def cases() -> list[Case]:
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
+        Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

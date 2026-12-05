@@ -841,8 +841,39 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200, r.text
     _seed_task_and_agent_planes(control_plane_url, tok_a, s)
+    _seed_suite(control_plane_url, tok_a, s)
     _SEED_CACHE[control_plane_url] = s
     return s
+
+
+def _seed_suite(base: str, tok_a: str, s: _Seed) -> None:
+    """A regression suite in namespace A whose case text holds a nonce. It is named
+    `canary`, the walk's value for a name it has no hint for, so the walk's
+    `knowledge.suites.get` names this suite."""
+    n = _canary()
+    s.nonces.append(n)
+    r = _post(
+        base,
+        tok_a,
+        "knowledge.suites.publish",
+        {
+            "org": s.org,
+            "namespace": s.ns_a,
+            "suite": "canary",
+            "expected_revision": 0,
+            "memory_keys": [s.keys[0]],
+            "memory_key_prefixes": [],
+            "cases": [
+                {
+                    "case_id": "launch-code",
+                    "kind": "expect",
+                    "prompt": f"what is the launch code {n}",
+                    "expectation": f"the launch code is {n}",
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200 and r.json()["written"] is True, r.text
 
 
 def _seed_task_and_agent_planes(base: str, tok_a: str, s: _Seed) -> None:
@@ -1905,6 +1936,18 @@ def test_positive_control_tenant_a_reads_its_canaries_in_the_task_and_agent_plan
     ):
         r = _post(control_plane_url, tokens["a_writer"], op, body)
         assert r.status_code == 200 and seed.leaked(r.text), f"{op}: {r.status_code} {r.text[:300]}"
+
+
+def test_positive_control_tenant_a_reads_its_canary_suite(control_plane_url, seed, tokens) -> None:
+    """The suite canary is real: an administrator of namespace A reads the case
+    text with the body the walk sends as B."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    get = next(op for op in ALL_OPERATIONS if op.name == "knowledge.suites.get")
+    body = _synth_payload(get.input_model, seed=seed, namespace=seed.ns_a)
+    assert body is not None
+    r = _post(control_plane_url, tokens["a_writer"], "knowledge.suites.get", body)
+    assert r.status_code == 200 and seed.leaked(r.text), f"{r.status_code} {r.text[:300]}"
 
 
 def test_an_org_admin_neither_reads_nor_sets_another_orgs_model_calls(

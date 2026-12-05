@@ -163,3 +163,20 @@ The row is the namespace's stored owner and tags with the new mode, so every oth
 setting keeps its stored value. A person's own namespace takes only `off`, and a pass
 also needs the deployment's own switch
 ([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
+
+## Regression suites
+
+An administrator of a namespace keeps each of its
+[regression suites](../features/regression-suites.md) in a JSON file. Fetch the current
+revision into a file, edit it, and publish it:
+
+```console
+$ loom call knowledge.suites.list
+$ loom call knowledge.suites.get suite=finance | jq '{suite: "finance", expected_revision: .revision, memory_keys, memory_key_prefixes, cases}' > suite.json
+$ loom call knowledge.suites.publish --data @suite.json | jq -e '.conflict | not'
+```
+
+A publish that lost to a newer revision answers 200 with `conflict: true` and writes
+nothing, so a job checks the answer, as the last command does. In Python the calls are
+`await agent.client.knowledge.suites_list()`, `.suites_get({"suite": "finance"})` and
+`.suites_publish({...})`.

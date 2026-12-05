@@ -123,6 +123,11 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A session must not remove a team's reviewed text: an administrator deletes a
         # skill or a revision outside the chat.
         "skill.delete",
+        # A regression suite holds the answers an agent is graded against: an agent on
+        # its developer's admin token must not pull them into its context.
+        "knowledge.suites.publish",
+        "knowledge.suites.get",
+        "knowledge.suites.list",
     }
 )
 
