@@ -562,6 +562,25 @@ key. Under a proposal's text the tab shows the [advice](memory/writing.md#propos
 the review shows the same as **Advice**, below the graded runs. The advice decides nothing:
 both decisions stay in the review. A server that sends no advice shows none.
 
+The Proposals tab's toolbar counts the list, and says so when the list is cut ("the newest
+100 of 140 proposals"). For an administrator of the namespace each row has a checkbox, except
+a sensitive row and a row whose key another listed proposal holds, which say why and are
+decided from their own review. While rows are selected the toolbar holds **Reject…** and
+**Accept…**, and each opens a plan before anything is sent:
+
+- **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
+  kept on each rejected fact, and rejects the rows as listed. A rejection cannot be undone: a
+  rejected fact has to be proposed again.
+- **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
+  and bidirectional control characters drawn as code points (`U+202E`), marks a proposal that
+  lands in Conflicts when accepted, and leaves out, by name, a text it could not read. It
+  accepts each text under the hash of the read the plan shows.
+
+The plan then shows how many proposals were decided ("Rejected 37 of 40") and one line for
+each one left pending, with the reason: its text changed, someone decided it first, the
+reviewer proposed it, or an earlier deletion refuses its text. Decided rows leave the
+selection and the rows left pending stay selected.
+
 The **Curator** tab (`?tab=curator`) shows a namespace admin the
 [curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
 **Proposals** (how many wait, how long the oldest has waited, how many were filed and
@@ -575,8 +594,13 @@ or unpinned; the tab itself writes nothing. Where more than one agent, user or s
 holds a fact under the key, the drawer opens the one the finding lists. A list holds at
 most 20 findings and says so when it holds that many. The tab reads once each time it
 opens. A section the server could not compute says why, and a section with no finding
-says **Nothing to do**. Every role sees the tab: below admin it reads nothing and names
-the role it needs.
+says **Nothing to do**. Above the cards, **Scheduled pass** says
+[whether the curator's scheduled pass runs](../architecture/curator.md#whether-the-pass-runs)
+in the namespace: off, not turned on for the deployment, waiting for its first pass,
+overdue, failed, or on with the time the next pass is due. It shows when the newest pass
+ran and how it ended, and **Pass history** opens the [Runs page](runs.md#curator-passes)
+on the curator's passes. Every role sees the tab: below admin it shows when the newest
+pass ran and how it ended, and names the role the report needs.
 On a deployment whose server does not serve the report, the tab says in one line that the
 curator's findings are not available there.
 

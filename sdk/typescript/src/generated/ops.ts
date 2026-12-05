@@ -2903,6 +2903,16 @@ export interface CuratorStatusInput {
   limit?: number;
 }
 
+export interface CuratorLastPass {
+  run_id: string;
+  started_at: string;
+  status: string;
+  outcome: string;
+  duration_ms: number;
+  mode: string;
+  counts?: Record<string, number>;
+}
+
 export interface CuratorProposals {
   pending?: number;
   oldest_days?: number;
@@ -2947,6 +2957,10 @@ export interface CuratorPrimer {
 }
 
 export interface CuratorStatusOutput {
+  mode?: string;
+  state?: "off" | "deployment_off" | "waiting" | "ok" | "failed" | "overdue" | null;
+  next_due_at?: string | null;
+  last_pass?: CuratorLastPass | null;
   proposals?: CuratorProposals | null;
   flagged?: CuratorFindings | null;
   stale?: CuratorFindings | null;
