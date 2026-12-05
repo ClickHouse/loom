@@ -65,6 +65,7 @@ from server.identity.app.grants import (
     enforce_principal_target,
 )
 from server.identity.domain import invites as domain
+from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
 from server.identity.store import invites as invites_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -336,7 +337,15 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
         async with invite_change(input.org, input.namespace, invite_id):
             invite = await invites_repo.get(input.org, input.namespace, invite_id)
             role = None if invite is None else _role(invite.role)
-            if invite is None or role is None or not invite.is_open(int(time.time())):
+            if invite is None or role is None:
+                raise NotFoundError(_GONE)
+            if (invite.state, invite.accepted_by) == ("accepted", subject):
+                # The accepter again, after a reply that was lost: the role they hold now,
+                # writing nothing.
+                if (now := await _grant_now(invite, subject)) is None:
+                    raise NotFoundError(_GONE)
+                return GrantsAcceptInviteOutput(namespace=input.namespace, role=now.role)
+            if not invite.is_open(int(time.time())):
                 raise NotFoundError(_GONE)
             if not await namespaces_repo.is_active(input.org, input.namespace):
                 raise NotFoundError(_GONE)
@@ -370,18 +379,22 @@ async def _reopen_after_failure(invite: domain.Invite, subject: str) -> None:
         )
 
 
-async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
-    """Open the link again after a failed grant, unless the grant landed before the
-    failure (a lost reply, a step after the write): then it stays used. The grant is read
-    under the subject `create_grant` writes it under. A read that fails raises, and the
-    link stays used."""
+async def _grant_now(invite: domain.Invite, subject: str) -> GrantState | None:
+    """The accepter's active grant on the invitation's namespace, read under the subject
+    `create_grant` writes it under. Called under the claim, so it reads with sequential
+    consistency: right after the grant's own write, another replica may not have it yet."""
     from server.auth.aliases import canonical_subject
 
+    granted_to = await canonical_subject(invite.org, subject)
+    return await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
+
+
+async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
+    """Open the link again after a failed grant, unless the grant landed before the
+    failure (a lost reply, a step after the write): then it stays used. A read that fails
+    raises, and the link stays used."""
     async with invite_change(invite.org, invite.namespace, invite.invite_id):
-        granted_to = await canonical_subject(invite.org, subject)
-        # Read with sequential consistency, as every read under the claim is: right after
-        # the grant's own write, another replica may not have it yet.
-        held = await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
+        held = await _grant_now(invite, subject)
         if held is not None and grant_rank(held.role) >= grant_rank(invite.role):
             return
         current = await invites_repo.get(invite.org, invite.namespace, invite.invite_id)

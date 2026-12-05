@@ -65,6 +65,10 @@ def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
     mine = [g for g in grants.json()["rows"] if g["subject"] == "robin"]
     assert [(g["role"], g["granted_by"]) for g in mine] == [("writer", "ann-admin")]
 
+    # Its accepter opening it again (a lost reply) is answered the role held.
+    r = _post(control_plane_url, person, "grants.accept_invite", body)
+    assert (r.status_code, r.json()) == (200, {"namespace": ns, "role": "writer"}), r.text
+
     # Spent: a second open of the link admits nobody, and it is no longer listed.
     other = mint_test_token(
         is_service_account=False,

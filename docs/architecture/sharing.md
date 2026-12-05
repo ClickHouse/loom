@@ -245,7 +245,9 @@ lease, so the grant's own claims, and an admin grant's fan-out to a repository's
 are never taken under it. One link never admits two people: after a failed grant the link
 opens again only when no grant at or above its role stands, so a failure after the grant
 row landed (a lost reply, a step after the write) leaves it used. A higher role the caller
-holds already stands.
+holds already stands. Its accepter opening the link again, as after a reply that was lost,
+is answered the role they hold now and writes nothing; once that grant is gone, the link
+is answered as used.
 
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to

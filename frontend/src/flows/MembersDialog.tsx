@@ -238,10 +238,10 @@ export function MembersDialog({
   const [cut, setCut] = useState(false);
   const [adding, setAdding] = useState(startAdding);
   const [newSubject, setNewSubject] = useState("");
-  // The invitation an add just made, with its link to copy; and how many it has made, which
-  // reads the open invitations again.
-  // Shown only on the namespace it was made for.
+  // The invitation an add just made, with its link to copy, shown only on the namespace
+  // it was made for (`key`).
   const [sent, setSent] = useState<{ key: string; email: string; result: InviteResult } | null>(null);
+  // Invitations made here; a change reads the open ones again.
   const [invited, setInvited] = useState(0);
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";

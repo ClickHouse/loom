@@ -467,9 +467,12 @@ class AuthSettings(BaseModel):
     # The mail server invitations go through: `smtps://user:password@host:465`, or `smtp://`
     # on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on.
     smtp_url: Annotated[str, Field(pattern=r"^(?:smtps?://.+)?$")] = ""
-    # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty
-    # sends none, as does an empty smtp_url or public_base_url (the link needs it).
-    mail_from: str = ""
+    # The From address of an invitation email, e.g. `Loom <loom@example.com>`, refused at
+    # load without an address. Empty sends none, as does an empty smtp_url or
+    # public_base_url (the link needs it).
+    mail_from: Annotated[
+        str, Field(pattern=r"^(?:[^<>\r\n]*<[^<>@\s]+@[^<>@\s]+>|[^<>@\s]+@[^<>@\s]+)?$")
+    ] = ""
     # Seconds an invitation email's whole send may take; past it the email is reported
     # not sent and the link is shown to pass on, inside the dashboard's 60 s request.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)

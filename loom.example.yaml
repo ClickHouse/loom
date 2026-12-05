@@ -888,8 +888,9 @@ settings:
   # Default org for self-signed tokens. [restart]
   # self_signup_org: "dev"
 
-  # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty sends
-  # none, as does an empty smtp_url or public_base_url (the link needs it). [restart]
+  # The From address of an invitation email, e.g. `Loom <loom@example.com>`, refused at
+  # load without an address. Empty sends none, as does an empty smtp_url or
+  # public_base_url (the link needs it). [restart]
   # mail_from: ""
 
   # Seconds an invitation email's whole send may take; past it the email is reported not

@@ -304,5 +304,6 @@ class GrantsAcceptInviteInput(BaseModel):
 
 class GrantsAcceptInviteOutput(BaseModel):
     namespace: str
-    # The caller's role on the namespace now: the invitation's, or a higher one they held.
+    # The caller's role on the namespace now: the invitation's or a higher one they held;
+    # to its accepter opening the link again, the role they hold.
     role: GrantRoleStr

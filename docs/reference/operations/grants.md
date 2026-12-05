@@ -23,7 +23,7 @@ Accept an invitation link as the signed-in person.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role on the namespace now: the invitation's, or a higher one they held. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role on the namespace now: the invitation's or a higher one they held; to its accepter opening the link again, the role they hold. |
 
 ## `grants.approve`
 

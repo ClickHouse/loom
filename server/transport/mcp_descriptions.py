@@ -492,7 +492,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "grants.accept_invite": (
         "Accept an invitation link as the signed-in person: it grants its role on "
-        "the namespace it names. Call with the secret from the link's fragment."
+        "the namespace it names; opened again by its accepter, it answers the role "
+        "they hold. Call with the secret from the link's fragment."
     ),
     "grants.list": (
         "List active grants on a namespace — who has access, at which "

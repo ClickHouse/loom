@@ -440,6 +440,22 @@ async def test_the_link_lets_one_person_in_once_as_granted_by_its_maker(world: W
 
 
 @pytest.mark.asyncio
+async def test_its_accepter_opening_a_used_link_again_is_answered_their_role(
+    world: World,
+) -> None:
+    """A retry after a lost reply writes nothing; once the grant is gone, the link is."""
+    secret = secret_of((await invite("robin@example.com")).link_path)
+    signed_in("robin")
+    await accept(secret)
+    writes = len(world.writes)
+    assert (await accept(secret)).role == "writer"
+    assert (len(world.grants), len(world.writes)) == (1, writes)
+    world.grants.clear()
+    with pytest.raises(NotFoundError, match="used, cancelled or expired"):
+        await accept(secret)
+
+
+@pytest.mark.asyncio
 async def test_a_higher_role_held_already_stands(world: World) -> None:
     secret = secret_of((await invite("robin@example.com", "viewer")).link_path)
     world.grant_error = GrantWouldDowngradeError(current_role="admin", requested_role="viewer")
@@ -951,6 +967,18 @@ def test_a_mail_server_url_of_another_scheme_is_refused_at_load() -> None:
     for url in ("smtp+starttls://mail.example.com", "mail://x", "smtp://"):
         with pytest.raises(ValidationError, match="smtp_url"):
             Settings(_env_file=None, smtp_url=url)  # type: ignore[call-arg]
+
+
+def test_a_from_value_that_holds_no_address_is_refused_at_load() -> None:
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    for sender in ("", "loom@example.com", "Loom <loom@example.com>"):
+        assert Settings(_env_file=None, mail_from=sender).mail_from == sender  # type: ignore[call-arg]
+    for sender in ("Loom", "Loom <loom>", "loom@", "loom@example.com\r\nBcc: x@example.com"):
+        with pytest.raises(ValidationError, match="mail_from"):
+            Settings(_env_file=None, mail_from=sender)  # type: ignore[call-arg]
 
 
 class _SMTP:
