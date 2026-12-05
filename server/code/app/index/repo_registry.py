@@ -296,9 +296,10 @@ async def insert_entry(
 
 
 async def registered(org: str, namespace: str) -> bool:
-    """Whether (org, namespace) holds an active registry row, read at the call: a repository
-    another replica added is one before this process's snapshot reads it. False with
-    self-service off, where the snapshot reads no registry either."""
+    """Whether (org, namespace) holds an active registry row that is not a maintainer's
+    access row, read at the call: a repository another replica added is one before this
+    process's snapshot reads it. False with self-service off, where the snapshot reads no
+    registry either."""
     if not settings.code_self_service_enabled:
         return False
     from server.code.store.index import CodeRepo

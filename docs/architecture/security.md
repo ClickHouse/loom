@@ -306,9 +306,9 @@ authenticated call, from `gates.authorize` in both transports:
    `first_party` false) has none of this authority.
    For a viewer check, a repository is an entry this process's configuration or registry
    snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
-   read's admin check), it is also a namespace with an active registry row read at the
-   check (`NamespaceDirectory.is_repository`), so one another replica added a moment
-   ago is one. A registry that cannot be read covers nothing there: unless a grant
+   read's admin check), it is also a namespace with an active registry row that is not
+   a maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
+   one another replica added a moment ago is one. A registry that cannot be read covers nothing there: unless a grant
    admits the check, it answers 503 to retry (who sees unapproved drafts, say, as well
    as a write), as a grant map past its stale window does, so a default pick or a
    listing that asks the gate never passes the namespace over as refused. A directory
