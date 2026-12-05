@@ -741,3 +741,17 @@ async def test_a_reads_admin_check_answers_a_retry_while_the_registry_is_unreada
         with pytest.raises(BackendUnavailableError):
             await learning_access.private_candidates_visible(ORG, STANDARD)
         assert await runtime._gate_role(_admin(), ORG, STANDARD) == "unknown"
+
+
+async def test_inspect_reports_the_policy_unreadable_while_the_registry_is(repository, monkeypatch):
+    """`memory.inspect` asks the org-admin check for one field: a registry it cannot read
+    leaves that field unread, never the whole report a 503."""
+    from server.memory.app import extraction_policy
+
+    monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap({})))
+    monkeypatch.setattr(repo_registry, "registered", AsyncMock(side_effect=OSError("down")))
+    with acting_as(_admin()):
+        read = await extraction_policy.for_caller(ORG, STANDARD)
+    assert read == extraction_policy.CallerPolicy(
+        None, "the caller's access could not be read", "the caller's access was unreadable"
+    )

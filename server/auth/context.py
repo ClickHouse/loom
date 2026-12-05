@@ -98,10 +98,10 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     auth = current_auth()
 
-    # A token's claims and its subject's grants belong to its own org: a
-    # subject string is not unique across orgs, so another org's grants under
-    # the same name are not this caller's (the rule check_authorized applies
-    # before any grant read).
+    # A subject string is not unique across orgs, so a caller that may not act in `org`
+    # reads none of its grants (the rule check_authorized applies before any grant read).
+    # A platform admin or an org-wide token may act there, and, as at the gate, the grants
+    # held there under its subject name count.
     if auth is not None and not may_act_in_org(auth, org):
         return []
 

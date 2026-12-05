@@ -262,7 +262,8 @@ def test_a_flat_service_account_reads_its_claims_through_its_creator(
 def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) -> None:
     """Platform authority reaches another org's `team`; the claim's `team` is a namespace
     of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
-    takes it as the caller's."""
+    takes it as the caller's. A grant held there under the admin's name counts, as it
+    does at the gate."""
     from server.auth import context
 
     async def _granted(org: str, subjects: list[str]) -> set[str]:
