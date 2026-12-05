@@ -1390,6 +1390,85 @@ def test_conflicts_resolve_cannot_reach_another_namespaces_rows(
     assert r.status_code == 200 and r.json()["resolved"] is True, r.text[:300]
 
 
+def test_a_proposal_is_not_decided_with_another_namespaces_token(
+    control_plane_url, mint_test_token
+) -> None:
+    """An admin of namespace X names the key of V's pending proposal with the hash of its
+    text. Addressed to X, the key holds nothing and the answer names no row; addressed to
+    V, the gate refuses. V's proposal reads back unchanged, and V's admin then decides
+    it with the same hash."""
+    org = unique_org("leak-decide")
+    ns_v, ns_x = f"victim-{uuid.uuid4().hex[:6]}", f"attacker-{uuid.uuid4().hex[:6]}"
+    owner = mint_test_token(org=org, namespaces=[ns_v], roles=["admin", "writer"], subject="vic")
+    attacker = mint_test_token(org=org, namespaces=[ns_x], roles=["admin", "writer"], subject="mal")
+    key = "badge_office"
+    wrote = _post(
+        control_plane_url,
+        owner,
+        "memory.set",
+        {
+            "org": org,
+            "namespace": ns_v,
+            "agent": "a",
+            "memory_key": key,
+            "value": "Badges are issued on the second floor",
+            "proposed": True,
+        },
+    )
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text[:300]
+    memory_id, sha = wrote.json()["memory_id"], wrote.json()["content_sha256"]
+
+    def _pending() -> list[tuple[str, str, str]]:
+        listed = _post(
+            control_plane_url, owner, "memory.proposals", {"org": org, "namespace": ns_v}
+        )
+        assert listed.status_code == 200, listed.text[:300]
+        return [
+            (p["memory_key"], p["memory_id"], p["content_sha256"])
+            for p in listed.json()["proposals"]
+        ]
+
+    def _decide(token: str, namespace: str, decision: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "memory_keys": [key], "decision": decision}
+        return _post(
+            control_plane_url,
+            token,
+            "memory.proposal_decide",
+            {**body, "approved_sha256": {key: sha}},
+        )
+
+    before = _pending()
+    assert before == [(key, memory_id, sha)]
+    for decision in ("reject", "accept"):
+        own = _decide(attacker, ns_x, decision)
+        # An acceptance by a service account is refused before any read.
+        assert own.status_code == (200 if decision == "reject" else 403), own.text[:300]
+        if own.status_code == 200:
+            assert own.json() == {
+                "decided": 0,
+                "results": [
+                    {
+                        "memory_key": key,
+                        "decided": False,
+                        "status": "",
+                        "reason": "no memory holds this key",
+                        "code": "not_found",
+                        "memory_id": "",
+                    }
+                ],
+            }
+        other = _decide(attacker, ns_v, decision)
+        assert other.status_code == 403, other.text[:300]
+        assert memory_id not in own.text + other.text
+    assert _pending() == before, "the attacker's decision changed the victim's proposal"
+
+    # Positive control: the same call under the owner's token decides the row.
+    decided = _decide(owner, ns_v, "reject")
+    assert decided.status_code == 200 and decided.json()["decided"] == 1, decided.text[:300]
+    assert decided.json()["results"][0]["memory_id"] == memory_id
+    assert _pending() == []
+
+
 def test_positive_control_tenant_a_reads_its_canaries_in_the_four_planes(
     control_plane_url, seed, tokens
 ) -> None:

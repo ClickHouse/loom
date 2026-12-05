@@ -88,13 +88,16 @@ class MemoryProposalsOutput(BaseModel):
 class MemoryProposalDecideInput(BaseModel):
     org: str
     namespace: str
-    # Keys of the proposals to decide; a key that is not a proposal is left as is
-    # and reported.
+    # Keys of the proposals to decide, one pending row per key; a key that is not a
+    # proposal is left as is and reported.
     memory_keys: list[str] = Field(min_length=1, max_length=500)
     # `accept` makes each proposal live (`active`, or `conflicted` when contradicted
     # on trial); `reject` sets it `rejected`.
     decision: Literal["accept", "reject"]
-    # Acceptance binds the content the reviewer saw, one canonical hash per key.
+    # Binds either decision to the text the reviewer read: for each key the
+    # `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from
+    # `memory.proposals` to reject. A key with no hash is left undecided
+    # (`hash_required`); among several pending rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: str = Field(default="", max_length=512)
@@ -105,11 +108,19 @@ class MemoryProposalDecision(BaseModel):
     decided: bool
     # The row's status after the call ('' = no such key).
     status: str = ""
+    # Why the key was left as it is, as a sentence; "" when decided.
     reason: str = ""
+    # The same as a word: "" when decided, else `not_found`, `not_proposed`,
+    # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
+    # (several pending rows match), `not_independent` (the reviewer proposed it) or
+    # `proposer_unknown`. A client shows a code it does not know by `reason`.
+    code: str = ""
+    # The row decided or judged; "" when the key named none.
+    memory_id: str = ""
 
 
 class MemoryProposalDecideOutput(BaseModel):
     # How many keys were decided.
     decided: int = 0
-    # One entry per key: decided or not, its status after, and why not.
+    # One entry per key: decided or not, its status after, why not, and the row.
     results: list[MemoryProposalDecision] = Field(default_factory=list)
