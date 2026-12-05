@@ -1904,7 +1904,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As `grants.create` writes one: a request the grant's role meets is answered, one
-    for a higher role stays pending, and one under another spelling is left alone."""
+    for a higher role stays pending, and one under another spelling is left alone. Each
+    row outranks the one it read and the run's own earlier write of it."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1944,10 +1945,14 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         {"org": "s", "namespace": "n", "subject": s, "role": role}
         for s, role in (("bob", "writer"), ("cy", "writer"), ("dee", "writer"), ("eve", "viewer"))
     ]
+    grants.append({"org": "s", "namespace": "m", "subject": "cy", "role": "admin"})
     run: Any = SimpleNamespace(
         ch=ch,
         bundle=SimpleNamespace(records=lambda section: iter(grants)),
-        by_source={("s", "n"): NsDecision("s", "n", "t", "team", "create")},
+        by_source={
+            ("s", "n"): NsDecision("s", "n", "t", "team", "create"),
+            ("s", "m"): NsDecision("s", "m", "t", "team", "merge"),
+        },
         subject=lambda org, s: s,
         revoked=set(),
         now=datetime(2026, 2, 1),
@@ -1963,13 +1968,15 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         "dee": (None, None),  # Dee@x.test's request is another row
         "eve": (None, None),  # a request to join, answered by the grant
     }
-    # Above each row the run read, whenever that row was written.
-    assert {r["subject"]: r["version"] for r in written} == {
-        "bob": 7,
-        "cy": newer + 1,
-        "dee": 7,
-        "eve": 7,
-    }
+    # Above each row the run read, whenever that row was written, and cy's admin grant
+    # from the second namespace above its writer grant from the first.
+    assert [(r["subject"], r["role"], r["version"]) for r in written] == [
+        ("bob", "writer", 7),
+        ("cy", "writer", newer + 1),
+        ("dee", "writer", 7),
+        ("eve", "viewer", 7),
+        ("cy", "admin", newer + 2),
+    ]
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(

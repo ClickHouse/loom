@@ -699,8 +699,8 @@ async def _grants(run: _Run) -> None:
     verified email's handle), with a request on that row to raise a grant the person
     holds past the new role still pending; it answers any other request on the row, a
     request to join included. One under another spelling stays for the target's admins.
-    Its version is above the row's as read, so a change made since the run began does not
-    outrank it, while one made after the read does."""
+    Its version is above the row's as read and as this run last wrote it, so a change made
+    since the run began does not outrank it, while one made after the read does."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
@@ -714,7 +714,7 @@ async def _grants(run: _Run) -> None:
     )
     have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
     asked: dict[tuple[str, str, str], tuple[str, Any]] = {}  # by the row's own subject
-    read: dict[tuple[str, str, str], int] = {}  # each row's version, by its own subject
+    read: dict[tuple[str, str, str], int] = {}  # each row's last version, by its own subject
     for r in held:
         row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
         read[row_key] = int(r["version"])
@@ -756,6 +756,8 @@ async def _grants(run: _Run) -> None:
         pending, since = asked.get(row, (None, None))
         if pending is not None and grant_rank(g["role"]) >= grant_rank(pending):
             pending, since = None, None
+        # A later grant to the row has a higher role: it must outrank this one.
+        read[row] = version = max(run.next_version(), read.get(row, -1) + 1)
         rows.append(
             {
                 "org": d.target_org,
@@ -765,7 +767,7 @@ async def _grants(run: _Run) -> None:
                 "granted_at": run.now,
                 "granted_by": run.actor,
                 "revoked_at": None,
-                "version": max(run.next_version(), read.get(row, -1) + 1),
+                "version": version,
                 "status": "active",
                 "pending_role": pending,
                 "pending_since": since,
