@@ -29,6 +29,7 @@ Rules, all enforced here rather than trusted from the body:
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -40,7 +41,7 @@ from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
-from server.core.hashing import served_content_sha256
+from server.core.hashing import sha256_value_json
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.domain import trust
@@ -122,7 +123,7 @@ def current_content_sha256(row: MemoryRow) -> str:
     The stored `content_sha256` can hold the column DEFAULT; the value
     itself is always present, so derive from that.
     """
-    return served_content_sha256(row.value)
+    return sha256_value_json(json.dumps(row.value, default=str))
 
 
 async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:

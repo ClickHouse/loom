@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from server.auth.context import current_auth
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import served_content_sha256
+from server.core.hashing import sha256_value_json
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where
@@ -92,9 +92,9 @@ def _truncate_value_for_list(raw: Any, max_bytes: int) -> Any:
     return decoded
 
 
-def _served_full_sha256(value: Any, truncated: bool) -> str:
+def _served_full_sha256(value: Any, truncated: bool, available: bool) -> str:
     """A complete stored preview can establish the full content hash."""
-    return "" if truncated else served_content_sha256(value)
+    return "" if truncated or not available else sha256_value_json(json.dumps(value, default=str))
 
 
 def _decode_value(raw: Any) -> Any:
@@ -411,7 +411,11 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     verification=_trust.verification_state(
                         r.verified_by,
                         r.verified_sha256,
-                        _served_full_sha256(r.value, r.value_truncated or r.sensitivity == "high"),
+                        _served_full_sha256(
+                            r.value,
+                            r.value_truncated or r.sensitivity == "high",
+                            r.value is not None or bool(r.value_text),
+                        ),
                     ),
                     evidence_count=r.evidence_count,
                     recall_count=r.recall_count,
@@ -607,7 +611,7 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
         verification=_trust.verification_state(
             r.get("verified_by") or "",
             r.get("verified_sha256") or "",
-            _served_full_sha256(value, cut),
+            _served_full_sha256(value, cut, r.get("value") is not None),
         ),
         sensitivity=r.get("sensitivity") or "",
     )

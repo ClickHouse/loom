@@ -8,6 +8,7 @@ session-scoped and not embedded.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,7 +22,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.hashing import served_content_sha256
+from server.core.hashing import served_content_sha256, sha256_value_json
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
@@ -1568,7 +1569,9 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         pinned=row.pinned,
         # The hash of a short secret names it as well as the value does.
         content_sha256="" if omit_value else sha,
-        canonical_content_sha256="" if omit_value else served_content_sha256(row.value),
+        canonical_content_sha256=(
+            "" if omit_value else sha256_value_json(json.dumps(row.value, default=str))
+        ),
         verified_by=getattr(row, "verified_by", "") or "",
         actor=getattr(row, "actor", "") or "",
         source_class=getattr(row, "source_class", "") or "",
@@ -1578,6 +1581,6 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         verification=_trust.verification_state(
             getattr(row, "verified_by", ""),
             getattr(row, "verified_sha256", ""),
-            served_content_sha256(row.value),
+            sha256_value_json(json.dumps(row.value, default=str)),
         ),
     )
