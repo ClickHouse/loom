@@ -263,6 +263,21 @@ def test_a_cut_metadata_keeps_the_mode_the_close_applied(env) -> None:
     assert cut == {"retain": "demote"}
 
 
+def test_a_cut_metadata_keeps_no_retain_that_is_not_a_mode(env) -> None:
+    """Fails when the marker of a cut metadata carries a `retain` that is no mode: a begin
+    stores the client's own key, and a value of any size would pass the limit with it."""
+    fake, _, h = env
+    _begin(h, metadata={"retain": "x" * (h._METADATA_LIMIT + 1)})
+    stored = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
+    assert len(stored["metadata"]) < h._METADATA_LIMIT
+    cut = json.loads(stored["metadata"])
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
+    assert cut == {}
+    # A short value that is no mode goes with the other keys.
+    other = {"retain": ["demote"], "notes": "x" * h._METADATA_LIMIT}
+    assert set(json.loads(h._metadata_json(other))) == {"_truncated", "_bytes"}
+
+
 def _closed_retain(env, row: dict[str, Any] | None, run_id: str = "r1") -> str:
     fake, _, h = env
     fake.one.append(row)

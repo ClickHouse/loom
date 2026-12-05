@@ -997,7 +997,8 @@ async def replay_row(row: dict[str, Any]) -> int:
         retain = await run_ledger.closed_retain(*run)
         out = await handle_memory_set_from_messages(request, rule_agent=queued_rule_agent(row))
         if retain:
-            # A result with no id inserted no row: it restates one the close revised.
+            # A result with no id inserted no row: it restates one stored before this
+            # replay ran, which an earlier attempt of the same request may have written.
             late = [r.memory_id for r in out.written if r.memory_id]
             await run_ledger.retain_late_rows(*run, retain, late)
     return len(out.written)

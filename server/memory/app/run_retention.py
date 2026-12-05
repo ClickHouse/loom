@@ -16,9 +16,9 @@ Each row acted on is announced to the namespace's webhooks as `memory.revised`.
 Never a tombstone. Rows that are pinned, verified, promoted to the shared
 tier, locked, episodic or reflection are retained whatever the mode.
 
-A row written under the run after its close takes the close's mode once, when it
-is written (`apply` with `memory_ids`): a deferred extraction of a session's turns
-lands after the `run.complete` its session end sent.
+A row a deferred extraction inserts under the run after its close takes the close's
+mode once, when it is written (`apply` with `memory_ids`): the extraction of a
+session's turns lands after the `run.complete` its session end sent.
 """
 
 from __future__ import annotations

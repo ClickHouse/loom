@@ -123,11 +123,15 @@ def _metadata_json(meta: dict[str, Any]) -> str:
 
 def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     """The four keys a cut metadata keeps: `implicit` and `subject`, by which a
-    session's run is found and closed, `retain`, the mode a close applied, which a row
-    written under the run later takes, and `session_run` in its session-run form, which
-    ties a run to the reads of the session it was opened in. Every other key goes,
-    `role` and `recalled_keys` included, which the server also reads from the row."""
-    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject", RETAIN) if k in meta}
+    session's run is found and closed, `retain` when it holds a mode, the one a close
+    applied and a row a deferred extraction inserts under the run later takes, and
+    `session_run` in its session-run form, which ties a run to the reads of the session
+    it was opened in. Every other key goes, `role` and `recalled_keys` included, which
+    the server also reads from the row."""
+    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
+    # A begin stores the client's own `retain`, of any size: only a mode is kept.
+    if meta.get(RETAIN) in run_retention.RETAIN_MODES:
+        kept[RETAIN] = meta[RETAIN]
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
     return kept
@@ -917,7 +921,8 @@ async def retain_late_rows(
 ) -> None:
     """Apply `mode`, the one `closed_retain` answered before the rows were written, to
     the rows `memory_ids` written under the closed run since, and to no other row of the
-    run: the close revised those. Fail-open, as the close's own retention is."""
+    run: a row the close revised is not revised again. Fail-open, as the close's own
+    retention is."""
     # Sequential: the rows and their embeddings rows were written a moment ago.
     with sequential_reads():
         await _retain(get_client(), org, namespace, run_id, mode, _now(), memory_ids=memory_ids)

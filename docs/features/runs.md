@@ -55,8 +55,8 @@ under one of those names can be replaced.
 
 Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
 first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
-keeps `implicit`, `subject` and `retain`, and `session_run` when it has the session-run
-form.
+keeps `implicit` and `subject`, `retain` when it holds a mode, and `session_run` when it
+has the session-run form.
 
 ## Budgets
 
@@ -432,11 +432,13 @@ the close, as a coding plugin's session end queues them. The close stores the mo
 applied in `metadata.retain`. A queued request whose replay starts after a close with
 `demote` or `expire` applies that mode to the rows that replay inserted, once, with the
 same exemptions, on the memory row and on the embeddings row that search reads. A fact
-the extraction restates without a new version is a row the close already revised, and
-is left alone. What the mode does not reach:
+the extraction restates without a new version is a row stored before that replay ran,
+and is left alone. What the mode does not reach:
 
 - a replay that was running when the run closed keeps the rows it writes after the close;
   a run still active when the replay starts gets its mode from its own `run.complete`;
+- a replay that fails or is cancelled after it inserted its rows is retried, and the
+  retry restates those rows and leaves them as written;
 - a row another write adds under the closed run (a `memory.set` that names its `run_id`)
   stays as written;
 - a run closed by the [idle sweep](#a-run-its-client-never-completes) records `keep`,
