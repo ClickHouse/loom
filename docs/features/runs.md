@@ -34,8 +34,8 @@ changes. Not every read writes a receipt
 "not recorded", not "not served". No op serves the table; it is read with SQL
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). For a run
 opened over MCP, its session's reads made while it was open are there under the run's
-own id and under its session's run, but for those filed under `-`
-([MCP sessions](#mcp-sessions)).
+own id and under its session's run, except those filed under `-` or under another run
+the read names ([MCP sessions](#mcp-sessions)).
 
 `metadata` holds the client's key/values beside keys the server writes. One key has a
 fixed meaning and is the server's alone: `session_run`, the id of the MCP session's run,
@@ -299,9 +299,10 @@ call begins one, and `DELETE /mcp` or the `mcp_session_run_sweep` worker closes
 it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
 `run_id` (`run.*` and `code.*` apart), or when it is a read that writes a
 [read receipt](../architecture/read-receipts.md), so a session that only reads
-documents has a run too. A write that names no run carries the session's run,
-and a read is labelled with it: its receipts, its request ledger row and its
-exposure row are filed under it.
+documents has a run too. A write that names no run carries the session's run
+(`working_memory.*` and `conversation.update` apart, where `run_id` scopes or
+binds the row), and a read is labelled with it: its receipts, its request
+ledger row and its exposure row are filed under it.
 [Reading the table](../architecture/read-receipts.md#reading-the-table) names
 the calls that are filed otherwise, and those that begin no run.
 
@@ -311,12 +312,12 @@ so the session's reads name none and stay under the session's run, and the row
 of the run that was opened names that run in `metadata.session_run`. The
 receipts under the run's own id and under its session's run, made while the run
 was open, are therefore the session's reads of that time filed under either id;
-a session read filed under `-` is not among them
+a session read filed under `-` or under another run it names is not among them
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). A
 `run.begin` sent again with the same `run_id` keeps the session it was first
 opened in, unless it is sent from another MCP session, which it then names.
 
-That is the session's reads, which is not always the run's:
+That is the session's reads filed under either id, which is not always the run's:
 
 - Two runs open at once in one session name the same session run, so each is
   read with the other's reads.

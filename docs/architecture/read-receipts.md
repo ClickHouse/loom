@@ -253,18 +253,21 @@ The run is the one every ledger files the request under (`ledger_run_for` in
 else the run bound to the request: the `X-Loom-Run-Id` header, or over MCP the session's
 run, which labels every receipted op ([reading the table](#reading-the-table) names the
 calls it does not reach). A receipt, the op ledger row and the exposure row of one
-request therefore name one run. A read's `run_id` also filters the rows it reads, so a
-read that filters on another run's rows is filed under that run.
+request therefore name one run, unless the request names a `run_id` its op's input has
+no field for: the op ledger row alone names that run. A read's `run_id` also filters
+the rows it reads, so a read that filters on another run's rows is filed under that
+run.
 
 A run opened over MCP with `run.begin` has an id of its own. A read of the session is
 filed under that id only when it names it in `run_id`; its other reads are filed under
-the session's run, or under `-` where that run does not label the call. The run's row
-therefore names the session's run in `metadata.session_run` (`_begin_metadata` in
-`server/tasks/app/run.py`). The receipts under either id made while the run was open
-are the session's reads of that time filed under either id. That is more than the
-run's own reads when the session did other work meanwhile, and it leaves out a session
-read filed under `-` ([reading the table](#reading-the-table) names the cases). The
-label is set when the request runs: a receipt filed without it joins no run later.
+the session's run, except those filed under `-` or under another run the read names.
+The run's row therefore names the session's run in `metadata.session_run`
+(`_begin_metadata` in `server/tasks/app/run.py`). The receipts under either id made
+while the run was open are the session's reads of that time filed under either id.
+That is more than the run's own reads when the session did other work meanwhile, and
+it leaves out a session read filed under `-` or under another run it names
+([reading the table](#reading-the-table) names the cases). The label is set when the
+request runs: a receipt filed without it joins no run later.
 
 `metadata.session_run` is read by its form, `mcp-` and 40 hexadecimal digits
 (`session_run_of` in `server/tasks/domain/session_runs.py`). The form is not proof that
@@ -398,38 +401,44 @@ When writing a statement over the table:
   statement that filters on a run prunes by month and org and then tests the bloom
   filter on what is left.
 - **Over MCP, a receipted read has the session's run, with exceptions.** The
-  session's run labels an op whose input has a `run_id` field and, by name, each
-  receipted op whose input has none: `search.query`, `knowledge.get`,
-  `memory.get_by_id`, `memory.for_file` and `procedure.match` (`_LABELLED_READS` in
-  `server/transport/mcp_runs.py`, which also lists `knowledge.search`, an op only the
-  assistant toolset serves). The op ledger row of a call names the run its receipts
-  name, and no run where they name `-`.
-  Four kinds of call are filed otherwise: a read that names a `run_id`, under that run;
-  a call of the assistant toolset, under the answer it serves; a call in a session
-  that has no run, under `-`; and a call whose arguments resolve no read scope, under
-  `-`. A session has no run when its calls send no `Mcp-Session-Id` and when its token
-  has no default namespace (`session_label`); a `run.begin` in such a session records
-  no `session_run`. A call's arguments resolve no read scope in three cases: a token
-  pinned to a user names another `user_id`; they name a `read_scope` whose user or
-  session neither they nor the token supply; or the token's own scope needs a user or
-  session they do not name (an `own_session` token with no `session_id`, an `own_user`
-  token with no pin and no `user_id`). The session's run takes its caller from the
-  arguments (`Caller.of_call`), and the read scope gate reads the op's input, so the
-  gate does not see a key the input has no field for. In the first two cases it
+  session's run labels an op whose input has a `run_id` field (`run.*` and `code.*`
+  apart) and, by name, each receipted op whose input has none: `search.query`,
+  `knowledge.get`, `memory.get_by_id`, `memory.for_file` and `procedure.match`
+  (`_LABELLED_READS` in `server/transport/mcp_runs.py`, which also lists
+  `knowledge.search`, an op only the assistant toolset serves). The op ledger row of
+  a call names the run its receipts name, and no run where they name `-`. The
+  exception is a `run_id` named on an op whose input has no such field, as on the
+  reads listed by name: the op ledger row reads the call's arguments and names that
+  run, and the receipt reads the op's input and is filed as if the call named none.
+  Four kinds of call are filed otherwise: a read that names a `run_id` its input has
+  a field for, under that run; a call of the assistant toolset, under the answer it
+  serves; a call in a session that has no run, under `-`; and a call whose arguments
+  resolve no read scope, under `-`. A session has no run when its calls send no
+  `Mcp-Session-Id` and when its token has no default namespace (`session_label`); a
+  `run.begin` in such a session records no `session_run`. A call's arguments resolve
+  no read scope when a token pinned to a user names another `user_id`; when they name
+  a `read_scope` that needs a user or session which neither they nor the token
+  supply, or which they give as `*`; or when the token's own scope needs one they do
+  not name, or give as `*` (an `own_session` token with no `session_id`, an `own_user`
+  token with no pin and no `user_id` or with `user_id: "*"`). The session's run takes
+  its caller from the arguments (`Caller.of_call`), and the read scope gate reads the
+  op's input, so the gate does not see a key the input has no field for. In the first
+  two cases an op whose input has the field is refused; one whose input has none
   resolves the token's own scope, and where the token may call the op under that scope
   the read is served, and the call neither begins nor joins the session's run. Of the
-  reads named above with no `user_id` field, a token narrowed below the namespace may
-  call `knowledge.get`, `memory.get_by_id` and `search.query`, which serve a pinned
-  token as its user; `memory.for_file` is refused for such a token. An op with no
-  `read_scope` field does not see one the arguments name. In the third case the gate
-  cannot complete the scope either: it refuses the other reads named above and serves
-  `knowledge.get`, which then has no session run and gets no receipt
-  ([what gets none](#what-gets-none)). For a minute after a web process failed to
-  begin the session's run, the session's reads that reach that process are filed under
-  `-` too (`run_id_for`). A `run.begin` in that minute still records the session's run:
-  the id is the same on every process, and the reads after the minute, or on another
-  process, carry it. A run opened with `run.begin` is read through its own id and the
-  session's run its row names, as the statement above does.
+  reads named above with no `user_id` field, `knowledge.get`, `memory.get_by_id` and
+  `search.query` serve a token pinned to a user as that user, unless its scope is
+  `own_session`; `memory.for_file` is refused for every token narrowed below the
+  namespace. An op with no `read_scope` field does not see one the arguments name. In
+  the third case, and in the first for an `own_session` token, the gate cannot
+  complete the scope either: it serves `knowledge.get`, which then has no session run
+  and gets no receipt ([what gets none](#what-gets-none)), and refuses the other four
+  reads. For up to a minute after a web process failed to begin the session's run,
+  the session's reads that reach that process are filed under `-` too (`run_id_for`).
+  A `run.begin` in that minute still records the session's run: the id is the same on
+  every process, and the reads after the minute, or on another process, carry it. A
+  run opened with `run.begin` is read through its own id and the session's run its row
+  names, as the statement above does.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.

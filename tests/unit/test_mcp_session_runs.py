@@ -724,8 +724,8 @@ def test_the_caller_is_the_one_the_calls_read_scope_resolves(
     claims: dict[str, str], arguments: dict[str, str], expected: Any
 ) -> None:
     """The caller is resolved from the call's arguments. None is a call with no run, not
-    a refused call: the gate reads the op's input, and admits an op outside `SCOPED_OPS`
-    under a scope that does not resolve, so a call can be served where this answers None."""
+    a refused call: the gate reads the op's input, and admits `knowledge.get`, which is
+    outside `SCOPED_OPS`, so a call can be served where this answers None."""
     from server.auth.jwt import AuthInfo
 
     auth = AuthInfo(
@@ -828,9 +828,10 @@ def test_a_read_whose_arguments_resolve_no_scope_is_served_with_no_run(
 
 def test_a_pinned_token_naming_another_user_is_served_by_the_ops_the_page_names() -> None:
     """The gate refuses a pinned token that names another user where the op's input has
-    a user field. It serves the call on an op that takes the session's run, has no such
-    field and may be called by a token narrowed below the namespace. `knowledge.search`
-    is one, and MCP serves it only to the assistant toolset, whose sessions have no run."""
+    a user field. Where the token's scope is not `own_session`, it serves the call on an
+    op that takes the session's run, has no such field and may be called by a token
+    narrowed below the namespace. `knowledge.search` is one, and MCP serves it only to
+    the assistant toolset, whose sessions have no run."""
     from server.identity.domain.read_scope import honours_read_scope
 
     reached = {
