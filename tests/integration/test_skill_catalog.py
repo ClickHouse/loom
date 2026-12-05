@@ -41,6 +41,7 @@ MISSING = {
     "description": "",
     "frontmatter": {},
     "notice": "",
+    "binding": {"namespace": "", "writable": False},
     "content": "",
     "files": [],
     "origin": {"source": {"repo": "", "path": "", "commit": ""}},

@@ -17,7 +17,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespace` | `str` | required | The namespace the folder is checked for. |
 | `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it. |
 
 | Output field | Type | Meaning |
@@ -104,6 +104,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `description` | `str` | The frontmatter's `description`. |
 | `frontmatter` | `dict[str, Any]` | The mapping the frontmatter of `SKILL.md` loads to. |
 | `notice` | `str` | What to know before reading the text: for a built-in, the server's version and how this server serves the skill (`mentor.guide`, the MCP skills extension, or not at all while `mcp_skills_enabled` is off), never what a client loaded. |
+| `binding` | `SkillBinding` | What `{{loom.skill_namespace}}` means for this caller, as `{namespace, writable}`. |
 | `content` | `str` | `SKILL.md`, as stored. |
 | `files` | `list[SkillFileEntry]` | Every other file of the skill, by path, each as `{path, bytes, sha256, text}`; with `path`, that file alone. |
 | `origin` | `SkillOrigin` | Where the files come from, as `source: {repo, path, commit}`; for a built-in, its tracked path at the serving build's commit, with `repo` empty. |

@@ -1076,6 +1076,10 @@
               "body",
               "options"
             ],
+            "source_worker_link": [
+              "body",
+              "options"
+            ],
             "source_worker_preview": [
               "body",
               "options"
@@ -1093,6 +1097,10 @@
               "options"
             ],
             "source_worker_stored": [
+              "body",
+              "options"
+            ],
+            "source_worker_unlink": [
               "body",
               "options"
             ],
