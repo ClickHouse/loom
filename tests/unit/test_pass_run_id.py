@@ -36,8 +36,8 @@ NOT_PASSES = [
 
 def test_the_pass_id_shape_is_exact() -> None:
     """`cur-` and ten digits, nothing else. A looser shape would refuse an agent's own
-    run id (`cur-123`), and a shape that took a session's id would stop the transport
-    from closing its run."""
+    run id (`cur-123`), and a shape that took a session's id would refuse a caller's
+    `run.complete` and `run.grade` on its MCP session's run."""
     assert is_pass_run_id(PASS)
     assert is_pass_run_id("cur-0000000000")
     assert [v for v in NOT_PASSES if is_pass_run_id(v)] == []
