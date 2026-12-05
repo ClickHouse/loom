@@ -1182,7 +1182,7 @@ class _PacedWorker(_Worker):
         super().__init__()
         self.texts = {i: f"text of {i}" for i in ids}
         self.turns = turns or {}
-        self.errors: dict[str, Exception] = {}
+        self.errors: dict[str, BaseException] = {}
         self.started: list[str] = []
         self.finished: list[str] = []
         self.cancelled = 0
@@ -1464,6 +1464,21 @@ async def test_an_error_in_one_request_is_raised_once_the_others_finish(world, m
     with pytest.raises(RuntimeError, match="store read failed"):
         await world.turn(detail)
     assert worker.started == ["doc:0", "doc:1"] and worker.finished == ["doc:1"]
+    assert worker.inflight == 0 and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_another_requests_error_is_what_the_turn_raises(
+    world, monkeypatch
+) -> None:
+    # doc:0 fails first; doc:1, still in flight, then sees the pass stopped.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    worker.errors = {
+        "doc:0": RuntimeError("store read failed"),
+        "doc:1": pass_context.PassStopped(),
+    }
+    with pytest.raises(pass_context.PassStopped):
+        await world.turn()
     assert worker.inflight == 0 and not world.listings
 
 

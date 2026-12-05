@@ -543,7 +543,7 @@ class _Visits:
     def __init__(self, limit: int) -> None:
         self.limit = limit
         self.running: set[asyncio.Task[None]] = set()
-        self.error: BaseException | None = None  # the first a request raised
+        self.error: BaseException | None = None  # the first a request raised, or a stop
 
     async def settle(self, until: int) -> None:
         """Take the outcome of every finished request, waiting until at most `until` are
@@ -553,8 +553,8 @@ class _Visits:
                 self.running.discard(task)
                 if task.cancelled():
                     continue
-                if (error := task.exception()) is not None:
-                    self.error = self.error or error
+                if (error := task.exception()) is not None and _outranks(error, self.error):
+                    self.error = error
             if len(self.running) <= until:
                 return
             await asyncio.wait(self.running, return_when=asyncio.FIRST_COMPLETED)
@@ -580,6 +580,12 @@ class _Visits:
         except asyncio.CancelledError:
             await self.cancel()
             raise
+
+
+def _outranks(error: BaseException, kept: BaseException | None) -> bool:
+    """The error a turn raises: the first, unless a later one is a stop (`PassStopped`, not
+    an `Exception`), which the pass must see rather than record as a failed turn."""
+    return kept is None or (isinstance(kept, Exception) and not isinstance(error, Exception))
 
 
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
