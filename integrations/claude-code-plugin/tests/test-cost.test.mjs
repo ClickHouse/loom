@@ -382,6 +382,10 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `make install test; pytest ${FILE}`,
     `make install testall; pytest ${FILE}`,
     `gradle install test; pytest ${FILE}`,
+    // So is `test` after no letter inside a word, which no other rule reads as a run.
+    `make run-testsuite; pytest ${FILE}`,
+    `go build ./internal/testutil/...; pytest ${FILE}`,
+    `npm run build:testdata; pytest ${FILE}`,
     // The run may not start where `&&` or `||` joins it to a command that is no set-up, and after `&`
     // or a pipe that command runs beside it: on the run's line or at the end of the line before it,
     // with or without a comment between them.
@@ -428,6 +432,10 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `pytest ${FILE} -k "parse and (empty or nested)" -q`,
     // Run elsewhere, or not run.
     `docker exec app pytest ${FILE}`,
+    // What follows `ssh`, `docker`, `podman` or `kubectl` anywhere before the run may run elsewhere.
+    `docker compose up -d db; pytest ${FILE}`,
+    `ssh build 'make assets'; pytest ${FILE}`,
+    `export NOTE="see kubectl logs"; pytest ${FILE}`,
     `echo "pytest ${FILE}"`,
     `grep -rn pytest ${FILE}`,
     "make test",
