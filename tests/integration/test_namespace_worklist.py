@@ -371,7 +371,9 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     resolved = tenant.row("conflict/resolved", "conflicted")
     tenant.row("conflict/deleted", "conflicted")
     kept = tenant.row("conflict/kept", "conflicted")
-    tenant.remember("proposal/rejected", "the staging cluster is rebuilt weekly", proposed=True)
+    unwanted = tenant.remember(
+        "proposal/rejected", "the staging cluster is rebuilt weekly", proposed=True
+    )
     tenant.remember("proposal/deleted", "invoices are archived after ninety days", proposed=True)
     waiting = tenant.remember(
         "proposal/kept", "release notes are drafted on fridays", proposed=True
@@ -388,7 +390,12 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     )
     decided = tenant.call(
         "memory.proposal_decide",
-        {"memory_keys": ["proposal/rejected"], "decision": "reject", "reason": "not this team's"},
+        {
+            "memory_keys": ["proposal/rejected"],
+            "decision": "reject",
+            "approved_sha256": {"proposal/rejected": unwanted["content_sha256"]},
+            "reason": "not this team's",
+        },
     )
     assert decided["decided"] == 1, decided
     tenant.call("memory.delete", {"agent": "bot", "memory_key": "proposal/deleted"})

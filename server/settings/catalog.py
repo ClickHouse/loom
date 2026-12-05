@@ -3401,6 +3401,15 @@ class MemorySettings(BaseModel):
     # alone decides.
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
+    # ---- curator ----
+    # The deployment's switch for the curator's scheduled pass, which records what
+    # curator.status counts in each namespace whose curator mode is not `off`. Off, no
+    # namespace's mode runs a pass.
+    curator_enabled: bool = False
+    # Seconds between two passes of one namespace (at least 3600). The worker checks every
+    # 300 s which namespaces are due.
+    curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
+
     # ---- memory chunks ----
     # Max ~800-char verbatim chunks one set_from_messages call writes (512 ≈
     # 400K chars; agent transcripts run ~190K chars a session at the median).
@@ -3458,7 +3467,8 @@ class MemorySettings(BaseModel):
     memory_proposals_policy_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # A listing reads at most this many proposals before `only` / `limit` — the graded
     # counts are read for all of them; a namespace holding more on trial than this is a
-    # queue nobody is deciding, not a page.
+    # queue nobody is deciding, not a page. A decision whose keys hold more pending
+    # proposals than this is refused with a 422.
     memory_proposals_scan_cap: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
     # read leg.
@@ -7064,6 +7074,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
     "knowledge.citations.check": {"bulk": 750},
+    # "assigned": a source assigned to a worker subject, whose copies the request retires
+    # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
+    # hand and one count. Not measured.
+    "knowledge.source.remove": {"assigned": 25000},
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
