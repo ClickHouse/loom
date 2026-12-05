@@ -236,12 +236,18 @@ async fn failed_traversal_is_rejected_before_upload() {
 #[cfg(unix)]
 #[tokio::test]
 async fn retarget_during_read_keeps_bytes_and_uri_on_the_resolved_target() {
+    if run_in_subprocess(
+        "knowledge_files::asynchronous::retarget_during_read_keeps_bytes_and_uri_on_the_resolved_target",
+        "LOOM_FIFO_RETARGET_CHILD",
+    ) {
+        return;
+    }
     use std::{
         ffi::CString,
         io::Write,
         os::unix::{ffi::OsStrExt, fs::symlink},
     };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = subprocess::fifo_dir();
     let target = dir.path().join("first.fifo");
     let second = file(&dir, "second.pdf");
     let link = dir.path().join("input.multi.pdf");
@@ -264,6 +270,27 @@ async fn retarget_during_read_keeps_bytes_and_uri_on_the_resolved_target() {
         symlink(second, input).unwrap();
         output.write_all(BYTES).unwrap();
     });
+    subprocess::setup_failure();
+    if subprocess::fault() == "absent-reader" {
+        println!("FIFO reader absent");
+        writer.await.unwrap();
+        panic!("FIFO writer completed without a reader");
+    }
+    if subprocess::fault() == "early-error" {
+        let failure = server
+            .client()
+            .knowledge_start_file_ingest_with_options(
+                &link,
+                FileIngestOptions::default().expected_revision(-1),
+            )
+            .await
+            .unwrap_err();
+        assert_failure(&failure, "prepare", false, None);
+        assert!(matches!(underlying(&failure.error), Error::Input(_)));
+        no_request(&server).await;
+        println!("FIFO preparation rejected");
+        panic!("FIFO preparation error before opening reader");
+    }
     server
         .client()
         .knowledge_start_file_ingest(&link)
@@ -1291,9 +1318,15 @@ fn fifo_writer(
 #[cfg(unix)]
 #[test]
 fn fifo_cleanup_releases_a_late_reader_without_a_heartbeat() {
+    if run_in_subprocess(
+        "knowledge_files::asynchronous::fifo_cleanup_releases_a_late_reader_without_a_heartbeat",
+        "LOOM_FIFO_LATE_CHILD",
+    ) {
+        return;
+    }
     use std::os::unix::ffi::OsStrExt;
     for disconnected in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = subprocess::fifo_dir();
         let path = dir.path().join("late.pdf");
         let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: cpath is a live NUL-terminated path owned by this fixture.
@@ -1312,6 +1345,12 @@ fn fifo_cleanup_releases_a_late_reader_without_a_heartbeat() {
 #[cfg(unix)]
 #[test]
 fn reading_a_file_does_not_block_the_async_executor() {
+    if run_in_subprocess(
+        "knowledge_files::asynchronous::reading_a_file_does_not_block_the_async_executor",
+        "LOOM_FIFO_EXECUTOR_CHILD",
+    ) {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
@@ -1319,7 +1358,7 @@ fn reading_a_file_does_not_block_the_async_executor() {
         .unwrap();
     runtime.block_on(async {
         use std::os::unix::ffi::OsStrExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = subprocess::fifo_dir();
         let path = dir.path().join("pipe.pdf");
         let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: cpath is a live NUL-terminated path; mkfifo does not retain its pointer.
@@ -1338,11 +1377,21 @@ fn reading_a_file_does_not_block_the_async_executor() {
             blocked.recv().unwrap();
         });
         entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        subprocess::setup_failure();
+        if subprocess::fault() == "absent-reader" {
+            drop(sender);
+            drop(release);
+            println!("FIFO reader absent");
+            writer.join().unwrap();
+            panic!("FIFO writer completed without a reader");
+        }
+        let options = if subprocess::fault() == "early-error" {
+            FileIngestOptions::default().expected_revision(-1)
+        } else {
+            FileIngestOptions::default().source_uri(URI)
+        };
         let (result, ()) = tokio::join!(
-            client.knowledge_start_file_ingest_with_options(
-                &path,
-                FileIngestOptions::default().source_uri(URI),
-            ),
+            client.knowledge_start_file_ingest_with_options(&path, options),
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 let _ = sender.send(());
@@ -1351,6 +1400,13 @@ fn reading_a_file_does_not_block_the_async_executor() {
             }
         );
         blocker.await.unwrap();
+        if subprocess::fault() == "early-error" {
+            let failure = result.as_ref().unwrap_err();
+            assert_failure(failure, "prepare", false, None);
+            assert!(matches!(underlying(&failure.error), Error::Input(_)));
+            no_request(&server).await;
+            println!("FIFO preparation rejected");
+        }
         let heartbeat = writer.join().unwrap();
         result.unwrap();
         assert!(heartbeat, "file read blocked the runtime's heartbeat");

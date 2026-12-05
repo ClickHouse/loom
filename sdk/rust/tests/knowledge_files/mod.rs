@@ -9,6 +9,9 @@ use std::{error::Error as _, path::Path};
 
 mod asynchronous;
 
+#[cfg(unix)]
+mod subprocess;
+
 #[cfg(feature = "blocking")]
 mod synchronous;
 
@@ -199,14 +202,10 @@ fn run_in_subprocess(test: &str, marker: &str) -> bool {
     if std::env::var_os(marker).as_deref() == Some(std::ffi::OsStr::new(test)) {
         return false;
     }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--test-threads=1", "--nocapture"])
-        .env(marker, test)
-        .output()
-        .unwrap();
+    let (output, timed_out) = subprocess::run(test, marker, "", Duration::from_secs(10));
     assert!(
-        output.status.success(),
-        "child test {test} failed: {}\nstdout:\n{}\nstderr:\n{}",
+        !timed_out && output.status.success(),
+        "child test {test} failed (deadline exceeded: {timed_out}): {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
