@@ -100,11 +100,12 @@
                 "runs",
                 "namespace_health",
                 "namespace_guide",
-                "mentor"
+                "mentor",
+                "other_namespaces"
               ],
               "type": "string"
             },
-            "maxItems": 12,
+            "maxItems": 13,
             "type": "array"
           },
           "include_decisions": {
