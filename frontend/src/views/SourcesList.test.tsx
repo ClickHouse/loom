@@ -377,6 +377,31 @@ describe("SourcesList", () => {
     ).toBeInTheDocument();
   });
 
+  it("says an assigned source's copies were removed because nobody checked its connection", async () => {
+    const assigned = {
+      ...LISTED.sources[0]!,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:fleet:scout",
+      managed_by: "sa:host-control",
+    };
+    const sync = { ...assigned.sync, status: "ok", last_synced_at: "2026-03-02T09:00:00+00:00" };
+    const expired = { ...sync, verified_at: sync.last_synced_at, copies_expired_at: "2026-03-09T09:20:00+00:00" };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...assigned, name: "expired-notes", sync: expired },
+        { ...assigned, name: "served-notes", sync: { ...sync, verified_at: sync.last_synced_at } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "expired-notes" })).closest("li")!;
+    expect(row).toHaveTextContent(
+      "Copies removed: the connection was not checked for 7 days. They are imported again at the next sync.",
+    );
+    expect(screen.getByRole("button", { name: "served-notes" }).closest("li")).not.toHaveTextContent("Copies removed");
+  });
+
   it("offers a reader no action on an assigned source", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
     sources.listKnowledgeSources.mockResolvedValue({

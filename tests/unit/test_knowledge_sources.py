@@ -340,7 +340,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # The pending count is shown, never the mined documents' addresses.
     # The three fields only a source assigned to a worker subject fills stay empty.
-    assigned_only = {"reason", "verified_at", "next_due_at"}
+    assigned_only = {"reason", "verified_at", "copies_expired_at", "next_due_at"}
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")

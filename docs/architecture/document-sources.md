@@ -414,6 +414,86 @@ retirement worker that found its queue empty sleeps its idle interval before its
 pass, so the bound is that interval when it is the longer one:
 `LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS`, 1800 s at its default.
 
+### Copies of a connection nobody verified
+
+An assigned source's copies are served for a bounded time after its connection was last
+verified: `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`, 604,800 s (seven days) at
+its default and never under 3,600 s. The time counts from `sync.verified_at`, the last
+turn its worker subject ended without an error, or from the source's creation when no
+turn ever ended so or the source has no state. Past the bound the
+`knowledge_source_retire` worker queues a retirement entry with `reason` `expired`, and
+the queue retires the copies as it does for a removal.
+
+This is the one exception to the rule that Loom deletes only what its writer asked to
+delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
+retirement. A copy is served to every reader of the namespace on the strength of the
+worker subject's last read, and `verified_at` is that subject's own statement, no
+evidence of a reader's permission. When the statement stops being renewed, Loom has
+nothing that says the documents still exist upstream or that the account may still read
+them, so it stops serving them. The exception is narrow by its selection: the entry
+retires what a removal's entry does, the live rows of the source's key range
+(`source-doc:<source id>:`) that carry the sync worker's actor. A document a person or
+an agent wrote carries its writer's actor and is not selected, whatever its address or
+tags.
+
+The bound covers three cases:
+
+- **A worker that stopped.** Its sources keep their last status, often `ok`, and no turn
+  ends.
+- **A connection that waits for a person.** `needs_reconnect` starts no turn until
+  somebody reconnects the account. An upstream that withdraws the account's access
+  reaches Loom as `needs_reconnect`, so the bound is how long those copies are served.
+- **A source blocked by a changed mapping.** `blocked` with `mapping_changed` holds every
+  source of that connection at once, so all of them expire together when the mapping is
+  not approved within the bound.
+
+A turn that ends with an error does not renew `verified_at`, so a source whose turns
+keep failing expires too. A refusal on Loom's side is a count, not an error
+(`over_cap`, `over_budget`): a source at its document limit whose turns end clean keeps
+its copies. A paused source is not claimed, so it expires once the bound passes.
+
+Each pass of the worker reads, before its queue, one page of the active assigned sources
+of every org: one statement, 1,000 rows at most, ordered by the org's SHA-256, the
+namespace and the name, then one read of the sync states per namespace in the page. For
+a source past the bound it reads whether one copy is live and whether a turn holds the
+source's lease. A source with no copy gets no entry. A source with a turn in flight is
+left for a later pass. For the rest, under the namespace's source lease and behind the
+erasure fence, the pass reads the row and its state again, writes `copies_expired_at`
+and an empty `last_full_at` to the state, and queues the entry. The row stays active
+with its name, status and registration, and the worker does not hold back an `expired`
+entry for an active row, as it does a `removed` one. A source whose entry is pending is
+not queued again, which would move the age that clears the entry.
+
+While the entry is pending no turn of the source is claimed. The entry is cleared as a
+removal's is, once no copy is live and it is older than a turn's bound plus 60 seconds.
+The next turn is then a full one: it lists everything, and each document is converted
+and embedded again. That import is what an expiry costs.
+
+The scan fails closed and never widens. A read that fails (the page, the states, the
+copy read or the lease read) ends the scan for that pass with nothing more queued and
+the pass noted `SYNC_FAILED`; the queue still runs. A source that cannot be expired this
+pass (its namespace is being erased, or its source lease is busy) is noted the same way,
+skipped, and read again on the next sweep.
+
+The scan starts no namespace after 15 seconds of the pass and resumes where it stopped.
+Its position (the org's hash, the namespace and the name) is kept in the worker's resume
+cursor after the queue's position, in the cursor's second string. A build without the
+scan reads that whole string as the queue's position, where it sorts as its start does,
+and writes the cursor back without the rest, so during a rolling upgrade the queue reads
+the same page and the scan starts over. A
+deployment with more than 1,000 assigned sources is swept over several passes, one page
+each, a sync interval apart; the worker idles only when its queue is empty and the scan
+is back at its start. So a source's copies are served for the bound plus at most one
+sweep.
+
+Lowering the setting retires, on the next sweep, the copies of every source not verified
+within the new value. The worker's pass is private, so its status row carries no counts;
+the pass writes one log line with three of them and no name: `expired_silent` (sources
+expired while `ok`, `importing` or `failed`: their worker stopped), `expired_waiting`
+(expired while `needs_reconnect`, `blocked` or paused: a person must act) and
+`silent_over_day` (sources still inside the bound, `ok` or `importing`, not verified for
+more than a day).
+
 ## Items and links
 
 A source's items are its things to read, of mixed types:

@@ -6184,6 +6184,7 @@ type KnowledgeSourceSync struct {
 	Status             *string           `json:"status,omitempty"`
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
+	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`

@@ -3898,6 +3898,12 @@
           "type": "integer",
           "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times `knowledge_source_worker_turn_concurrency` plus room for live reads."
         },
+        "knowledge_source_worker_copy_max_age_seconds": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds the copies of a source assigned to a worker subject are served after its worker last ended a turn without an error (`sync.verified_at`; a source never verified counts from its creation). Past it the cleanup pass retires the copies and the worker's next turn imports them again, a full listing with its embeddings. Lowering it retires the copies of every source not verified within the new value."
+        },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,
