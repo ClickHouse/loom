@@ -341,24 +341,6 @@ def test_generated_fixture_has_its_own_check_target(monkeypatch, tmp_path) -> No
     assert target.read_text() == "stale"
 
 
-def test_generated_models_reach_helpers_in_a_separate_module(monkeypatch) -> None:
-    """The checked-in model file and its helpers are two files, each under the
-    static analyser's per-file source limit; a `--out` preview stays one file."""
-    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
-    models = gen.build(helpers_inline=False)
-    defaults = gen.build_defaults()
-    assert "use crate::wire_defaults::*;" in models
-    assert "\nfn default_" not in models
-    assert "#![allow(dead_code)]" in defaults
-    assert "use crate::wire_models::*;" in defaults
-    attrs = set(re.findall(r'default = "(default_[a-z0-9_]+)"', models))
-    assert attrs
-    assert all(f"pub(crate) fn {name}(" in defaults for name in attrs)
-    for text in (models, defaults):
-        assert len(text.encode()) < 2 * 1024 * 1024
-    assert "\nfn default_" in gen.build()
-
-
 def test_subset_generation_requires_a_separate_output() -> None:
     with pytest.raises(SystemExit, match="2"):
         gen.main(["--ops", "memory.get"])
@@ -613,7 +595,7 @@ def test_one_inserted_field_changes_only_its_own_lines_in_every_sdk(monkeypatch)
     assert changed_lines(before["python-client"], after["python-client"]) == 0
     assert changed_lines(before["typescript"], after["typescript"]) <= 2
     assert changed_lines(before["ruby"], after["ruby"]) == 0
-    assert changed_lines(before["go"], after["go"]) <= 4
+    assert changed_lines(before["go"], after["go"]) == 1
 
     def helpers(text: str) -> set[str]:
         return set(re.findall(r"^fn (default_[a-z0-9_]+)\(\)", text, re.M))
