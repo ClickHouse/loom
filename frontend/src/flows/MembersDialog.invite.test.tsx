@@ -40,6 +40,7 @@ const invited = {
 beforeEach(() => {
   vi.mocked(api.createGrant).mockClear();
   vi.mocked(invites.invite).mockReset();
+  vi.mocked(invites.listInvites).mockReset().mockResolvedValue({ rows: [], truncated: false });
   useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["ADMIN"] } });
 });
 afterEach(() => cleanup());
@@ -121,6 +122,28 @@ describe("MembersDialog invites a person", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
     expect(screen.queryByText(link)).toBeNull();
+  });
+
+  it("lists no other namespace's open invitations while its own are read", async () => {
+    const row = {
+      invite_id: "abc",
+      email: "pat@example.com",
+      role: "writer" as const,
+      created_by: "ann",
+      created_at: "2026-12-04T12:00:00Z",
+      expires_at: "2026-12-11T12:00:00Z",
+      stopped: false,
+    };
+    vi.mocked(invites.listInvites).mockImplementation((scope) =>
+      scope.namespace === "team" ? Promise.resolve({ rows: [row], truncated: false }) : new Promise(() => {}),
+    );
+    const dialog = (namespace: string) => (
+      <MembersDialog open onOpenChange={() => {}} org="dev" namespace={namespace} kind="memory" />
+    );
+    const { rerender } = render(dialog("team"));
+    expect(await screen.findByRole("region", { name: "Open invitations" })).toHaveTextContent("pat@example.com");
+    rerender(dialog("other"));
+    expect(screen.queryByText("pat@example.com")).toBeNull();
   });
 
   it("grants a service account through grants.create, as typed", async () => {

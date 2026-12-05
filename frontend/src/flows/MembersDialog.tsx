@@ -516,7 +516,7 @@ export function MembersDialog({
         {cut && (
           <p className="mb-3 text-xs text-text-muted">{`Only the first ${fmtInt(GRANTS_READ)} grants were read.`}</p>
         )}
-        {canManage && <OpenInvitations scope={{ org, namespace }} version={invited} onJoined={load} />}
+        {canManage && <OpenInvitations key={rowsKey} scope={{ org, namespace }} version={invited} onJoined={load} />}
         {pendingRows.length > 0 && (
           <div className="mb-4">
             <div className="mb-2 text-xs font-medium text-info">{`Pending requests (${fmtInt(pendingRows.length)})`}</div>
