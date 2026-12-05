@@ -1194,17 +1194,35 @@ describe("ReviewQueue", () => {
     "definition draft inspector exposes all content before promotion (%s)",
     async (source_kind) => {
       const body = "Count only completed orders. ".repeat(20) + "Do not count refunded orders.";
-      const evidence = {
-        ...(source_kind === "knowledge_gap"
-          ? { gap_id: "gap-orders" }
-          : { sql: "SELECT count() FROM orders WHERE status = ?" }),
-        tables: ["orders", "refunds"],
-        columns: ["orders.status", "orders.total", "refunds.order_id"],
-      };
+      // The stored shapes: a gap rests on its id; query history on the source's log record.
+      const gap = source_kind === "knowledge_gap";
+      const evidence = gap
+        ? { gap_id: "gap-orders" }
+        : {
+            sql: "SELECT count() FROM shop.orders WHERE status = ?",
+            lists_from: "query_log",
+            tables_capped: false,
+            columns_capped: true,
+            tables: ["shop.orders", "shop.refunds"],
+            columns: ["shop.orders.status", "shop.orders.total", "shop.refunds.order_id"],
+          };
       const value = { term: "Completed orders", aliases: ["Finished orders"], body, rests_on: evidence };
+      const rationale = `A model wrote the term, aliases and body. It did not write the evidence they rest on. ${
+        gap
+          ? ""
+          : "The SQL, tables and columns come from the source's query log, for the latest run of this query. A list is cut at its limit: the source read more than it names. "
+      }Requires admin review.`;
       vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
       vi.mocked(listLearnings).mockResolvedValue({
-        rows: [{ ...learning("definition/orders"), memory_type: "definition", source_kind, proposed_value: value }],
+        rows: [
+          {
+            ...learning("definition/orders"),
+            memory_type: "definition",
+            source_kind,
+            proposed_value: value,
+            rationale,
+          },
+        ],
       });
       vi.mocked(reviewLearning).mockClear();
       vi.mocked(reviewLearning).mockResolvedValue({
@@ -1219,6 +1237,10 @@ describe("ReviewQueue", () => {
       await user.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
       const expand = screen.getByRole("button", { name: "Review full definition" });
       expect(expand).toHaveAttribute("aria-expanded", "false");
+      // Who wrote what, and what made the draft, read on the collapsed row.
+      expect(screen.getByText(rationale)).toBeVisible();
+      expect(screen.getByText(gap ? "Drafted from a knowledge gap" : "Drafted from query history")).toBeVisible();
+      expect(screen.queryByText(source_kind)).toBeNull();
       await user.click(expand);
       expect(screen.getByRole("button", { name: "Hide full definition" })).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByText((_, element) => element?.textContent === JSON.stringify(value, null, 2))).toBeVisible();
