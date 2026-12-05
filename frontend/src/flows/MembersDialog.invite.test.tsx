@@ -23,7 +23,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 vi.mock("../api/invites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/invites")>()),
   invite: vi.fn(),
-  listInvites: vi.fn(async () => ({ rows: [] })),
+  listInvites: vi.fn(async () => ({ rows: [], truncated: false })),
 }));
 
 const invited = {
@@ -55,7 +55,7 @@ describe("MembersDialog invites a person", () => {
   it("shows an email's invitation link and lists it as open", async () => {
     vi.mocked(invites.invite).mockResolvedValue(invited);
     vi.mocked(invites.listInvites)
-      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [], truncated: false })
       .mockResolvedValue({
         rows: [
           {
@@ -67,6 +67,7 @@ describe("MembersDialog invites a person", () => {
             expires_at: "2026-12-11T12:00:00Z",
           },
         ],
+        truncated: false,
       });
     await add("pat@example.com");
     expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "pat@example.com", "writer");

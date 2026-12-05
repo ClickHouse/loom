@@ -3445,6 +3445,7 @@ export interface InviteEntry {
 
 export interface GrantsListInvitesOutput {
   rows: InviteEntry[];
+  truncated?: boolean;
 }
 
 export interface GrantsPendingForMeInput {

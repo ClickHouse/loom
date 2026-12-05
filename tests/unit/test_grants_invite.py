@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import smtplib
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import replace
@@ -586,6 +587,23 @@ async def test_a_link_stops_with_its_makers_account(world: World, ended: str) ->
     assert world.grants == [] and world.invites[domain.invite_id(secret)].state == "open"
 
 
+@pytest.mark.asyncio
+async def test_a_list_past_its_cap_says_it_was_cut(world: World) -> None:
+    made = datetime.now(UTC)
+    for n in range(mod._LISTED + 1):
+        world.invites[f"i{n}"] = domain.Invite(
+            org="o", namespace="ns", invite_id=f"i{n}", email=f"p{n}@example.com",
+            role="writer", created_by="admin-ann", created_at=made,
+            expires_at=int(time.time()) + 3600,
+        )  # fmt: skip
+    scope = GrantsListInvitesInput(org="o", namespace="ns")
+    listed = await mod.handle_grants_list_invites(scope)
+    assert (len(listed.rows), listed.truncated) == (mod._LISTED, True)
+    del world.invites["i0"]
+    listed = await mod.handle_grants_list_invites(scope)
+    assert (len(listed.rows), listed.truncated) == (mod._LISTED, False)
+
+
 @pytest.mark.parametrize("ended", ["lowered", "disabled", "revoked"])
 @pytest.mark.asyncio
 async def test_a_link_whose_maker_no_longer_stands_is_not_listed(world: World, ended: str) -> None:
@@ -773,14 +791,17 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
 async def test_a_send_past_the_timeout_is_reported_not_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The bound is the whole send's: the invite answers only after it."""
-    monkeypatch.setattr(invite_mail, "_send", lambda msg: time.sleep(0.5))
+    """The bound is the whole send's: the invite answers only after it. A send that is
+    never bounded hangs here rather than passing."""
+    held = threading.Event()
+    monkeypatch.setattr(invite_mail, "_send", lambda msg: held.wait())
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     monkeypatch.setattr(settings, "smtp_timeout_seconds", 0.05)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
-    began = time.monotonic()
-    assert await invite_mail.send_invite("m@example.com", **args) is False
-    assert time.monotonic() - began < 0.4
+    try:
+        assert await invite_mail.send_invite("m@example.com", **args) is False
+    finally:
+        held.set()
 
 
 def test_a_mail_server_url_of_another_scheme_is_refused_at_load() -> None:

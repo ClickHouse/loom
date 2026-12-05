@@ -54,7 +54,7 @@ const open = {
 
 describe("OpenInvitations", () => {
   it("lists the open invitations and cancels one", async () => {
-    vi.mocked(listInvites).mockResolvedValue({ rows: [open] });
+    vi.mocked(listInvites).mockResolvedValue({ rows: [open], truncated: false });
     const user = userEvent.setup();
     render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} />);
     await user.click(await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" }));
@@ -65,7 +65,7 @@ describe("OpenInvitations", () => {
   it("says a failed read failed, not that there are none, and reads again on Retry", async () => {
     vi.mocked(listInvites)
       .mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants unreadable" }))
-      .mockResolvedValueOnce({ rows: [{ ...open, email: "lee@example.com" }] });
+      .mockResolvedValueOnce({ rows: [{ ...open, email: "lee@example.com" }], truncated: false });
     const user = userEvent.setup();
     render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the invitations: grants unreadable");
@@ -75,7 +75,7 @@ describe("OpenInvitations", () => {
 
   it("says a failed re-read failed while it still lists the last read", async () => {
     vi.mocked(listInvites)
-      .mockResolvedValueOnce({ rows: [open] })
+      .mockResolvedValueOnce({ rows: [open], truncated: false })
       .mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants unreadable" }));
     const scope = { org: "dev", namespace: "team" };
     const { rerender } = render(<OpenInvitations scope={scope} version={0} />);
@@ -83,6 +83,12 @@ describe("OpenInvitations", () => {
     rerender(<OpenInvitations scope={scope} version={1} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't refresh the invitations: grants unreadable");
     expect(screen.getByText("pat@example.com")).toBeInTheDocument();
+  });
+
+  it("says when the server read only the newest invitations", async () => {
+    vi.mocked(listInvites).mockResolvedValue({ rows: [open], truncated: true });
+    render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} />);
+    expect(await screen.findByText("Only the newest 200 invitations were read.")).toBeInTheDocument();
   });
 });
 

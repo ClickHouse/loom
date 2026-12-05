@@ -33,7 +33,10 @@ export function invite(id: Scope, to: string, role: GrantRole): Promise<InviteRe
   return post("/v1/grants.invite", { org: id.org, namespace: id.namespace, to, role });
 }
 
-export function listInvites(id: Scope): Promise<{ rows: OpenInvite[] }> {
+/** How many open invitations the server reads, newest first. */
+export const INVITES_READ = 200;
+
+export function listInvites(id: Scope): Promise<{ rows: OpenInvite[]; truncated: boolean }> {
   return post("/v1/grants.list_invites", { org: id.org, namespace: id.namespace });
 }
 

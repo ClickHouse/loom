@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { cancelInvite, inviteLink, listInvites, type InviteResult, type OpenInvite } from "../api/invites";
+import {
+  cancelInvite,
+  INVITES_READ,
+  inviteLink,
+  listInvites,
+  type InviteResult,
+  type OpenInvite,
+} from "../api/invites";
 import { errorLine } from "../lib/errorWords";
 import { absoluteTime, fmtInt } from "../lib/format";
 import { CopyButton } from "./CopyButton";
@@ -34,6 +41,7 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
  *  failed read with Retry. `version` changes to read them again after an invitation is made. */
 export function OpenInvitations({ scope, version }: { scope: Scope; version: number }) {
   const [rows, setRows] = useState<OpenInvite[]>([]);
+  const [cut, setCut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
@@ -43,6 +51,7 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
       .then((r) => {
         if (!live) return;
         setRows(r.rows);
+        setCut(r.truncated);
         setError(null);
       })
       .catch((e: unknown) => live && setError(errorLine(e, { read: true })));
@@ -101,6 +110,9 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
               </li>
             ))}
           </ul>
+          {cut && (
+            <p className="mt-1 text-xs text-text-muted">{`Only the newest ${fmtInt(INVITES_READ)} invitations were read.`}</p>
+          )}
         </>
       )}
     </section>

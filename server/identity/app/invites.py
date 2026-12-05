@@ -2,9 +2,9 @@
 
 `grants.invite` gives a person a role by what an admin knows of them. An account
 that signs in under the handle or verified email is granted at once. An email no
-account holds gets an invitation: a link whose secret only its hash is kept of,
-emailed when the server has mail settings, which gives whoever opens it, once, the
-role, under the account they sign in with. A password account's email is never
+account holds gets an invitation link, of which Loom keeps only the secret's hash. It
+is emailed when the server has mail settings, and gives its role once, to whoever
+opens it, under the account they sign in with. A password account's email is never
 verified, so this is how a person is reached by email on a server without single
 sign-on. Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), every
 account's email is verified by the identity provider, so the email is granted as typed
@@ -247,7 +247,8 @@ async def _may_mail(org: str, inviter: str, email: str) -> bool:
 
 
 async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsListInvitesOutput:
-    rows = await invites_repo.open_on(input.org, input.namespace, int(time.time()), _LISTED)
+    read = await invites_repo.open_on(input.org, input.namespace, int(time.time()), _LISTED + 1)
+    rows = read[:_LISTED]
     # A link whose maker no longer stands admits nobody, so it is not listed as open.
     admin = {
         m: await _maker_admin(input.org, input.namespace, m) for m in {r.created_by for r in rows}
@@ -266,7 +267,8 @@ async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsLis
             if admin[r.created_by]
             and not _revoked(input.org, r.created_by, int(r.created_at.timestamp()))
             and (role := _role(r.role)) is not None
-        ]
+        ],
+        truncated=len(read) > _LISTED,
     )
 
 

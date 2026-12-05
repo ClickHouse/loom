@@ -244,7 +244,8 @@ class GrantsInviteOutput(BaseModel):
     url: str = ""
     # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
     expires_at: datetime | None = None
-    # On "invited": the link was emailed to `to` (the server has mail settings).
+    # On "invited": true when the mail server took the email to `to`; false when the server
+    # sends no mail, a mail limit was reached or the send failed.
     emailed: bool = False
 
 
@@ -267,8 +268,10 @@ class _InviteEntry(BaseModel):
 
 class GrantsListInvitesOutput(BaseModel):
     # The namespace's open links that still admit someone (not accepted, cancelled or
-    # expired, and with a maker who still stands), newest first; at most 200.
+    # expired, and with a maker who still stands), newest first, from the newest 200 read.
     rows: list[_InviteEntry]
+    # True when more than 200 links are open: the older ones were not read.
+    truncated: bool = False
 
 
 class GrantsCancelInviteInput(BaseModel):

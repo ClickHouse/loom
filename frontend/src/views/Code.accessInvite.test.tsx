@@ -18,7 +18,7 @@ vi.mock("../api", async (importOriginal) => ({
 vi.mock("../api/invites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/invites")>()),
   invite: vi.fn(),
-  listInvites: vi.fn(async () => ({ rows: [] })),
+  listInvites: vi.fn(async () => ({ rows: [], truncated: false })),
 }));
 vi.mock("../lib/sharedReads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/sharedReads")>()),

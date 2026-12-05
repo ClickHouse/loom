@@ -7161,6 +7161,11 @@ fn grants_list_invites() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.list_invites:truncated"
+    );
 }
 #[test]
 fn grants_cancel_invite() {

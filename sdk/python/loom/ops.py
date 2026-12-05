@@ -10712,6 +10712,7 @@ class GrantsListInvitesBody(TypedDict, total=False):
 
 class GrantsListInvitesOutput(TypedDict, total=False):
     rows: Required[list["InviteEntry"]]
+    truncated: NotRequired[bool]
 
 
 class InviteEntry(TypedDict, total=False):
