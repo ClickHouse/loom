@@ -251,6 +251,7 @@ class StoredMessage(BaseModel):
 
     role: str
     content: str
+    user_id: str = "-"
     run_id: str
     ts: datetime
     saved_at: datetime | None = None
@@ -281,6 +282,7 @@ async def message_state(
             SELECT count() AS n,
                    argMax(role, ts) AS role,
                    argMax(content, ts) AS content,
+                   argMax(user_id, ts) AS user_id,
                    argMax(run_id, ts) AS run_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
@@ -306,6 +308,7 @@ async def message_state(
     return StoredMessage(
         role=str(row["role"]),
         content=str(row["content"]),
+        user_id=str(row.get("user_id") or "-"),
         run_id=str(row["run_id"]),
         ts=row["last_ts"],
         saved_at=row.get("last_saved_at"),
