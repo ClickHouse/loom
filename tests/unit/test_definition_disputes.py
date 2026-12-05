@@ -1,0 +1,583 @@
+"""memory.definitions.disputes: the names two or more live namespace-wide definitions hold
+with text that differs, derived from the stored rows at each read and bounded on what it
+compares and what it serves."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core import ch as core_ch
+from server.core.errors import ValidationError
+from server.core.hashing import served_content_sha256
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory import store as memory_repo
+from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+from server.memory.app import definition_disputes as disputes
+from server.memory.app.sensitivity_level import ON_LOOP_CHARS
+from server.memory.domain.definition_disputes import Claim, dispute_candidates, name_groups
+from server.memory.store import MemoryRow, definition_claims
+from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+NOW = datetime(2026, 10, 1)
+THIRTY = {"term": "Active user", "body": "Signed in during the last 30 days."}
+NINETY = {"term": "active  USER", "body": "Signed in during the last 90 days."}
+
+
+def _id(key: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+
+
+def _head(key: str, value: Any, **over: Any) -> MemoryRow:
+    base: dict[str, Any] = {
+        "memory_id": _id(key),
+        "org": "o",
+        "namespace": "n",
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "memory_type": "definition",
+        "value": value,
+        "confidence": 1.0,
+        "version": 1,
+        "pinned": False,
+        "created_at": datetime(2026, 9, 12, tzinfo=UTC),
+        "expires_at": None,
+    }
+    return MemoryRow(**{**base, **over})
+
+
+def _claim(key: str, value: Any, **over: Any) -> Claim | None:
+    head = _head(key, value, **over)
+    return disputes._claim(head, NOW)
+
+
+def _claims(*pairs: tuple[str, Any]) -> list[Claim]:
+    made = [_claim(key, value) for key, value in pairs]
+    assert all(made), "every fixture row is a claim"
+    return [c for c in made if c is not None]
+
+
+def _located(head: MemoryRow) -> dict[str, Any]:
+    """`head` as the locate reads it: its names alone, withheld for a `high` row and for
+    names past the per-definition bound."""
+    value = head.value if isinstance(head.value, dict) else {}
+    term = value["term"] if isinstance(value.get("term"), str) else ""
+    aliases_raw = json.dumps(value["aliases"]) if "aliases" in value else ""
+    if head.sensitivity == "high" or len(term) + len(aliases_raw) > ON_LOOP_CHARS:
+        term = aliases_raw = ""
+    return {
+        "memory_key": head.memory_key,
+        "value_len": len(json.dumps(head.value)),
+        "expires_at": head.expires_at,
+        "valid_to": head.valid_to,
+        "invalid_at": head.invalid_at,
+        "term": term,
+        "aliases_raw": aliases_raw,
+    }
+
+
+@pytest.fixture
+def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A namespace's heads by key. The locate answers from them unless `located` holds
+    the rows it read (a head rewritten between the two statements); `asked` is each head
+    read's keys and `order` the calls in the order they ran."""
+    state: dict[str, Any] = {"heads": {}, "located": None, "asked": [], "order": [], "limit": 0}
+
+    async def locate(
+        org: str, ns: str, *, scope: Any, limit: int, names_max: int
+    ) -> list[dict[str, Any]]:
+        assert (org, ns, scope, names_max) == ("o", "n", WHOLE_NAMESPACE, ON_LOOP_CHARS)
+        assert core_ch.sequential_reads_var.get(), "the locate reads sequentially"
+        state["order"].append("locate")
+        state["limit"] = limit
+        rows = state["located"]
+        if rows is None:
+            rows = [_located(h) for h in state["heads"].values() if h.status == "active"]
+        return sorted(rows, key=lambda r: r["memory_key"])[:limit]
+
+    async def heads(
+        identity: Any, keys: list[str], *, scope: Any, strong: bool, exclude_high_sensitivity: bool
+    ) -> list[MemoryRow]:
+        assert (identity.agent, identity.user_id, identity.session_id) == ("-", "-", "-")
+        assert scope == WHOLE_NAMESPACE and strong and exclude_high_sensitivity
+        assert core_ch.sequential_reads_var.get(), "the heads read sequentially"
+        if not keys:  # as the store: no key, no statement
+            return []
+        state["order"].append("heads")
+        state["asked"].append(list(keys))
+        found = [state["heads"][k] for k in keys if k in state["heads"]]
+        return [h for h in found if h.sensitivity != "high"]
+
+    async def admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+        from server.memory.store import pg_memory
+
+        assert (org, namespaces, owed) == ("o", ["n"], pg_memory.MEMORY_ROW)
+        state["order"].append("barrier")
+        return False
+
+    monkeypatch.setattr(disputes, "definition_claims", locate)
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
+    monkeypatch.setattr(disputes.pg_validation, "admit", admit)
+    monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
+    return state
+
+
+def _put(namespace: dict[str, Any], *pairs: tuple[str, Any], **over: Any) -> None:
+    for key, value in pairs:
+        namespace["heads"][key] = _head(key, value, **over)
+
+
+async def _read(term: str | None = None) -> Any:
+    return await disputes.handle_memory_definitions_disputes(
+        MemoryDefinitionsDisputesInput(org="o", namespace="n", term=term)
+    )
+
+
+def _shape(out: Any) -> list[tuple[list[str], list[str]]]:
+    return [(d.names, [c.memory_key for c in d.claims]) for d in out.disputes]
+
+
+# ---- the rule
+
+
+async def test_two_definitions_of_one_name_with_different_text_are_one_dispute(
+    namespace: dict[str, Any],
+) -> None:
+    (found,) = dispute_candidates(_claims(("definition/a", THIRTY), ("definition/b", NINETY)))
+    assert found.names == ("active user",)
+    assert [c.memory_key for c in found.claims] == ["definition/a", "definition/b"]
+
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    out = await _read()
+    assert _shape(out) == [(["active user"], ["definition/a", "definition/b"])]
+    assert [c.body for c in out.disputes[0].claims] == [THIRTY["body"], NINETY["body"]]
+    assert (out.compared, out.skipped, out.capped, out.unread_names) == (2, 0, False, [])
+
+
+def test_two_definitions_sharing_a_term_and_an_alias_are_served_once() -> None:
+    a = {**THIRTY, "aliases": ["AU"]}
+    b = {**NINETY, "aliases": ["au "]}
+    (found,) = dispute_candidates(_claims(("definition/a", a), ("definition/b", b)))
+    assert found.names == ("active user", "au")
+    assert len(found.claims) == 2
+
+
+def test_a_shared_alias_with_another_holder_is_its_own_dispute() -> None:
+    a = {**THIRTY, "aliases": ["AU"]}
+    b = {**NINETY, "aliases": ["AU"]}
+    c = {"term": "au", "body": "Gold."}
+    found = dispute_candidates(
+        _claims(("definition/a", a), ("definition/b", b), ("definition/c", c))
+    )
+    assert [(d.names, [x.memory_key for x in d.claims]) for d in found] == [
+        (("active user",), ["definition/a", "definition/b"]),
+        (("au",), ["definition/a", "definition/b", "definition/c"]),
+    ]
+
+
+def test_text_that_differs_in_case_or_spacing_is_no_dispute() -> None:
+    a = {"term": "ARR", "body": "Yearly  recurring revenue.", "rests_on": ["doc-1"]}
+    b = {"term": "arr", "body": " yearly recurring REVENUE. ", "aliases": ["run rate"]}
+    assert dispute_candidates(_claims(("definition/a", a), ("definition/b", b))) == []
+
+
+def test_a_second_key_with_the_same_text_adds_no_dispute() -> None:
+    same = _claims(("definition/a", THIRTY), ("definition/a2", dict(THIRTY)))
+    assert dispute_candidates(same) == []
+    (found,) = dispute_candidates([*same, *_claims(("definition/b", NINETY))])
+    assert [c.memory_key for c in found.claims] == ["definition/a", "definition/a2", "definition/b"]
+
+
+def test_rewriting_one_key_keeps_one_dispute() -> None:
+    b = _claims(("definition/b", NINETY))
+    (before,) = dispute_candidates([*_claims(("definition/a", THIRTY)), *b])
+    rewritten = _claim("definition/a", {**THIRTY, "body": "Signed in this week."}, version=2)
+    assert rewritten is not None
+    (after,) = dispute_candidates([rewritten, *b])
+    assert after.names == before.names
+    assert [(c.memory_key, c.version) for c in after.claims] == [
+        ("definition/a", 2),
+        ("definition/b", 1),
+    ]
+
+
+def test_a_claim_with_no_body_agrees_only_with_an_identical_value() -> None:
+    bare = {"term": "ARR", "note": "yearly"}
+    same = _claims(("definition/a", bare), ("definition/b", dict(bare)))
+    assert same[0].body is None and dispute_candidates(same) == []
+    other = _claims(("definition/a", bare), ("definition/b", {"term": "ARR", "note": "Yearly"}))
+    assert len(dispute_candidates(other)) == 1
+    # A body that spells the other value's hash is still another text.
+    spelled = {"term": "ARR", "body": served_content_sha256(bare)}
+    assert len(dispute_candidates(_claims(("definition/a", bare), ("definition/b", spelled)))) == 1
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"status": "proposed"},
+        {"status": "superseded"},
+        {"invalid_at": NOW - timedelta(days=1)},
+        {"expires_at": NOW},
+        {"valid_to": NOW - timedelta(seconds=1)},
+        {"status": "conflicted"},
+        {"memory_type": "fact"},
+    ],
+    ids=lambda o: next(iter(o)) + "=" + str(next(iter(o.values()))),
+)
+def test_a_proposed_superseded_expired_or_ended_row_is_no_claim(over: dict[str, Any]) -> None:
+    assert _claim("definition/a", THIRTY) is not None
+    assert _claim("definition/a", THIRTY, **over) is None
+    assert _claim("note/a", THIRTY) is None, "a row outside definition/ is no claim"
+
+
+async def test_a_definition_refused_promotion_for_a_taken_name_is_in_a_dispute_with_the_holder(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder is shared and the other's promotion was refused: both are current
+    rows, and the read looks at no shared copy."""
+    ch = RecordingCH().install(monkeypatch)
+    _put(namespace, ("definition/holder", THIRTY), ("definition/refused", NINETY))
+    out = await _read()
+    assert _shape(out) == [(["active user"], ["definition/holder", "definition/refused"])]
+    assert ch.calls == [], "no statement beside the locate and the head read"
+
+
+async def test_a_row_labelled_high_is_skipped_and_never_served(namespace: dict[str, Any]) -> None:
+    secret = {"term": "Active user", "body": "token sk-live-1"}
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    _put(namespace, ("definition/z", secret), sensitivity="high")
+    out = await _read()
+    assert (out.compared, out.skipped) == (2, 1)
+    assert namespace["asked"] == [["definition/a", "definition/b"]]
+    assert "sk-live-1" not in out.model_dump_json()
+    assert _claim("definition/z", secret, sensitivity="high") is None
+    # Labelled after the locate: the head read leaves it out and it is not compared.
+    namespace["located"] = [
+        _located(_head(k, v)) for k, v in (("definition/a", THIRTY), ("definition/z", secret))
+    ]
+    out = await _read()
+    assert (out.disputes, out.compared, out.skipped) == ([], 1, 1)
+
+
+async def test_a_row_with_no_term_is_skipped(namespace: dict[str, Any]) -> None:
+    _put(
+        namespace,
+        ("definition/a", THIRTY),
+        ("definition/none", {"body": "no term"}),
+        ("definition/number", {"term": 30}),
+        ("definition/blank", {"term": " ​ "}),
+        ("definition/text", "Active user: 30 days"),
+    )
+    out = await _read()
+    assert (out.disputes, out.compared, out.skipped) == ([], 1, 4)
+    assert namespace["asked"] == [], "no name is held twice: no head is read"
+
+
+async def test_a_definition_with_malformed_aliases_is_skipped_not_compared(
+    namespace: dict[str, Any],
+) -> None:
+    _put(
+        namespace,
+        ("definition/a", THIRTY),
+        ("definition/b", {**NINETY, "aliases": "au"}),
+        ("definition/c", {**NINETY, "aliases": ["au", 7]}),
+        ("definition/d", {**NINETY, "aliases": None}),
+    )
+    out = await _read()
+    assert _shape(out) == [(["active user"], ["definition/a", "definition/d"])]
+    assert (out.compared, out.skipped) == (2, 2)
+    # Text the locate could not parse holds no names either.
+    row = {**_located(_head("definition/a", THIRTY)), "aliases_raw": "[1,"}
+    assert disputes._located_names(row) is None
+
+
+async def test_a_row_with_names_past_the_bound_is_skipped(namespace: dict[str, Any]) -> None:
+    long = {**NINETY, "aliases": ["x" * ON_LOOP_CHARS]}
+    _put(namespace, ("definition/a", THIRTY), ("definition/long", long))
+    assert _located(namespace["heads"]["definition/long"])["term"] == ""
+    out = await _read()
+    assert (out.disputes, out.compared, out.skipped, namespace["asked"]) == ([], 1, 1, [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_bound() -> None:
+    def row(key: str, value: Any, *, version: int = 1, **over: str) -> str:
+        cols = {
+            "org": "o",
+            "namespace": "n",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "definition",
+            "value": json.dumps(value),
+            "memory_id": _id(key),
+            **over,
+        }
+        quoted = ", ".join("'" + v.replace("'", "\\'") + "'" for v in cols.values())
+        return f"INSERT INTO loom.memory ({', '.join(cols)}, version) VALUES ({quoted}, {version})"
+
+    ch = LocalCH(
+        ddl("memory"),
+        row("definition/a", {"term": "ARR", "aliases": ["run rate"], "body": "x" * 9000}),
+        row("definition/high", {"term": "Secret"}, sensitivity="high"),
+        row("definition/long", {"term": "Long", "aliases": ["y" * 40]}),
+        row("definition/old", {"term": "Old"}),
+        row("definition/old", {"term": "Old"}, version=2, status="superseded"),
+        row("definition/agent", {"term": "ARR"}, agent="bot"),
+        row("definition/fact", {"term": "ARR"}, memory_type="fact"),
+        row("note/arr", {"term": "ARR"}),
+    )
+    rows = await definition_claims.definition_claims(
+        "o", "n", scope=WHOLE_NAMESPACE, limit=10, names_max=40, ch=ch
+    )
+    assert [(r["memory_key"], r["term"], r["aliases_raw"]) for r in rows] == [
+        ("definition/a", "ARR", '["run rate"]'),
+        ("definition/high", "", ""),
+        ("definition/long", "", ""),
+    ]
+    assert int(rows[0]["value_len"]) > 9000
+    capped = await definition_claims.definition_claims(
+        "o", "n", scope=WHOLE_NAMESPACE, limit=2, names_max=40, ch=ch
+    )
+    assert [r["memory_key"] for r in capped] == ["definition/a", "definition/high"]
+
+
+# ---- the bounds
+
+
+async def test_names_past_the_work_bound_report_capped(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(
+        namespace,
+        ("definition/a", {"term": "A" * 10}),
+        ("definition/b", {"term": "B" * 10}),
+        ("definition/c", {"term": "C" * 10}),
+    )
+    # Each row costs 32 and its ten characters: the bound pays for two.
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", 2 * 42 + 41)
+    out = await _read()
+    assert (out.compared, out.capped) == (2, True)
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", 3 * 42)
+    out = await _read()
+    assert (out.compared, out.capped) == (3, False)
+
+
+async def test_rows_past_the_ceiling_report_capped(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_shared_definitions_max", 2)
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", {"term": "B"}))
+    out = await _read()
+    assert (out.compared, out.capped, namespace["limit"]) == (2, False, 3)
+    # A third, which disagrees with the first, is past the ceiling and not compared.
+    _put(namespace, ("definition/c", NINETY))
+    out = await _read()
+    assert (out.disputes, out.compared, out.capped) == ([], 2, True)
+
+
+async def test_text_past_the_bound_lists_the_unread_names(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = "x" * 400
+    _put(
+        namespace,
+        ("definition/a", THIRTY),
+        ("definition/b", NINETY),
+        ("definition/y", {"term": "Churn", "body": big}),
+        ("definition/z", {"term": "churn", "body": big + "!"}),
+    )
+    sizes = {k: _located(h)["value_len"] for k, h in namespace["heads"].items()}
+    names = 4 * 32 + 2 * len("Active user") + 1 + 2 * len("Churn")
+    # The bound pays for the names and for one of the two groups' text, whichever.
+    monkeypatch.setattr(
+        disputes, "DEFINITION_WORK_CHARS", names + sizes["definition/y"] + sizes["definition/z"]
+    )
+    out = await _read()
+    assert _shape(out) == [(["active user"], ["definition/a", "definition/b"])]
+    assert (out.unread_names, out.capped) == (["churn"], False)
+    assert namespace["asked"] == [["definition/a", "definition/b"]], "the unread text is not read"
+    # A call that names it reads it alone.
+    out = await _read("CHURN")
+    assert _shape(out) == [(["churn"], ["definition/y", "definition/z"])]
+    assert out.unread_names == []
+
+    # A value rewritten larger after the locate is not served past the bound either.
+    namespace["located"] = [_located(h) for h in namespace["heads"].values()]
+    namespace["heads"]["definition/z"] = _head("definition/z", {"term": "churn", "body": big * 9})
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", 3000)
+    out = await _read()
+    assert _shape(out) == [(["active user"], ["definition/a", "definition/b"])]
+    assert out.unread_names == ["churn"]
+
+
+async def test_a_key_in_two_disputes_is_charged_twice(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(
+        namespace,
+        ("definition/a", {"term": "Alpha", "aliases": ["Beta"], "body": "one"}),
+        ("definition/b", {"term": "alpha", "body": "two"}),
+        ("definition/c", {"term": "beta", "body": "three"}),
+    )
+    located = {k: _located(h) for k, h in namespace["heads"].items()}
+    names = sum(32 + len(r["term"]) + len(r["aliases_raw"]) for r in located.values())
+    size = {k: r["value_len"] for k, r in located.items()}
+    once = size["definition/a"] + size["definition/b"] + size["definition/c"]
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", names + once)
+    out = await _read()
+    assert _shape(out) == [(["alpha"], ["definition/a", "definition/b"])]
+    assert out.unread_names == ["beta"]
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", names + once + size["definition/a"])
+    out = await _read()
+    assert [d.names for d in out.disputes] == [["alpha"], ["beta"]]
+    assert out.unread_names == []
+
+
+# ---- the filter and the order
+
+
+async def test_the_term_filter_folds_a_non_ascii_name_and_refuses_an_empty_one(
+    namespace: dict[str, Any],
+) -> None:
+    _put(
+        namespace,
+        ("definition/a", {"term": "Größe", "body": "in cm"}),
+        ("definition/b", {"term": "GRÖSSE", "body": "in inches"}),
+        ("definition/c", THIRTY),
+        ("definition/d", NINETY),
+    )
+    assert len((await _read()).disputes) == 2
+    out = await _read(" grösse ")
+    assert _shape(out) == [(["grösse"], ["definition/a", "definition/b"])]
+    assert namespace["asked"][-1] == ["definition/a", "definition/b"], "only its claims are read"
+    assert (await _read("nobody's term")).disputes == []
+    for empty in ("", "  ", "​﻿"):
+        with pytest.raises(ValidationError, match="term is empty once folded"):
+            await _read(empty)
+    assert namespace["order"].count("barrier") == 3, "a refused term reads nothing"
+
+
+def test_claims_sort_by_key_and_disputes_by_first_name() -> None:
+    found = dispute_candidates(
+        _claims(
+            ("definition/z", {"term": "beta", "body": "1"}),
+            ("definition/m", {"term": "Beta", "aliases": ["Zeta"], "body": "2"}),
+            ("definition/k", {"term": "zeta", "aliases": ["alpha"], "body": "3"}),
+            ("definition/b", {"term": "Alpha", "body": "4"}),
+        )
+    )
+    assert [(d.names, [c.memory_key for c in d.claims]) for d in found] == [
+        (("alpha",), ["definition/b", "definition/k"]),
+        (("beta",), ["definition/m", "definition/z"]),
+        (("zeta",), ["definition/k", "definition/m"]),
+    ]
+    held = {"k1": {"b", "a"}, "k2": {"a", "b", "c"}, "k3": {"c"}}
+    assert name_groups(held) == [(("a", "b"), ("k1", "k2")), (("c",), ("k2", "k3"))]
+    assert name_groups(held, only="b") == [(("a", "b"), ("k1", "k2"))]
+
+
+# ---- the heads decide
+
+
+async def test_a_head_that_is_not_a_claim_moves_to_skipped(namespace: dict[str, Any]) -> None:
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY), ("definition/c", NINETY))
+    namespace["located"] = [_located(h) for h in namespace["heads"].values()]
+    # After the locate: one is deleted, one is retired by a supersession.
+    del namespace["heads"]["definition/b"]
+    namespace["heads"]["definition/c"] = _head("definition/c", NINETY, status="superseded")
+    out = await _read()
+    assert (out.disputes, out.compared, out.skipped) == ([], 1, 2)
+
+
+async def test_a_failed_head_read_raises_and_serves_no_shorter_list(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+
+    async def fails(*_a: Any, **_k: Any) -> list[MemoryRow]:
+        raise TimeoutError("the head read passed its deadline")
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", fails)
+    with pytest.raises(TimeoutError):
+        await _read()
+
+
+async def test_a_served_field_comes_from_the_authority_head(namespace: dict[str, Any]) -> None:
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    namespace["located"] = [_located(h) for h in namespace["heads"].values()]
+    edited = {"term": "Active User", "aliases": ["AU"], "body": "Signed in today."}
+    namespace["heads"]["definition/b"] = _head("definition/b", edited, version=7)
+    (dispute,) = (await _read()).disputes
+    served = dispute.claims[1]
+    assert (served.term, served.aliases, served.body, served.version) == (
+        "Active User",
+        ["AU"],
+        "Signed in today.",
+        7,
+    )
+    assert served.memory_id == namespace["heads"]["definition/b"].memory_id
+    assert served.content_sha256 == served_content_sha256(edited)
+
+
+async def test_a_claims_hash_is_the_one_promotion_checks(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import promote
+
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    monkeypatch.setattr(promote, "naive_utc_now", lambda: NOW)
+    (dispute,) = (await _read()).disputes
+    for served in dispute.claims:
+        head = namespace["heads"][served.memory_key]
+        # memory.promote admits the hash the claim carries, and refuses any other.
+        assert await promote._approved_definition_names(
+            head, head.memory_key, served.content_sha256
+        ) == {"active user"}
+
+
+# ---- what the read touches
+
+
+async def test_the_read_waits_at_the_authority_barrier(namespace: dict[str, Any]) -> None:
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    await _read()
+    assert namespace["order"] == ["barrier", "locate", "heads"]
+    assert not core_ch.sequential_reads_var.get()
+
+
+async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store functions themselves, on a recording client: two reads and no write."""
+    heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
+    ch = RecordingCH()
+    ch.on("written_term", [_located(h) for h in heads])
+    ch.on(
+        "memory_key IN",
+        [{**h.model_dump(), "value": json.dumps(h.value)} for h in heads],
+    )
+    ch.install(monkeypatch)
+    monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
+    out = await _read()
+    assert len(out.disputes) == 1
+    assert [s.kind for s in ch.calls] == ["query_all", "query_all"]
+    assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
+
+
+def test_the_ledger_keeps_no_name_of_a_definition() -> None:
+    """The event ledger copies identifier arguments and digests text ones. The filter is
+    named `term`, which is neither, so only the request's digest is kept."""
+    fields = {"term", "disputes", "names", "unread_names", "claims", "aliases"}
+    assert not fields & (IDENTIFIER_KEYS | TEXT_KEYS)
+    kept = project_args({"org": "o", "namespace": "n", "term": "Active user"})
+    assert set(kept) == {"_sha256"} and "Active user" not in json.dumps(kept)

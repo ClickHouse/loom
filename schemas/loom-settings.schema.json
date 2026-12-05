@@ -5696,7 +5696,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Most shared definitions a namespace holds; a promotion past it is refused (docs/concepts/identities-and-namespaces.md)."
+          "description": "Most shared definitions a namespace holds; a promotion past it is refused. Also how many definitions memory.definitions.disputes compares, the first by key (docs/concepts/identities-and-namespaces.md)."
         },
         "memory_structured_answer_excerpt_limit": {
           "default": 4096,

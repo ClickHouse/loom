@@ -574,6 +574,26 @@ Resolve one duplicate pair.
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
 
+## `memory.definitions.disputes`
+
+Names whose current definitions differ, each with the definitions that disagree; none is preferred, so show both or ask which applies.
+
+`POST /v1/memory.definitions.disputes` · MCP `loom_memory_definitions_disputes` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `term` | `str \| None` | `None` | A definition's term or one of its aliases, compared as names are (case and spacing folded): only the dispute that holds it is returned. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
+| `compared` | `int` | Live namespace-wide definitions whose names were compared. |
+| `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, or labelled `high`. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it. |
+
 ## `memory.definitions.list`
 
 The namespace's shared definitions and whether each is governed.

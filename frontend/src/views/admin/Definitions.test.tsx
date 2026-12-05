@@ -1,13 +1,23 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listDefinitions, type DefinitionEntry, type DefinitionList } from "../../api/definitions";
+import type { MyNamespaceEntry } from "../../api";
+import {
+  listDefinitionDisputes,
+  listDefinitions,
+  type DefinitionClaim,
+  type DefinitionDisputes,
+  type DefinitionEntry,
+  type DefinitionList,
+} from "../../api/definitions";
+import { ApiError } from "../../lib/errors";
+import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { DefinitionsPanel } from "./Definitions";
 
-vi.mock("../../api/definitions", () => ({ listDefinitions: vi.fn() }));
+vi.mock("../../api/definitions", () => ({ listDefinitions: vi.fn(), listDefinitionDisputes: vi.fn() }));
 // A table of 120 rows drawn three times outlasts the default on a busy runner.
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -35,11 +45,63 @@ const answer = (definitions: DefinitionEntry[], over: Partial<DefinitionList> = 
   ...over,
 });
 
+const claim = (key: string, term: string, body: string | null, aliases: string[] = []): DefinitionClaim => ({
+  memory_key: key,
+  memory_id: `id-${key}`,
+  version: 1,
+  content_sha256: "a".repeat(64),
+  term,
+  aliases,
+  body,
+});
+
+const differing = (over: Partial<DefinitionDisputes> = {}): DefinitionDisputes => ({
+  disputes: [],
+  compared: 12,
+  skipped: 0,
+  capped: false,
+  unread_names: [],
+  ...over,
+});
+
+const LONG = `${"A person who signed in during the last 90 days. ".repeat(20)}The count excludes test accounts.`;
+// One name three definitions hold, as the server answers it: the claims in key order.
+const ACTIVE_USER = {
+  names: ["active user", "au"],
+  claims: [
+    claim("definition/active-user", "Active user", "Signed in during the last 30 days.", ["AU"]),
+    claim("definition/active-user-finance", "active user", LONG, ["au"]),
+    claim("definition/active-user-legacy", "Active User", null, ["AU"]),
+  ],
+};
+
+const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
+const member = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+  namespace: "team",
+  role,
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+});
+/** A signed-in person with `role` on the namespace; none, when their grants hold no row. */
+const signIn = (role?: MyNamespaceEntry["role"]) =>
+  useStore.setState({
+    whoami: { authenticated: true, subject: "o@example.com", org: "acme", roles: ["USER"], namespaces: ["team"] },
+    myNamespaces: role ? [member(role)] : [],
+  });
+
 beforeEach(() => {
+  resetNamespaceRoleCache();
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
     inspectedMemoryKey: null,
+    // Auth off: the operator, admin on every namespace.
+    whoami: { authenticated: false },
+    myNamespaces: null,
   });
+  vi.mocked(listDefinitionDisputes).mockResolvedValue(differing());
 });
 afterEach(() => {
   cleanup();
@@ -258,16 +320,43 @@ describe("DefinitionsPanel", () => {
     expect(listDefinitions).toHaveBeenCalledTimes(2);
   });
 
-  it("shows the reason in place of the list and reads nothing", async () => {
-    const needs = "Needs admin on team. An admin of it can grant that.";
-    const { container } = render(<DefinitionsPanel listReason={needs} />);
-    expect(screen.getByText(needs)).toBeVisible();
-    // Past the read's own tick: none was started.
+  it("shows one reason in place of both sections and reads nothing while the role is not known", async () => {
+    useStore.setState({ whoami: null });
+    const loading = "Your role on this namespace is still loading.";
+    const { container } = render(<DefinitionsPanel listReason={loading} />);
+    expect(screen.getByText(loading)).toBeVisible();
+    // Past the reads' own tick: none was started.
     await act(async () => {});
     expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("heading")).toBeNull();
     expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it("reads the differing names for a reader below admin, and shows what the list needs", async () => {
+    signIn("viewer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ACTIVE_USER] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    expect(await screen.findByRole("region", { name: "active user, au" })).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    // The list's reason sits under its own heading, and the list is not read.
+    expect(screen.getByRole("heading", { level: 2, name: "Shared definitions" })).toBeInTheDocument();
+    expect(screen.getByText(NEEDS_ADMIN)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("shows each section's own reason to a caller with no role, and reads neither", async () => {
+    signIn();
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const section = screen.getByRole("region", { name: "Names with definitions that differ" });
+    expect(within(section).getByText("Needs viewer on team. An admin of it can grant that.")).toBeVisible();
+    expect(screen.getByText(NEEDS_ADMIN)).toBeVisible();
+    await act(async () => {});
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    expect(listDefinitions).not.toHaveBeenCalled();
   });
 
   it("reads again after a change made in the drawer, keeping the rows on screen", async () => {
@@ -361,5 +450,127 @@ describe("DefinitionsPanel", () => {
     const empty = await show(answer([]));
     await screen.findByText("No shared definitions");
     expect(await axeViolations(empty.container)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: names with definitions that differ", () => {
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  /** Renders the panel over the differing names `read` and an empty shared list. */
+  async function showDiffering(read: DefinitionDisputes) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(read);
+    const view = await show(answer([]));
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    return view;
+  }
+
+  it("shows a dispute's definitions side by side in key order, each whole and with its own open button", async () => {
+    const inspect = vi.fn();
+    useStore.setState({ inspect });
+    await showDiffering(differing({ disputes: [ACTIVE_USER] }));
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    // Above the list, with the count beside its heading.
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings.slice(0, 2)).toEqual(["Names with definitions that differ", "Shared definitions"]);
+    expect(within(section()).getByText("1 found")).toBeInTheDocument();
+
+    const dispute = within(section()).getByRole("region", { name: "active user, au" });
+    expect(within(dispute).getByText("active user · au").className).toContain("font-mono");
+    const cards = within(dispute).getAllByRole("listitem");
+    expect(
+      cards.map((c) =>
+        within(c)
+          .getByRole("button", { name: /^Open / })
+          .getAttribute("aria-label"),
+      ),
+    ).toEqual([
+      "Open definition/active-user",
+      "Open definition/active-user-finance",
+      "Open definition/active-user-legacy",
+    ]);
+    // No claim is marked: the cards differ only in what their definitions say.
+    expect(within(dispute).queryByText(/winner|preferred|current|newest/i)).toBeNull();
+    expect(within(cards[0]).getByText("Signed in during the last 30 days.")).toBeInTheDocument();
+    expect(within(cards[0]).getByText("· AU")).toBeInTheDocument();
+    expect(within(cards[0]).queryByRole("button", { name: "Show all" })).toBeNull();
+
+    // A long text is cut until asked for, and then shown whole.
+    expect(within(cards[1]).queryByText(LONG)).toBeNull();
+    const all = within(cards[1]).getByRole("button", { name: "Show all" });
+    expect(all).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(all);
+    expect(within(cards[1]).getByText(LONG)).toBeInTheDocument();
+    expect(within(cards[1]).getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      within(cards[2]).getByText("It has no text field, so it is compared by its whole value."),
+    ).toBeInTheDocument();
+    await userEvent.click(within(cards[1]).getByRole("button", { name: "Open definition/active-user-finance" }));
+    expect(inspect).toHaveBeenCalledWith("definition/active-user-finance", { agent: "-" });
+    expect(
+      within(section()).getByText(
+        "A name leaves this list when its definitions say the same: edit or delete one of them.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says that none differ and how many were compared", async () => {
+    await showDiffering(differing({ compared: 1234 }));
+    expect(
+      within(section()).getByText("No name has definitions that differ, among 1,234 compared."),
+    ).toBeInTheDocument();
+    expect(within(section()).queryByText(/found$/)).toBeNull();
+    expect(within(section()).queryByText(/leaves this list/)).toBeNull();
+    // No cause to report: one line, on what is compared.
+    expect(within(section()).queryByText(/more exist|not compared:|Too much text/)).toBeNull();
+  });
+
+  it("shows one line for each cause that left definitions out", async () => {
+    await showDiffering(
+      differing({ disputes: [ACTIVE_USER], compared: 500, capped: true, skipped: 1, unread_names: ["churn", "mrr"] }),
+    );
+    const lines = within(section());
+    expect(lines.getByText("500 definitions compared; more exist that were not.")).toBeInTheDocument();
+    expect(lines.getByText(/^1 definition was not compared: no term,/)).toBeInTheDocument();
+    expect(lines.getByText(/^Too much text to read at once, so these names were not compared:/)).toBeInTheDocument();
+    expect(lines.getByText("churn · mrr").className).toContain("font-mono");
+  });
+
+  it("shows an error with a retry and keeps the list", async () => {
+    vi.mocked(listDefinitionDisputes).mockRejectedValueOnce(new ApiError({ status: 500 }));
+    await show(answer([ARR]));
+    expect(await within(section()).findByText("Couldn't load names with definitions that differ")).toBeInTheDocument();
+    expect(within(table()).getByText("ARR")).toBeInTheDocument();
+    await userEvent.click(within(section()).getByRole("button", { name: "Retry" }));
+    expect(await within(section()).findByText(/^No name has definitions that differ/)).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no section on a server without the read, and the list as before", async () => {
+    vi.mocked(listDefinitionDisputes).mockRejectedValue(new ApiError({ status: 404 }));
+    await show(answer([ARR]));
+    await waitFor(() => expect(screen.queryByRole("region")).toBeNull());
+    expect(screen.queryByText(/definitions that differ/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(table()).getByText("ARR")).toBeInTheDocument();
+  });
+
+  it("reads again after a change made in the drawer", async () => {
+    await showDiffering(differing({ disputes: [ACTIVE_USER] }));
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ compared: 3 }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    closeAfterChange();
+    expect(await within(section()).findByText(/among 3 compared/)).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    expect(within(section()).queryByRole("region")).toBeNull();
+  });
+
+  it("has no axe violation", async () => {
+    const { container } = await showDiffering(
+      differing({ disputes: [ACTIVE_USER], capped: true, skipped: 2, unread_names: ["churn"] }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

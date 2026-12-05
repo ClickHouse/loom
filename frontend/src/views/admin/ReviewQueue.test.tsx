@@ -51,9 +51,16 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
-// The Definitions tab's read, which no other tab makes.
+// The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
   listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
+  listDefinitionDisputes: vi.fn(async () => ({
+    disputes: [],
+    compared: 2,
+    skipped: 0,
+    capped: false,
+    unread_names: [],
+  })),
 }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
 const toast = vi.hoisted(() => vi.fn());
@@ -62,7 +69,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
-import { listDefinitions } from "../../api/definitions";
+import { listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 import {
   countReview,
   getMemoryById,
@@ -457,38 +464,51 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("shows Definitions to every role, read for an admin only", async () => {
+  it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(listDefinitions).mockClear();
+    vi.mocked(listDefinitionDisputes).mockClear();
+    const none = "No name has definitions that differ, among 2 compared.";
     const user = userEvent.setup();
     seed("ns-a");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // An unknown role sees the tab and why it shows nothing.
+    // An unknown role sees the tab and, once, why it shows nothing.
     await user.click(screen.getByRole("tab", { name: /Definitions/ }));
     expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
     expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
     cleanup();
     // The next visit asks for no tab: the pick above stays in the address otherwise.
     window.history.replaceState(null, "", QUEUE);
 
+    // A reader below admin reads the names that differ, and sees what the list needs.
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    await user.click(await screen.findByRole("tab", { name: /Definitions/ }, WAIT));
+    await screen.findByText("value of city", {}, WAIT);
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText(none, {}, WAIT)).toBeVisible();
     expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     expect(listDefinitions).not.toHaveBeenCalled();
     cleanup();
     window.history.replaceState(null, "", QUEUE);
+    vi.mocked(listDefinitionDisputes).mockClear();
 
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     // Read when the tab opens, not with the page.
     await screen.findByText("value of city", {}, WAIT);
     expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Definitions/ }));
     expect(await screen.findByText("No shared definitions", {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText(none, {}, WAIT)).toBeVisible();
     expect(listDefinitions).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
   });
 
   it("offers no suggestion on a sensitive conflict", async () => {

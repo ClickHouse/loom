@@ -122,6 +122,64 @@ class MemoryDefinitionsListOutput(BaseModel):
 
 
 # ============================================================
+# memory.definitions.disputes — the names whose current definitions differ
+# ============================================================
+
+
+class MemoryDefinitionsDisputesInput(BaseModel):
+    """Names whose current definitions differ, each with the definitions that disagree;
+    none is preferred, so show both or ask which applies.
+
+    Only live definitions saved for the whole namespace (agent, user and session `-`)
+    under a `definition/` key are compared. The read writes nothing."""
+
+    org: str
+    namespace: str
+    # A definition's term or one of its aliases, compared as names are (case and spacing
+    # folded): only the dispute that holds it is returned. None returns every dispute.
+    term: str | None = None
+
+
+class DefinitionClaim(BaseModel):
+    """One live namespace-wide definition that holds a disputed name."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    # The hash memory.promote takes as `approved_sha256`.
+    content_sha256: str
+    term: str  # as the definition writes it
+    aliases: list[str] = Field(default_factory=list)  # as the definition writes them
+    # The definition's `body`; None when it is not a string, and the definition is then
+    # compared by its whole value.
+    body: str | None = None
+
+
+class DefinitionDispute(BaseModel):
+    # Every name (folded, sorted) exactly these definitions hold. A name is in at most one
+    # dispute, so any of them is what `term` takes.
+    names: list[str]
+    # Two or more, by key; the order prefers none.
+    claims: list[DefinitionClaim]
+
+
+class MemoryDefinitionsDisputesOutput(BaseModel):
+    # By each dispute's first name.
+    disputes: list[DefinitionDispute]
+    # Live namespace-wide definitions whose names were compared.
+    compared: int
+    # Live rows under `definition/` that were not compared: no valid term or aliases,
+    # names past the per-definition bound, or labelled `high`.
+    skipped: int
+    # Definitions exist that were not reached: more than `memory_shared_definitions_max`
+    # of them, or names past the request's bound.
+    capped: bool
+    # Folded names two or more compared definitions hold whose text was not read (the
+    # request's text bound); a call with `term` set to one reads it.
+    unread_names: list[str] = Field(default_factory=list)
+
+
+# ============================================================
 # memory.reject — explicit lifecycle state
 # ============================================================
 

@@ -428,6 +428,34 @@ tie settled by its promotion event). One past the ceiling is `capped`, and its s
 not read. The dashboard's Review queue shows this list on its **Definitions** tab
 ([the admin drawer](../features/dashboard.md#the-admin-drawer)).
 
+### Definitions that differ
+
+`memory.definitions.disputes` (viewer, experimental) lists the names that two or more of a
+namespace's definitions hold while their texts differ. It compares the live definitions
+saved for the whole namespace (agent, user and session `-`) under a `definition/` key. A
+row an agent saved under its own name, a deleted, expired, ended or superseded row and a
+row labelled `high` are not compared. A definition's names are its term and aliases, folded
+as the name checks fold them. Its text is its `body` with case and spacing folded, or the
+served hash of its whole value when it has no `body` string, so two definitions that say
+the same in another case or spacing do not differ.
+
+Each dispute carries its `names` (names held by the same definitions are one dispute) and
+its `claims` in key order: each definition's key, id, version, content hash, term, aliases
+and `body`. None is preferred: the read marks no row, writes nothing and changes no search
+result, so a caller shows both or asks which applies. A name leaves the answer when its
+definitions say the same, after an edit or a delete of one. `term` narrows the answer to
+the dispute that holds one name.
+
+The read compares at most `memory_shared_definitions_max` definitions, in key order, and
+sets `capped` when it left some out. `compared` counts the definitions it compared and
+`skipped` those it did not: no term, aliases that are not a list of names, names too long
+to compare, or a `high` label, of which nothing is served. It reads at most 256 KiB of
+definition text a call. `unread_names` lists the names past that bound, which belong to no
+dispute of the answer; passing one as `term` reads that name alone. A token narrowed to a
+user or a session is refused, since these definitions belong to the whole namespace. The
+dashboard's Review queue shows the answer above the shared definitions on its
+**Definitions** tab.
+
 ### Governed definitions in search
 
 `memory.search` serves a governed definition first when the query names its term or one of
