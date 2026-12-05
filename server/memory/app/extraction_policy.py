@@ -91,6 +91,7 @@ async def for_caller(org: str, namespace: str) -> CallerPolicy:
     try:
         admin = await row_in_scope(org, namespace, Role.ORG_ADMIN)
     except BackendUnavailableError:
+        fail_closed.note_answered_unverified()  # answered as unread: the request is the server's
         return unreadable
     if admin:
         try:

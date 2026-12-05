@@ -388,11 +388,12 @@ async def _check_authorized_claims(
     else:
         covered = False
 
-    # A token acts in its own org unless it is org-wide. This runs before the
-    # grant lookup: grants are keyed on (org, namespace, subject), and a subject
-    # string is not unique across orgs (an org's admin mints any subject), so a
-    # grant held in another org by the same name must not admit this token.
-    # MCP refuses the same case up front (ORG_MISMATCH).
+    # A token acts in its own org unless it is org-wide or a platform admin. This runs
+    # before the grant lookup: grants are keyed on (org, namespace, subject), and a
+    # subject string is not unique across orgs (an org's admin mints any subject), so a
+    # grant held in another org by the same name admits no other token. For an org-wide
+    # token or a platform admin, the grants held in `org` under its subject name count,
+    # as the fan-out counts them. MCP refuses the rest up front (ORG_MISMATCH).
     if org is not None and not may_act_in_org(auth, org):
         raise PermissionError(
             f"principal {auth.subject!r} (org {auth.org!r}) cannot act in org {org!r}"
