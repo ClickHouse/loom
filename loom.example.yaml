@@ -3406,7 +3406,8 @@ settings:
 
   # --- governed definitions ---
 
-  # Most shared definitions a namespace holds; a promotion past it is refused
+  # Most shared definitions a namespace holds; a promotion past it is refused. Also how
+  # many definitions memory.definitions.disputes compares, the first by key
   # (docs/concepts/identities-and-namespaces.md). [live]
   # memory_shared_definitions_max: 500
 

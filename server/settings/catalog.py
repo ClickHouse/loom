@@ -2882,7 +2882,8 @@ class MemorySettings(BaseModel):
     """The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, workers."""
 
     # ---- governed definitions ----
-    # Most shared definitions a namespace holds; a promotion past it is refused
+    # Most shared definitions a namespace holds; a promotion past it is refused. Also how
+    # many definitions memory.definitions.disputes compares, the first by key
     # (docs/concepts/identities-and-namespaces.md).
     memory_shared_definitions_max: Annotated[int, LIVE] = Field(default=500, ge=1)
     # How much longer memory.search waits for its term leg once the other legs are done;
@@ -6757,6 +6758,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.dedup_list": 300,
     # 1-2 ALTER UPDATEs; mutations_sync=2.
     "memory.dedup_resolve": 400,
+    # A namespace at four times the ceiling of 500 definitions of 4 KB: one locate over
+    # key columns and the names of the first 501, then the heads of those that share a
+    # name (p99 498 ms on one busy server; 933 ms when each definition holds 64 KB).
+    "memory.definitions.disputes": 500,
     # A namespace at the ceiling of 500 definitions: one shared read, one bulk head read
     # and a grade of each value (p95 225 ms on one server).
     "memory.definitions.list": 400,
