@@ -460,6 +460,13 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
       kind: "gdrive",
       credential_mode: "shared",
       access: "namespace",
+      access_rule: {
+        reader_policy: "collection_wide",
+        reason: "",
+        stores_copy: true,
+        later_matches: true,
+        limits: [],
+      },
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs", "slides", "pdf", "pptx"] },
       items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
       created_by: "maintainer@example.com",
