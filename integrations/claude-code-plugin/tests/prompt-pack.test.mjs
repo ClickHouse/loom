@@ -363,6 +363,72 @@ test("a picked answer lists the first pick's file first", () => {
   assert.deepEqual(places({ results: [long, other, method] }, { query, picked: true }), [method, other]);
 });
 
+test("the first result of a picked answer is a place when it is source outside the definitions", () => {
+  const chunk = (kind, path, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
+  const query = "uploaded files get the wrong permissions";
+  const picks = (results, text = query) => places({ results }, { query, text, picked: true });
+  const setting = chunk("other", "pkg/conf/defaults.py", 305, 307);
+  const method = chunk("function", "pkg/files/storage.py", 215, 217, "Storage::file_mode");
+  // The pick model read the candidates and put module-level code first: it is sent, and the places below it.
+  assert.deepEqual(picks([setting, method]), [setting, method]);
+  for (const path of INTENT.definition_source_paths)
+    assert.deepEqual(picks([unit("other", path)]), [unit("other", path)], path);
+  // An answer no model ordered keeps the plain rule: for a request that asks for no test, definitions.
+  assert.deepEqual(places({ results: [setting, method] }, { query }), [method]);
+  // The first result only: below it the plain rule decides, and the same code is a place for a tests request alone.
+  const constant = chunk("other", "pkg/files/storage.py", 1, 9);
+  assert.deepEqual(picks([setting, constant, method]), [setting, method]);
+  assert.deepEqual(picks([method, setting]), [method]);
+  const fixture = "which pytest fixture builds the temporary database";
+  assert.deepEqual(places({ results: [method, setting] }, { query: fixture, picked: true }), [method, setting]);
+  // Every other rule of the place test holds for the first result: its kind, and a path the prompt does not name.
+  const dropped = [
+    chunk("file_header", "pkg/conf/defaults.py", 1, 4),
+    chunk("comment_block", "pkg/conf/defaults.py", 1, 4),
+    { path: "pkg/conf/defaults.py", start_line: 305, end_line: 307 },
+    chunk("other", "", 305, 307),
+    chunk("other", "tests/test_defaults.py", 305, 307),
+    ...INTENT.not_source_paths.map((path) => chunk("other", path, 6, 47)),
+  ];
+  for (const first of dropped) assert.deepEqual(picks([first, method]), [], `${first.kind} ${first.path}`);
+  // A prompt that names the file lifts the rule on its path, as for any place.
+  for (const path of ["setup.py", "tests/test_defaults.py"]) {
+    const named = chunk("other", path, 6, 47);
+    assert.deepEqual(picks([named, method], `${path} sets the wrong mode`), [named, method], path);
+  }
+  // It is a range as any place is: a definition inside it that the prompt names is the pointer.
+  const source = chunk("other", "pkg/core/function.py", 1053, 1227);
+  const skeleton = chunk("class_skeleton", "pkg/core/function.py", 1053, 1172, "Derivative");
+  const create = chunk("function", "pkg/core/function.py", 1268, 1383, "Derivative::__new__");
+  assert.deepEqual(picks([source, skeleton, create], "Derivative reports the wrong kind"), [skeleton, create]);
+  assert.deepEqual(picks([source, skeleton, create]), [source, create]);
+
+  // By the model's word: `high` and `medium` send it, `low` nothing, and no word the answer under the plain rules.
+  const report = "why do uploaded files get the wrong permissions";
+  const body = searchBody({ org: "o", namespace: "code-x" }, report, { token: "" });
+  assert.equal(body.rerank, PICK);
+  const answer = (word) => ({
+    abstain: false,
+    retrieval_risk: "low",
+    results: [setting, method],
+    ...(word === undefined ? {} : { pick_confidence: word }),
+  });
+  for (const word of ["high", "medium"]) {
+    const block = pointerBlock(body, answer(word), report);
+    assert.deepEqual(block.pointers, [setting, method], word);
+    assert.match(
+      block.text,
+      /\n- pkg\/conf\/defaults\.py:305-307\n- pkg\/files\/storage\.py:215-217 Storage::file_mode$/,
+      word,
+    );
+    // Where only the word admits the answer, the first pick alone is sent, and it is that unit.
+    assert.deepEqual(pointerBlock(body, { ...answer(word), retrieval_risk: "medium" }, report).pointers, [setting]);
+  }
+  assert.deepEqual(pointerBlock(body, answer("low"), report), { pointers: [], text: "" });
+  for (const word of ["", undefined])
+    assert.deepEqual(pointerBlock(body, answer(word), report).pointers, [method], String(word));
+});
+
 test("a range over the stated length is pointed at by its first line and its length", () => {
   assert.equal(LONG_RANGE_LINES, 200);
   const line = (unit) => renderPack({ results: [unit] }).text.split("\n")[1];
