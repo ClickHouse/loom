@@ -151,8 +151,8 @@ enrolls a specific connection for the current selection. A different connection 
 the same endpoint or profile cannot stand in for it. The owner and reader
 connections must share a verified resource realm before the reader can request
 access to the selected identity.
-The bundled source worker attests no resource realm, so with it a team read always
-refuses and no team source can be set up yet.
+The bundled source worker attests a resource realm only for a connection record that
+declares one, and no team source can be set up yet, so a team read always refuses.
 
 The worker validates the current connection before upstream use and before return. Loom
 checks current source, selection, connection and reader standing again before delivering
@@ -239,8 +239,8 @@ spend that fails leaves it to expire. A newer connection generation replaces old
 authority without erasing a copy or moving it to another account, and a retired
 generation cannot be restored by replaying a statement. Team readers enroll their own
 accounts separately for the selected source. A statement may attest the account's
-resource realm, which team access requires; the bundled source worker attests none, so
-no team source can be set up with it yet.
+resource realm as an opaque digest, which team access requires; the bundled source
+worker attests one for a connection record that declares a realm.
 
 The experimental
 [`knowledge.source.worker_enroll`](../reference/operations/knowledge.md#knowledgesourceworker_enroll)

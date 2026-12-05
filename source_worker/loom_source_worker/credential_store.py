@@ -13,13 +13,15 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, ValidationError
 
 from ._syntax import MAX_TOKEN_CHARS, https_origin, visible_ascii
 from .protocol import ConnectionBinding
 from .read_service import ReadFailure
 
 _RESPONSE_BYTES = 32_768
+# An operator-declared upstream tenant or workspace: 1 to 255 visible ASCII characters.
+_Realm = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[!-~]+$")]
 
 
 class CredentialRecord(BaseModel):
@@ -31,6 +33,8 @@ class CredentialRecord(BaseModel):
     audience: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
     token: SecretStr | None = None
     expires_at: Annotated[int, Field(ge=1, le=2**63 - 1)] | None = None
+    # Two records share a realm only when one resource ID names one upstream object for both.
+    resource_realm: _Realm | None = None
 
 
 class _Metadata(BaseModel):

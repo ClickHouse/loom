@@ -301,6 +301,16 @@ configuration and logs. The record's generation must match Vault's version.
 }
 ```
 
+A record may also set `resource_realm`: an opaque name, 1 to 255 visible ASCII
+characters, for the upstream tenant or workspace its account reads, such as a
+workspace ID, or one constant for a single-tenant service. Loom lets a team
+reader read a source only through an account whose realm equals the owner's, so
+give two records the same realm only when one resource ID names the same
+upstream object for both accounts. The realm is the operator's claim; the worker
+does not check it upstream. A record without the field declares no realm, and a
+record whose realm has any other length or character answers `unavailable`.
+Changing a realm is a record write, so it takes the next `generation`.
+
 Use the same profile digest in this grant payload. The issuer must derive each
 field from current authority and selection, and use a fresh request UUID.
 
@@ -349,8 +359,12 @@ that admits the organization and a credential that suits the profile.
 It then answers `200` with `{"statement": "<token>"}`: a token signed with the
 enrollment key whose claims are `iss` (`urn:loom:source-worker:<worker_id>`),
 the same `aud`, the grant's own `iat` and `exp`, and the grant's `binding`
-unchanged. The statement carries no credential, bearer audience, endpoint or
-document data. Enrollment holds one of four slots of its own, separate from read
+unchanged. When the record declares a `resource_realm`, the binding also
+carries `resource_space`: the hex SHA-256 of the UTF-8 text
+`loom-source-worker-realm-v1`, `org`, `profile_digest` and the realm, each
+followed by a NUL byte except the realm. Equal realms thus match only within one
+organization and profile. The statement carries no credential, realm, bearer
+audience, endpoint or document data. Enrollment holds one of four slots of its own, separate from read
 slots, until it replies or the request disconnects.
 
 ## Responses
