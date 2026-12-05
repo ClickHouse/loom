@@ -39,9 +39,10 @@ def is_blank(text: str) -> bool:
 
 
 # A line inside a block comment reads `* ` and a doxygen command, or `* ` and prose: two
-# words or more, the first with no comma, no operator spelled as a word, and an end no
-# expression has. A continued expression (`* factor`, `* sizeof(T)`, `* a + b`,
-# `* x, y);`, `* a and b`, `* \u03C0`, an identifier spelled by its character name) is code.
+# words or more, the first with no comma, no operator or qualifier spelled as a word, and
+# an end no expression has. A continued expression (`* factor`, `* sizeof(T)`, `* a + b`,
+# `* x, y);`, `* a and b`, `* co_await x`, `* \u03C0`, an identifier spelled by its
+# character name) is code.
 _COMMENT_BODY = re.compile(
     r"\* (?:[A-Za-z][\w']*\.?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|u\{|N\{)\w.*)"
 )
@@ -49,7 +50,7 @@ _COMMENT_BODY = re.compile(
 _CONTINUES = ("\\", "??/")
 _OPERATOR_WORDS = frozenset(
     "and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq sizeof alignof new delete "
-    "const volatile".split()
+    "co_await const volatile".split()
 )
 
 
@@ -82,25 +83,19 @@ def inert_lines(
     holds no `/*` or `*/` (`_comment_line`). A blank or comment line after a line that
     continues (`_CONTINUES`: a changed line above it, or the hunk's line above its run,
     `continued`) ends that line's macro or statement, so it is a change; so is a comment
-    that starts a run the hunk shows no line above (`unseen`), or follows only blank
-    lines of such a run, which may be such a line; and so is a blank Python line on line
-    1 or 2, which moves the lines an interpreter line and an encoding cookie are read
-    on. A line of another language is inert only when blank: a Python `#` line may sit
-    inside a module's string. The rule reads the changed lines and the line above each
-    run alone: a comment-like C++ line inside a raw string literal reads as a comment,
-    as a blank one does."""
+    that starts a run the hunk shows no line above (`unseen`), which may sit below such
+    a line (a blank line there is exempt); and so is a blank Python line on line 1 or 2,
+    which moves the lines an interpreter line and an encoding cookie are read on. A line
+    of another language is inert only when blank: a Python `#` line may sit inside a
+    module's string. The rule reads the changed lines and the line above each run alone:
+    a comment-like C++ line inside a raw string literal reads as a comment, as a blank
+    one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
     quiet = set()
     if lang == "cpp":
         quiet = {n for n, t in lines.items() if _comment_line(t.strip(_ASCII_SPACE))}
-    shielded = set(unseen)
-    for n in unseen:
-        k = n
-        while k in blank and k + 1 in lines:
-            k += 1
-            shielded.add(k)
-    quiet = {n for n in quiet - blank if n not in shielded} | blank
+    quiet = (quiet - unseen) | blank
     if lang == "python":
         quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
     return {
