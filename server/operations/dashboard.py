@@ -269,6 +269,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "a worker subject's protocol with the server: no person ends a turn; the "
             "Sources page shows each assigned source's sync state"
         ),
+        "knowledge.source.worker.put": (
+            "a worker subject's protocol with the server: no person uploads a source's "
+            "document; the Library shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.stored": (
+            "a worker subject's protocol with the server: it answers ids and hashes for "
+            "the worker to compare; the Library shows the copies as documents"
+        ),
         "knowledge.source.worker_accounts": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),

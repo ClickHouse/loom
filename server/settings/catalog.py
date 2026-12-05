@@ -2681,7 +2681,8 @@ class KnowledgeSettings(BaseModel):
     # the namespace sources' per-pass bound, so a mirror's size never takes their share.
     knowledge_source_mirror_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Documents of stopped mirrored sources retired per cleanup pass, independently of
-    # the content-sync budget. Cleanup continues while syncing is switched off.
+    # the content-sync budget. Cleanup continues while syncing is switched off. Also the
+    # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
@@ -6739,10 +6740,19 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.live": 8000,
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
-    # lease, and a release when that read shows the source is no longer due.
+    # lease, and a count of the source's copies when that read shows the source is due
+    # or a release when it shows it is not.
     "knowledge.source.worker.claim": 800,
-    # Up to 5 s once for the namespace's lease, three reads, one insert and a release.
+    # Up to 5 s once for the namespace's lease, three reads, one insert and a release;
+    # with observations one read and one bulk delete of at most 40 documents more. A
+    # commit that reports revoked access is the shape `revoked`.
     "knowledge.source.worker.commit": 1000,
+    # The turn's proof (three reads), the address read, a count for a new address, then
+    # one upsert: an embedding call for the document's chunks and two inserts.
+    "knowledge.source.worker.put": 3000,
+    # The turn's proof, then two reads of one page of the source's key range, 500 rows
+    # at most: the page's addresses, and the copies with the chunks of that page.
+    "knowledge.source.worker.stored": 800,
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
@@ -7159,6 +7169,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.
     "knowledge.source.remove": {"assigned": 25000},
+    # "revoked": a last commit that reports revoked access, which retires the source's
+    # copies before it answers: the commit itself, one count more, up to 10 s of pages
+    # of knowledge.bulk_delete, then the page in hand and one count. Not measured.
+    "knowledge.source.worker.commit": {"revoked": 12000},
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).

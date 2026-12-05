@@ -86,12 +86,15 @@ _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _PROJECT_SLUG_ID_RE = re.compile(r"[0-9a-f]{12}")
 
 # The actor the sync worker writes a source's documents as. Its kind is neither
-# `human` nor `process`, the only kinds a token maps to, so no request writes as
-# it. A source's documents are the live documents tagged `source:<name>` that this
-# actor wrote. Their `source:*` tags belong to the worker: a write by anyone else
-# that keeps the worker as the author (a re-save of the same text, a tag edit) may
-# not change them (SOURCE_TAGS_LOCKED). A caller tags its own documents freely, and
-# such a document is never a source's.
+# `human` nor `process`, the only kinds a token maps to, so no token writes as it.
+# One request does: a worker subject's upload to its assigned source, where the
+# server sets this actor after it proved the turn, never from a request field, and
+# the row names the calling subject in its metadata (`source_worker_subject`). A
+# source's documents are the live documents tagged `source:<name>` that this actor
+# wrote; an assigned source's are those at its own addresses. Their `source:*` tags
+# belong to the worker: a write by anyone else that keeps the worker as the author (a
+# re-save of the same text, a tag edit) may not change them (SOURCE_TAGS_LOCKED). A
+# caller tags its own documents freely, and such a document is never a source's.
 SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 
 # The sync state of a source lives in loom.code_index_state under this key.
