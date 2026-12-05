@@ -73,6 +73,8 @@ describe("Runs rows", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    // The open run is in the address: a run the test before left open would open here.
+    window.history.replaceState(null, "", "/runs");
     useStore.setState({
       authed: true,
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
