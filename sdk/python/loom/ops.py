@@ -17455,7 +17455,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
 
 
 class MemoryVerifyInput(TypedDict, total=False):
-    "Attest or revoke, refusing a changed source with retryable 503"
+    "Attest or revoke, refusing content other than `if_match_sha256` with 409"
 
     org: Required[str]
     memory_id: NotRequired[str]
@@ -17465,11 +17465,12 @@ class MemoryVerifyInput(TypedDict, total=False):
     session_id: NotRequired[str]
     memory_key: NotRequired[str]
     revoke: NotRequired[bool]
+    if_match_sha256: NotRequired[str]
     actor: NotRequired[str]
 
 
 class MemoryVerifyBody(TypedDict, total=False):
-    "Attest or revoke, refusing a changed source with retryable 503"
+    "Attest or revoke, refusing content other than `if_match_sha256` with 409"
 
     org: NotRequired[str]
     memory_id: NotRequired[str]
@@ -17479,6 +17480,7 @@ class MemoryVerifyBody(TypedDict, total=False):
     session_id: NotRequired[str]
     memory_key: NotRequired[str]
     revoke: NotRequired[bool]
+    if_match_sha256: NotRequired[str]
     actor: NotRequired[str]
 
 

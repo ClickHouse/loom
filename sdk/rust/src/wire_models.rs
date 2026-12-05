@@ -45136,6 +45136,12 @@ pub struct MemoryVerifyInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub if_match_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub actor: Option<String>,
 }
 impl Default for MemoryVerifyInput {
@@ -45154,6 +45160,7 @@ impl MemoryVerifyInput {
             session_id: None,
             memory_key: None,
             revoke: None,
+            if_match_sha256: None,
             actor: None,
         }
     }
@@ -45187,6 +45194,10 @@ impl MemoryVerifyInput {
     }
     pub fn revoke(mut self, revoke: bool) -> Self {
         self.revoke = Some(revoke);
+        self
+    }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(if_match_sha256.into());
         self
     }
     pub fn actor(mut self, actor: impl Into<String>) -> Self {

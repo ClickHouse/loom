@@ -3335,7 +3335,7 @@
         "jwt_leeway_seconds": {
           "default": 30,
           "type": "integer",
-          "description": "Clock-skew tolerance on iat/exp, seconds; small enough to give replay no useful post-exp window."
+          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; small enough to give replay no useful post-exp window."
         },
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,
@@ -6128,6 +6128,11 @@
           "type": "boolean",
           "description": "JIT provisioning: a first OIDC sign-in with no account creates a personal namespace in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains (comma-separated) restricts it; empty admits any verified email the IdP authenticates."
         },
+        "oidc_platform_admin_group": {
+          "default": "",
+          "type": "string",
+          "description": "An IdP group whose members sign in as platform_admin (an exact `groups` entry in the verified ID token); a refresh keeps the role while listed, never adds it. Empty = none."
+        },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
           "type": "string",
@@ -6482,7 +6487,7 @@
         "platform_admins": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no platform admins."
+          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
         },
         "policy_cache_ttl_seconds": {
           "default": 30,

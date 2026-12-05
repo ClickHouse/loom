@@ -1,10 +1,11 @@
 """Namespace self-service membership: join, leave, cancel a request, list the
-caller's namespaces and mark them seen."""
+caller's namespaces, mark them seen, and say which of them the caller took up."""
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -610,6 +611,55 @@ async def handle_namespace_list_mine(
         )
 
     return NamespaceListMineOutput(rows=out_rows)
+
+
+async def _acknowledged(ch: Any, org: str, subject: str) -> set[str]:
+    """The namespaces `subject` holds a live grant on, under any spelling, that
+    `namespace.list_mine` does not flag new: a grant its subject made, or one opened
+    since. A pending request is no live grant."""
+    from server.auth.aliases import subject_aliases
+
+    rows = await _membership_rows(ch, org, await subject_aliases(org, subject, ch=ch))
+    live = {r["namespace"] for r in rows if (r.get("status") or "active") == "active"}
+    return {r["namespace"] for r in _one_per_namespace(rows) if not r.get("is_new")} & live
+
+
+async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None) -> list[str]:
+    """The namespaces of `namespaces`, in order, that the caller took up. A grant is its
+    sender's act, so a namespace counts only after an act of the caller: the token names
+    it (a `*` does not), a live grant of the caller is not flagged new, or a client token
+    inherits one its creator took up that is not restricted. With sign-in off the caller
+    is the single user. A failed grant or classification read raises; a failed alias or
+    creator lookup takes up less, never more."""
+    from server.auth.authz import names_namespace
+    from server.auth.context import current_auth
+    from server.auth.default_namespace import auth_off_subject
+    from server.auth.service_accounts import inheriting_creator
+    from server.identity.app.namespace_classification import (
+        RESTRICTED,
+        config_classification,
+        restricted_set,
+    )
+
+    auth = current_auth()
+    taken = {ns for ns in namespaces if auth is not None and names_namespace(auth, org, ns)}
+    subject = auth.subject if auth is not None else auth_off_subject()
+    unnamed = set(namespaces) - taken
+    if not unnamed or not subject:
+        return [ns for ns in namespaces if ns in taken]
+    ch = ch or get_client()
+    taken |= await _acknowledged(ch, org, subject)
+    creator = await inheriting_creator(org, subject, ch=ch)
+    if creator is not None:
+        inherited = (unnamed - taken) & await _acknowledged(ch, org, creator)
+        # Inheritance never reads a restricted namespace: the directory's, or a repository entry's.
+        restricted = await restricted_set(org) if inherited else frozenset()
+        taken |= {
+            ns
+            for ns in inherited
+            if ns not in restricted and config_classification(org, ns) != RESTRICTED
+        }
+    return [ns for ns in namespaces if ns in taken]
 
 
 async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str, dict[str, str]]:
