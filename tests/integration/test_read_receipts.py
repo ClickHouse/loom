@@ -429,25 +429,35 @@ async def test_a_whole_body_names_the_row_it_was_read_from(
     control_plane_url: str, ch_client: Any
 ) -> None:
     """`bodies="unit"` reads a hit's row after the legs, and the answer carries that
-    read's text: the receipt names the row as that read held it. A row touched since it
-    was indexed is past the version its search document holds."""
+    read's text: the receipt names the row as that read held it. A lock writes a new
+    memory revision while leaving the indexed search document at its original version."""
     from loom import Agent
 
     ns = _ns("body")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await a.memory.set("backup_window", FIRST, memory_type="semantic")
         written = await _stored(ch_client, ns, "backup_window")
-        await _read(a, "memory.touch", memory_key="backup_window", ttl_seconds=86_400)
+        locked = await _read(
+            a,
+            "memory.lock",
+            memory_key="backup_window",
+            mode="no_delete",
+            reason="Advance the stored revision without reindexing",
+            ttl_seconds=60,
+        )
+        assert locked["locked"]
 
-        async def touched() -> tuple[int, str] | None:
+        async def lock_published() -> tuple[int, str] | None:
             now = await _stored(ch_client, ns, "backup_window")
-            return now if now[0] > written[0] else None
+            return now if now[0] == int(locked["version"]) else None
 
-        stored = await eventually(touched, description="the touch writes a newer row")
-        rid, hit = await _served_whole(a, "backup_window", query=QUERY)
+        stored = await eventually(lock_published, description="ClickHouse holds the lock revision")
+        rid, hit = await _served_whole(
+            a, "backup_window", query=QUERY, search_mode="semantic", key_match=False
+        )
 
     assert FIRST in hit["content_excerpt"]
-    assert hit["version"] < stored[0]  # the search document is the row as it was indexed
+    assert hit["version"] == written[0] < stored[0]
     [receipt] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
     assert (receipt["version"], receipt["content_sha256"]) == stored
 
