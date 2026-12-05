@@ -854,18 +854,28 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
     assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("maker", "lead"),
+    ("subject", "service", "creator", "named"),
     [
-        ("ann", "ann invited you"),
-        ("sa:bot-7f3a", "You are invited"),
-        ("user:42", "You are invited"),
+        ("admin-ann", False, "", "admin-ann"),
+        ("sa:ann-7f3a2b", True, "admin-ann", "admin-ann"),  # a delegated token: its creator
+        ("ci-bot", True, "", ""),  # a service account acting as itself, prefix or not
+        ("sa:bot-7f3a2b", True, "", ""),
+        ("user:42", False, "", ""),
     ],
 )
-def test_the_mail_names_a_person_who_invited_and_no_service_account(maker: str, lead: str) -> None:
+async def test_the_mail_names_a_person_who_invited_and_no_service_account(
+    world: World, subject: str, service: bool, creator: str, named: str
+) -> None:
+    world.maker_roles[subject] = Role.ADMIN
+    signed_in(subject, service=service, creator=creator)
+    await invite("robin@example.com")
+    assert world.mail[0]["inviter"] == named
     msg = invite_mail._message(
-        "m@example.com", inviter=maker, namespace="ns", role="writer", url="u", expires_at=0
+        "m@example.com", inviter=named, namespace="ns", role="writer", url="u", expires_at=0
     )
+    lead = f"{named} invited you" if named else "You are invited"
     assert msg["Subject"] == f"{lead} to ns on Loom"
     assert msg.get_content().startswith(f"{lead} to the Loom namespace ns")
 

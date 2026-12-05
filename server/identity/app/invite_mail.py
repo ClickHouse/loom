@@ -15,7 +15,6 @@ from urllib.parse import unquote, urlsplit
 
 import idna
 
-from server.core.principals import has_aliases
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -35,8 +34,7 @@ def _message(
     # a non-ASCII local part still needs it.
     local, _, domain = to.rpartition("@")
     msg["To"] = f"{local}@{idna.encode(domain).decode('ascii')}"
-    # A service account's or an end user's subject names nobody the reader knows.
-    lead = f"{inviter} invited you" if has_aliases(inviter) else "You are invited"
+    lead = f"{inviter} invited you" if inviter else "You are invited"
     msg["Subject"] = f"{lead} to {namespace} on Loom"
     # Required of every message (RFC 5322); a relay passes a client's message on as sent.
     msg["Date"] = formatdate(usegmt=True)

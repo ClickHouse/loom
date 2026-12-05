@@ -99,6 +99,17 @@ def _maker() -> str:
     return str(auth.creator or auth.subject) if auth is not None else ""
 
 
+def _inviter(maker: str) -> str:
+    """The maker as the email names them: a person's handle, else "" for a service
+    account acting as itself or an end user's `user:<id>`, who name nobody the reader
+    knows."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    as_itself = auth is not None and auth.is_service_account and not auth.creator
+    return maker if has_aliases(maker) and not as_itself else ""
+
+
 def _person(to: str) -> str:
     """`to` as a person's spelling, or a refusal that names the op for the others."""
     person = to.strip()
@@ -221,7 +232,7 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
     url = f"{base}{path}" if base else ""
     emailed = may_mail and await invite_mail.send_invite(
         email,
-        inviter=invite.created_by,
+        inviter=_inviter(invite.created_by),
         namespace=input.namespace,
         role=input.role,
         url=url,
