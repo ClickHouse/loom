@@ -131,6 +131,15 @@ async def test_a_native_turn_past_the_document_bound_is_skipped(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_skipped_native_turn_does_not_wait_for_the_worker_turns(monkeypatch) -> None:
+    turns = _phase(monkeypatch, 2, paces={"w0": 50})
+    monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 0)
+    await _run(["w0", "n1", "w2"])
+    # n1 is past the bound, so w2 starts while w0 is still in flight.
+    assert turns.started == ["w0", "w2"] and turns.beside["w2"] == {"w0"}
+
+
+@pytest.mark.asyncio
 async def test_out_of_time_starts_nothing_more_and_waits_for_those_in_flight(
     monkeypatch,
 ) -> None:

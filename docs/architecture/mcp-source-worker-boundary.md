@@ -470,30 +470,31 @@ stored copy belongs to a selected resource.
 
 Capacity: within the mirrored phase of each `knowledge_source_sync` pass, which native
 mirrored sources share, a process runs up to `knowledge_source_worker_turn_concurrency`
-worker sources' turns at once, in the order they were last synced, and each turn sends up
-to `knowledge_source_worker_copy_concurrency` copies and checks at once. A native mirrored
-source's turn runs alone: the phase waits for the worker turns in flight to finish before
-it starts one, and starts none beside it. Once the phase is out of time or stopped, or a
-turn raised, no new turn starts; those in flight finish, and a stop outranks another
-error. Every stored copy needs a check every half of `knowledge_source_acl_stale_seconds`,
-so the copies one deployment keeps served are bounded by the mirrored phase time in that
-window divided by one turn's time (Loom's authority reads, the worker's upstream session,
-and the turn's own registration, standing, listing and state reads and writes). The copy
-concurrency divides a turn's request time only for a source with that many resources due;
-the turn concurrency overlaps whole turns, so it also helps sources of one resource each.
-The turns of one namespace still write their sync state one at a time: callers of a
-namespace's sources lease in one process queue for it in order, within its wait, rather
-than poll the lease store against each other. Every request in flight and every turn's
-own reads draw on the process's Postgres and ClickHouse pools, so keep the product of the
-two settings well within `pg_pool_max_size` and `ch_pool_maxsize`: a request that waits
-for a Postgres connection past `pg_statement_timeout_ms` fails its turn. The worker's
-read slots, its upstream or the pools can become the limit first. It stays a bound. Past
-that bound the oldest listings lapse and those copies stop being served, which fails closed;
-a turn the bound cuts reads `pass bound reached`, and a source the phase does not reach
-keeps its last state. A `selected_refresh` copy is read again at most once a pass and spends
-the mirror document bound even when its digest is unchanged, so `interval_seconds` is
-the least time between copies, not a schedule. This feature is experimental and off by
-default. A dispatched workflow measures the bound on one hosted runner
+worker sources' turns at once, in the order they were last synced, and each turn sends up to
+`knowledge_source_worker_copy_concurrency` copies and checks at once. A native mirrored
+source's turn runs alone: the phase waits for the worker turns in flight to finish before it
+starts one, and starts none beside it; one past the document bound is skipped without that
+wait. Once the phase is out of time or stopped, or a turn raised, no new turn starts; those
+in flight finish, and a stop outranks another error. Every stored copy needs a check every
+half of `knowledge_source_acl_stale_seconds`, so the copies one deployment keeps served are
+bounded by the mirrored phase time in that window divided by one turn's time (Loom's
+authority reads, the worker's upstream session, and the turn's own registration, standing,
+listing and state reads and writes). The copy concurrency divides a turn's request time only
+for a source with that many resources due; the turn concurrency overlaps whole turns, so it
+also helps sources of one resource each. The turns of one namespace still write their sync
+state one at a time: callers of a namespace's sources lease in one process queue for it in
+order, within its wait, rather than poll the lease store against each other. Every request
+in flight and every turn's own reads draw on the process's Postgres and ClickHouse pools, so
+keep the product of the two settings well within `pg_pool_max_size` and `ch_pool_maxsize`: a
+request that waits for a Postgres connection past `pg_statement_timeout_ms` fails its turn.
+The worker's read slots, its upstream or the pools can become the limit first. It stays a
+bound. Past that bound the oldest listings lapse and those copies stop being served, which
+fails closed; a turn the bound cuts reads `pass bound reached`, and a source the phase does
+not reach keeps its last state. A `selected_refresh` copy is read again at most once a pass
+and spends the mirror document bound even when its digest is unchanged, so
+`interval_seconds` is the least time between copies, not a schedule. This feature is
+experimental and off by default. A dispatched workflow measures the bound on one hosted
+runner
 ([source worker copy capacity](../benchmarks/running.md#source-worker-copy-capacity)).
 
 Of the worker's answers, only its report that the upstream refused the account retires a
