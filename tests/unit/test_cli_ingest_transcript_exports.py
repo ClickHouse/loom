@@ -324,9 +324,16 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
     async def fake_retention(org: str, ns: str) -> int:
         return 30
 
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def fake_lock(*a: Any, **k: Any) -> Any:
+        yield
+
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
 
     recent = datetime.now(UTC) - timedelta(days=5)
@@ -517,9 +524,16 @@ async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> N
     async def fake_retention(org: str, ns: str) -> int:
         return 30
 
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def fake_lock(*a: Any, **k: Any) -> Any:
+        yield
+
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
 
     future = datetime.now(UTC) + timedelta(days=365)

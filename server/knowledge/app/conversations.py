@@ -143,121 +143,40 @@ async def _conversation_retention_days(org: str, namespace: str) -> int:
     return max(0, int(settings.retention_conversations_days))
 
 
-async def _append_turn(
+async def _insert_message_row(
+    conversation_repo: Any,
+    msg_row: Any,
     input: ConversationAppendInput,
+    msg_id: str,
     *,
-    ts: datetime | None = None,
-    source_class: str = "",
-    once_per_identity: bool = False,
-) -> ConversationAppendOutput:
-    """Shared implementation for `conversation.append` and `conversation.import`."""
-    from server.knowledge.store import conversations as conversation_repo
-
-    now = naive_utc_now()
-    msg_ts = to_naive_utc(ts) if ts is not None else now
-    if msg_ts > now:
-        msg_ts = now
-
-    # msg_id is optional: a chat client self-logging via the MCP primer passes
-    # only role + content, so derive a deterministic content hash when it's
-    # omitted — repeats of the same turn then dedupe under the
-    # ReplacingMergeTree instead of doubling.
-    msg_id = (
-        input.msg_id
-        or hashlib.sha256(f"{input.thread_id}|{input.role}|{input.content}".encode()).hexdigest()[
-            :32
-        ]
-    )
-
-    # The namespace's Record conversations switch. When off, accept the call but
-    # store nothing — a client can't override the user's choice.
-    with traced("ch.query.conversation_logging_enabled"):
-        logging_on = await conversation_repo.namespace_logging_enabled(input.org, input.namespace)
-    if not logging_on:
-        return ConversationAppendOutput(
-            msg_id=msg_id, ts=msg_ts, stored=False, reason="logging_disabled"
-        )
-
-    if ts is not None:
-        retention_days = await _conversation_retention_days(input.org, input.namespace)
-        if retention_days > 0 and msg_ts < now - timedelta(days=retention_days):
-            return ConversationAppendOutput(
-                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
-            )
-
-    # Idempotency: loom.conversations is append-only (plain MergeTree, no engine
-    # dedup), so skip the write when this (thread_id, msg_id) already landed —
-    # a re-logged turn (a model self-logging via the primer, a gateway retry)
-    # must not double-write the transcript.
+    once_per_identity: bool,
+) -> None:
+    """Append `msg_row`, rewriting without dedup if a stale ClickHouse window dropped it."""
+    with traced("ch.insert.conversation", role=input.role):
+        await conversation_repo.append(msg_row, once_per_identity=once_per_identity)
+    if not once_per_identity:
+        return
     with traced("ch.query.conversation_message_exists"):
-        already = await conversation_repo.message_exists(
+        landed = await conversation_repo.message_exists(
             input.org, input.namespace, input.agent, input.thread_id, msg_id
         )
-    if already:
-        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
-
-    meta = dict(input.metadata)
-    if source_class:
-        meta["source_class"] = source_class
-
-    msg_row = conversation_repo.MessageInsert(
-        org=input.org,
-        namespace=input.namespace,
-        agent=input.agent,
-        thread_id=input.thread_id,
-        msg_id=msg_id,
-        role=input.role,
-        content=input.content,
-        reasoning=input.reasoning,
-        user_id=input.user_id,
-        run_id=input.run_id,
-        metadata=json.dumps(meta, sort_keys=True),
-        tokens=input.tokens,
-        ts=msg_ts,
-    )
-
-    async def _insert_message() -> None:
+    if not landed:
+        # The deduplication window still holds a block of this turn whose
+        # rows were since erased, and dropped this one.
+        note_budget_shape("rewrite")
         with traced("ch.insert.conversation", role=input.role):
-            await conversation_repo.append(msg_row, once_per_identity=once_per_identity)
-        if once_per_identity:
-            with traced("ch.query.conversation_message_exists"):
-                landed = await conversation_repo.message_exists(
-                    input.org, input.namespace, input.agent, input.thread_id, msg_id
-                )
-            if not landed:
-                # The deduplication window still holds a block of this turn whose
-                # rows were since erased, and dropped this one.
-                note_budget_shape("rewrite")
-                with traced("ch.insert.conversation", role=input.role):
-                    await conversation_repo.append(msg_row, once_per_identity=False)
+            await conversation_repo.append(msg_row, once_per_identity=False)
 
-    # Only user/assistant turns are embedded for recall. System/tool messages
-    # stay in the transcript (loom.conversations) but are NOT indexed — they're
-    # scaffolding (tool output, system reminders) that pollutes
-    # conversation.search ranking and wastes embed spend. A turn that reads as
-    # high is stored but never embedded, so conversation.search never ranks it.
-    # A turn can be megabytes long, so the check runs off the event loop.
-    if input.role not in ("user", "assistant") or await asyncio.to_thread(
-        reads_high, input.content
-    ):
-        await _insert_message()
-        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
 
-    # The message insert and the embed are independent, so they run concurrently: run
-    # sequentially the ~66 ms insert would sit in front of a ~210 ms embed. The embedding
-    # row is written only once the message row landed, so a failed insert leaves no
-    # searchable turn; both complete before the response, so conversation.search keeps
-    # its read-your-write guarantee.
-    _, embedded = await asyncio.gather(
-        _insert_message(),
-        _embed_turn(
-            input.content,
-            org=input.org,
-            namespace=input.namespace,
-            thread_id=input.thread_id,
-            msg_id=msg_id,
-        ),
-    )
+async def _store_turn_embedding(
+    conversation_repo: Any,
+    msg_row: Any,
+    input: ConversationAppendInput,
+    msg_id: str,
+    msg_ts: datetime,
+    embedded: EmbeddedTurn,
+) -> ConversationAppendOutput:
+    """Persist `embedded` under the thread lock unless the message was deleted mid-embed."""
     async with conversation_repo.saved_message_write_lock(
         input.org, input.namespace, input.thread_id
     ):
@@ -286,6 +205,117 @@ async def _append_turn(
                 tables=("loom.conversation_embeddings",),
             )
     return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
+
+
+async def _append_turn(
+    input: ConversationAppendInput,
+    *,
+    ts: datetime | None = None,
+    source_class: str = "",
+    once_per_identity: bool = False,
+) -> ConversationAppendOutput:
+    """Shared implementation for `conversation.append` and `conversation.import`."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    now = naive_utc_now()
+    msg_ts = to_naive_utc(ts) if ts is not None else now
+    if msg_ts > now:
+        msg_ts = now
+
+    msg_id = (
+        input.msg_id
+        or hashlib.sha256(f"{input.thread_id}|{input.role}|{input.content}".encode()).hexdigest()[
+            :32
+        ]
+    )
+
+    with traced("ch.query.conversation_logging_enabled"):
+        logging_on = await conversation_repo.namespace_logging_enabled(input.org, input.namespace)
+    if not logging_on:
+        return ConversationAppendOutput(
+            msg_id=msg_id, ts=msg_ts, stored=False, reason="logging_disabled"
+        )
+
+    if ts is not None:
+        retention_days = await _conversation_retention_days(input.org, input.namespace)
+        if retention_days > 0 and msg_ts < now - timedelta(days=retention_days):
+            return ConversationAppendOutput(
+                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
+            )
+
+    meta = dict(input.metadata)
+    if source_class:
+        meta["source_class"] = source_class
+
+    msg_row = conversation_repo.MessageInsert(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        thread_id=input.thread_id,
+        msg_id=msg_id,
+        role=input.role,
+        content=input.content,
+        reasoning=input.reasoning,
+        user_id=input.user_id,
+        run_id=input.run_id,
+        metadata=json.dumps(meta, sort_keys=True),
+        tokens=input.tokens,
+        ts=msg_ts,
+    )
+
+    # For identity-deduped imports, serialize check + insert under the thread
+    # lock so two concurrent callers cannot both observe absent and both retry
+    # with once_per_identity=False.
+    if once_per_identity:
+        async with conversation_repo.saved_message_write_lock(
+            input.org, input.namespace, input.thread_id
+        ):
+            with traced("ch.query.conversation_message_exists"):
+                already = await conversation_repo.message_exists(
+                    input.org, input.namespace, input.agent, input.thread_id, msg_id
+                )
+            if already:
+                return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+            await _insert_message_row(
+                conversation_repo, msg_row, input, msg_id, once_per_identity=True
+            )
+    else:
+        with traced("ch.query.conversation_message_exists"):
+            already = await conversation_repo.message_exists(
+                input.org, input.namespace, input.agent, input.thread_id, msg_id
+            )
+        if already:
+            return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+
+    if input.role not in ("user", "assistant") or await asyncio.to_thread(
+        reads_high, input.content
+    ):
+        if not once_per_identity:
+            await _insert_message_row(
+                conversation_repo, msg_row, input, msg_id, once_per_identity=False
+            )
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
+
+    if once_per_identity:
+        embedded = await _embed_turn(
+            input.content,
+            org=input.org,
+            namespace=input.namespace,
+            thread_id=input.thread_id,
+            msg_id=msg_id,
+        )
+    else:
+        _, embedded = await asyncio.gather(
+            _insert_message_row(conversation_repo, msg_row, input, msg_id, once_per_identity=False),
+            _embed_turn(
+                input.content,
+                org=input.org,
+                namespace=input.namespace,
+                thread_id=input.thread_id,
+                msg_id=msg_id,
+            ),
+        )
+    return await _store_turn_embedding(conversation_repo, msg_row, input, msg_id, msg_ts, embedded)
 
 
 async def handle_conversation_append(
