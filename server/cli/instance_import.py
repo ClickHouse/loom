@@ -27,7 +27,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any
 
@@ -41,8 +41,15 @@ from server.cli.instance_plan import (
     is_account,
     landed_row,
     plan,
+    revoked_subject,
 )
-from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
+from server.core.datetimes import (
+    as_aware_utc,
+    naive_utc_now_seconds,
+    to_naive_utc,
+    to_naive_utc_second,
+    utc_now,
+)
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.domain.memory_types import is_namespace_definition
@@ -222,8 +229,9 @@ async def _claim_problems(
         else set()
     )
     for d in claims:
-        why = "is revoked on the target, in every org: no token for it would sign in"
-        if d.source.lower() in revoked or d.target.lower() not in gone:
+        if d.source.lower() not in revoked and d.target.lower() in gone:
+            why = "is revoked on the target, in every org: no token for it would sign in"
+        else:
             try:
                 await refuse_empowered(ch, d.target_org, d.target.lower())
                 continue
@@ -538,10 +546,14 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             # An earlier run's row, or a name someone took since its audit row: the plan's test.
             if not landed_row(existing, recorded):
                 raise in_use
-            if change := _narrowed(run, d, existing, row):
+            if change := _replanned(run, d, existing, row):
+                # ReplacingMergeTree(updated_at): later than the row it replaces, whatever
+                # this host's clock says or who wrote that row since the run began.
+                after = to_naive_utc_second(existing["updated_at"]) + timedelta(seconds=1)
+                at = max(naive_utc_now_seconds(), after)
                 with _identity():
                     await run.ch.insert(
-                        "loom.namespaces", [{**existing, **change, "updated_at": run.now}]
+                        "loom.namespaces", [{**existing, **change, "updated_at": at}]
                     )
                 await grant_cache.changed(d.target_org)
             return
@@ -579,7 +591,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
     run.count(d, "namespace")
 
 
-def _narrowed(
+def _replanned(
     run: _Run, d: NsDecision, existing: Mapping[str, Any], row: Mapping[str, Any]
 ) -> dict[str, Any]:
     """What the row an earlier run of an unfinished landing wrote takes from the plan
@@ -701,7 +713,7 @@ async def _grants(run: _Run) -> None:
         subject = run.subject(g["org"], g["subject"])
         if d is None or subject is None or (d.action == "merge" and not d.grants):
             continue
-        if str(g["subject"]).lower() in run.revoked:
+        if revoked_subject(run.revoked, g["org"], g["subject"]):
             run.count(d, "grants_of_revoked")
             continue
         if (d.target_org, subject) not in spelled:

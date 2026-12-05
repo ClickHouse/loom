@@ -248,6 +248,63 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
     assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
 
 
+def test_a_subject_the_source_revoked_maps_onto_no_one() -> None:
+    """A revocation names a token subject or an email by itself and an end user by its
+    org's key. Mapping one onto a target subject is refused, and so is keeping an end user
+    the source revoked without saying so: the target does not carry its revocation."""
+    from server.cli.instance_plan import revoked_subject
+
+    revoked = {"bob", "acme/user:42"}
+    assert revoked_subject(revoked, "acme", "Bob") and revoked_subject(revoked, "acme", "user:42")
+    assert not revoked_subject(revoked, "other", "user:42")  # another org's end user
+    assert not revoked_subject(revoked, "acme", "user:7")
+    rows = [_ns("acme", "team", "x")]
+    subjects = {"x", "bob", "user:42"}
+    target = TargetOrg({}, frozenset({"robert"}))
+    rules = {"subjects": {"acme/x": "drop", "acme/bob": "robert", "acme/user:42": "user:99"}}
+    p = _plan(rows, subjects=subjects, target=target, rules=rules, revoked=revoked)
+    assert sorted(x.split(": ", 2)[2] for x in p.problems) == [
+        "the source revoked 'bob'; mapping it gives its content to 'robert', whose access "
+        "stays: drop it",
+        "the source revoked 'user:42'; mapping it gives its content to 'user:99', whose "
+        "access stays: keep or drop it",
+    ], p.problems
+    rules["subjects"] |= {"acme/bob": "drop"}
+    del rules["subjects"]["acme/user:42"]
+    p = _plan(rows, subjects=subjects, target=target, rules=rules, revoked=revoked)
+    assert p.proposals == {"subjects": {"acme/user:42": "drop"}}, p.problems
+    rules["subjects"]["acme/user:42"] = "keep"
+    p = _plan(rows, subjects=subjects, target=target, rules=rules, revoked=revoked)
+    assert p.problems == []
+    assert [(s.subject, s.action, s.note) for s in p.subjects if s.subject == "user:42"] == [
+        ("user:42", "keep", "revoked on the source: its grants stay behind")
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
+    """Each namespace's name and owner, each grant's subject and each end user under its
+    org's key: one the source revoked outright reaches the bundle, a lapsed revocation and
+    a subject the bundle does not bring do not."""
+    from server.cli.instance_export import REVOKED, _revocation_keys
+
+    rows = [
+        {"namespace": "Alice", "owner_email": "alice"},
+        {"namespace": "team", "owner_email": "Owner"},
+    ]
+    grants = [{"subject": "Bob"}, {"subject": "dave@x"}]
+    keys = _revocation_keys(rows, grants, {("acme", "U42"), ("acme", "7")})
+    assert keys == ["acme/user:7", "acme/user:u42", "alice", "bob", "dave@x", "owner", "team"]
+    setup = [
+        ddl("revoked_tokens"),
+        "INSERT INTO loom.revoked_tokens (jti, expires_at, reason) VALUES "
+        "('Bob', now() + 3600, 'op'), ('acme/user:7', now() + 3600, 'op'), "
+        "('owner', now() - 3600, 'lapsed'), ('carl', now() + 3600, 'op')",
+    ]
+    revoked = run(setup, REVOKED, {"lowered": keys})
+    assert sorted(r["subject"] for r in revoked) == ["acme/user:7", "bob"]
+
+
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
     rows = [_ns("acme", "team", "x")]
     rules = {"subjects": {"acme/x": "drop", "acme/user:a": "user:c", "acme/user:b": "user:c"}}
@@ -879,17 +936,27 @@ async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_
     held[0] = {**LANDED, "created_at": datetime(2026, 1, 1)}
     with pytest.raises(SystemExit, match="in use on the target"):
         await imp._land(run, d, again)  # a row someone registered since
-    # The target org serves others since, and the map names the owner now.
+    # The target org serves others since, and the map names the owner now. The new
+    # version is later than the row it replaces, even one written after this host's now.
+    monkeypatch.setattr(imp, "naive_utc_now_seconds", lambda: datetime(2026, 2, 1))
     since = NsDecision("acme", "team", "acme", "team", "create", approval=True)
-    held[0] = {**LANDED, "visibility": "public", "owner_email": run.actor, "description": "x"}
-    await imp._land(run, since, again)
-    assert written[1:] == [
-        {**held[0], "join_policy": "approval", "owner_email": "alice", "updated_at": run.now}
-    ]
-    for row in (written[-1], {**held[0], "join_policy": "closed", "owner_email": "carol"}):
-        held[0] = row  # narrowed already; a row its admins closed and gave an owner
+    for was, at in (
+        (datetime(2026, 1, 1), datetime(2026, 2, 1)),
+        (datetime(2026, 3, 1), datetime(2026, 3, 1, 0, 0, 1)),
+    ):
+        open_row = {**LANDED, "visibility": "public", "owner_email": run.actor, "updated_at": was}
+        held[0] = {**open_row, "description": "set since"}
         await imp._land(run, since, again)
-    assert len(written) == 2
+        assert written[-1] == {
+            **held[0],
+            "join_policy": "approval",
+            "owner_email": "alice",
+            "updated_at": at,
+        }
+    for row in (written[-1], {**held[0], "join_policy": "closed", "owner_email": "carol"}):
+        held[0] = row  # replanned already; a row its admins closed and gave an owner
+        await imp._land(run, since, again)
+    assert len(written) == 3
 
 
 async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
@@ -1323,14 +1390,9 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
 
     from server.auth import self_signup
     from server.cli import instance_import as imp
-    from server.cli.instance_export import REVOKED
     from server.cli.instance_plan import Plan
 
-    asked: list[list[str]] = []
-
     async def query_all(sql: str, params: dict[str, Any]) -> Any:
-        assert sql == REVOKED
-        asked.append(params["lowered"])
         return [{"subject": s, "reason": "operator"} for s in ("alice", "carol")]
 
     async def empowered(ch: Any, org: str, name: str) -> None:
@@ -1358,7 +1420,6 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
     )
     ch: Any = SimpleNamespace(query_all=query_all)
     await imp.check(ch, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
-    assert asked == [["alice", "bob"]]
     assert [x.split("'")[1] for x in p.problems] == ["alice", "bob", "dan"], p.problems
     assert "'alice' is revoked on the target, in every org" in p.problems[0]
     assert all("already holds access" in x for x in p.problems[1:])

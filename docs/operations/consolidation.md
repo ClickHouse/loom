@@ -160,26 +160,27 @@ subjects: # "<org>/<subject>": rule
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
   it), a handle the target revoked outright, in any org, which no token would sign in
-  as, an email any target account signs in with, and an email another account of the
-  bundle lands with, which single sign-on would refuse; it proposes a new handle or
-  `drop`. Mapping an account onto a target account gives that account the source
-  account's content and grants, and nothing proves a target account's contact email: map
-  only the same person. A single sign-on account has no password to prove the person, so
-  it needs a mapping, or `sso_same_issuer: true` when both deployments use the same
-  identity provider, which also carries its links. An account single sign-on made on the
-  source lands as one it did not make on the target, so the target never gives back an
-  owner grant the source revoked. An account the source revoked, by an operator or by
-  SCIM, lands with no password, email or links, and its grants stay behind, the grants
-  to its emails too: nobody signs in to it, so the plan checks none of its emails. When
-  the source revoked it after an earlier bundle landed it as an account that signs in,
-  the plan refuses, whatever the map now does with it, until the target revokes that
-  account (`loom revoke-token --subject <handle>`), which also ends the tokens and
-  sessions it has had there since. The plan reads earlier landings only in the target
-  org each source org lands in now. The revocation reaches the handle in every org of
-  the target deployment; where another org has an account under it, deleting the landed
-  account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
-  token it already holds keeps its grants until it expires. For a landing an earlier run
-  did not finish, the plan then proposes another handle.
+  as, unless the source revoked that account too, an email any target account signs in
+  with, and an email another account of the bundle lands with, which single sign-on
+  would refuse; it proposes a new handle or `drop`. Mapping an account onto a target
+  account gives that account the source account's content and grants, and nothing proves
+  a target account's contact email: map only the same person. A single sign-on account
+  has no password to prove the person, so it needs a mapping, or `sso_same_issuer: true`
+  when both deployments use the same identity provider, which also carries its links. An
+  account single sign-on made on the source lands as one it did not make on the target,
+  so the target never gives back an owner grant the source revoked. An account the
+  source revoked, by an operator or by SCIM, lands with no password, email or links, and
+  its grants stay behind, the grants to its emails too: nobody signs in to it, so the
+  plan checks none of its emails. When the source revoked it after an earlier bundle
+  landed it as an account that signs in, the plan refuses, whatever the map now does
+  with it, until the target revokes that account (`loom revoke-token --subject
+<handle>`), which also ends the tokens and sessions it has had there since. The plan
+  reads earlier landings only in the target org each source org lands in now. The
+  revocation reaches the handle in every org of the target deployment; where another org
+  has an account under it, deleting the landed account (`namespace.delete`) ends this
+  refusal instead, but ends only its sign-in: a token it already holds keeps its grants
+  until it expires. For a landing an earlier run did not finish, the plan then proposes
+  another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
   grants, owner and end users; a merged one's end users, and its grant subjects when it
   carries its grants; none of a skipped one's. A grant to an email admits whoever proves
@@ -192,7 +193,11 @@ subjects: # "<org>/<subject>": rule
   one. `group:`, `agent:` and `everyone` hold grants on collections only, so the plan
   refuses one on a moved namespace until the map drops it or maps it to a person's
   subject, and refuses a mapping onto one. `sa:` subjects are dropped, and `keep` on one
-  is refused. Any other subject needs a mapping or `drop`.
+  is refused. Any other subject needs a mapping or `drop`. No grant of a subject the
+  source revoked outright lands (an end user's revocation is `<org>/user:<id>`), and the
+  plan refuses mapping one onto a target subject, who would gain its content. The target
+  does not carry the revocation, so an end user the source revoked needs `keep` or
+  `drop`: under `keep` the target's end-user tokens for its id read its rows again.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there
@@ -205,14 +210,14 @@ subjects: # "<org>/<subject>": rule
 An import that stops part way runs again with the same command. It plans the same digest
 unless the target changed what the plan reads: a namespace someone created since in a
 target org only the import landed in makes that org one that serves others, and the dry
-run then shows the plan's new decisions. A namespace row an earlier run wrote takes from
-them only what narrows it: self-join by approval where it is open, and the owner the map
-now names in place of the import's; anything else on it stays as the target has it.
-Before it creates a namespace it writes an `instance.import` audit row naming its source
-(`instance.import.merge` for a merge), and a later plan reads that row as this source's
-landing, not as a collision, while the namespace row it finds is the one the import
-wrote, with the source's `created_at`, and its owners have not deleted it: a name
-someone took since is a collision. Once a namespace's content is written, an
+run then shows the plan's new decisions. A namespace row an earlier run wrote takes two
+of them: self-join by approval where it is open, and the owner the map now names in
+place of the import's; anything else on it stays as the target has it, and no decision
+opens it. Before it creates a namespace it writes an `instance.import` audit row naming
+its source (`instance.import.merge` for a merge), and a later plan reads that row as
+this source's landing, not as a collision, while the namespace row it finds is the one
+the import wrote, with the source's `created_at`, and its owners have not deleted it: a
+name someone took since is a collision. Once a namespace's content is written, an
 `instance.import.done` row marks it, and later runs leave that namespace alone, so what
 its owners deleted or revoked on the target since stays so. Within an unfinished
 namespace, a run writes nothing the target holds already: no memory key (agent, user,

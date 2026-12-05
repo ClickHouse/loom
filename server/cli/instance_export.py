@@ -195,11 +195,7 @@ async def _identity_sections(
     orgs: list[str],
     selected: dict[str, list[str]],
 ) -> None:
-    p: dict[str, Any] = {
-        "orgs": orgs,
-        "pairs": _pairs(selected),
-        "subjects": sorted({ns for _, ns in _pairs(selected)}),
-    }
+    p: dict[str, Any] = {"orgs": orgs, "pairs": _pairs(selected)}
     in_orgs = "org IN {orgs:Array(String)}"
     in_ns = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
     await _table(
@@ -257,9 +253,20 @@ async def _identity_sections(
         """,
         p,
     )
-    # An account the source revoked lands with no password.
-    lowered = sorted({s.lower() for s in p["subjects"]})
-    await _table(w, ch, "revoked", REVOKED, {**p, "lowered": lowered})
+
+
+def _revocation_keys(
+    rows: Iterable[Any], grants: Iterable[Any], users: Iterable[tuple[str, str]]
+) -> list[str]:
+    """The keys the source may have revoked a subject the bundle brings under, lower-cased
+    as `REVOKED` compares them: each namespace's name (an account's) and owner, each grant's
+    subject, and each end user's `<org>/user:<id>` (`end_user_revocation_subject`)."""
+    from server.core.principals import USER, end_user_revocation_subject
+
+    keys = {str(r["namespace"]) for r in rows} | {str(g["subject"]) for g in grants}
+    keys |= {str(r["owner_email"]) for r in rows if r.get("owner_email")}
+    keys |= {end_user_revocation_subject(org, f"{USER}{user}") for org, user in users}
+    return sorted({k.lower() for k in keys})
 
 
 Counts = dict[str, dict[str, dict[str, int]]]  # org → namespace → section → rows
@@ -272,19 +279,24 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 
 async def _memories(
     w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
-) -> None:
+) -> set[tuple[str, str]]:
     """Every live head of each namespace, as the snapshot payload's rows plus their org
-    and namespace."""
+    and namespace; returns each (org, user id) of an end user they name."""
+    from server.core.naming import is_anonymous_user
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
 
     keep = _SnapshotMemoryRow.model_fields
+    users: set[tuple[str, str]] = set()
     with w.section("memories") as sink:
         for org, names in selected.items():
             for ns in names:
                 async for r in memory_heads(ch, org, ns):
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
+                    if not is_anonymous_user(user := str(r.get("user_id") or "")):
+                        users.add((org, user))
+    return users
 
 
 async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
@@ -439,13 +451,19 @@ async def export(
         raise SystemExit(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_unpublished_documents(content)
     w = BundleWriter(out)
-    _write(w, "namespaces", (r for r in rows if r["namespace"] in selected.get(r["org"], ())))
-    _write(w, "grants", (g for g in grants if g["namespace"] in content.get(g["org"], ())))
+    rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
+    grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
+    _write(w, "namespaces", rows)
+    _write(w, "grants", grants)
     await _identity_sections(w, ch, orgs, selected)
     counts: Counts = {}
     sources = await _source_tags(ch, orgs)
-    await _memories(w, ch, content, counts)
+    users = await _memories(w, ch, content, counts)
     await _documents(w, ch, content, counts, sources)
+    # No grant of a subject the source revoked lands, and an account it revoked lands with
+    # no password (`instance_import._grants`, `_land`).
+    keys = _revocation_keys(rows, grants, users)
+    await _table(w, ch, "revoked", REVOKED, {"lowered": keys})
     return w.finish(
         {
             "source": {

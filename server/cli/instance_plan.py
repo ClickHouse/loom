@@ -46,7 +46,14 @@ from server.core.naming import (
     is_sso_namespace_name,
     validate_namespace_name,
 )
-from server.core.principals import AGENT, EVERYONE, GROUP, SERVICE_ACCOUNT, USER
+from server.core.principals import (
+    AGENT,
+    EVERYONE,
+    GROUP,
+    SERVICE_ACCOUNT,
+    USER,
+    end_user_revocation_subject,
+)
 from server.identity.domain.join_policy import OPEN, effective_join_policy
 
 NsAction = Literal["create", "merge", "skip"]
@@ -252,6 +259,15 @@ def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
         and bool(row.get("active", True))
         and row.get("created_at") is not None
         and at(row["created_at"]) == at(created_at)
+    )
+
+
+def revoked_subject(revoked: set[str] | frozenset[str], org: str, subject: str) -> bool:
+    """Whether the source revoked `subject` of `org` outright, by `revoked` (lower-cased):
+    under its own name, or an end user's under the key its tokens are revoked by."""
+    s = subject.lower()
+    return s in revoked or (
+        s.startswith(USER) and end_user_revocation_subject(org, s).lower() in revoked
     )
 
 
@@ -564,8 +580,19 @@ def _plan_subject(o: _Org, subject: str) -> None:
         )
         return
     if subject.startswith(USER):
-        # Another deployment's end-user issuer may name other people with the same id.
-        if o.shared and action != "keep":
+        revoked = revoked_subject(o.revoked, o.org, subject)
+        if revoked and action != "keep":
+            # The target does not carry the revocation: its issuer's tokens for the id
+            # would read the rows again.
+            o.problem(
+                f"the source revoked {subject!r}: keep it only if the target's end-user "
+                "issuer may let it read its rows again, or drop it",
+                key,
+                "subjects",
+                "drop",
+            )
+        elif o.shared and action != "keep":
+            # Another deployment's end-user issuer may name other people with the same id.
             o.problem(
                 f"{subject!r} also names people of {o.target_org} on the target, which serves "
                 "others: keep it when it is the same people (the same end-user issuer), or "
@@ -575,7 +602,8 @@ def _plan_subject(o: _Org, subject: str) -> None:
                 "drop",
             )
         else:
-            o.subject(SubjectDecision(o.org, subject, "keep", subject))
+            note = "revoked on the source: its grants stay behind" if revoked else ""
+            o.subject(SubjectDecision(o.org, subject, "keep", subject, note=note))
         return
     if "@" in subject:
         if subject.lower() in o.revoked:
@@ -725,10 +753,22 @@ def plan(
             _plan_subject(o, subject)
         _check_users(o)
         for s in p.subjects:
-            if s.source_org == org and s.subject.lower() in o.revoked and s.action == "map":
+            if (
+                s.source_org == org
+                and s.action == "map"
+                and revoked_subject(o.revoked, org, s.subject)
+            ):
+                other = (
+                    "claim"
+                    if s.subject in accounts
+                    else "keep"
+                    if s.subject.startswith(USER)
+                    else ""
+                )
                 o.problem(
                     f"subjects.{org}/{s.subject}: the source revoked {s.subject!r}; mapping it "
-                    f"gives its content to {s.target!r}, whose access stays: claim or drop it"
+                    f"gives its content to {s.target!r}, whose access stays: "
+                    f"{f'{other} or drop' if other else 'drop'} it"
                 )
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.
     names = {f"{org}/{n}" for org, ns in selected.items() for n in ns}
