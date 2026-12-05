@@ -6692,6 +6692,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.publish": 800,
     "knowledge.suites.get": 400,
     "knowledge.suites.list": 400,
+    # A submit reads one suite's current selection and case ids and inserts one row; a
+    # results read is the namespace's suite heads and one aggregate over the sets of
+    # one memory key.
+    "knowledge.suites.submit_results": 800,
+    "knowledge.suites.results": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
