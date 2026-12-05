@@ -163,10 +163,10 @@ LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a
-group only the provider's administrators can create and fill: on a provider that lets
-members create groups, any member who creates one of that name signs in as a
-platform admin. The Okta step above and the Keycloak note below name their
-cases.
+group only the provider's administrators can create and fill: on a provider
+that lets members create groups, any member who creates one of that name signs
+in as a platform admin. The Okta step above and the Keycloak note below name
+their cases.
 
 Loom does not keep the group's members, but each sign-in's audit row
 (`auth.sso_signin`, `auth.device_approved`, `auth.connect_approved`) carries

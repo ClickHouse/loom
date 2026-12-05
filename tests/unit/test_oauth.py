@@ -593,7 +593,7 @@ def _admin_grant(email: str = "ada@example.com") -> dict[str, Any]:
         ),
     ],
 )
-async def test_still_in_admin_group_fails_closed(
+async def test_still_in_admin_group_answers_yes_only_for_a_verified_same_email_listing(
     monkeypatch: pytest.MonkeyPatch,
     grant: dict[str, Any],
     id_token: str,
@@ -643,12 +643,16 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
     from server.auth import oidc
     from server.settings import settings
 
+    verified: list[str] = []
+
     async def verify(token: str) -> dict[str, Any]:
+        verified.append(token)
         return {"email": "ada@example.com", "email_verified": True, "groups": ["admins"]}
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
     assert not await oauth._still_in_admin_group(_admin_grant(), "t")  # type: ignore[arg-type]
+    assert verified == []  # the ID token is not even read
 
 
 @pytest.mark.parametrize(

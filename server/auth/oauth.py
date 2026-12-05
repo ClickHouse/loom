@@ -6,8 +6,8 @@ sign-in; `connect_router` adds MCP one-click connect when
 `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
 `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py),
 and members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as
-platform_admin. State lives in oauth_store.py. The flows, sessions and threat model are in
-docs/architecture/security.md ("OIDC and OAuth").
+platform_admin. State lives in oauth_store.py. The flows, sessions and threat
+model are in docs/architecture/security.md ("OIDC and OAuth").
 """
 
 from __future__ import annotations
@@ -1516,9 +1516,7 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     except asyncio.CancelledError:  # cancelled at shutdown: the token is the client's again
         await put_back(store.save_refresh(refresh_token, grant))
         raise
-    # Loom's own failure, too slow, or the provider's keys away at the platform-admin group
-    # check (`oidc.PROVIDER_AWAY`): unspend the token for the retry.
-    except Exception as e:
+    except Exception as e:  # Loom's failure, too slow, or the group check's provider away: retry
         log.warning("oauth: refreshing a session failed: %r", e)
         await put_back(store.save_refresh(refresh_token, grant))  # with the IdP token it rotated
         raise _unavailable() from e
