@@ -278,9 +278,9 @@ PR's head and at a merged PR's parent alike, so that brief is stored, `unsettled
 `code.impact` names `new_side_unread` for the file, and an open PR's `overlay_note`
 counts it. A stored brief of an older payload version (`v` in the payload) records no
 cap or failed read, so a read builds it again, as on a miss, and stores the new one when
-`store` allows. When that build cannot run, the stored brief is served as it was built,
-with `brief:v<n>` among its causes, and `degraded` names `code.review_brief:
-stored_brief_served`.
+`store` allows. When that build fails or notes a fallback (a diff it could not read), the
+stored brief is served as it was built, with `brief:v<n>` among its causes, and
+`degraded` names `code.review_brief: stored_brief_served`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves the

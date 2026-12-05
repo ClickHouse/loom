@@ -265,10 +265,10 @@ async def _payload_for(
                 payload = None  # stored while the head held the merge; it no longer does
     if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
         # A brief stored at an older payload version never settles (`brief:v<n>`):
-        # rebuild it. When the rebuild fails, its notes go and the stored brief is served.
-        failure: Exception | None = None
-        with degradations.scoped() as notes:
-            try:
+        # rebuild it. A rebuild that failed or noted a fallback (an unread diff) is
+        # dropped with its notes, and the stored brief is served.
+        try:
+            with degradations.scoped():
                 rebuilt, source = await _build(
                     repo,
                     org,
@@ -279,12 +279,13 @@ async def _payload_for(
                     head_sha=head_sha,
                     store=store,
                 )
-            except Exception as e:  # noqa: BLE001 — the stored brief is still an answer
-                rebuilt, failure = None, e
-        if rebuilt is not None:
-            degradations.restore(notes)
+                clean = degradations.keepable()
+        except Exception as e:  # noqa: BLE001 — the stored brief is still an answer
+            degradations.partial("code.review_brief", "stored_brief_served", e)
+            return payload, "precomputed"
+        if rebuilt is not None and clean:
             return rebuilt, source
-        degradations.partial("code.review_brief", "stored_brief_served", failure)
+        degradations.partial("code.review_brief", "stored_brief_served")
         return payload, "precomputed"
     if payload is not None:
         return payload, "precomputed"

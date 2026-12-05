@@ -577,10 +577,19 @@ async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
     async def _no_facts(*args: Any, **kwargs: Any) -> dict[str, Any]:
         raise TimeoutError("ledger read timed out")
 
-    # The build itself fails, then a read before it: either way the stored brief is
-    # served, named as such, and the rebuild's own notes are dropped.
-    monkeypatch.setattr(review_brief_build, "build_for_merge", _no_build)
-    for step in ("build", "facts"):
+    async def _no_diff(git_dir: str, *args: str, **kw: Any) -> str:
+        raise RuntimeError("mirror not cloned")
+
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    # A rebuild that cannot read the diff, a build that fails, and a read before it that
+    # raises: each time the stored brief is served, named as such, and the rebuild's own
+    # notes are dropped.
+    for step in ("diff", "build", "facts"):
+        if step == "diff":
+            monkeypatch.setattr(gitrepo_mod, "run", _no_diff)
+        if step == "build":
+            monkeypatch.setattr(review_brief_build, "build_for_merge", _no_build)
         if step == "facts":
             monkeypatch.setattr(wired["repo"], "pr_merge_facts", _no_facts)
         degradations.begin()
@@ -589,6 +598,7 @@ async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
         notes = [n.split(" (")[0] for n in degradations.current()]
         assert "code.review_brief: stored_brief_served" in notes
         assert "code.review_brief: brief_missing" not in notes
+        assert not any(n.startswith("git_mirror") for n in notes)
 
 
 # ---- the ledger path is byte-identical to the base brief ---------------------
