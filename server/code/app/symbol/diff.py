@@ -29,36 +29,37 @@ Side = Literal["removed", "inserted", "added"]
 NewSide = dict[str, list[tuple[int, int, str]]]
 
 
+_ASCII_SPACE = " \t\f\v\r"
+
+
 def is_blank(text: str) -> bool:
     """Whether a changed line is blank: spaces, tabs, form feeds, vertical tabs and a
     carriage return. A no-break space or another Unicode space is text."""
-    return not text.strip(" \t\f\v\r")
+    return not text.strip(_ASCII_SPACE)
 
 
-# A line inside a block comment reads `* ` and prose: two words or more, the first
-# with no comma, no operator spelled as a word, and an end no expression has. A
-# continued expression (`* factor`, `* sizeof(T)`, `* a + b`, `* x, y);`, `* a and b`)
-# is code.
+# A line inside a block comment reads `* ` and a doxygen command, or `* ` and prose: two
+# words or more, the first with no comma, no operator spelled as a word, and an end no
+# expression has. A continued expression (`* factor`, `* sizeof(T)`, `* a + b`,
+# `* x, y);`, `* a and b`) is code.
 _COMMENT_BODY = re.compile(r"\* (?:[A-Za-z][\w']*[.:]?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\]\w.*)")
 _OPERATOR_WORDS = frozenset(
     "and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq sizeof alignof new delete "
     "const volatile".split()
 )
-# A Python comment the interpreter reads: an interpreter line or an encoding cookie.
-_PY_DIRECTIVE = re.compile(r"#!|#.*coding[:=]")
 
 
 def _comment_line(line: str, lang: str) -> bool:
     """Whether a stripped line is a comment that opens or closes nothing: in C++ a `//`
-    comment that does not continue onto the next line (`\\`), a `/* */` comment on its
-    own, or a prose line inside one (`_COMMENT_BODY`); in Python a `#` comment other than
-    `_PY_DIRECTIVE`. None holds a comment delimiter but its own, so taking it out or
-    putting it in moves where no other comment starts or ends, unless it sits inside a
-    block comment the diff leaves as it was (a `/*` there is what `-Wcomment` reports)."""
+    comment that does not continue onto the next line (`\\`, or the trigraph `??/`), a
+    `/* */` comment on its own, or a line inside one (`_COMMENT_BODY`); in Python a `#`
+    comment. None holds a `*/` but its own, so taking it out or putting it in moves where
+    no other comment ends, unless it sits inside a block comment the diff leaves as it
+    was (a `/*` there is what `-Wcomment` reports)."""
     if lang == "python":
-        return line.startswith("#") and not _PY_DIRECTIVE.match(line)
+        return line.startswith("#")
     if line.startswith("//"):
-        return "*/" not in line and not line.endswith("\\")
+        return "*/" not in line and not line.endswith(("\\", "??/"))
     if line.startswith("/*"):
         return line.find("*/", 2) == len(line) - 2
     if "*/" in line or "/*" in line or line.endswith((";", ",")):
@@ -76,26 +77,25 @@ def inert_lines(
     unseen: frozenset[int] = frozenset(),
 ) -> set[int]:
     """The lines of one side of `path` the diff changes (`lines`, by line) that change
-    nothing a program does: blank lines (`is_blank`), and in C++ and Python a comment line
-    (`_comment_line`) or, in C++, a whole block comment whose opening line, body and closing
-    line the diff all changes on this side. Either after a line that ends with `\\` (a
-    changed line above it, or the hunk's line above its run: `continued`) ends that line's
-    macro or statement, so it is a change; so is a comment that starts a run the hunk shows
-    no line above (`unseen`), which may be such a line, and a Python comment on line 1 or 2,
-    which moves the lines an interpreter line and an encoding cookie are read on. A line of
-    another language is inert only when blank. The rule reads the changed lines and the line
-    above each run alone: a comment-like line inside a multi-line string literal reads as a
-    comment, as a blank one does."""
+    nothing a program does: blank lines (`is_blank`), and in C++ and Python a comment
+    line (`_comment_line`) or, in C++, a whole block comment whose opening line, body
+    and closing line the diff all changes on this side. Either after a line that ends
+    with `\\` (a changed line above it, or the hunk's line above its run: `continued`)
+    ends that line's macro or statement, so it is a change; so is a comment that starts
+    a run the hunk shows no line above (`unseen`), which may be such a line, and a
+    Python comment or blank line on line 1 or 2, which moves the lines an interpreter
+    line and an encoding cookie are read on. A line of another language is inert only
+    when blank. The rule reads the changed lines and the line above each run alone: a
+    comment-like line inside a multi-line string literal reads as a comment, as a blank
+    one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
     quiet = set()
     if lang in ("cpp", "python"):
-        quiet = {n for n, t in lines.items() if _comment_line(t.strip(), lang)}
-    if lang == "python":
-        quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
+        quiet = {n for n, t in lines.items() if _comment_line(t.strip(_ASCII_SPACE), lang)}
     if lang == "cpp":
         for n, t in lines.items():
-            opener = t.strip()
+            opener = t.strip(_ASCII_SPACE)
             if not opener.startswith("/*") or "*/" in opener[2:]:
                 continue
             body = []
@@ -103,10 +103,12 @@ def inert_lines(
             while k in lines and "*/" not in lines[k] and "/*" not in lines[k]:
                 body.append(k)
                 k += 1
-            closer = lines.get(k, "").strip()
+            closer = lines.get(k, "").strip(_ASCII_SPACE)
             if "/*" not in closer and closer.find("*/") == len(closer) - 2 >= 0:
                 quiet |= {n, *body, k}
     quiet = {n for n in quiet - blank if n not in unseen} | blank
+    if lang == "python":
+        quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
     return {
         n for n in quiet if n not in continued and not lines.get(n - 1, "").rstrip().endswith("\\")
     }

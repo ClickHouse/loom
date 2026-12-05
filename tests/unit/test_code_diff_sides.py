@@ -544,6 +544,9 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("// note", "src/a.go", False),
         ("// note", "src/a.cpp", True),
         ("// note \\", "src/a.cpp", False),
+        ("// what??/", "src/a.cpp", False),
+        ("\u00a0// note", "src/a.cpp", False),
+        ("\u00a0# note", "src/m.py", False),
         ("// a */ b", "src/a.cpp", False),
         ("/* one */", "src/a.h", True),
         ("/**/", "src/a.h", True),
@@ -572,8 +575,6 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("#include <vector>", "src/a.h", False),
         ("#define LIMIT 3", "src/a.h", False),
         ("# a comment", "src/m.py", True),
-        ("#!/usr/bin/env python3", "src/m.py", False),
-        ("# -*- coding: latin-1 -*-", "src/m.py", False),
         ("RETRIES = 3  # a comment", "src/m.py", False),
         ("# a comment", "src/run.sh", False),
     ],
@@ -603,6 +604,10 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     for path, hunk, line in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/{path}\n+++ b/{path}\n{hunk}")
         assert unmapped_lines([], changes)[path] == [line]
+    # with no `\\` above, a comment is no change
+    shown = "@@ -1,2 +1,3 @@\n int a;\n+// note\n int b;\n"
+    _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{shown}")
+    assert unmapped_lines([], changes) == {}
     # a blank line starting a run with no line shown above stays exempt
     _, _, changes = _parse_unified_diff_full(
         "--- a/src/l.cpp\n+++ b/src/l.cpp\n@@ -2,0 +3 @@\n+    \n"
@@ -611,18 +616,22 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
 
 
 def test_a_python_comment_on_the_first_two_lines_is_a_change() -> None:
-    """A comment put above an interpreter line, or taken from above an encoding cookie,
-    moves it off the lines Python reads it on; below them a comment is no change."""
+    """A comment or a blank line put above an interpreter line, or taken from above an
+    encoding cookie, moves it off the lines Python reads it on; below them a comment is
+    no change."""
     above_shebang = "@@ -0,0 +1 @@\n+# note\n"
+    blank_below_shebang = "@@ -1 +1,2 @@\n #!/usr/bin/env python3\n+\n"
     above_cookie = "@@ -1,3 +1,2 @@\n #!/usr/bin/env python3\n-# note\n # -*- coding: latin-1 -*-\n"
     below = "@@ -2 +2,2 @@\n # -*- coding: latin-1 -*-\n+# note\n"
-    cases = ((above_shebang, [(1, 1, "added")]), (above_cookie, [(2, 2, "removed")]), (below, None))
+    cases = (
+        (above_shebang, [(1, 1, "added")]),
+        (blank_below_shebang, [(2, 2, "added")]),
+        (above_cookie, [(2, 2, "removed")]),
+        (below, None),
+    )
     for hunk, want in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/src/m.py\n+++ b/src/m.py\n{hunk}")
         assert unmapped_lines([], changes).get("src/m.py") == want
-    shown = "@@ -1,2 +1,3 @@\n int a;\n+// note\n int b;\n"
-    _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{shown}")
-    assert unmapped_lines([], changes) == {}
 
 
 def test_a_block_comment_the_diff_removes_whole_is_no_change() -> None:

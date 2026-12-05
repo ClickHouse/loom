@@ -1970,7 +1970,7 @@ async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: st
     [
         # blank and whitespace lines in a C++, a Python, a shell and a Go file
         _file_diff(_SHIFT, "@@ -17 +27,3 @@\n \n+\n+    \n"),
-        _file_diff(_CONF, "@@ -1 +1,3 @@\n import os\n+\n+\t\n"),
+        _file_diff(_CONF, "@@ -2 +2,3 @@\n import os\n+\n+\t\n"),
         _file_diff(_RUN, "@@ -1,2 +1,2 @@\n #!/bin/sh\n-\n+  \n"),
         _file_diff(_GO, "@@ -1 +1,2 @@\n package main\n+\n"),
         # a whole comment in C++ and Python
@@ -2049,7 +2049,7 @@ async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_o
     lists and folds: a read of them that raised is a cause and a failed read, so the brief
     is `unsettled` and not stored, and the next read builds it again. (The callers of a
     factory or constructor: in the wiring test.)"""
-    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -1,0 +2 @@\n+\n")
+    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -2,0 +3 @@\n+\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT, _CONF])
 
     async def sections(down: str) -> dict[str, Any]:
