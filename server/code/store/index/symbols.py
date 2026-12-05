@@ -5,6 +5,7 @@ hash of a symbol.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -24,7 +25,7 @@ from server.code.store.index.symbol_rank import (
     demote_noise_paths,
     return_type_from_signature,
 )
-from server.core.ch_params import FIELD_BYTES, chunks
+from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
@@ -34,6 +35,12 @@ FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # note can tell whether there are others.
 STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
+
+
+def _state_key(prefix: str, tier: str, path: str) -> str:
+    """`<prefix><tier>:<path>`: the state key a path's mark or applied record lives at,
+    spelled once so the write's width and the key it inserts are the same string."""
+    return f"{prefix}{tier}:{path}"
 
 
 def _marks_in_force(keys: str) -> str:
@@ -53,6 +60,36 @@ def _marks_in_force(keys: str) -> str:
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND {keys} AND state_value != ''
     """
+
+
+def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
+    """`paths` grouped so one statement's two list parameters each render within
+    `FIELD_BYTES`: the paths, and every path's mark under each tier. The marks list is
+    the larger — four marks a path, each prefixed — and it is the one a round of long
+    paths pushes past the field's bound. Both are cut together because a mark answers
+    for its own path: a mark bound in another statement reads that path fresh here."""
+    return chunks_multi(
+        paths,
+        widths=lambda p: (
+            rendered_width(p),
+            sum(rendered_width(f"{SCIP_STALE_PREFIX}{t.producer}:{p}") for t in TIERS),
+        ),
+    )
+
+
+def _write_groups(paths: list[str], prefixes: tuple[str, ...], tier: str) -> Iterator[list[str]]:
+    """`paths` grouped so one `set_states_batch` statement binds within `FIELD_BYTES`.
+    `set_states_batch` binds every key it writes as one `Array(String)` parameter, and a
+    round's paths are unbounded — 200 of 334 bytes is a 66.8 KB field on one family,
+    133.6 KB on a clear's two — so a statement that binds them all is a form field past
+    the server's bound, and the failed clear stops the worker before it indexes.
+    `prefixes` names the key families a path writes (a clear writes its mark and its
+    applied record together; a record writes one), and a path's families stay in one
+    statement, since a second statement takes its own version."""
+    return chunks_multi(
+        paths,
+        widths=lambda p: (sum(rendered_width(_state_key(prefix, tier, p)) for prefix in prefixes),),
+    )
 
 
 def _concat_key_parts(refs: list[str]) -> str:
@@ -572,20 +609,25 @@ class SymbolsMixin(CodeRepoBase):
         keyed by batch with no path column and a seven-day TTL, so they
         cannot say which files the tier covers now. `tier` leads the sort key
         after the identity and the path
-        bloom filter prunes the rest; plain WHERE."""
+        bloom filter prunes the rest; plain WHERE. The paths travel in lists that each
+        fit one HTTP form field (`chunks`), so a round of long paths is read in parts
+        rather than refused whole."""
         if not paths:
             return set()
-        rows = await self._ch.query_all(
-            """
-            SELECT DISTINCT path
-            FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tier = 'scip' AND path IN {paths:Array(String)}
-              AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns, "paths": paths[:200]},
-        )
-        return {str(r["path"]) for r in rows}
+        covered: set[str] = set()
+        for part in chunks(list(dict.fromkeys(paths))):
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path
+                FROM loom.code_symbols FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tier = 'scip' AND path IN {paths:Array(String)}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            covered |= {str(r["path"]) for r in rows}
+        return covered
 
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
@@ -598,34 +640,39 @@ class SymbolsMixin(CodeRepoBase):
         is a tree the compiler tier's rows no longer describe; a skipped document left
         the rows of its earlier state, until this build applies the file again or, for an
         entry whose tier its worker runs, that worker's pass finds a later apply of it
-        published (`_marks_in_force`)."""
+        published (`_marks_in_force`). Both lists travel in statements that each fit one
+        HTTP form field, `paths` and its four marks a path cut together
+        (`_stale_read_groups`)."""
         if not paths:
             return set()
-        asked = list(dict.fromkeys(paths))[:200]
-        # the asked paths' marks under every tier: point keys, never the whole prefix
-        marks = [f"{SCIP_STALE_PREFIX}{t.producer}:{p}" for t in TIERS for p in asked]
-        rows = await self._ch.query_all(
-            """
-            WITH
-                (SELECT maxIf(updated_at, state_key = 'scip_commit')
-                 FROM loom.code_index_state FINAL
-                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
-                (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
-                 FROM loom.code_index_state FINAL
-                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
-            SELECT path
-            FROM loom.code_files FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-              AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
-              AND path NOT IN ("""
-            + _marks_in_force("state_key IN {marks:Array(String)}")
-            + """)
-            """,
-            {"org": org, "ns": ns, "paths": asked, "marks": marks},
-        )
+        asked = list(dict.fromkeys(paths))
+        fresh: set[str] = set()
+        for group in _stale_read_groups(asked):
+            # the group's marks under every tier: point keys, never the whole prefix
+            marks = [f"{SCIP_STALE_PREFIX}{t.producer}:{p}" for t in TIERS for p in group]
+            rows = await self._ch.query_all(
+                """
+                WITH
+                    (SELECT maxIf(updated_at, state_key = 'scip_commit')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
+                    (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
+                SELECT path
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                  AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
+                  AND path NOT IN ("""
+                + _marks_in_force("state_key IN {marks:Array(String)}")
+                + """)
+                """,
+                {"org": org, "ns": ns, "paths": group, "marks": marks},
+            )
+            fresh |= {str(r["path"]) for r in rows}
         # the query names the FRESH paths; every other asked path is stale
-        return set(asked) - {str(r["path"]) for r in rows}
+        return set(asked) - fresh
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str | None = None) -> set[str]:
         """The paths `tier` (every tier when None) holds marked stale
@@ -718,21 +765,33 @@ class SymbolsMixin(CodeRepoBase):
         whose two inserts an apply has finished (`apply_delta` writes it last), so the
         row's presence is that apply's record that neither raised. One narrow row per
         marked file the round carried — a file with no mark is not written for, since no
-        reader asks about it — and one version for the batch, past every key's newest
-        row (`set_states_batch`)."""
-        await self.set_states_batch(
-            org,
-            ns,
-            {f"{SCIP_APPLIED_PREFIX}{tier}:{p}": commit for p in paths},
-        )
+        reader asks about it — and one version for each statement's batch, past every
+        key's newest row (`set_states_batch`). A round's paths are unbounded, so they go
+        in as many statements as the bound field carries (`_write_groups`)."""
+        for group in _write_groups(list(dict.fromkeys(paths)), (SCIP_APPLIED_PREFIX,), tier):
+            await self.set_states_batch(
+                org,
+                ns,
+                {_state_key(SCIP_APPLIED_PREFIX, tier, p): commit for p in group},
+            )
 
     async def clear_scip_marks(self, org: str, ns: str, tier: str, paths: list[str]) -> None:
         """Empty the mark of each path of `tier`, and its applied record with it: a mark
         and the record that answers it live and end together, so no later read joins a
-        record to a mark it was not written for. One insert for both families."""
-        values = {f"{SCIP_STALE_PREFIX}{tier}:{p}": "" for p in paths}
-        values.update({f"{SCIP_APPLIED_PREFIX}{tier}:{p}": "" for p in paths})
-        await self.set_states_batch(org, ns, values)
+        record to a mark it was not written for. One insert for both families, in as many
+        statements as the bound field carries: a round's paths are unbounded, and the
+        statement that binds them all is a form field past the server's 128 KiB — the
+        clear fails, and the worker stops before it indexes the round. A path's two keys
+        are counted and written together, so no path's mark and record take two
+        versions."""
+        for group in _write_groups(
+            list(dict.fromkeys(paths)), (SCIP_STALE_PREFIX, SCIP_APPLIED_PREFIX), tier
+        ):
+            values: dict[str, str] = {}
+            for p in group:
+                values[_state_key(SCIP_STALE_PREFIX, tier, p)] = ""
+                values[_state_key(SCIP_APPLIED_PREFIX, tier, p)] = ""
+            await self.set_states_batch(org, ns, values)
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row:

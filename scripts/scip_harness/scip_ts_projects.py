@@ -530,7 +530,7 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
         return []
     if any(is_shared_change(path) for path in changed_paths):
         return list(projects)
-    keys = {project: _key(project) for project in projects}
+    keys = {project: owner_key(project) for project in projects}
     selected = [
         project
         for project in projects
@@ -552,10 +552,11 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
     return selected
 
 
-def _key(path: str) -> str:
+def owner_key(path: str) -> str:
     """A path as the store keys it: its bytes decoded as UTF-8 with `replace`, which is
-    what `scip_to_delta.py` keys a document by. A valid name is unchanged; a member
-    directory whose own name is not UTF-8 still matches the list entry for its files."""
+    what `scip_to_delta.py` keys a document by (`_path_text`). A valid name is unchanged;
+    a member directory whose own name is not UTF-8 still matches the list entry for its
+    files, and stays distinct from another such name that replaces to the same text."""
     return path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 

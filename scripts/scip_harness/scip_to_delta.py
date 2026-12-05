@@ -149,6 +149,8 @@ class _GoContext:
     ) -> None:
         self.root = source_root
         self.prefix = path_prefix.strip("/")
+        # the directory as the store names a path; the reads below open it by its own
+        self.key = _path_text(self.prefix)
         self._clauses: dict[str, str] = {}
         # scip-go's own kind per definition symbol
         # (SymbolInformation.kind: Struct, Interface, Field, Method,
@@ -216,13 +218,13 @@ class _GoContext:
             # root): the directory is the real one, the clause the package's
             # clause plus `_test` — the fast tier's `cht.cht_test`
             rel = pkg_path[len(module) :].strip("/")[: -len("_test")].rstrip("/")
-            directory = "/".join(p for p in (self.prefix, rel) if p)
+            directory = "/".join(p for p in (self.key, rel) if p)
             base_path = pkg_path[: -len("_test")]
             return f"{self.dir_scope(directory)}.{self.clause(rel, base_path)}_test"
         if not (pkg_path == module or pkg_path.startswith(module + "/")):
             return None
         rel = pkg_path[len(module) :].strip("/")
-        directory = "/".join(p for p in (self.prefix, rel) if p)
+        directory = "/".join(p for p in (self.key, rel) if p)
         return f"{self.dir_scope(directory)}.{self.clause(rel, pkg_path)}"
 
 
@@ -985,6 +987,18 @@ def _document_path_bytes(payload: bytes) -> bytes:
     return _read_document_path(payload)[0]
 
 
+def _path_text(path: str | bytes) -> str:
+    """One logical path as the store holds it: its bytes decoded as UTF-8 with
+    `replace`, the one decode policy of the harness. `bytes` is the raw name a git
+    list carries; a `str` is a name Python already decoded — argv, a directory
+    listing — whose undecodable bytes came back as lone surrogates
+    (`surrogateescape`), which this turns into the same replacement character. So a
+    path is one key on both sides of a comparison, and two paths that differ only by
+    a malformed byte stay distinct."""
+    raw = path if isinstance(path, bytes) else path.encode("utf-8", "surrogateescape")
+    return raw.decode("utf-8", "replace")
+
+
 def _document_path(payload) -> str:
     """The relative_path as text; a malformed byte reads as U+FFFD.
 
@@ -992,7 +1006,7 @@ def _document_path(payload) -> str:
     reported under, so it must stay distinct per path: an undecodable path decodes with
     `replace` (the one decode policy of the harness, and the key the store holds), where
     "" would collapse every such path onto one shared key."""
-    return _document_path_bytes(payload).decode("utf-8", "replace")
+    return _path_text(_document_path_bytes(payload))
 
 
 class _Skips:
@@ -1479,7 +1493,9 @@ class DeltaStream:
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
         )
         self._deleted = sorted(set(deleted))
-        self._prefix = path_prefix
+        # the emitted paths are the store's keys, so the module's directory is decoded
+        # as a window's names are; `_prepare` keeps the checkout's own name to read by
+        self._prefix = _path_text(path_prefix.strip("/"))
         # A FULL index converted with its source claims the feature: the
         # server records that this namespace's compiler tier carries
         # constructor calls through factories, and code.callers stops
@@ -1673,7 +1689,8 @@ def upload(
 
 def _strip_prefix(path: str, prefix: str) -> str:
     """A repository-relative changed path as the module-relative one the index
-    knows; a path outside the module is left as is (it matches nothing)."""
+    knows; a path outside the module is left as is (it matches nothing). Both are
+    the store's keys (`_path_text`), so an undecodable directory strips too."""
     return path[len(prefix) + 1 :] if path.startswith(prefix + "/") else path
 
 
@@ -1688,8 +1705,8 @@ def _path_list(path: str | None) -> list[str]:
         return []
     raw = Path(path).read_bytes()
     if b"\0" in raw:
-        return [name.decode("utf-8", "replace") for name in raw.split(b"\0") if name]
-    text = raw.decode("utf-8", "replace")
+        return [_path_text(name) for name in raw.split(b"\0") if name]
+    text = _path_text(raw)
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
@@ -1765,14 +1782,17 @@ def main() -> int:
         return 2
 
     prefix = args.path_prefix.strip("/")
+    # The directory as the delta keys a path: a window's names are the `replace`
+    # decoding of git's bytes, and argv's may hold a lone surrogate. `prefix` itself
+    # stays the checkout's name, which is what the source reads open.
+    prefix_key = _path_text(prefix)
     changed = None
     if args.changed_files:
-        changed = {
-            _strip_prefix(c, prefix) if prefix else c for c in _path_list(args.changed_files)
-        }
+        names = _path_list(args.changed_files)
+        changed = {_strip_prefix(name, prefix_key) if prefix_key else name for name in names}
     deleted = _path_list(args.deleted_files)
-    if prefix:
-        deleted = [f"{prefix}/{_strip_prefix(d, prefix)}" for d in deleted]
+    if prefix_key:
+        deleted = [f"{prefix_key}/{_strip_prefix(d, prefix_key)}" for d in deleted]
     stream = DeltaStream(
         args.index,
         changed,

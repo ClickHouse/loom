@@ -218,7 +218,8 @@ async def _ctor_state(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     parser tier carries them when the namespace's edge stage has converged on the
     running extractor stamp (or was indexed by it). Fail closed to (False, False): an
     error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S,
-    named in `degraded` on every answer that serves it."""
+    named in `degraded` on every answer that serves it. The read is every request's, so it
+    runs outside a best-effort block."""
     hit = _CTOR_CACHE.get((org, ns))
     if hit is None:
         ttl: float | None = None

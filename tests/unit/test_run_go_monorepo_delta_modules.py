@@ -13,11 +13,20 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from server.code.app.index.output_mask import Unmasked
+
 _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_go_monorepo_delta.sh"
 )
 
 _FAKE_GO = """#!/usr/bin/env bash
+# `go mod download` fails in the directory GO_FAILS_AT names, when one is set.
+if [[ -n "${GO_FAILS_AT:-}" && "$PWD" == *"$GO_FAILS_AT" ]]; then
+  echo "dial tcp: connection refused"
+  exit 1
+fi
 exit 0
 """
 
@@ -128,3 +137,20 @@ def test_selected_modules_reach_the_harness_nul_separated(tmp_path: Path) -> Non
     proc, indexed = _run(tmp_path, repo, {"MODULES_FILE": str(modules)})
     assert proc.returncode == 0, proc.stderr
     assert _indexed_dirs(indexed, repo) == ["svc/api", weird]
+
+
+@pytest.mark.parametrize("weird", ["svc/e\n", "svc/b\\n", "svc/c\r\\"])
+def test_a_failed_module_directory_is_named_whole(tmp_path: Path, weird: str) -> None:
+    """The failure line is one line whatever the directory holds: the worker reads the
+    module from it to record the failure and keep its retry, and a name cut at a
+    newline is none of the run's modules, so the watermark would advance past it. A
+    backslash is written as one too, so `b\\n` and a newline stay two modules."""
+    repo = _repo(tmp_path, ["svc/api", weird])
+    proc, _ = _run(tmp_path, repo, {"GO_FAILS_AT": weird.rsplit("/", 1)[1]})
+    assert proc.returncode == 0, proc.stderr
+    printed = Unmasked((proc.stdout + proc.stderr).encode())
+    broken, unreachable = printed.module_dirs()
+    assert (broken, unreachable) == ([weird], [])
+    shown_broken, _ = printed.module_failures()
+    assert len(shown_broken) == 1
+    assert "connection refused" in shown_broken[0]
