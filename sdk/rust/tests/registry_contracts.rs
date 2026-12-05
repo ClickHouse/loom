@@ -13353,6 +13353,56 @@ fn curator_status() {
     );
 }
 #[test]
+fn skill_check() {
+    let value: clickhouse_loom::SkillCheckInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"files\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillCheckOutput = serde_json::from_str("{\"ok\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["refusals"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.check:refusals"
+    );
+    assert_eq!(
+        encoded["findings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.check:findings"
+    );
+    assert_eq!(
+        encoded["name"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.check:name"
+    );
+    assert_eq!(
+        encoded["description"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.check:description"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.check:content_sha256"
+    );
+    assert_eq!(
+        encoded["bytes"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.check:bytes"
+    );
+    assert_eq!(
+        encoded["file_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.check:file_count"
+    );
+    assert_eq!(
+        encoded["operations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.check:operations"
+    );
+}
+#[test]
 fn knowledge_suites_publish() {
     let value: clickhouse_loom::KnowledgeSuitesPublishInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\",\"expected_revision\":1,\"memory_keys\":[],\"memory_key_prefixes\":[],\"cases\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

@@ -390,7 +390,10 @@ nothing. Active runs are skipped.
 
 Every memory in a graded run's `memories_used` is counted against the grade. Those
 counts are what `memory.proposals` shows beside each fact on trial (a
-`memory.set(proposed=true)` row). Pass counts mark a proposal ready for independent human review. When the namespace owner
+`memory.set(proposed=true)` row). Pass counts mark a proposal ready for independent human review
+(`ready`); the listing's `advice` is `ready` with `accept` withheld while a recorded conflict, a
+harm report, unread usage counters or a `high` value blocks it, with the
+[reasons](memory/writing.md#proposals) beside it. When the namespace owner
 sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal. Acceptance
 requires an independent human administrator using `memory.proposal_decide` with the hash
 of the reviewed content. See [writing memory](memory/writing.md).

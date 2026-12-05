@@ -21,6 +21,7 @@ from server.identity.api import ops_grants as grants
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_policy as policy
+from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
 from server.insights.api import ops_analysis as analysis
 from server.insights.api import ops_audit as audit
@@ -119,6 +120,7 @@ _OPERATION_MODULES = (
     task,
     ui,
     curator,
+    skills,
     knowledge_suites,
 )
 

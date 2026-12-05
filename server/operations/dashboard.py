@@ -279,5 +279,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.suites.get": "the dashboard has no regression suites view yet",
         "knowledge.suites.list": "the dashboard has no regression suites view yet",
         "knowledge.suites.publish": "the dashboard has no regression suites view yet",
+        "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
     },
 )
