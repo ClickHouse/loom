@@ -1269,6 +1269,19 @@ async def test_copies_in_flight_at_once_never_spend_more_than_the_bound(world, m
 
 
 @pytest.mark.asyncio
+async def test_turns_running_at_once_never_spend_more_than_the_bound(world, monkeypatch) -> None:
+    # Two sources' turns share the mirrored phase's bound: each copy reserves its place as
+    # it asks, so the turns side by side send three copies between them, never more.
+    worker = _paced(world, monkeypatch, 3, ids=_MANY[:5])
+    started = time.monotonic()
+    run = source_sync.Pass(PassBudget(started, started + 60), 3)
+    results = [source_sync.TurnResult(mirror=_MIRROR) for _ in range(2)]
+    await asyncio.gather(*(source_sync_worker._sync_copies(world.src, {}, run, r) for r in results))
+    assert len(worker.started) == 3 and worker.most == 3 and run.left == 0
+    assert all(source_sync.TurnMark.PASS_BOUND in r.marks for r in results)
+
+
+@pytest.mark.asyncio
 async def test_a_copy_that_brings_no_document_gives_its_place_back(world) -> None:
     world.worker.refusals["doc:one"] = "unsupported"
     _, run = await world.turn(left=1)

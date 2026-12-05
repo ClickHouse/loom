@@ -2680,6 +2680,17 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "curator_cadence_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due."
+        },
+        "curator_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass."
+        },
         "dashboard_redirect_url": {
           "default": "",
           "type": "string",
@@ -3863,7 +3874,7 @@
           "maximum": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this plus room for live reads."
+          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times the turn concurrency below plus room for live reads."
         },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
@@ -3890,6 +3901,13 @@
           "default": "",
           "type": "string",
           "description": "Path to the operator's source worker routes file. Empty disables the worker directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres."
+        },
+        "knowledge_source_worker_turn_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker."
         },
         "knowledge_sources_max_per_namespace": {
           "default": 8,
