@@ -289,7 +289,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
     ("skills.delete", ((D, "loom.skills"),)),
-    ("knowledge_suites.delete", ((D, "loom.knowledge_suites"),)),
+    (
+        "knowledge_suites.delete",
+        ((D, "loom.knowledge_suites"), (D, "loom.knowledge_suite_results")),
+    ),
     (
         "tasks.delete",
         (
@@ -419,7 +422,10 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
     ("skills.delete", ((D, "loom.skills"),)),
-    ("knowledge_suites.delete", ((D, "loom.knowledge_suites"),)),
+    (
+        "knowledge_suites.delete",
+        ((D, "loom.knowledge_suites"), (D, "loom.knowledge_suite_results")),
+    ),
     (
         "tasks.delete",
         (

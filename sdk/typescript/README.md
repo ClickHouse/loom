@@ -593,7 +593,7 @@ const memory = new Memory({
 });
 ```
 
-Install `@mastra/memory` next to the SDK. Construct a separate storage and `Memory`
+Run `npm install --save-exact @mastra/memory@1.41.2`. Construct a separate storage and `Memory`
 instance for each end-user: `resourceId` is the actual Loom `user_id`, so user erasure
 includes all threads, messages and working memory. Keep the same Loom agent and optional
 `storeId` when resuming in another process. Resource reassignment, observational memory,

@@ -12,6 +12,7 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
+from server.core.errors import ValidationError as LoomValidationError
 from server.identity.app import caller_home as home
 from server.operations.base import Role
 
@@ -292,3 +293,547 @@ def _admits_in(names: set[str]):
         return ns in names
 
     return _admits
+
+
+def _platform_admin() -> AuthInfo:
+    from tests.unit.principals import principal
+
+    return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
+
+
+def _org_wide_writer() -> AuthInfo:
+    from tests.unit.principals import principal
+
+    return principal(Role.WRITER, org="*", namespaces=("*",), service_account=False)
+
+
+def _bind(
+    monkeypatch: pytest.MonkeyPatch,
+    op_name: str,
+    arguments: dict[str, Any],
+    auth: AuthInfo,
+    scope: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """`arguments` as the MCP transport fills them for `auth`, whose default is
+    `o/alice`, on a connection whose code scope is `scope`."""
+    import server.transport.mcp_call as mcp_call
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(mcp_call, "current_code_scope", lambda: scope)
+    op = OPERATIONS_BY_NAME[op_name]
+    asyncio.run(mcp_call._bind_caller_identity(op, arguments, auth, None))
+    return arguments
+
+
+@pytest.mark.parametrize("namespace", [None, "-"])
+def test_a_call_with_no_token_takes_the_installs_namespace_whatever_org_it_names(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """A single-user server with no token has no platform authority to reach another
+    org's namesake, and HTTP fills the install's namespace whatever org the call
+    names (`gates.with_single_user_identity`): MCP does the same."""
+    args: dict[str, Any] = {"org": "acme", "memory_key": "k", "value": "v"}
+    if namespace is not None:
+        args["namespace"] = namespace
+    bound = _bind(monkeypatch, "memory.set", args, None)  # type: ignore[arg-type]
+    assert bound["namespace"] == "alice"
+
+
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+@pytest.mark.parametrize(("org", "namespace"), [(None, "alice"), ("o", "alice"), ("acme", None)])
+def test_the_default_namespace_is_filled_only_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch, who: str, org: str | None, namespace: str | None
+) -> None:
+    """The default is a namespace of the caller's org: another org's namesake is not it."""
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    args: dict[str, Any] = {"agent": "a", "memory_key": "k"}
+    if org:
+        args["org"] = org
+    _bind(monkeypatch, "memory.get", args, auth)
+    assert (args["org"], args.get("namespace")) == (org or "o", namespace)
+
+
+@pytest.mark.parametrize(
+    ("org", "code_org", "scope", "lessons"),
+    [
+        (None, "o", None, ["alice"]),  # the code plane is the caller's org
+        (None, "acme", None, None),  # the code plane is another org's
+        (None, "o", ("acme", "code-x"), None),  # the connection's code scope is another org's
+        ("acme", "o", None, None),  # the call names another org
+    ],
+)
+def test_a_code_reads_lessons_come_from_the_home_only_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch,
+    org: str | None,
+    code_org: str,
+    scope: tuple[str, str] | None,
+    lessons: list[str] | None,
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+
+    assert "lesson_namespaces" in OPERATIONS_BY_NAME["code.search"].input_model.model_fields
+    monkeypatch.setattr(settings, "code_org", code_org)
+    args: dict[str, Any] = {"query": "q"}
+    if org:
+        args["org"] = org
+    _bind(monkeypatch, "code.search", args, _platform_admin(), scope)
+    assert args.get("lesson_namespaces") == lessons
+
+
+@pytest.mark.parametrize("namespace", [None, "", "-", "  "])
+def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """A blank or "-" namespace names none, as the gates read it: the call fails
+    validation, never runs on that literal namespace of the other org."""
+    import dataclasses
+
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    ran: list[Any] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+        raise RuntimeError("not reached")
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_memory_get"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "agent": "a", "memory_key": "k"}
+    if namespace is not None:
+        args["namespace"] = namespace
+    answer = asyncio.run(
+        mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    result = answer["result"]
+    assert result["isError"] and not ran
+    body = result["structuredContent"]
+    assert body["code"] == "VALIDATION_FAILED"
+    assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
+
+
+@pytest.mark.parametrize("org", ["acme", " acme "])
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+@pytest.mark.parametrize(
+    ("fanout", "namespace"), [(("team-a", "HOME"), "HOME"), (("team-a",), "team-a")]
+)
+def test_a_search_naming_another_org_addresses_that_orgs_fanout(
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    who: str,
+    fanout: tuple[str, ...],
+    namespace: str | None,
+) -> None:
+    """`loom_search` takes no namespace (the screen drops one), so a search naming another
+    org searches the caller's namespaces there, its home first. A padded org is that org,
+    as the gates read it."""
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+    from server.transport.mcp_auth import _screen_tool_call
+
+    asked: list[str] = []
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    home = auth.subject.split("@")[0]  # the namespace named after the caller
+    fanout = tuple(home if ns == "HOME" else ns for ns in fanout)
+    namespace = home if namespace == "HOME" else namespace
+
+    async def _fanout(org: str, *a: Any, **k: Any) -> Any:
+        asked.append(org)
+        return SimpleNamespace(namespaces=fanout)
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    import server.transport.mcp_call as mcp_call
+    from server.transport.mcp_identity import default_namespace_note
+
+    notes: list[dict[str, str]] = []
+    note = mcp_call.note_default_namespace
+
+    def _note(filled: bool, ns: str, a: Any) -> None:
+        note(filled, ns, a)
+        notes.append(default_namespace_note())
+
+    monkeypatch.setattr(mcp_call, "note_default_namespace", _note)
+    args: dict[str, Any] = {"org": org, "namespace": "alice", "query": "q"}
+    req = {"params": {"name": "loom_search", "arguments": args}}
+    assert asyncio.run(_screen_tool_call(req, auth)) is None
+    assert "namespace" not in args
+    for scope in ("all_mine", "this"):
+        asked.clear()
+        bound = _bind(monkeypatch, "search.query", {**args, "namespace_scope": scope}, auth)
+        assert (bound["org"].strip(), bound.get("namespace"), asked) == (
+            "acme",
+            namespace,
+            ["acme"],
+        )
+        # The result notes a namespace the search landed on that is not the caller's own.
+        away = namespace not in (None, home)
+        assert notes[-1] == ({"namespace_defaulted": namespace} if away else {})
+
+
+@pytest.mark.parametrize("scope", [None, "all_mine", "this"])
+def test_a_search_reaching_none_of_its_namespaces_in_another_org_is_refused_as_empty(
+    monkeypatch: pytest.MonkeyPatch, scope: str | None
+) -> None:
+    """The screen drops a namespace from `loom_search`, so asking for one would loop: the
+    refusal says the search has nothing to search there and asks for no argument, and the
+    ledger row is written as for a fan-out that could not be read."""
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+    import server.transport.mcp_call as mcp_call
+
+    async def _fanout(org: str, *a: Any, **k: Any) -> Any:
+        return SimpleNamespace(namespaces=())
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, request_id="", **k: rows.append((op, error_code)),
+    )
+    args: dict[str, Any] = {"org": "acme", "query": "q"}
+    if scope is not None:
+        args["namespace_scope"] = scope
+    with pytest.raises(LoomValidationError) as refused:
+        _bind(monkeypatch, "search.query", args, _platform_admin())
+    assert refused.value.message == (
+        "loom_search reaches none of your namespaces in org 'acme', so it has nothing to "
+        "search there"
+    )
+    assert rows == [("search.query", "VALIDATION_FAILED")]
+    assert "namespace" not in args
+
+
+@pytest.mark.parametrize(
+    ("org", "away"), [(None, False), ("o", False), ("acme", True), (" acme ", True)]
+)
+def test_the_screens_refusal_in_another_org_never_advises_omitting_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str | None, away: bool
+) -> None:
+    """Omitting the namespace there would only fail validation (no default fills it), so
+    the screen's refusal names the grant alone; in the caller's org it keeps the advice."""
+    from server.transport import mcp_auth
+
+    async def _refused(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return False, False
+
+    monkeypatch.setattr(mcp_auth, "_may_read", _refused)
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *a, **k: None)
+    args: dict[str, Any] = {"namespace": "team", "agent": "a", "memory_key": "k"}
+    if org is not None:
+        args["org"] = org
+    req = {"id": 1, "params": {"name": "loom_memory_get", "arguments": args}}
+    out = asyncio.run(mcp_auth._screen_tool_call(req, _platform_admin()))
+    assert out is not None
+    body = out["result"]["structuredContent"]
+    assert body["code"] == "NAMESPACE_NOT_ACCESSIBLE"
+    assert ("Omit the namespace argument" in body["error"]) is not away
+
+
+def test_a_search_naming_another_org_raises_when_its_fanout_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No default stands in there, so a failed fan-out read is the server's 503, not a
+    validation failure telling the caller to name a namespace it cannot name."""
+    import server.auth.fanout as fanout_mod
+
+    async def _down(org: str, *a: Any, **k: Any) -> Any:
+        raise BackendUnavailableError("grants could not be read", operation="grant_map")
+
+    import server.transport.mcp_call as mcp_call
+
+    rows: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, request_id="", **k: rows.append(
+            (op, error_code, request_id)
+        ),
+    )
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _down)
+    with pytest.raises(BackendUnavailableError):
+        _bind(monkeypatch, "search.query", {"org": "acme", "query": "q"}, _platform_admin())
+    [(op, code, request_id)] = rows
+    assert (op, code) == ("search.query", BackendUnavailableError.code) and request_id
+    # In the caller's org the default stands: the search runs on it, and nothing is ledgered.
+    bound = _bind(monkeypatch, "search.query", {"query": "q"}, _platform_admin())
+    assert (bound["org"], bound["namespace"], len(rows)) == ("o", "alice", 1)
+
+
+@pytest.mark.parametrize("error", ["wrong_cell", "too_long"])
+def test_the_callers_own_fanout_error_in_another_org_answers_as_a_tool_error(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """An org another cell holds, or a name past the limit, is the caller's to fix: the
+    search answers it as a tool error with its code, as the gate would, never an
+    unframed exception that loses a batch's other answers."""
+    import dataclasses
+
+    import server.auth.fanout as fanout_mod
+    import server.transport.mcp_call as mcp_call
+    from server.core.errors import ValidationError, WrongCellError
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    raised = WrongCellError("acme") if error == "wrong_cell" else ValidationError("org too long")
+    ran: list[Any] = []
+    rows: list[str] = []
+
+    async def _refused(org: str, *a: Any, **k: Any) -> Any:
+        raise raised
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_search"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _refused)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **k: rows.append(error_code),
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "query": "q"}
+    answer = asyncio.run(
+        mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    result = answer["result"]
+    assert result["isError"] and not ran
+    assert result["structuredContent"]["code"] == raised.code
+    assert rows == [raised.code]
+
+
+def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a cell, another cell's org reads no namespaces here: the search answers
+    WRONG_CELL naming the org's cell, as the gate would, before an empty fan-out could
+    refuse it as having nothing to search. A padded org is that org."""
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+    import server.auth.tenancy as tenancy
+    import server.transport.mcp_call as mcp_call
+    from server.core.errors import WrongCellError
+    from server.settings import settings
+
+    async def _empty(org: str, *a: Any, **k: Any) -> Any:
+        return SimpleNamespace(namespaces=())
+
+    rows: list[str] = []
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(tenancy, "_held", set())
+    monkeypatch.setattr(tenancy, "_not_held", {})
+    monkeypatch.setattr(tenancy, "_elsewhere", {"acme": "us-1"})
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _empty)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, request_id="", **k: rows.append(error_code),
+    )
+    args = {"org": " acme ", "query": "q"}
+    with pytest.raises(WrongCellError) as refused:
+        _bind(monkeypatch, "search.query", args, _platform_admin())
+    assert "'acme'" in str(refused.value) and "'us-1'" in str(refused.value)
+    assert rows == ["WRONG_CELL"]
+
+
+def test_a_search_in_another_org_for_a_refused_subject_answers_the_gates_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate checks the subject a token acts for before the org's cell: a search
+    naming another org does the same, so a deprovisioned subject learns nothing of where
+    the org is placed and records nothing for it."""
+    import dataclasses
+
+    import server.auth.authz as authz
+    import server.auth.tenancy as tenancy
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    held: list[Any] = []
+    rows: list[str] = []
+    ran: list[Any] = []
+
+    async def _refused(auth: Any, org: Any) -> None:
+        raise authz.ActedForRefused("deprovisioned")
+
+    async def _ensure_held(org: Any, auth: Any) -> None:
+        held.append(org)
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_search"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(authz, "check_acted_for", _refused)
+    monkeypatch.setattr(tenancy, "ensure_held", _ensure_held)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **k: rows.append(error_code),
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "query": "q"}
+    answer = asyncio.run(
+        mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    result = answer["result"]
+    assert result["isError"] and not ran and held == []
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert rows == ["AUTH_INSUFFICIENT"]
+
+
+@pytest.mark.parametrize("namespace", [None, "-", ""])
+def test_a_failed_fanout_in_another_org_is_a_503_whatever_it_raised(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """A raw driver error or a bug is not the caller's either: it answers 503, never a
+    bare 500. A blank or "-" namespace names none, as the gates read it."""
+    import server.auth.fanout as fanout_mod
+
+    async def _broken(org: str, *a: Any, **k: Any) -> Any:
+        raise RuntimeError("Code: 241. Memory limit exceeded")
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _broken)
+    args: dict[str, Any] = {"org": "acme", "query": "q", "namespace_scope": "this"}
+    if namespace is not None:
+        args["namespace"] = namespace
+    with pytest.raises(BackendUnavailableError) as raised:
+        _bind(monkeypatch, "search.query", args, _platform_admin())
+    assert isinstance(raised.value.__cause__, RuntimeError)
+
+
+def test_a_filled_default_moves_to_the_callers_home_among_its_fanout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+
+    auth = _platform_admin()
+    home = auth.subject.split("@")[0]
+
+    async def _fanout(org: str, *a: Any, **k: Any) -> Any:
+        return SimpleNamespace(namespaces=("alice", home))
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    bound = _bind(monkeypatch, "search.query", {"query": "q"}, auth)
+    assert (bound["org"], bound["namespace"]) == ("o", home)
+
+
+def test_an_optional_namespace_op_naming_another_org_runs_org_wide_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    model = OPERATIONS_BY_NAME["learnings.quality"].input_model
+    assert not model.model_fields["namespace"].is_required()
+    bound = _bind(monkeypatch, "learnings.quality", {"org": "acme"}, _platform_admin())
+    assert (bound["org"], bound.get("namespace")) == ("acme", None)
+    model.model_validate(bound)  # valid as filled: the handler runs its org-wide rollup
+
+
+@pytest.mark.parametrize(
+    ("make", "crosses"),
+    [
+        (_platform_admin, True),
+        (_org_wide_writer, True),
+        (lambda: _list_token("alice", ("alice",)), False),
+        (lambda: None, False),
+    ],
+    ids=["platform-admin", "org-wide", "org-token", "no-token"],
+)
+def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_there(
+    monkeypatch: pytest.MonkeyPatch, make: Any, crosses: bool
+) -> None:
+    """A platform admin or an org-wide token gets no default namespace in another org, so
+    each primer's default line says so; an org token is refused there (`ORG_MISMATCH`) and a
+    call with no token takes the default in any org, so theirs stay as they were."""
+    from server.transport import mcp_identity, mcp_primer
+
+    async def _default(auth: Any, org: str) -> tuple[str, list[str]]:
+        return "alice", []
+
+    monkeypatch.setattr(mcp_identity, "default_and_readable", _default)
+    monkeypatch.setattr(mcp_identity, "caller_org", lambda auth: "o")  # single-user with none
+    defaults = asyncio.run(mcp_identity._caller_defaults(make(), assistant=False))
+    assert defaults is not None
+    lines = [
+        mcp_primer._assistant_defaults(defaults),
+        mcp_primer._defaults_clause(defaults),
+        mcp_primer._coding_workspace_line(defaults),
+        asyncio.run(mcp_identity._caller_default_context(None, defaults)),
+    ]
+    note = f"A call naming an org other than `{defaults['org']}` gets no default namespace."
+    assert [note in line for line in lines] == [crosses] * 4
+
+
+def test_a_default_the_registry_could_not_check_is_a_retry_never_another_namespace(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's saved pick that only platform authority reaches is checked at
+    writer against the repository registry. With the registry unreadable the default is a
+    503 to retry, never the next candidate (the claim's `alice`), where writes would land."""
+    from server.code.app.index import repo_registry
+    from server.core import grant_cache
+
+    async def _no_grants(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={})
+
+    async def _unprovisioned(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(grant_cache, "_read", _no_grants)
+    monkeypatch.setattr(home, "_provisioned", _unprovisioned)
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["saved"] = "team"
+    assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == "team"
+
+    async def _down(org: str, namespace: str) -> bool:
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(repo_registry, "registered", _down)
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(home.default_namespace(_platform_admin(), "o"))
