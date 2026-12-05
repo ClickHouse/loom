@@ -3380,6 +3380,12 @@ settings:
   # treats as open. [restart]
   # mcp_session_run_idle_seconds: 1800
 
+  # Seconds without a request naming it after which the mcp_session_run_sweep worker
+  # closes a run a client opened with `run.begin` and never completed (outcome `none`,
+  # its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`:
+  # a closed session run re-opens on its next call, a client's does not. [restart]
+  # run_idle_close_seconds: 14400
+
   # A rate-limited tool call waits out its Retry-After once and re-checks before
   # returning RATE_LIMITED (MCP clients don't retry). This is the longest Retry-After,
   # seconds, that one retry waits out; a longer hint is refused at once, and 0 refuses

@@ -6823,6 +6823,12 @@
           "type": "string",
           "description": "Where the router forwards the shared host until a first cell registers, which copies it into its row; \"\" = 503 there and no first cell registers."
         },
+        "run_idle_close_seconds": {
+          "default": 14400,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
+        },
         "runtime_dir": {
           "default": "",
           "type": "string",
