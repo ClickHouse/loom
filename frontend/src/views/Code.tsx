@@ -3623,7 +3623,7 @@ export function AccessTab({
               scope={id}
               version={invited}
               onJoined={() => load()}
-              onClosed={(invite) => setSent((s) => (s?.result.invite_id === invite ? null : s))}
+              onClosed={(id) => setSent((s) => (s?.result.invite_id === id ? null : s))}
             />
           )}
         </section>

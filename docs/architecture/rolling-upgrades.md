@@ -1388,6 +1388,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     The read writes nothing and both builds read the same rows, so a rollback leaves
     nothing behind ([read receipts](read-receipts.md#rolling-upgrades)). No gate holds
     the rollout. `tests/unit/test_run_reliance.py` checks N's side, and the
+    mixed-version gate does not check this rule.
 
 90. **Namespace invitations** (`loom.namespace_invites`, migration
     `131_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
