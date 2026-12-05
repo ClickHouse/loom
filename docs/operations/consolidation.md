@@ -241,9 +241,11 @@ subjects: # "<org>/<subject>": rule
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there
   under any spelling the directory ties to the subject, in any case. As with
-  `grants.create`, the grant answers a request pending on the row it writes when its
-  role meets the request, and a request for a higher role stays pending. A request is
-  no grant, and one under another spelling stays for the target's admins to decide.
+  `grants.create`, a request to raise a grant the person holds there past the new role
+  stays pending, and the grant answers any other request on its row, a request to join
+  included; one under another spelling stays for the target's admins. A grant or owner
+  that spells an account of the bundle in another case is that account, as the
+  source's gate folds case, unless the map names that spelling.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

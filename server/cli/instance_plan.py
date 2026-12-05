@@ -765,8 +765,21 @@ def plan(
             if _needs(lands.get(ns), kind)
             for s in subs
         }
+        # The source's gate folds a subject's case, so a grant or owner that spells one
+        # account of the bundle in another case is that account, unless the map decides
+        # the spelling itself.
+        folded: dict[str, list[SubjectDecision]] = {}
+        for s in p.subjects:
+            if s.source_org == org and s.subject in accounts:
+                folded.setdefault(s.subject.lower(), []).append(s)
+        spelled = []
         for subject in sorted(needed - decided):
-            _plan_subject(o, subject)
+            of = folded.get(subject.lower(), [])
+            if len(of) == 1 and f"{org}/{subject}" not in o.rules.subjects:
+                note = f"the account {of[0].subject!r}"
+                spelled.append(SubjectDecision(org, subject, of[0].action, of[0].target, note))
+            else:
+                _plan_subject(o, subject)
         _check_users(o)
         for s in p.subjects:
             if (
@@ -785,6 +798,7 @@ def plan(
                     f"subjects.{org}/{s.subject}: the source {verb} {s.subject!r}; mapping it "
                     f"gives its content to {s.target!r}, whose access stays: {fix}"
                 )
+        p.subjects.extend(spelled)  # each as its account, checked there
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.
     names = {f"{org}/{n}" for org, ns in selected.items() for n in ns}
     handles = {

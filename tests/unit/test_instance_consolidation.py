@@ -147,6 +147,23 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
     assert again.problems == [] and again.digest == ok.digest
 
 
+def test_a_subject_spelling_an_account_in_another_case_is_that_account() -> None:
+    """The source's gate folds a grant's subject, so `ALICE` reaches the account `alice`:
+    it lands with the account's decision, and a map entry for the spelling decides it."""
+    rows = [_account("acme", "alice", "alice@x"), _ns("acme", "team", "x")]
+    rules: dict[str, Any] = {"subjects": {"acme/x": "drop"}}
+    p = _plan(rows, subjects={"ALICE", "x"}, rules=rules)
+    assert p.problems == []
+    assert p.subject_map()[("acme", "ALICE")] == p.subject_map()[("acme", "alice")] == "alice"
+    rules["subjects"]["acme/ALICE"] = "drop"
+    dropped = _plan(rows, subjects={"ALICE", "x"}, rules=rules)
+    assert dropped.problems == [] and dropped.subject_map()[("acme", "ALICE")] is None
+    # Two accounts that fold alike leave the spelling to the map.
+    two = [*rows, _account("acme", "Alice", "alice2@x")]
+    p = _plan(two, subjects={"ALICE", "x"}, rules={"subjects": {"acme/x": "drop"}})
+    assert any("'ALICE' holds grants" in x for x in p.problems), p.problems
+
+
 def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     rows = [_ns("acme", "team", "ci-bot"), _ns("acme", "u-ann-ab12cd34", "x")]
     target = TargetOrg({"team": {"kind": "memory"}}, frozenset())
@@ -1896,12 +1913,14 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
 
     ch = KeptCH(tmp_path, ddl("namespace_grants"))
     since = "2026-01-02 03:04:05"
+    newer = 9 * 10**18  # cy's row was written after the run drew its versions"
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, "
         "pending_role, pending_since, version) VALUES "
         f"('t', 'team', 'bob', 'viewer', 'active', 'admin', '{since}', 1), "
-        f"('t', 'team', 'cy', 'viewer', 'active', 'writer', '{since}', 1), "
-        "('t', 'team', 'Dee@x.test', 'admin', 'pending', NULL, NULL, 1)"
+        f"('t', 'team', 'cy', 'viewer', 'active', 'writer', '{since}', {newer}), "
+        "('t', 'team', 'Dee@x.test', 'admin', 'pending', NULL, NULL, 1), "
+        "('t', 'team', 'eve', 'writer', 'pending', NULL, NULL, 1)"
     )
     written: list[dict[str, Any]] = []
 
@@ -1920,7 +1939,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
     monkeypatch.setattr(imp, "_identity", nullcontext)
     grants = [
-        {"org": "s", "namespace": "n", "subject": s, "role": "writer"} for s in "bob cy dee".split()
+        {"org": "s", "namespace": "n", "subject": s, "role": role}
+        for s, role in (("bob", "writer"), ("cy", "writer"), ("dee", "writer"), ("eve", "viewer"))
     ]
     run: Any = SimpleNamespace(
         ch=ch,
@@ -1930,7 +1950,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         revoked=set(),
         now=datetime(2026, 2, 1),
         actor="process:cli:instance",
-        next_version=lambda: 2,
+        next_version=lambda: 7,
         count=lambda *_: None,
     )
     await imp._grants(run)
@@ -1939,6 +1959,14 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         "bob": ("admin", datetime(2026, 1, 2, 3, 4, 5)),  # above writer: still asked for
         "cy": (None, None),  # writer answers it
         "dee": (None, None),  # Dee@x.test's request is another row
+        "eve": (None, None),  # a request to join, answered by the grant
+    }
+    # Above each row the run read, whenever that row was written.
+    assert {r["subject"]: r["version"] for r in written} == {
+        "bob": 7,
+        "cy": newer + 1,
+        "dee": 7,
+        "eve": 7,
     }
 
 

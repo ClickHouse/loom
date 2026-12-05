@@ -696,9 +696,11 @@ async def _grants(run: _Run) -> None:
     gate matches them, case folded: a grant under a verified spelling admits, and a
     revocation under any spelling the directory ties to the subject reaches them. A
     grant is written as `grants.create` writes one: under its subject for the target (a
-    verified email's handle), answering a request pending on that row that its role
-    meets and keeping one for a higher role pending. A request is no grant, and one
-    under another spelling stays for the target's admins to decide."""
+    verified email's handle), with a request on that row to raise a grant the person
+    holds past the new role still pending; it answers any other request on the row, a
+    request to join included. One under another spelling stays for the target's admins.
+    Its version is above the row's as read, so a change made since the run began does not
+    outrank it, while one made after the read does."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
@@ -706,15 +708,17 @@ async def _grants(run: _Run) -> None:
 
     held = await run.ch.query_all(
         "SELECT org, namespace, subject, lower(subject) AS folded, role, pending_role, "
-        f"pending_since, revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+        f"pending_since, version, revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
         "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
         params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
     )
     have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
     asked: dict[tuple[str, str, str], tuple[str, Any]] = {}  # by the row's own subject
+    read: dict[tuple[str, str, str], int] = {}  # each row's version, by its own subject
     for r in held:
+        row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
+        read[row_key] = int(r["version"])
         if r["live"] and r["pending_role"]:
-            row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
             asked[row_key] = (str(r["pending_role"]), r["pending_since"])
         k = (str(r["org"]), str(r["namespace"]), str(r["folded"]))
         if r["revoked"] or have.get(k) == "":
@@ -748,7 +752,8 @@ async def _grants(run: _Run) -> None:
         if any(r and grant_rank(r) >= grant_rank(g["role"]) for r in held_roles):
             continue
         have[(d.target_org, d.target, stored.lower())] = str(g["role"])
-        pending, since = asked.get((d.target_org, d.target, stored), (None, None))
+        row = (d.target_org, d.target, stored)
+        pending, since = asked.get(row, (None, None))
         if pending is not None and grant_rank(g["role"]) >= grant_rank(pending):
             pending, since = None, None
         rows.append(
@@ -760,7 +765,7 @@ async def _grants(run: _Run) -> None:
                 "granted_at": run.now,
                 "granted_by": run.actor,
                 "revoked_at": None,
-                "version": run.next_version(),
+                "version": max(run.next_version(), read.get(row, -1) + 1),
                 "status": "active",
                 "pending_role": pending,
                 "pending_since": since,
