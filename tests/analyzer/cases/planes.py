@@ -1109,8 +1109,8 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every read `curator.status` makes of the namespace's rows besides the stale code
-    links, which the code link case renders."""
+    """The statements of `server.memory.store.curator`. The status read of the harmed ids,
+    the stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
 
     await store.proposal_queue(ORG, NS, ch=ch)
