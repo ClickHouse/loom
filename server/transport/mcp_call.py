@@ -24,6 +24,7 @@ from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
 from server.core.errors import (
+    BackendUnavailableError,
     LoomServerError,
     SessionProtectionRequiredError,
     UnknownBranchError,
@@ -182,7 +183,9 @@ async def _tag_session_repository(op: Operation, arguments: dict[str, Any], auth
 SEARCH_OP = "search.query"
 
 
-async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
+async def _address_home(
+    arguments: dict[str, Any], auth: Any, op_name: str = SEARCH_OP, request_id: str = ""
+) -> None:
     """An unaddressed `all_mine` search addresses the caller's own namespace
     first, even when the token's first claimed namespace is a teammate's (the
     page park, the exposures and the ledger row follow it): the namespace the
@@ -191,28 +194,34 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
     namespace lands on its first memory namespace. A search in another org has
     no default there, so it addresses the caller's home among that org's fan-out,
     else its first, whatever its scope, and none when it reaches none; a fan-out
-    that cannot be read then raises, as there is no default to fall back to. An
-    explicit namespace is never rewritten (the gate refuses it if it must)."""
-    if arguments.get("namespace_scope") != "all_mine" and arguments.get("namespace"):
+    that cannot be read then answers a 503, ledgered as the server's, as there is
+    no default to fall back to. An explicit namespace is never rewritten (the gate
+    refuses it if it must); a blank or "-" one names none, as the gates read it."""
+    addressed = present(arguments.get("namespace"))
+    if arguments.get("namespace_scope") != "all_mine" and addressed:
         return
     from server.auth.fanout import resolve_fanout
 
     try:
         fanout = await resolve_fanout(str(arguments.get("org") or ""))
     except Exception as e:  # a filled default stays when the fan-out cannot be read
-        if not arguments.get("namespace"):
-            raise  # nothing to fall back to: the failure is the server's, not the caller's
-        log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
-        return
+        if addressed:
+            log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
+            return
+        # Nothing to fall back to: the failure is the server's, not the caller's.
+        err = (
+            e
+            if isinstance(e, LoomServerError)
+            else BackendUnavailableError("namespaces could not be read", operation="fanout")
+        )
+        emit_token_refusal(op_name, auth, error_code=err.code, request_id=request_id)
+        raise err from e
     # The home is chosen from every namespace of the caller, before the cap.
     accessible = list(fanout.namespaces)
     if accessible:
         subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-        unaddressed = not arguments.get("namespace")
-        arguments["namespace"] = home_namespace(
-            accessible, subject, str(arguments.get("namespace") or "")
-        )
-        if unaddressed:
+        arguments["namespace"] = home_namespace(accessible, subject, addressed or "")
+        if not addressed:
             # No default filled it: the note says when it is not the caller's own.
             note_default_namespace(True, arguments["namespace"], auth)
 
@@ -700,7 +709,7 @@ async def _bind_caller_identity(
     if op.name == SEARCH_OP and (
         filled_ns or (not in_home_org and not present(arguments.get("namespace")))
     ):
-        await _address_home(arguments, auth)
+        await _address_home(arguments, auth, op.name, request_id)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
     # shared across tools). Writes keep the caller's own agent for provenance.

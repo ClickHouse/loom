@@ -238,15 +238,13 @@ def test_a_versioned_delete_keeps_a_row_replaced_since_the_read(world, monkeypat
 
 
 def test_every_unaddressed_search_takes_the_home_namespace() -> None:
-    """The rule fires whenever the caller named no namespace, not only
-    when the saved default fell outside the fan-out list, and for a search
-    naming another org, which no default fills."""
+    """An unaddressed search is addressed through `home_namespace`. When it fires (a
+    filled default, a search naming another org) is checked by behaviour in
+    `test_mcp_default_namespace.py`."""
     import inspect
 
     from server.transport import mcp_call
 
-    bind = inspect.getsource(mcp_call._bind_caller_identity)
-    assert 'filled_ns or (not in_home_org and not present(arguments.get("namespace")))' in bind
     assert "home_namespace(" in inspect.getsource(mcp_call._address_home)
 
 

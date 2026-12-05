@@ -468,12 +468,62 @@ def test_a_search_naming_another_org_raises_when_its_fanout_cannot_be_read(
     async def _down(org: str, *a: Any, **k: Any) -> Any:
         raise BackendUnavailableError("grants could not be read", operation="grant_map")
 
+    import server.transport.mcp_call as mcp_call
+
+    rows: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, request_id="", **k: rows.append(
+            (op, error_code, request_id)
+        ),
+    )
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _down)
     with pytest.raises(BackendUnavailableError):
         _bind(monkeypatch, "search.query", {"org": "acme", "query": "q"}, _platform_admin())
-    # In the caller's org the default stands: the search runs on it.
+    [(op, code, request_id)] = rows
+    assert (op, code) == ("search.query", BackendUnavailableError.code) and request_id
+    # In the caller's org the default stands: the search runs on it, and nothing is ledgered.
     bound = _bind(monkeypatch, "search.query", {"query": "q"}, _platform_admin())
-    assert (bound["org"], bound["namespace"]) == ("o", "alice")
+    assert (bound["org"], bound["namespace"], len(rows)) == ("o", "alice", 1)
+
+
+@pytest.mark.parametrize("namespace", [None, "-", ""])
+def test_a_failed_fanout_in_another_org_is_a_503_whatever_it_raised(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """A raw driver error or a bug is not the caller's either: it answers 503, never a
+    bare 500. A blank or "-" namespace names none, as the gates read it."""
+    import server.auth.fanout as fanout_mod
+
+    async def _broken(org: str, *a: Any, **k: Any) -> Any:
+        raise RuntimeError("Code: 241. Memory limit exceeded")
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _broken)
+    args: dict[str, Any] = {"org": "acme", "query": "q", "namespace_scope": "this"}
+    if namespace is not None:
+        args["namespace"] = namespace
+    with pytest.raises(BackendUnavailableError) as raised:
+        _bind(monkeypatch, "search.query", args, _platform_admin())
+    assert isinstance(raised.value.__cause__, RuntimeError)
+
+
+def test_a_filled_default_moves_to_the_callers_home_among_its_fanout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+
+    auth = _platform_admin()
+    home = auth.subject.split("@")[0]
+
+    async def _fanout(org: str, *a: Any, **k: Any) -> Any:
+        return SimpleNamespace(namespaces=("alice", home))
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    bound = _bind(monkeypatch, "search.query", {"query": "q"}, auth)
+    assert (bound["org"], bound["namespace"]) == ("o", home)
 
 
 def test_an_optional_namespace_op_naming_another_org_runs_org_wide_there(
