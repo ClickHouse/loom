@@ -103,6 +103,9 @@ export const ADMIN_GROUPS: NavGroup[] = [
       // Policies: history rules over what an agent may do next — forbid /
       // require an action based on the caller's own recent trace.
       { id: "admin:policies", label: "Policies", icon: "secure", scope: "namespace" },
+      // Regression suites: the cases a change to the namespace's memory must not break.
+      // `adminItems` lists it for a memory namespace alone.
+      { id: "admin:suites", label: "Regression suites", icon: "double-check", scope: "namespace" },
     ],
   },
   {
@@ -181,14 +184,18 @@ export function adminItems(
   badges: AdminBadges | null,
 ): NavItem[] {
   if (!isNamespaceAdmin(whoami, mine, namespace)) return [];
+  const memory = isMemoryNamespace(namespace, mine);
   // Over cap on Usage is a warning dot; Agents counts the clients new in the last 24 h.
-  const items = [...ADMIN_BASE, ...operatorItems(whoami)].map((item): NavItem => {
-    if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
-    if (item.id === "admin:agents" && badges?.newAgents)
-      return { ...item, badge: badges.newAgents, badgeTone: "accent" };
-    return item;
-  });
-  if (!isMemoryNamespace(namespace, mine)) return items;
+  const items = [...ADMIN_BASE, ...operatorItems(whoami)]
+    // A suite covers memory keys: a code index or a tracker namespace has no entry for it.
+    .filter((item) => memory || item.id !== "admin:suites")
+    .map((item): NavItem => {
+      if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
+      if (item.id === "admin:agents" && badges?.newAgents)
+        return { ...item, badge: badges.newAgents, badgeTone: "accent" };
+      return item;
+    });
+  if (!memory) return items;
   const conflicts = badges?.conflicts;
   // The Review queue counts the review items waiting: open conflicts plus pending proposals.
   const review: NavItem = {
