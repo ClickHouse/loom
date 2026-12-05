@@ -12,11 +12,36 @@ export const ROLE_LOADING = "Your role on this namespace is still loading.";
 /** Before whoami is read, for an op that turns on the token's claim, not a namespace role. */
 export const ACCESS_LOADING = "Your access is still loading.";
 
-/** The namespace-gated ops only in-page controls gate (a page's writes, and the reads of the
- *  Review queue's Duplicates, Definitions and Curator tabs), with the registry's role for each
+/** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
+ *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions and
+ *  Curator tabs, the Regression suites page, Health's Namespace tab, the Audit log's Exposure
+ *  tab, Settings' Webhooks and Structure). Each has the registry's role
  *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
  *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
+  // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
+  "memory.exposure_summary": "admin",
+  "memory.clear": "admin",
+  // Settings → Memory's Webhooks section.
+  "webhook.list": "admin",
+  // A Conversations thread row's Rename and Delete.
+  "conversation.update": "writer",
+  "conversation.delete": "admin",
+  // A run's grade, and a session brief's Delete.
+  "run.grade": "writer",
+  "session.brief_delete": "writer",
+  // Health's Namespace tab reads on open for a role that reaches it; its Repairs tab shows
+  // every role the repairs, unavailable to one below admin.
+  "memory.health": "viewer",
+  "memory.sweep_expired": "admin",
+  // Settings → Structure.
+  "memory_schema.list": "viewer",
+  "memory_schema.register": "admin",
+  "memory_schema.approve": "admin",
+  "profile_schema.set": "admin",
+  "profile_schema.clear": "admin",
+  "namespace.register_ontology": "admin",
+  "namespace.register_category": "writer",
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
@@ -33,6 +58,8 @@ export const PAGE_OP_MIN_ROLE = {
   "policy.delete": "admin",
   "profile.set": "writer",
   "memory.definitions.disputes": "viewer",
+  "knowledge.suites.list": "admin",
+  "knowledge.suites.get": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

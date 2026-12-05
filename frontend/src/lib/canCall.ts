@@ -57,9 +57,6 @@ export const OP_MIN_ROLE = {
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
   "erasure.list": VIEWER,
-  // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
-  "memory.exposure_summary": ADMIN,
-  "memory.clear": ADMIN,
   "admin/workers.status": ADMIN_CLAIM,
   // Setup's "Don't save these" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
@@ -101,11 +98,6 @@ export const OP_MIN_ROLE = {
   "memory.outcome": WRITER,
   // The Record conversations switch: a namespace setting, ADMIN on the namespace.
   "conversation.set_logging": ADMIN,
-  // Settings → Memory's Webhooks section, ADMIN on the namespace.
-  "webhook.list": ADMIN,
-  // A Conversations thread row's Rename and Delete.
-  "conversation.update": WRITER,
-  "conversation.delete": ADMIN,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
   // and every verb on a document source; the Library's Sources section (`canCall`) and its
   // writes (`needsLine`).
@@ -140,28 +132,14 @@ export const OP_MIN_ROLE = {
   "facts.list": VIEWER,
   "run.list": VIEWER,
   "run.get": VIEWER,
-  "run.grade": WRITER,
-  "session.brief_delete": WRITER,
   "grants.list": VIEWER,
   "learnings.list": VIEWER,
   "policy.decisions": VIEWER,
   "consolidations.list": VIEWER,
-  // Health's Namespace tab reads on open for a role that reaches it; its Repairs tab shows
-  // every role the repairs, unavailable to one below admin.
-  "memory.health": VIEWER,
-  "memory.sweep_expired": ADMIN,
   "conflicts.allowlist_list": VIEWER,
   // Proposal acceptance requires an authenticated human administrator.
   "memory.proposals": VIEWER,
   "memory.proposal_decide": ADMIN,
-  // Settings → Structure.
-  "memory_schema.list": VIEWER,
-  "memory_schema.register": ADMIN,
-  "memory_schema.approve": ADMIN,
-  "profile_schema.set": ADMIN,
-  "profile_schema.clear": ADMIN,
-  "namespace.register_ontology": ADMIN,
-  "namespace.register_category": WRITER,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,
   // The task inbox plane. The header bell polls `task.counts` only for a known role; the
