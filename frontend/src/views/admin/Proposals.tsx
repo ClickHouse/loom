@@ -184,7 +184,7 @@ export function ProposalsPanel() {
       // The sidebar reads its counts again now, not at its next minute.
       useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
       if (r.decided === 0)
-        // Not a proposal any more: decided by the policy or by someone else first.
+        // Not a proposal any more: rejected by the policy, or decided by someone else first.
         toast(`Not decided: ${result?.reason || "it is no longer a proposal"}`, "info");
       else if (result?.status === "conflicted")
         toast("Accepted; it contradicts another fact, so it waits in Conflicts", "ok");

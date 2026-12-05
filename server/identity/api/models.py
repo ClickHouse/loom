@@ -189,10 +189,12 @@ class NamespaceRegisterInput(BaseModel):
     # Empty ⇒ namespace-level defaults apply uniformly.
     tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
-    # How proposals (facts written with memory.set
-    # proposed=true) are decided. None keeps the stored policy; the default
-    # ({"mode": "manual"}) clears it. Only an owner-set `auto` lets loom accept
-    # or reject a proposal on its graded runs without a person.
+    # The owner's rule for proposals (facts written with memory.set
+    # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
+    # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
+    # one. A human administrator who is not its proposer accepts a proposal with
+    # `memory.proposal_decide`. None keeps the stored policy; the default
+    # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat this namespace's code-linked memories when their code changes:
     # `retire_removed` (the default: search leaves out a memory whose code is all gone,
