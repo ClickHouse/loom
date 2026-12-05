@@ -142,8 +142,12 @@ async def _held(org: str, person: str) -> str | None:
         handle = next((s for s in spellings if "@" not in s), None)
         if handle or not tied:
             return handle
-        # An account whose login handle is itself an email: its handle as stored.
-        return await namespaces_repo.account_handle(org, person) or person.lower()
+        # An account whose login handle is itself an email: that handle as stored, whether
+        # it or the account's verified contact email was typed.
+        for spelling in spellings:
+            if owner := await namespaces_repo.account_handle(org, spelling):
+                return owner
+        return person.lower()
     handle = await namespaces_repo.account_handle(org, person)
     return handle or await grants_repo.granted_spelling(org, person)
 

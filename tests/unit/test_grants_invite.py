@@ -342,6 +342,16 @@ async def test_a_mail_limit_that_cannot_be_read_leaves_no_link_listed(world: Wor
 
 
 @pytest.mark.asyncio
+async def test_a_verified_contact_email_is_granted_under_the_email_its_account_signs_in_as(
+    world: World,
+) -> None:
+    world.verified["robin.home@x.example"] = "Robin@Corp.Example"
+    out = await invite("Robin.Home@X.Example")
+    assert (out.outcome, out.subject, out.link_path) == ("granted", "Robin@Corp.Example", "")
+    assert [g.subject for g, _ in world.grants] == ["Robin@Corp.Example"]
+
+
+@pytest.mark.asyncio
 async def test_a_verified_email_an_account_signs_in_as_is_granted_at_once(world: World) -> None:
     """Under the handle as stored, whatever the case typed: grants are read by subject."""
     out = await invite("robin@corp.example")
