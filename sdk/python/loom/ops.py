@@ -393,6 +393,7 @@ OpName = Literal[
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.decide",
     "skill.delete",
     "skill.get",
     "skill.list",
@@ -809,6 +810,7 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.decide",
     "skill.delete",
     "skill.get",
     "skill.list",
@@ -5119,6 +5121,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "skill.decide": OpSpec(
+        "skill.decide",
+        "SkillDecideInput",
+        "SkillDecideBody",
+        "SkillDecideOutput",
+        True,
+        "admin",
+        "experimental",
+        600,
+        False,
+        False,
+    ),
     "skill.delete": OpSpec(
         "skill.delete",
         "SkillDeleteInput",
@@ -5139,7 +5153,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        200,
+        300,
         False,
         True,
     ),
@@ -21553,6 +21567,43 @@ class SkillOperation(TypedDict, total=False):
     line: Required[int]
 
 
+class SkillDecideInput(TypedDict, total=False):
+    "Publish or reject a revision of a namespace's skill, or archive the skill."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    decision: Required[Literal["publish", "reject", "archive"]]
+    revision: NotRequired[int]
+    approved_sha256: NotRequired[str]
+    note: NotRequired[str]
+
+
+class SkillDecideBody(TypedDict, total=False):
+    "Publish or reject a revision of a namespace's skill, or archive the skill."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    decision: Required[Literal["publish", "reject", "archive"]]
+    revision: NotRequired[int]
+    approved_sha256: NotRequired[str]
+    note: NotRequired[str]
+
+
+class SkillDecideOutput(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    decision: Required[Literal["publish", "reject", "archive"]]
+    revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    state: Required[Literal["published", "unpublished", "archived"]]
+    revision_state: NotRequired[
+        Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
+    ]
+    published_revision: NotRequired[int]
+
+
 class SkillDeleteInput(TypedDict, total=False):
     "Delete one revision of a namespace's skill, or the whole skill."
 
@@ -21624,6 +21675,8 @@ class SkillGetOutput(TypedDict, total=False):
     unserved_content: NotRequired[str]
     unserved_files: NotRequired[list["SkillFileEntry"]]
     author: NotRequired[str]
+    approved_by: NotRequired[str]
+    published_at: NotRequired[Optional[str]]
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]

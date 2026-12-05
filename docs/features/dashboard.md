@@ -221,14 +221,17 @@ of the skills that match. The built-in skills sit under their own heading, which
 [skills without the plugin](integrations/standalone-skills.md). The Library's empty state
 and a procedural memory's drawer link to the page.
 
-A row opens the skill's own page. Its address (`?skill=builtin/<name>`) reopens the page
-after a reload, from a copied link and with Back. The page shows the server's notice on
-how it serves the skill, the description, and `SKILL.md` as stored. **Rendered** draws
-the text's emphasis, lists, tables and code; a link or an image in it shows as written,
-and nothing is fetched. The **Files** tab lists every other file with its size, and a
-file's text is read when the file is picked. An address that names no skill the server
-holds shows one not-found state. A built-in skill is the server's, so its page stays open
-when the header's namespace changes, and is read again under the new one.
+A built-in skill's row opens the skill's own page. Its address (`?skill=builtin/<name>`)
+reopens the page after a reload, from a copied link and with Back. The page shows the
+server's notice on how it serves the skill, the description, and `SKILL.md` as stored.
+**Rendered** draws the text's emphasis, lists, tables and code; a link or an image in it
+shows as written, and nothing is fetched. The **Files** tab lists every other file with
+its size, and a file's text is read when the file is picked. An address that names no
+built-in skill shows one not-found state. A built-in skill is the server's, so its page
+stays open when the header's namespace changes, and is read again under the new one.
+
+A published skill of the picked namespace is listed above the built-in ones. It has no
+page, so its row does not open: `loom skill show <namespace>/<name>` prints its text.
 
 **Check a folder** reads a folder picked in the browser and asks the server which
 [package rules](../architecture/skills.md) it breaks. The server stores nothing.
