@@ -359,6 +359,7 @@ def _copies_on(_harness: dict) -> dict:
     loom = {
         "knowledge_source_worker_copies_enabled": True,
         "knowledge_source_worker_copy_concurrency": 1,
+        "knowledge_source_sync_max_pass_seconds": 180,
     }
     return {"loom": loom, "worker": {}}
 
@@ -1091,7 +1092,12 @@ def test_a_run_past_a_collections_quota_is_a_harness_error(tmp_path, monkeypatch
 def _registry(monkeypatch, plans):
     """A recording ClickHouse that holds `plans` as `knowledge.source.worker_register`
     stores them and answers the reads seeding makes from the rows inserted so far."""
+    from uuid import UUID
+
+    from server.knowledge.domain.mcp_identity import ResourceIdentity
+    from server.knowledge.domain.mcp_worker_source import WorkerSourceConfig, encode_worker_source
     from server.knowledge.store import sources as store
+    from server.settings import settings
     from tests.unit.ch_fake import RecordingCH
 
     ch = RecordingCH()
@@ -1107,15 +1113,31 @@ def _registry(monkeypatch, plans):
     ch.on("AND name = {name:String}", named)
     ch.on("WHERE active ORDER BY org, namespace, name", stored)
     ch.install(monkeypatch)
+    monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
     for plan in plans:
-        owner = f"owner-{plan.collection}"
-        row = dataclasses.replace(
-            _worker_source(monkeypatch),
+        c = plan.collection
+        # Each collection's source has its own account, profile and mode, so a row bound
+        # to the wrong collection's source, or keeping its refresh interval, shows.
+        config = WorkerSourceConfig(
+            version=1,
+            worker_id=UUID(int=3),
+            profile_digest=f"{c + 10:x}" * 64,
+            approval_generation=7 + c,
+            owner_connection_id=UUID(int=40 + c),
+            owner_connection_generation=9 + c,
+            selection_generation=1 + c,
+            mode=plan.mode,
+            reader_policy="owner_only",
+            interval_seconds=600 if plan.mode == "selected_refresh" else None,
+        )
+        row = encode_worker_source(
             org="o",
-            namespace=swc.collection_name(plan.collection),
+            namespace=swc.collection_name(c),
             name=plan.name,
-            owner_subject=owner,
-            created_by=owner,
+            source_id=UUID(int=500 + plan.index),
+            owner=f"owner-{c}",
+            config=config,
+            selection=tuple(ResourceIdentity(type="resource", id=r) for r in plan.resources),
         )
         asyncio.run(store.insert_worker_registration(row))
     return ch
@@ -1145,6 +1167,7 @@ def test_seeding_writes_live_registrations_through_the_store_writer(monkeypatch)
     # Every row as stored, read back by the registry's own row reader and decoder.
     rows = [store._source(r) for r in ch.inserted("knowledge_sources")]
     templates = {p.collection: decode_worker_source(rows[p.index])[0] for p in plans}
+    assert templates[1].interval_seconds == 600  # a refresh source's binding is copied too
     seeded = rows[len(plans) :]
     assert [s.name for s in seeded] == [swc.registration_name(j) for j in range(5)]
     assert len({s.source_id for s in seeded}) == 5
@@ -1227,3 +1250,104 @@ def test_the_workflow_passes_registrations_and_the_setup_allowance_through_the_e
     assert '--registered "$REGISTERED"' in measure["run"]
     assert '--setup-allowance "$SETUP_ALLOWANCE"' in measure["run"]
     assert "inputs." not in measure["run"]
+
+
+def test_a_setup_allowance_leaves_room_for_one_pass_bound():
+    room = STEP_BUDGET_SECONDS - swc.END_MARGIN_SECONDS - 180
+    assert room == 4260
+    swc.require_setup_room(room, 180)
+    with pytest.raises(swc.HarnessError, match="at most 4260 s"):
+        swc.require_setup_room(room + 1, 180)
+    with pytest.raises(swc.HarnessError, match="at most 3840 s"):
+        swc.require_setup_room(3900, 600)
+
+
+def test_setup_may_run_no_later_than_leaves_one_pass_bound():
+    assert swc.setup_limit(900, deadline=5000, now=1000, max_pass_seconds=180) == 900
+    assert swc.setup_limit(900, deadline=1500, now=1000, max_pass_seconds=180) == 320
+
+
+def test_an_allowance_with_no_room_for_a_pass_is_a_harness_error(tmp_path, monkeypatch):
+    _harness(tmp_path)
+
+    def long_passes(harness: dict) -> dict:
+        on = _copies_on(harness)
+        on["loom"]["knowledge_source_sync_max_pass_seconds"] = 600
+        return on
+
+    ran: list[str] = []
+
+    async def setup(*_args):
+        ran.append("setup")
+
+    monkeypatch.setattr(swc, "_environment", long_passes)
+    monkeypatch.setattr(swc, "run_setup", setup)
+    config = parse_config([*_paths(tmp_path), "--setup-allowance", "3900", "--passes", "1"])
+    metrics = asyncio.run(swc._run(config))
+    assert ran == [] and validate_metrics(metrics) == []
+    assert metrics["harness_errors"] == [
+        "HarnessError: --setup-allowance 3900.0 s leaves no 600.0 s pass before the step ends;"
+        " at most 3840.0 s"
+    ]
+
+
+def _slow_seeding(seconds: float):
+    async def seeding(*_args):
+        await asyncio.sleep(seconds)
+        return {}
+
+    return seeding
+
+
+def test_seeding_time_counts_against_the_setup_allowance(tmp_path, monkeypatch):
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+    ran: list[str] = []
+
+    async def passes(*_args):
+        ran.append("passes")
+
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", _stub_setup([], config.out))
+    monkeypatch.setattr(swc, "seed_registrations", _slow_seeding(5))
+    monkeypatch.setattr(swc, "run_passes", passes)
+    metrics = asyncio.run(swc._run(dataclasses.replace(config, setup_allowance=0.05)))
+    assert ran == [] and metrics["run"]["stopped"] == "setup_time"
+    assert metrics["harness_errors"] == ["HarnessError: setup ran past its 0.05 s allowance"]
+
+
+def test_setup_stops_where_the_step_leaves_one_pass_bound(tmp_path, monkeypatch):
+    """The allowance fits the step up front; time spent before setup starts comes off it, so
+    setup stops in time for one pass rather than running into the step's own limit."""
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+    # One second of setup and one 180 s pass bound are all the step holds.
+    monkeypatch.setattr(swc, "STEP_BUDGET_SECONDS", swc.END_MARGIN_SECONDS + 180 + 1.0)
+
+    class _Clock:
+        """Half a second passes between the run's start and setup's."""
+
+        perf_counter = staticmethod(time.perf_counter)
+
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def monotonic(self) -> float:
+            self.reads += 1
+            return time.monotonic() + (0.5 if self.reads > 1 else 0.0)
+
+    ran: list[str] = []
+
+    async def passes(*_args):
+        ran.append("passes")
+
+    monkeypatch.setattr(swc, "time", _Clock())
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", _stub_setup([], config.out))
+    monkeypatch.setattr(swc, "seed_registrations", _slow_seeding(0.8))
+    monkeypatch.setattr(swc, "run_passes", passes)
+    metrics = asyncio.run(swc._run(dataclasses.replace(config, setup_allowance=1.0)))
+    assert ran == [] and metrics["run"]["stopped"] == "setup_time"
+    [error] = metrics["harness_errors"]
+    allowed = float(error.removeprefix("HarnessError: setup ran past its ").split()[0])
+    assert 0 < allowed < 0.6

@@ -23,7 +23,8 @@ profile when `i // 2` is even and the mapped-tool profile otherwise; each select
 `--registered` adds that many registrations beyond the sources, each the row
 `knowledge.source.worker_register` writes, through the same row encoder
 (`encode_worker_source`) and store writer (`sources.insert_worker_registration`), without
-the preview proof and the operation's checks. Registration `j` lives in collection
+the preview proof and the operation's other checks (caller, lease, quota and name); the
+selection check runs. Registration `j` lives in collection
 `j % collections` and copies the binding (worker, profile, account and generations) that
 source `j % collections` was registered with, so it needs at least as many sources as
 collections. Each is a `live` registration: active and counted against the collection's
@@ -45,8 +46,10 @@ denial retires it, and an `unsupported` copy lapses. The document names that pas
 the faults never went on.
 
 `passes * pass_interval` plus `--setup-allowance` (setup and seeding together) may be at
-most `STEP_BUDGET_SECONDS`, the workflow step's time. Setup that runs past its allowance
-stops the run.
+most `STEP_BUDGET_SECONDS`, the workflow step's time, and the allowance plus one pass bound
+(`knowledge_source_sync_max_pass_seconds`) at most that time less `END_MARGIN_SECONDS`, so
+a setup that uses its whole allowance still leaves one pass room to run. Setup that runs
+past its allowance, or past the time that leaves one pass bound, stops the run.
 A pass that runs past `knowledge_source_sync_max_pass_seconds` is cancelled and recorded as
 timed out, and no pass starts when one more such bound would end past the step, less
 `END_MARGIN_SECONDS`; the document says why the run stopped early. Per pass it records:
@@ -90,7 +93,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -196,7 +199,7 @@ def parse_config(argv: list[str] | None = None) -> Config:
         "--setup-allowance",
         type=float,
         default=float(SETUP_ALLOWANCE_SECONDS),
-        help="Seconds for setup and seeding together, 60 to the step's time",
+        help="Seconds for setup and seeding, 60 to 4440 less the sync max pass seconds",
     )
     args = parser.parse_args(argv)
     try:
@@ -859,7 +862,6 @@ def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]
     """The `--registered` rows, in order: registration `j` copies the binding of the source
     `templates[j % collections]` was registered as, in `INELIGIBLE_MODE`, through the row
     encoder `knowledge.source.worker_register` uses."""
-    from server.core.datetimes import naive_utc_now_seconds
     from server.knowledge.domain.mcp_identity import ResourceIdentity
     from server.knowledge.domain.mcp_worker_setup import checked_worker_selection
     from server.knowledge.domain.mcp_worker_source import (
@@ -894,7 +896,7 @@ def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]
             config=settled,
             selection=selection,
         )
-        yield replace(row, created_at=naive_utc_now_seconds())
+        yield row
 
 
 async def seed_registrations(
@@ -1211,6 +1213,23 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def require_setup_room(setup_allowance: float, max_pass_seconds: float) -> None:
+    """Refuse a setup allowance that would leave no room for one pass bound before the step
+    ends: such a run could never start a pass, and its allowance could outlast the step."""
+    room = STEP_BUDGET_SECONDS - END_MARGIN_SECONDS - max_pass_seconds
+    if setup_allowance > room:
+        raise HarnessError(
+            f"--setup-allowance {setup_allowance} s leaves no {max_pass_seconds} s pass"
+            f" before the step ends; at most {room} s"
+        )
+
+
+def setup_limit(allowance: float, deadline: float, now: float, max_pass_seconds: float) -> float:
+    """Seconds setup may run from `now`: its allowance, and no later than leaves one pass
+    bound before `deadline`."""
+    return min(allowance, deadline - now - max_pass_seconds)
+
+
 def _require_worker_room(environment: dict[str, Any]) -> None:
     """Refuse a copy concurrency past the worker's per-org read limit: a turn with more
     requests in flight than that limit answers `overloaded`, which would read as a figure,
@@ -1256,6 +1275,8 @@ async def _run(config: Config) -> dict[str, Any]:
         if not environment["loom"]["knowledge_source_worker_copies_enabled"]:
             raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off")
         _require_worker_room(environment)
+        max_pass = float(environment["loom"]["knowledge_source_sync_max_pass_seconds"])
+        require_setup_room(config.setup_allowance, max_pass)
         from server.settings import settings
 
         # Without the fixture's routes every turn answers unavailable, which would read as
@@ -1273,7 +1294,8 @@ async def _run(config: Config) -> dict[str, Any]:
         write_metrics(config.out, snapshot())  # a run stopped in setup still leaves a document
         async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:
             started = time.monotonic()
-            limit = asyncio.timeout(config.setup_allowance)
+            allowed = setup_limit(config.setup_allowance, deadline, started, max_pass)
+            limit = asyncio.timeout(allowed)
             try:
                 async with limit:
                     setup = await run_setup(config, harness, plans, client)
@@ -1283,9 +1305,7 @@ async def _run(config: Config) -> dict[str, Any]:
                     raise  # a timeout inside setup, not its allowance running out
                 # No pass can run without every source, so the run measured nothing.
                 state.stopped = "setup_time"
-                raise HarnessError(
-                    f"setup ran past its {config.setup_allowance} s allowance"
-                ) from None
+                raise HarnessError(f"setup ran past its {round(allowed, 3)} s allowance") from None
             setup_report = (
                 setup.report(time.monotonic() - started, len(plans), len(plans) * config.resources)
                 | counts
