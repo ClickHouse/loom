@@ -202,12 +202,13 @@ async def _table(
 
 async def _revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     """The source's outright revocations of `keys` (`_revocation_keys`), and each email
-    among them single sign-on there refuses for a revocation, as its sign-in does: one SCIM
-    deactivated (`server.auth.oauth._account_for`); one whose active account, the row
-    naming it as its contact, is revoked by its name or owner; and, with no active row
-    naming it, one any row naming it is revoked by, deleted ones too (`jit._provision_jit`,
-    which reads the org it provisions in, one the export cannot know, so it reads all).
-    The target would refuse none of them, so no grant to one lands there."""
+    among them its single sign-on refuses, revoked or deactivated by SCIM, read as its
+    sign-in reads them (`server.auth.oauth._account_for`): one SCIM deactivated, whatever
+    account it reaches; one whose active account, the row naming it as its contact, is
+    revoked by its name or owner; and, with no active row naming it, one a revoked row
+    (by its name or owner) names, deleted ones too (`jit._provision_jit`, which reads the
+    org it provisions in, one the export cannot know, so it reads all). The target would
+    refuse none of them, so no grant to one lands there."""
     from server.auth.scim import user_id
     from server.core.ch_params import chunks
 

@@ -298,7 +298,6 @@ class _Org:
     # Lower-cased email → "<org>/<account>" of every target account it signs in to, in
     # any org: single sign-on refuses an email whose accounts are in two orgs.
     signs_in: Mapping[str, list[str]]
-    links: Mapping[str, list[str]]  # account → its single sign-on link emails
     rows: dict[str, Mapping[str, Any]]  # the source org's namespace rows by name
     selected: list[str]
     plan: Plan
@@ -308,7 +307,8 @@ class _Org:
     emails: dict[str, str]
     shared: bool  # the target org serves others, or another source org lands in it
     # The bundle's revocations, lower-cased: the source subjects revoked outright and the
-    # emails its single sign-on refuses for a revocation (`instance_export._revocations`).
+    # emails its single sign-on refuses, revoked or deactivated by SCIM
+    # (`instance_export._revocations`).
     revoked: set[str]
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
@@ -408,10 +408,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     handle = rule.target if rule is not None and rule.target else name
     if o.rules.namespaces.get(key) is not None:
         o.problem(f"namespaces.{key}: an account's namespace follows its subjects entry")
-    # Its links land too when the source used this identity provider: each email counts.
     emails = {email} - {""}
-    if o.rules.sso_same_issuer and not revoked:
-        emails |= {e.strip().lower() for e in o.links.get(name, [])}
     if holder := _signs_in_elsewhere(o, name, handle, sorted(emails)):
         # Nothing proves that account's contact email: the proposal hands it nothing.
         o.problem(
@@ -595,14 +592,15 @@ def _plan_subject(o: _Org, subject: str) -> None:
             # Single sign-on on the source refuses the address; on the target nothing would.
             if action == "keep":
                 o.problem(
-                    f"single sign-on on the source refuses {subject!r} for a revocation, so "
-                    "no grant to it lands: drop it",
+                    f"the source refuses sign-in by {subject!r} (revoked, or deactivated by "
+                    "SCIM), so no grant to it lands: drop it",
                     key,
                     "subjects",
                     "drop",
                 )
             else:
-                o.subject(SubjectDecision(o.org, subject, "drop", note="revoked on the source"))
+                note = "the source refuses sign-in by it"
+                o.subject(SubjectDecision(o.org, subject, "drop", note=note))
             return
         # An email grant admits whoever proves the address at sign-in, on the target as on
         # the source; it is never tied to an account whose email the source did not verify.
@@ -665,7 +663,6 @@ def plan(
     namespace_rows: Iterable[Mapping[str, Any]],
     selected: Mapping[str, list[str]],
     named: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
-    links: Mapping[str, Mapping[str, list[str]]],
     revoked: set[str],
     targets: Mapping[str, TargetOrg],
     signs_in: Mapping[str, list[str]],
@@ -673,10 +670,10 @@ def plan(
     """The decisions for every source org in `selected` (org → exported namespaces) of
     deployment `source`. `named` is, per source org and namespace, the subjects it names
     by kind: `grant` subjects, its `owner`, its memories' end users (`user:<id>`), each
-    decided where the namespace needs it (`_needs`); `links` its accounts' single sign-on link
-    emails; `targets` the target state of each target org; `signs_in` every target
-    account by email; `revoked` the bundle's revocations, lower-cased: the source
-    subjects revoked outright and the emails its single sign-on refuses for one."""
+    decided where the namespace needs it (`_needs`); `targets` the target state of each
+    target org; `signs_in` every target account by email; `revoked` the bundle's
+    revocations, lower-cased: the source subjects revoked outright and the emails its
+    single sign-on refuses, revoked or deactivated by SCIM."""
     p = Plan(
         bundle=bundle,
         orgs={},
@@ -718,7 +715,6 @@ def plan(
             rules=rules,
             target=target,
             signs_in=signs_in,
-            links=links.get(org, {}),
             rows=here,
             selected=selected[org],
             plan=p,
@@ -758,8 +754,9 @@ def plan(
                     fix = "keep or drop it"
                 else:
                     fix = "drop it"
+                done = "refuses sign-in by" if "@" in s.subject else "revoked"
                 o.problem(
-                    f"subjects.{org}/{s.subject}: the source revoked {s.subject!r}; mapping it "
+                    f"subjects.{org}/{s.subject}: the source {done} {s.subject!r}; mapping it "
                     f"gives its content to {s.target!r}, whose access stays: {fix}"
                 )
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.

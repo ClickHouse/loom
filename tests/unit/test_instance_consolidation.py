@@ -51,7 +51,6 @@ def _plan(
     rules: Any = None,
     signs_in: dict[str, list[str]] | None = None,
     revoked: set[str] | None = None,
-    links: dict[str, dict[str, list[str]]] | None = None,
     bundle: str = "b1",
     by_namespace: dict[str, dict[str, dict[str, set[str]]]] | None = None,
 ) -> Any:
@@ -77,7 +76,6 @@ def _plan(
         namespace_rows=rows,
         selected={o: sorted(r["namespace"] for r in rows if r["org"] == o) for o in orgs},
         named=every if by_namespace is None else by_namespace,
-        links=links or {},
         revoked=revoked or set(),
         targets=targets or {"acme": target or EMPTY},
         signs_in=signs_in or {},
@@ -332,7 +330,7 @@ async def test_an_email_single_sign_on_refuses_for_a_revocation_is_revoked() -> 
     a row naming it, deleted ones too, is revoked by its name or owner. An email the
     bundle names that it refuses so, in an org the bundle does not bring too, counts as
     revoked. A live account's contact does not, beside a deleted revoked row naming it
-    too, nor an address SCIM keeps active, a link's address or an owner's."""
+    too, nor an address SCIM keeps active or an owner's."""
     from server.auth.scim import user_id
     from server.cli import instance_export as exp
 
@@ -343,9 +341,6 @@ async def test_an_email_single_sign_on_refuses_for_a_revocation_is_revoked() -> 
         "('a', 'eve', 'eve', 'eve@x', false), ('b', 'notes', 'own@x', '', true), "
         "('b', 'team', 'bob', 'team@x', true), ('c', 'fay', 'fay', 'fay@x', false), "
         "('s', 'fay-s', 'fay-s', 'fay@x', true)",
-        ddl("sso_links"),
-        "INSERT INTO loom.sso_links (email, org, namespace, linked) "
-        "VALUES ('carol.sso@x', 'a', 'carol', 1)",
         ddl("revoked_tokens"),
         "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('carol', now() + 3600), "
         "('eve', now() + 3600), ('bob', now() + 3600), ('notes', now() + 3600), "
@@ -360,7 +355,7 @@ async def test_an_email_single_sign_on_refuses_for_a_revocation_is_revoked() -> 
             return run(setup, sql, params)
 
     keys = [
-        *("b/user:9", "c@x", "carol.sso@x", "dan@x", "eve@x", "fay@x", "notes", "own@x"),
+        *("b/user:9", "c@x", "dan@x", "eve@x", "fay@x", "notes", "own@x"),
         *("p@x", "q@x", "team@x"),
     ]
     assert await exp._revocations(Local(), keys) == [
@@ -485,8 +480,7 @@ def test_a_namespace_anyone_could_join_asks_for_approval_in_a_shared_org() -> No
 
 def test_the_digest_names_whether_sign_on_links_land() -> None:
     rows = [_account("acme", "alice", "a@x")]
-    off = _plan(rows, links={"acme": {"alice": ["a@x"]}})
-    on = _plan(rows, links={"acme": {"alice": ["a@x"]}}, rules={"sso_same_issuer": True})
+    off, on = _plan(rows), _plan(rows, rules={"sso_same_issuer": True})
     assert off.problems == on.problems == [] and off.digest != on.digest
 
 
@@ -507,14 +501,6 @@ def test_an_email_another_account_signs_in_with_refuses_the_claim() -> None:
     # Nothing proves robert's contact email: the proposal hands bob's content to no one.
     p = _plan(rows, signs_in={"bob@x": ["acme/robert"]})
     assert p.proposals == {"subjects": {"acme/bob": "drop"}} and "'acme/robert'" in p.problems[0]
-    # Its single sign-on links land with it under the same issuer: each email counts.
-    links = {"acme": {"bob": ["bob.old@x"]}}
-    p = _plan(rows, signs_in={"bob.old@x": ["other/b"]}, links=links)
-    assert p.problems == []
-    p = _plan(
-        rows, signs_in={"bob.old@x": ["other/b"]}, links=links, rules={"sso_same_issuer": True}
-    )
-    assert p.proposals == {"subjects": {"acme/bob": "drop"}}
 
 
 def test_a_resumed_run_plans_the_same_digest() -> None:
@@ -631,14 +617,12 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
     assert any("the source revoked 'carol'" in s for s in mapped.problems)
     # No one signs in by its contact email on the source; with it not landing, a grant to
     # it would admit whoever proves it on the target. The bundle lists it as revoked
-    # (`instance_export._revocations`). A link's email reaches no account by itself, so a
-    # grant to it is an email grant as any other.
+    # (`instance_export._revocations`); any other address is an email grant.
     gone = {"carol", "c@x"}
-    links = {"acme": {"carol": ["carol.sso@x"]}}
-    p = _plan(rows, subjects={"C@x", "carol.sso@x"}, revoked=gone, links=links)
+    p = _plan(rows, subjects={"C@x", "carol@y"}, revoked=gone)
     assert {s.subject: (s.action, s.note) for s in p.subjects if "@" in s.subject} == {
-        "C@x": ("drop", "revoked on the source"),
-        "carol.sso@x": ("keep", "email"),
+        "C@x": ("drop", "the source refuses sign-in by it"),
+        "carol@y": ("keep", "email"),
     }
     mapped = _plan(
         rows,
@@ -647,9 +631,9 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
         rules={"subjects": {"acme/c@x": "carla"}},
         revoked=gone,
     )
-    assert any("the source revoked 'c@x'" in s for s in mapped.problems)
+    assert any("the source refuses sign-in by 'c@x'; mapping" in s for s in mapped.problems)
     kept = _plan(rows, subjects={"c@x"}, rules={"subjects": {"acme/c@x": "keep"}}, revoked=gone)
-    assert any("refuses 'c@x' for a revocation" in s for s in kept.problems), kept.problems
+    assert any("refuses sign-in by 'c@x' (revoked" in s for s in kept.problems), kept.problems
 
 
 def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_first() -> None:

@@ -144,12 +144,13 @@ async def load_target(
             done=pairs(DONE),
             revoked=gone,
         )
+    # Sign-in by an email reaches the active account whose contact it is, a linked one
+    # too (a link's email is the contact of the account it links); a deleted one, none.
     signs_in: dict[str, list[str]] = {}
     async for r in stream_rows(
         ch,
         "SELECT lower(contact_email) AS email, org, namespace FROM loom.namespaces FINAL "
-        "WHERE contact_email != '' AND owner_email = namespace AND active "
-        "UNION ALL SELECT lower(email), org, namespace FROM loom.sso_links FINAL WHERE linked = 1",
+        "WHERE contact_email != '' AND owner_email = namespace AND active",
         {},
     ):
         signs_in.setdefault(str(r["email"]), []).append(f"{r['org']}/{r['namespace']}")
@@ -177,11 +178,6 @@ def build_plan(
     for m in bundle.records("memories"):  # an end user's rows follow their decision
         if not is_anonymous_user(str(m.get("user_id") or "")):
             add(m, "user", f"{USER}{m['user_id']}")
-    links: dict[str, dict[str, list[str]]] = {}
-    for link in bundle.records("sso_links"):
-        links.setdefault(str(link["org"]), {}).setdefault(str(link["namespace"]), []).append(
-            str(link["email"])
-        )
     return plan(
         bundle=bundle.digest,
         source=bundle.manifest["source"]["deployment_id"],
@@ -189,7 +185,6 @@ def build_plan(
         namespace_rows=rows,
         selected=bundle.manifest["namespaces"],
         named=named,
-        links=links,
         revoked=_revoked(bundle),
         targets=targets,
         signs_in=signs_in,

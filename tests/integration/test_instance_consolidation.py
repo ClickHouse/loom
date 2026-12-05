@@ -627,8 +627,9 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
         done = _cli("export", "--org", src_org, *only, "--out", str(out))
         assert done.returncode == 0, done.stderr
     await _account(ch, src_org, "dana", f"dana@{src_org}.test", active=False)
+    # Deleted, still linked: on the shared deployment it signs nobody in, so the plan
+    # finds no target account the bundle's fay email signs in to.
     await _account(ch, src_org, fay, email, active=False, sso=True)
-    await _link(ch, src_org, fay, email, linked=False)
     left = [Bundle.open(b).manifest["left_behind"]["rows"] for b in (one, whole)]
     assert left[0] == [] and [(r["kind"], r["n"]) for r in left[1]] == [("conversations", 1)]
 
