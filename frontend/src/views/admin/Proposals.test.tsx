@@ -7,6 +7,7 @@ import type { MemoryById, MemoryProposal } from "../../api";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
+import { repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
 
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
@@ -728,13 +729,8 @@ function readsWhole() {
 /** The codes a decision can answer, from the server's table; the set this build words in a
  *  checkout without the server. */
 async function serverCodes(): Promise<string[]> {
-  // vitest runs on node; the frontend tsconfig carries no node types (test/opNames.ts).
-  type Fs = { existsSync(p: string): boolean; readFileSync(p: string, enc: "utf8"): string };
-  const fs = (await import(/* @vite-ignore */ "node:" + "fs")) as Fs;
-  const source = decodeURIComponent(
-    new URL("../../../../server/memory/domain/proposal_triage.py", import.meta.url).pathname,
-  ).replace(/^\/@fs\//, "/");
-  if (!fs.existsSync(source))
+  const source = await repositoryText("server", "memory/domain/proposal_triage.py");
+  if (source === null)
     return [
       "not_found",
       "not_proposed",
@@ -745,7 +741,7 @@ async function serverCodes(): Promise<string[]> {
       "proposer_unknown",
       "value_refused",
     ];
-  return [...fs.readFileSync(source, "utf8").matchAll(/^[A-Z_]+ = "([a-z_]+)"$/gm)].map((m) => m[1]);
+  return [...source.matchAll(/^[A-Z_]+ = "([a-z_]+)"$/gm)].map((m) => m[1]);
 }
 
 describe("a batch of proposals", () => {
@@ -873,7 +869,9 @@ describe("a batch of proposals", () => {
   it("draws format and bidirectional control characters as code points", async () => {
     // Fails when a text is accepted with characters the reviewer could not see, or in an
     // order other than the stored one.
-    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { value: "Pay ‮eeyolpme‬ the​ ⁦vendor⁩\u{E0041}" }));
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(
+      whole(P, { value: "Pay \u202Eeeyolpme\u202C the\u200B \u2066vendor\u2069\u{E0041}" }),
+    );
     await show([P]);
     await pick("deploy_window");
     const dialog = await plan("Accept");
@@ -978,6 +976,8 @@ describe("a batch of proposals", () => {
           status: "active",
           reason: "not a proposal (status active)",
           code: "not_proposed",
+          // The proposal's own row, as accepted by someone else.
+          memory_id: THIRD.memory_id,
         },
       ],
     });
@@ -1054,6 +1054,84 @@ describe("a batch of proposals", () => {
     await waitFor(() => expect(screen.getByText("No proposals").closest("[tabindex='-1']")).toHaveFocus());
   });
 
+  it.each<[string, () => Promise<void>]>([
+    [
+      "Enter on Clear",
+      async () => {
+        screen.getByRole("button", { name: "Clear selection" }).focus();
+        await userEvent.keyboard("{Enter}");
+      },
+    ],
+    [
+      "Escape from Reject…",
+      async () => {
+        screen.getByRole("button", { name: "Reject…" }).focus();
+        await userEvent.keyboard("{Escape}");
+      },
+    ],
+    [
+      "Space on the ticked Select all",
+      async () => {
+        screen.getByRole("checkbox", { name: "Select all 2 on this page" }).focus();
+        await userEvent.keyboard(" ");
+      },
+    ],
+  ])("%s empties the selection and puts the focus on the panel", async (_how, empty) => {
+    // Fails when the focus falls to the page as the selection bar leaves: the count that
+    // takes its place holds no control.
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    await empty();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Clear selection" })).toBeNull());
+    expect(screen.getByRole("checkbox", { name: "Select deploy_window" })).not.toBeChecked();
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    expect(bar.closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("says a proposal was decided only when the result names its own row", async () => {
+    // Fails when a proposal that is gone is reported as accepted or rejected because
+    // another row, such as another agent's fact, holds its key.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        {
+          memory_key: "deploy_window",
+          decided: false,
+          status: "active",
+          reason: "not a proposal (status active)",
+          code: "not_proposed",
+          memory_id: "m9",
+        },
+        {
+          memory_key: "standup_time",
+          decided: false,
+          status: "rejected",
+          reason: "not a proposal (status rejected)",
+          code: "not_proposed",
+          memory_id: "",
+        },
+        {
+          memory_key: "rollback_rule",
+          decided: false,
+          status: "conflicted",
+          reason: "not a proposal (status conflicted)",
+          code: "not_proposed",
+          memory_id: "m3",
+        },
+      ],
+    });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 3 proposals" }));
+    await within(dialog).findByText("Rejected 0 of 3");
+    for (const key of ["deploy_window", "standup_time"]) {
+      expect(item(dialog, key)).toHaveTextContent("Not a pending proposal.");
+      expect(item(dialog, key)).not.toHaveTextContent("Already");
+    }
+    expect(item(dialog, "rollback_rule")).toHaveTextContent("Already accepted.");
+  });
+
   it("shows the reason sentence of a server a release behind, and of a code it does not know", async () => {
     // Fails when an answer without a code, or with one this build has no words for, shows
     // nothing or the wrong words.
@@ -1087,12 +1165,13 @@ describe("a batch of proposals", () => {
     const rows = codes.map((code, n) => ({ ...P, memory_id: `m${n}`, memory_key: `key_${code}` }));
     vi.mocked(api.decideProposals).mockResolvedValueOnce({
       decided: 0,
-      results: codes.map((code) => ({
+      results: codes.map((code, n) => ({
         memory_key: `key_${code}`,
         decided: false,
         status: "rejected",
         reason: `the server's sentence for ${code}`,
         code,
+        memory_id: `m${n}`,
       })),
     });
     await show(rows);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -268,6 +268,15 @@ export function ProposalsPanel() {
   // Escape clears the selection only while no dialog is over the list.
   const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
   const selected = selection.selected;
+  // The selection bar leaves with its last row, and the count that takes its place holds no
+  // control: the focus one of the bar's controls held goes to the panel.
+  const selecting = selected.size > 0;
+  const wasSelecting = useRef(selecting);
+  useLayoutEffect(() => {
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (wasSelecting.current && !selecting && lost) panel.current?.focus();
+    wasSelecting.current = selecting;
+  }, [selecting]);
   const openBatch = (decision: Batch["decision"]) => {
     setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)) });
     setBatchNo((n) => n + 1);
@@ -392,7 +401,7 @@ export function ProposalsPanel() {
                   : counted(rows.length)
             }
             selection={
-              selected.size > 0
+              selecting
                 ? {
                     count: selected.size,
                     onClear: selection.clear,
@@ -426,6 +435,8 @@ export function ProposalsPanel() {
                   ...(canDecide
                     ? [
                         {
+                          // The checkbox is a 44 px target under a touch pointer (styles.css).
+                          className: inBatch.has(p.memory_id) ? "row-check-cell" : undefined,
                           // Never a tab stop: Space on the row's key reaches it.
                           label: inBatch.has(p.memory_id) ? (
                             <Checkbox
@@ -604,12 +615,14 @@ const UNDECIDED = new Map([
   ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
 ]);
 
-/** Why a proposal was left undecided: the words of its result's code, or the server's
+/** Why `proposal` was left undecided: the words of its result's code, or the server's
  *  sentence for a code this build does not know and for a server a release behind, which
  *  sends none. */
-function undecidedWords(result: ProposalDecision | undefined): string {
-  if (result?.code === "not_proposed") {
-    // Someone decided it before this call reached it.
+function undecidedWords(result: ProposalDecision | undefined, proposal: MemoryProposal): string {
+  // The result names the key's newest row. Only when that is this proposal's own row did
+  // someone decide it before this call reached it: another row holds the key once the
+  // proposal is gone.
+  if (result?.code === "not_proposed" && result.memory_id === proposal.memory_id) {
     if (result.status === "active" || result.status === "conflicted") return "Already accepted.";
     if (result.status === "rejected") return "Already rejected.";
   }
@@ -702,7 +715,7 @@ function BatchDialog({
         sent: sending.length,
         undecided: sending
           .filter((p) => !byKey.get(p.memory_key)?.decided)
-          .map((p) => ({ key: p.memory_key, why: undecidedWords(byKey.get(p.memory_key)) })),
+          .map((p) => ({ key: p.memory_key, why: undecidedWords(byKey.get(p.memory_key), p) })),
       });
       onAnswered(decided.map((p) => p.memory_id));
     } catch (e) {

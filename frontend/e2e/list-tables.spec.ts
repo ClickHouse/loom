@@ -254,6 +254,35 @@ test("the review queue loads more and counts what it holds of the total", async 
   await expect(page.getByRole("button", { name: "Load more" })).toHaveCount(0);
 });
 
+// Under a finger a proposal's checkbox keeps its 16 px box and takes a 44 px tap, in Click
+// UI's cards on a phone and in the table at a tablet's width: a tap 20 px from the box's
+// centre on each side ticks or unticks it, and none opens the review.
+for (const width of [375, 1024]) {
+  test.describe(`a touch pointer at ${width} px`, () => {
+    test.use({ viewport: { width, height: 812 }, hasTouch: true, isMobile: true });
+    test("a proposal's checkbox is a 44 px target", async ({ page }) => {
+      await withRows(page);
+      await open(page, "/admin/review_queue?tab=proposals");
+      const check = page.getByRole("checkbox", { name: "Select alerts/threshold/lane-1" });
+      let checked = false;
+      for (const [dx, dy] of [
+        [-20, 0],
+        [20, 0],
+        [0, -20],
+        [0, 20],
+      ]) {
+        const box = await check.boundingBox();
+        if (!box) throw new Error("the checkbox has no box");
+        expect(Math.round(box.width)).toBeLessThan(44);
+        await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
+        checked = !checked;
+        await expect(check, `a tap ${dx}, ${dy} from the centre`).toBeChecked({ checked });
+      }
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    });
+  });
+}
+
 test("repositories page above 50 and not below", async ({ page }) => {
   const one = codeReposFixture(now)[0];
   const many = Array.from({ length: 60 }, (_, i) => ({

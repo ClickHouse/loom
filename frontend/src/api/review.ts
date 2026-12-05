@@ -199,6 +199,9 @@ export interface ProposalDecision {
   reason: string;
   /** The same as one word of a closed set; absent from a server a release behind. */
   code?: string;
+  /** The row decided or judged, which for a key with no pending proposal is the key's
+   *  newest row; "" when the key named none, and absent from a server a release behind. */
+  memory_id?: string;
 }
 
 /** How many proposals the Review queue asks for, newest first. */
