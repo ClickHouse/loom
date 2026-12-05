@@ -259,6 +259,8 @@ test("a run that follows commands which name no test runner is a file run", () =
   // so is one among set-up alone.
   assert.deepEqual(fileRun(`cd pkg && ${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -5`), { ...whole, dir: "pkg" });
   assert.deepEqual(fileRun(`export A=1; cd pkg && pytest ${FILE}`), { ...whole, dir: "pkg", first: true });
+  // The text between that `cd` and the run is not read for a parenthesis: an edit holds its own.
+  assert.deepEqual(fileRun(`cd pkg && sed -i 's/)$/, None)/' src/parser.py; pytest ${FILE}`), { ...whole, dir: "pkg" });
   // The last line of the output is the run's where the run ended in the call,
   // under one that a command before the run printed.
   assert.equal(fileRun(`${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -3`, WHOLE_OUTPUT).seconds, 140.21);
@@ -338,7 +340,12 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `cd a && cd b && pytest ${FILE}`,
     `pushd pkg && pytest ${FILE}`,
     `(cd pkg && make build); pytest ${FILE}`,
+    ` (cd pkg; git stash -q)\npytest ${FILE}`,
     `cd "$PKG" && pytest ${FILE}`,
+    // A `cd` with no folder goes to the home folder, and the word on the next line is no folder.
+    `cd; pytest ${FILE}`,
+    `sed -i 's/a/b/' src/parser.py; cd; pytest ${FILE}`,
+    `cd\npython -m pytest ${FILE}`,
     // A folder that is not written plainly: its name is cut at a space, or is an option.
     `cd "/work/My Projects/app" && pytest ${FILE}`,
     `cd /work/My\\ Projects/app && pytest ${FILE}`,

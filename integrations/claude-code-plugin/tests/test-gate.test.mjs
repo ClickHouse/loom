@@ -1270,6 +1270,8 @@ test("a run's paths are read from the directory its command moved to", () => {
     "pushd sub && pytest tests -q",
     "(cd sub && make build); pytest tests -q",
     "cd a && cd sub && pytest tests -q",
+    // A `cd` with no folder goes to the home folder.
+    "cd; pytest tests -q",
     "docker exec app pytest tests -q",
     "kubectl exec pod -- pytest tests -q",
     "ssh host 'cd repo; pytest tests -q'",
