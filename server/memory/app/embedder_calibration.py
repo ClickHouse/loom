@@ -309,6 +309,11 @@ def derive_thresholds(
     )
 
 
+# not a setting: code.calibrate sends up to 1,000 pairs a phase through the model client
+# every search embeds its query on; 16 calls in flight leave it the rest of its connections.
+_PROBE_PAIRS_IN_FLIGHT = 8
+
+
 async def calibrate_embedder(
     paraphrase_pairs: list[tuple[str, str]] | None = None,
     distractor_pairs: list[tuple[str, str]] | None = None,
@@ -359,9 +364,7 @@ async def calibrate_embedder(
         )
         return None
 
-    # code.calibrate sends up to 1,000 pairs a phase through the model client every
-    # search embeds its query on; eight at a time keep the probe from crowding it out.
-    in_flight = asyncio.Semaphore(8)
+    in_flight = asyncio.Semaphore(_PROBE_PAIRS_IN_FLIGHT)
 
     async def _embed_pair(a: str, b: str, *, query: bool) -> float:
         # The recalibration worker's fixed pairs are the deployment's; code.calibrate

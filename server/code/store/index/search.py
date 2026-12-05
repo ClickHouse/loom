@@ -12,6 +12,7 @@ from typing import Any
 
 from server.code.domain.idents import whole_literal_pattern
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, any_literal_guard
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
@@ -341,30 +342,28 @@ class SearchMixin(CodeRepoBase):
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """(documented units, pool) for `code.calibrate`'s probes: the first live chunk of
         up to `documented` source functions that have a doc comment, each with that
-        comment, and up to `pool` live function chunks, documented or not. Both are read
+        comment and the function's name, and up to `pool` live function chunks,
+        documented or not. Both are read
         in a hash order of their ids, so a rerun on an unchanged index reads the same
         rows. The documented functions' chunks are read in slices of ids that each fit
         one HTTP form field."""
         from server.core.vectors.code_tables import code_vector_table
 
         table = code_vector_table(model)
-        # The aggregate's alias must not share the column's name: the WHERE would then read
-        # the aggregate, which ClickHouse refuses (ILLEGAL_AGGREGATION).
-        # Test files are dropped here, before the limit, so they cannot use up the budget.
+        # Test files are dropped before the limit, so they cannot use up the budget.
         docs = await self._ch.query_all(
-            f"""
-            SELECT symbol_id, any(doc_comment) AS doc
+            """
+            SELECT symbol_id, name, doc_comment AS doc
             FROM loom.code_symbols FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {org:String} AND namespace = {ns:String}
               AND kind = 'function' AND doc_comment != '' AND tombstoned_at IS NULL
-              AND tier = 'treesitter'{skip_tests_sql("path")}
-            GROUP BY symbol_id
+              AND tier = 'treesitter' AND NOT match(path, {test_path_pattern:String})
             ORDER BY cityHash64(symbol_id)
-            LIMIT {{limit:UInt32}}
+            LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "limit": documented},
+            {"org": org, "ns": ns, "limit": documented, "test_path_pattern": TEST_PATH_PATTERN},
         )
-        doc_of = {str(r["symbol_id"]): str(r["doc"]) for r in docs}
+        doc_of = {str(r["symbol_id"]): (str(r["doc"]), str(r["name"])) for r in docs}
         chunk_filter = f"""
             FROM {table} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -390,7 +389,8 @@ class SearchMixin(CodeRepoBase):
             {
                 "path": r["path"],
                 "context_text": r["context_text"],
-                "doc": doc_of[str(r["symbol_id"])],
+                "doc": doc_of[str(r["symbol_id"])][0],
+                "name": doc_of[str(r["symbol_id"])][1],
             }
             for r in rows
         ]

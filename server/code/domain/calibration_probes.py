@@ -39,11 +39,13 @@ _NOT_DESCRIPTION = ("todo", "fixme", "xxx", "hack", "copyright", "spdx", "noqa",
 
 @dataclass(frozen=True)
 class Unit:
-    """A function chunk: its path, the text it was embedded from and its doc comment."""
+    """A function chunk: its path, the text it was embedded from, its doc comment and
+    its name."""
 
     path: str
     context_text: str
     doc_comment: str = ""
+    name: str = ""
 
 
 @dataclass
@@ -54,9 +56,10 @@ class Probes:
     strata: int = 0
 
 
-def probe_query(doc_comment: str) -> str:
+def probe_query(doc_comment: str, name: str = "") -> str:
     """The first paragraph of a doc comment as a search query, or '' when it does not
-    describe the unit (too short, a tag, a link, a note to maintainers)."""
+    describe the unit (too short, a tag, a link, a note to maintainers). A leading `name`
+    is dropped: Go opens a doc comment with it, and a question seldom names the unit."""
     words: list[str] = []
     for raw in doc_comment.strip().splitlines():
         # the closer is the two characters `*/`, so a line ending in `src/*` keeps its glob
@@ -73,6 +76,9 @@ def probe_query(doc_comment: str) -> str:
             continue
         words.extend(line.split())
     query = " ".join(words).strip("\"' ")
+    first, _, rest = query.partition(" ")
+    if name and first.rstrip(",.:;") == name:
+        query = rest
     if len(query.split()) < _MIN_QUERY_WORDS or query.lower().startswith(_NOT_DESCRIPTION):
         return ""
     if sum(ch.isalpha() or ch.isspace() for ch in query) < 0.8 * len(query):
@@ -124,7 +130,7 @@ def sample_probes(namespace: str, units: list[Unit], pool: list[Unit], *, size: 
     for unit in units:
         if is_test_path(unit.path):
             continue
-        if query := probe_query(unit.doc_comment):
+        if query := probe_query(unit.doc_comment, unit.name):
             by_stratum.setdefault(stratum(unit.path), []).append((unit, query))
     keys = sorted(by_stratum)
     rng.shuffle(keys)

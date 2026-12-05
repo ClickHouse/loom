@@ -37,7 +37,6 @@ class _BoundedCH:
     """ClickHouse's HTTP field limit, and the three reads `calibration_units` makes."""
 
     def __init__(self, documented: int) -> None:
-        self.documented = documented
         self.symbols = [
             (f"{i:032x}", f"Return the total weight of bucket {i} now.") for i in range(documented)
         ]
@@ -46,7 +45,6 @@ class _BoundedCH:
         self.draw = {s: (i * 7919) % documented for i, (s, _) in enumerate(self.symbols)}
         self.paths = {s: f"src/d{i % 4}/m{i}.py" for i, (s, _) in enumerate(self.symbols)}
         self.docs = dict(self.symbols)
-        self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         for name, value in params.items():
@@ -55,9 +53,9 @@ class _BoundedCH:
                 f"param {name} is {size} bytes, over ClickHouse's "
                 f"{_HTTP_FIELD_BYTES}-byte http_max_field_value_size"
             )
-        self.calls.append((sql, params))
         if "FROM loom.code_symbols" in sql:
-            return [{"symbol_id": s, "doc": d} for s, d in self.symbols[: params["limit"]]]
+            rows = self.symbols[: params["limit"]]
+            return [{"symbol_id": s, "name": "weight", "doc": d} for s, d in rows]
         if "symbol_ids[1] IN" in sql:
             rows = [
                 {

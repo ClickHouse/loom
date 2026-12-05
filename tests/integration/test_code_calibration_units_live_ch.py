@@ -19,6 +19,7 @@ _SYMBOL_COLUMNS = [
     "tier",
     "qualified_name",
     "symbol_id",
+    "name",
     "kind",
     "path",
     "doc_comment",
@@ -45,7 +46,7 @@ _CHUNK_COLUMNS = [
 def _symbol(
     org: str, ns: str, symbol_id: str, doc: str, *, tier: str = "treesitter", path: str = "a/x.py"
 ) -> list[Any]:
-    return [org, ns, tier, f"mod.{symbol_id}", symbol_id, "function", path, doc, None]
+    return [org, ns, tier, f"mod.{symbol_id}", symbol_id, symbol_id, "function", path, doc, None]
 
 
 def _chunk(
@@ -97,6 +98,9 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
             _symbol(org, ns, "stub", "Return the value of the stub."),
             # a test function is never a probe, so it must not use up the read's limit
             _symbol(org, ns, "check_sums", "Check that each row sums.", path="tests/test_sum.py"),
+            _symbol(
+                org, ns, "check_merge", "Check that two parts merge.", path="pkg/test_merge.py"
+            ),
         ],
         column_names=_SYMBOL_COLUMNS,
     )
@@ -115,6 +119,7 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
             _chunk(org, ns, "a/klass.py", 1, "klass", ["outline"], kind="class_skeleton"),
             _chunk(org, ns, "a/stub.py", 1, "stub", ["stub"], embedded=False),
             _chunk(org, ns, "tests/test_sum.py", 1, "check", ["check_sums"]),
+            _chunk(org, ns, "pkg/test_merge.py", 1, "check merge", ["check_merge"]),
             _chunk(
                 org,
                 ns,
@@ -131,9 +136,9 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
     await get_client().connect()
     units, pool = await CodeRepo().calibration_units(org, ns, "m", documented=10, pool=10)
 
-    assert sorted((u["path"], u["context_text"], u["doc"]) for u in units) == [
-        ("a/merge.py", "merge", "Merge two parts."),
-        ("a/sum.py", "sum head", "Sum each row."),
+    assert sorted((u["path"], u["context_text"], u["doc"], u["name"]) for u in units) == [
+        ("a/merge.py", "merge", "Merge two parts.", "merge_parts"),
+        ("a/sum.py", "sum head", "Sum each row.", "sum_rows"),
     ]
     assert sorted(p["path"] for p in pool) == [
         "a/bare.py",
@@ -142,5 +147,6 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
         "a/sum.py",
         "a/sum.py",
         "a/sum.py",
+        "pkg/test_merge.py",
         "tests/test_sum.py",
     ]
