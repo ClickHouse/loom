@@ -401,8 +401,9 @@ Then:
   namespace's own code. It samples up to `LOOM_CODE_CALIBRATE_PROBES` (200) documented
   functions across the namespace's languages and directories. Each probe embeds the first
   paragraph of the function's doc comment as the query against the function without that
-  comment, and against a function from another directory or language. A namespace with
-  fewer than 20 usable documented functions is calibrated on
+  comment, and against a function from another directory or language (another file when
+  the namespace has only one). A namespace that yields fewer than 20 probes with both a
+  usable query and a distractor is calibrated on
   `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image) instead;
   `probe_source` in the reply says which. The abstain threshold is capped at the
   probes' 10th-percentile query-to-function cosine: functions of one repository share
