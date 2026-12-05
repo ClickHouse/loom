@@ -136,8 +136,10 @@ class KnowledgeSourceAccessRule(BaseModel):
 
 
 class KnowledgeSourceWorker(BaseModel):
-    """How a source worker's registration reads, and, for its owner and a namespace
-    administrator alone, the worker, profile and account it runs on."""
+    """A source worker's registration: how it reads, and for its operators what it runs on.
+
+    Its owner and a namespace administrator see the worker and profile; its owner alone
+    sees the account."""
 
     # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
     # interval.
@@ -155,11 +157,9 @@ class KnowledgeSourceWorker(BaseModel):
     # The worker profile's digest; '' unless the caller is its owner or a namespace
     # administrator.
     profile_digest: str = ""
-    # The owner's account on that profile; None unless the caller is its owner or a
-    # namespace administrator.
+    # The owner's account on that profile; None unless the caller is its owner.
     connection_id: UUID | None = None
-    # That account's generation as exact decimal text; '' unless the caller is its owner
-    # or a namespace administrator.
+    # That account's generation as exact decimal text; '' unless the caller is its owner.
     connection_generation: str = ""
 
 

@@ -175,9 +175,9 @@ server/knowledge/app/source_sync_recording.py::_fetch_and_write::1              
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::2                     logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
+server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, as for a reader without the role
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
-server/knowledge/app/sources.py::_worker_registration::1                               fail_closed  # an unverifiable caller sees no worker binding, as a reader who may not remove it
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/llm/anthropic.py::AnthropicLLMClient.complete::1                                telemetry  # cost and content capture of the call

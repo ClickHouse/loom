@@ -483,35 +483,6 @@ def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
     return shown, config.selection
 
 
-async def _worker_registration(src: KnowledgeSource) -> KnowledgeSourceWorker | None:
-    """What list and inspect show of a source worker's registration: how it reads to every
-    reader of the namespace, and the worker, profile and account it runs on only to the
-    callers who may remove it (`connected_sources.require_operator`: its owner or a
-    namespace administrator). None for any other row."""
-    try:
-        config, items = decode_worker_source(src)
-    except WorkerSourceRefused:
-        return None
-    shown = KnowledgeSourceWorker(
-        mode=config.mode,
-        interval_seconds=config.interval_seconds,
-        team_access=config.reader_policy == "current_team_access",
-        resource_count=len(items),
-    )
-    from server.knowledge.app.connected_sources import require_operator
-
-    with private_work():
-        try:
-            await require_operator(src)
-        except Exception:  # noqa: BLE001 — an unverifiable caller sees no worker binding
-            return shown
-    shown.worker_id = config.worker_id
-    shown.profile_digest = config.profile_digest
-    shown.connection_id = config.owner_connection_id
-    shown.connection_generation = str(config.owner_connection_generation)
-    return shown
-
-
 class _Caller:
     """The caller's canonical (org, subject), read at most once per request, inside private
     work, and only once a connected source needs it."""
@@ -531,6 +502,66 @@ class _Caller:
                 except Exception:  # noqa: BLE001 — an unverifiable caller owns nothing
                     self._owner = None
         return self._owner
+
+
+class _WorkerViewer:
+    """Who the caller is to a namespace's worker registrations: a namespace administrator,
+    or a registration's canonical owner who still writes there. Each grant and the
+    caller's subject are read at most once per request, and only once a registration
+    needs them."""
+
+    def __init__(self, caller: _Caller) -> None:
+        self._caller = caller
+        self._roles: dict[tuple[str, str, Role], bool] = {}
+
+    async def _role(self, org: str, namespace: str, role: Role) -> bool:
+        key = (org, namespace, role)
+        if key not in self._roles:
+            with private_work():
+                try:
+                    # What a listing shows; a refusal here refuses nothing the caller asked.
+                    self._roles[key] = await authz.row_in_scope(
+                        org, namespace, role, hides_answer=False
+                    )
+                except Exception:  # noqa: BLE001 — an unverifiable grant shows no binding
+                    self._roles[key] = False
+        return self._roles[key]
+
+    async def admin(self, src: KnowledgeSource) -> bool:
+        return await self._role(src.org, src.namespace, Role.ADMIN)
+
+    async def owner(self, src: KnowledgeSource) -> bool:
+        if await self._caller.owner() != (src.org, src.owner_subject):
+            return False
+        return await self._role(src.org, src.namespace, Role.WRITER)
+
+
+async def _worker_registration(
+    src: KnowledgeSource, viewer: _WorkerViewer
+) -> KnowledgeSourceWorker | None:
+    """What list and inspect show of a source worker's registration: how it reads to every
+    reader of the namespace, the worker and profile it runs on to its owner and a
+    namespace administrator, and the owner's account on them to its owner alone. None
+    for any other row."""
+    try:
+        config, items = decode_worker_source(src)
+    except WorkerSourceRefused:
+        return None
+    shown = KnowledgeSourceWorker(
+        mode=config.mode,
+        interval_seconds=config.interval_seconds,
+        team_access=config.reader_policy == "current_team_access",
+        resource_count=len(items),
+    )
+    owner = await viewer.owner(src)
+    if not (owner or await viewer.admin(src)) or not request_work.mark_mirrored():
+        return shown
+    shown.worker_id = config.worker_id
+    shown.profile_digest = config.profile_digest
+    if owner:
+        shown.connection_id = config.owner_connection_id
+        shown.connection_generation = str(config.owner_connection_generation)
+    return shown
 
 
 async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, bool]:
@@ -579,6 +610,7 @@ async def handle_knowledge_source_list(
     states = await store.read_states(input.org, input.namespace, [s.name for s in found])
     entries = []
     caller = _Caller()
+    viewer = _WorkerViewer(caller)
     for s in found:
         owned, details = await _source_access(s, caller)
         assigned, selection = _assignment(s)
@@ -600,7 +632,7 @@ async def handle_knowledge_source_list(
                 access_rule=_access_rule(
                     s, items_shown=details or bool(assigned), selection=selection
                 ),
-                worker=await _worker_registration(s),
+                worker=await _worker_registration(s, viewer),
             )
         )
     return KnowledgeSourceListOutput(
@@ -627,7 +659,8 @@ async def handle_knowledge_source_inspect(
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
-        owned, details = await _source_access(src, _Caller())
+        caller = _Caller()
+        owned, details = await _source_access(src, caller)
         assigned, selection = _assignment(src)
         states = await store.read_states(src.org, src.namespace, [src.name]) if details else {}
         output = KnowledgeSourceInspectOutput(
@@ -647,7 +680,7 @@ async def handle_knowledge_source_inspect(
             access_rule=_access_rule(
                 src, items_shown=details or bool(assigned), selection=selection
             ),
-            worker=await _worker_registration(src),
+            worker=await _worker_registration(src, _WorkerViewer(caller)),
         )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(

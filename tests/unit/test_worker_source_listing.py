@@ -1,10 +1,12 @@
 """knowledge.source.list and knowledge.source.inspect on a source worker's registration:
-how it reads is shown to every reader of the namespace, and the worker, profile and
-account it runs on only to its owner and a namespace administrator."""
+how it reads is shown to every reader of the namespace, the worker and profile it runs
+on to its owner and a namespace administrator, and the owner's account to its owner
+alone."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -13,7 +15,7 @@ import pytest
 
 from server.auth import authz
 from server.core import request_work
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -29,6 +31,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import WorkerSourceConfig, encode_worker_source
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import source_access as source_access_store
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
 
@@ -41,7 +44,7 @@ DIGEST = "ab" * 32
 GENERATION = 2**60 + 1
 
 
-def _registration(**changes: Any) -> KnowledgeSource:
+def _registration(name: str = "wiki", serial: int = 1, **changes: Any) -> KnowledgeSource:
     fields: dict[str, Any] = {
         "version": 1,
         "worker_id": WORKER_ID,
@@ -57,8 +60,8 @@ def _registration(**changes: Any) -> KnowledgeSource:
     return encode_worker_source(
         org=ORG,
         namespace=NS,
-        name="wiki",
-        source_id=UUID("11111111-2222-4333-8444-555555555555"),
+        name=name,
+        source_id=UUID(int=serial),
         owner=OWNER,
         config=WorkerSourceConfig(**{**fields, **changes}),
         selection=(
@@ -114,96 +117,177 @@ class _Store:
         return []
 
 
-_PUBLIC = KnowledgeSourceWorker(
-    mode="selected_refresh", interval_seconds=900, team_access=True, resource_count=2
-)
-_FULL = _PUBLIC.model_copy(
-    update={
-        "worker_id": WORKER_ID,
-        "profile_digest": DIGEST,
-        "connection_id": CONNECTION,
-        "connection_generation": str(GENERATION),
-    }
-)
+@dataclasses.dataclass
+class _Caller:
+    """The grants and canonical subject the auth reads answer, and every read made."""
+
+    admin: bool = False
+    writer: bool = True
+    # The canonical subject own_subject answers, or the error it raises.
+    subject: str | Exception = "reader@example.com"
+    grant_error: Exception | None = None
+    grants: list[tuple[Role, bool]] = dataclasses.field(default_factory=list)
+    own: AsyncMock = dataclasses.field(default_factory=AsyncMock)
+
+
+@dataclasses.dataclass
+class _Seen:
+    listed: Any
+    inspected: Any
+    # Whether the list's and the inspect's request was marked as serving a mirror.
+    list_marked: bool
+    inspect_marked: bool
 
 
 def _seen(
-    monkeypatch: pytest.MonkeyPatch,
-    rows: list[KnowledgeSource],
-    *,
-    admin: bool,
-    caller: str | None,
-) -> list[tuple[Any, Any]]:
-    """(listed, inspected) entries of each row for a caller who holds the namespace's
-    admin role or not, and whose canonical subject is `caller` (None: unverifiable)."""
+    monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource], caller: _Caller
+) -> list[_Seen]:
+    """Each row as list and inspect answer it to `caller`, each call in its own request."""
     monkeypatch.setattr(source_ops, "store", _Store(rows))
 
-    async def role(_org: str, _namespace: str, wanted: Role = Role.VIEWER, **_: Any) -> bool:
-        return admin or wanted != Role.ADMIN
+    async def no_mirrors(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
 
-    own = (
-        AsyncMock(side_effect=AuthInsufficientError("no personal identity"))
-        if caller is None
-        else AsyncMock(return_value=(ORG, caller))
-    )
-    monkeypatch.setattr(authz, "row_in_scope", role)
-    monkeypatch.setattr(request_work, "mark_mirrored", lambda: True)
-    monkeypatch.setattr(connected_accounts, "own_subject", own)
+    # The inspect's mirror plan finds no copy to serve, so only this entry can mark it.
+    monkeypatch.setattr(source_access_store, "active_sources", no_mirrors)
 
-    async def read() -> list[tuple[Any, Any]]:
-        with acting_as(principal("viewer", subject=caller or "anon", namespaces=(NS,))):
+    async def row_in_scope(
+        _org: str, _namespace: str, role: Role = Role.VIEWER, *, hides_answer: bool = True
+    ) -> bool:
+        caller.grants.append((role, hides_answer))
+        if caller.grant_error is not None:
+            raise caller.grant_error
+        return caller.admin if role == Role.ADMIN else caller.writer
+
+    if isinstance(caller.subject, Exception):
+        caller.own.side_effect = caller.subject
+    else:
+        caller.own.return_value = (ORG, caller.subject)
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(connected_accounts, "own_subject", caller.own)
+    subject = caller.subject if isinstance(caller.subject, str) else "anon"
+
+    async def read() -> list[_Seen]:
+        with acting_as(principal("viewer", subject=subject, namespaces=(NS,))):
+            listing = request_work.begin()
             listed = await source_ops.handle_knowledge_source_list(
                 KnowledgeSourceListInput(org=ORG, namespace=NS)
             )
-            return [
-                (
-                    entry,
-                    await source_ops.handle_knowledge_source_inspect(
-                        KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=entry.name)
-                    ),
+            seen = []
+            for entry in listed.sources:
+                inspecting = request_work.begin()
+                inspected = await source_ops.handle_knowledge_source_inspect(
+                    KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=entry.name)
                 )
-                for entry in listed.sources
-            ]
+                seen.append(
+                    _Seen(entry, inspected, listing.mirror_marked, inspecting.mirror_marked)
+                )
+            return seen
 
     return asyncio.run(read())
 
 
-@pytest.mark.parametrize(
-    ("admin", "caller", "expected"),
-    [
-        (False, OWNER, _FULL),
-        (True, "admin@example.com", _FULL),
-        (False, "reader@example.com", _PUBLIC),
-        (False, None, _PUBLIC),
-    ],
-    ids=["owner", "namespace-admin", "other-reader", "unverifiable-caller"],
+_PUBLIC = KnowledgeSourceWorker(
+    mode="selected_refresh", interval_seconds=900, team_access=True, resource_count=2
 )
-def test_a_registration_shows_its_binding_only_to_its_owner_and_an_admin(
-    monkeypatch: pytest.MonkeyPatch, admin: bool, caller: str | None, expected: Any
+_OPERATOR = _PUBLIC.model_copy(update={"worker_id": WORKER_ID, "profile_digest": DIGEST})
+_OWNER = _OPERATOR.model_copy(
+    update={"connection_id": CONNECTION, "connection_generation": str(GENERATION)}
+)
+_OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
+
+
+@pytest.mark.parametrize(
+    ("caller", "expected"),
+    [
+        (_Caller(subject=OWNER), _OWNER),
+        (_Caller(admin=True, subject=OWNER), _OWNER),
+        (_Caller(admin=True, subject="admin@example.com"), _OPERATOR),
+        (_Caller(), _PUBLIC),
+        (
+            _Caller(subject=AuthInsufficientError("a personal signed-in identity is required")),
+            _PUBLIC,
+        ),
+        (_Caller(subject=OWNER, writer=False), _PUBLIC),
+        (_Caller(subject=OWNER, grant_error=_OUTAGE), _PUBLIC),
+        (_Caller(admin=True, subject=_OUTAGE), _OPERATOR),
+        (_Caller(subject=_OUTAGE), _PUBLIC),
+    ],
+    ids=[
+        "owner",
+        "owner-and-admin",
+        "namespace-admin",
+        "other-reader",
+        "no-personal-identity",
+        "owner-without-writer",
+        "grant-read-fails",
+        "admin-whose-subject-read-fails",
+        "reader-whose-subject-read-fails",
+    ],
+)
+def test_a_registration_shows_its_binding_to_its_operators_and_its_account_to_its_owner(
+    monkeypatch: pytest.MonkeyPatch, caller: _Caller, expected: KnowledgeSourceWorker
 ) -> None:
-    [(listed, inspected)] = _seen(monkeypatch, [_registration()], admin=admin, caller=caller)
-    for shown in (listed, inspected):
+    caller = dataclasses.replace(caller, grants=[], own=AsyncMock())
+    [seen] = _seen(monkeypatch, [_registration()], caller)
+    for shown in (seen.listed, seen.inspected):
         assert shown.worker == expected
         # The registration still shows no upstream identifier, credential or owner.
         assert shown.items == [] and shown.config == {} and shown.owner_subject == ""
-    dumped = listed.model_dump_json()
+    # Only an answer that carries the binding serves private detail.
+    private = expected != _PUBLIC
+    assert (seen.list_marked, seen.inspect_marked) == (private, private)
+    dumped = seen.listed.model_dump_json()
     assert "urn:page" not in dumped and "approval" not in dumped
+    # The grant reads decide only what the listing shows.
+    assert all(hides is False for _, hides in caller.grants)
 
 
-async def _public(row: KnowledgeSource) -> KnowledgeSourceWorker | None:
-    # With no request bag, the operator check refuses: what every reader is shown.
-    return await source_ops._worker_registration(row)
+@pytest.mark.parametrize(
+    ("caller", "grants"),
+    [(_Caller(), [Role.ADMIN]), (_Caller(subject=OWNER), [Role.WRITER])],
+    ids=["reader", "owner"],
+)
+def test_a_listing_reads_the_callers_standing_once_for_every_registration(
+    monkeypatch: pytest.MonkeyPatch, caller: _Caller, grants: list[Role]
+) -> None:
+    caller = dataclasses.replace(caller, grants=[], own=AsyncMock())
+    rows = [_registration(f"wiki-{n}", serial=n) for n in (1, 2, 3)]
+    monkeypatch.setattr(source_ops, "store", _Store(rows))
+    monkeypatch.setattr(connected_accounts, "own_subject", caller.own)
+    caller.own.return_value = (ORG, caller.subject)
+
+    async def row_in_scope(_org: str, _namespace: str, role: Role, **_: Any) -> bool:
+        caller.grants.append((role, False))
+        return role == Role.WRITER
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+
+    async def listed() -> list[Any]:
+        with acting_as(principal("viewer", subject=str(caller.subject), namespaces=(NS,))):
+            request_work.begin()
+            out = await source_ops.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=NS)
+            )
+            return out.sources
+
+    entries = asyncio.run(listed())
+    assert len(entries) == 3 and all(entry.worker is not None for entry in entries)
+    assert [role for role, _ in caller.grants] == grants
+    assert caller.own.await_count == 1
 
 
-def test_a_live_owner_only_registration_has_no_interval() -> None:
+def test_a_live_owner_only_registration_has_no_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     row = _registration(mode="live", reader_policy="owner_only", interval_seconds=None)
-    worker = asyncio.run(_public(row))
-    assert worker == KnowledgeSourceWorker(
+    [seen] = _seen(monkeypatch, [row], _Caller())
+    assert seen.listed.worker == KnowledgeSourceWorker(
         mode="live", interval_seconds=None, team_access=False, resource_count=2
     )
 
 
-def test_any_other_source_has_no_worker_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_any_other_source_has_no_worker_entry_and_reads_no_standing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     native = KnowledgeSource(
         org=ORG,
         namespace=NS,
@@ -212,13 +296,15 @@ def test_any_other_source_has_no_worker_entry(monkeypatch: pytest.MonkeyPatch) -
         source_id="33333333-2222-4333-8444-555555555555",
         items=[{"type": "folder", "id": "f1"}],
     )
-    assigned = _assigned()
-    seen = _seen(monkeypatch, [native, assigned], admin=True, caller=OWNER)
-    by_name = {listed.name: (listed, inspected) for listed, inspected in seen}
-    for listed, inspected in seen:
-        assert listed.worker is None and inspected.worker is None
+    caller = _Caller(admin=True, subject=OWNER)
+    seen = _seen(monkeypatch, [native, _assigned()], caller)
+    assert caller.grants == [] and caller.own.await_count == 0
+    for each in seen:
+        assert each.listed.worker is None and each.inspected.worker is None
+        assert not each.list_marked and not each.inspect_marked
     # An assigned source keeps what it showed before.
-    for shown in by_name["notes"]:
+    notes = next(each for each in seen if each.listed.name == "notes")
+    for shown in (notes.listed, notes.inspected):
         assert shown.items == [{"id": "page-1"}]
         assert (shown.worker_subject, shown.reader, shown.managed_by) == (
             "sa:fleet:scout",

@@ -12525,7 +12525,7 @@ class KnowledgeSourceDocument(TypedDict, total=False):
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
-    "How a source worker's registration reads, and, for its owner and a namespace"
+    "A source worker's registration: how it reads, and for its operators what it runs on."
 
     mode: Required["WorkerMode"]
     interval_seconds: NotRequired[Optional[int]]
