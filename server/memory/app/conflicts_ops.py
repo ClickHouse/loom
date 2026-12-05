@@ -141,6 +141,7 @@ async def handle_conflicts_list(
             conflict_with=[str(p) for p in r["conflict_with"]],
             content_sha256=_sha256(r["value"]) if r["value"] else "",
             sensitivity=r["sensitivity"],
+            capture_origin=str(r.get("capture_origin") or ""),
         )
         for r in rows
     ]
@@ -304,6 +305,8 @@ async def _live_peers(input: ConflictsResolveInput, peers: list[str]) -> list[st
 
 async def handle_conflicts_resolve(
     input: ConflictsResolveInput,
+    *,
+    expected_sha256: dict[str, str] | None = None,
 ) -> ConflictsResolveOutput:
     """Three decision paths:
 
@@ -334,6 +337,8 @@ async def handle_conflicts_resolve(
     peers = await _live_peers(input, [input.peer_id] if input.peer_id else all_peers)
     if peers is None:
         return unresolved
+    if expected_sha256 is not None and not set(expected_sha256).issubset(peers):
+        return unresolved
     affected: list[str] = []
 
     # The tombstones are announced as soon as they are in, before the kept side's status
@@ -342,8 +347,15 @@ async def handle_conflicts_resolve(
     ns = input.namespace
     if input.decision == "revise":
         tombstoned = await conflicts_repo.tombstone_ids(
-            input.org, peers, audit_note, now, namespace=ns
+            input.org,
+            peers,
+            audit_note,
+            now,
+            namespace=ns,
+            expected_sha256=expected_sha256,
         )
+        if expected_sha256 is not None and len(tombstoned) != len(expected_sha256):
+            return unresolved
         await webhooks.announce([("memory.tombstoned", row) for row in tombstoned])
         affected.extend(peers)
         await conflicts_repo.mark_active_by_ids(input.org, [input.memory_id], namespace=ns)
@@ -397,16 +409,51 @@ async def handle_conflicts_bulk_accept(
     records before delegating the actual state change to the existing resolve handler.
     """
     results: list[_ConflictBulkResult] = []
+    grouped: dict[tuple[str, str], list[Any]] = {}
+    for item in input.items:
+        pair = (
+            (item.memory_id, item.peer_id)
+            if item.memory_id < item.peer_id
+            else (item.peer_id, item.memory_id)
+        )
+        grouped.setdefault(pair, []).append(item)
+    selected: dict[tuple[str, str], Any] = {}
+    from server.memory.store import conflicts as conflicts_repo
+
+    for pair, items in grouped.items():
+        event = await conflicts_repo.latest_resolver_pair_audit(
+            input.org, input.namespace, pair[0], pair[1]
+        )
+        direction = ""
+        if event is not None:
+            import json
+
+            direction = str(json.loads(str(event.get("subject") or "{}")).get("memory_id") or "")
+        selected[pair] = next((item for item in items if item.memory_id == direction), items[0])
     seen: set[tuple[str, str]] = set()
     for item in input.items:
-        pair = (item.memory_id, item.peer_id)
+        pair = (
+            (item.memory_id, item.peer_id)
+            if item.memory_id < item.peer_id
+            else (item.peer_id, item.memory_id)
+        )
         if pair in seen:
             results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
             continue
         seen.add(pair)
+        if selected[pair] is not item:
+            results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
+            continue
         try:
             results.append(await _accept_bulk_item(input, item))
         except Exception as e:  # noqa: BLE001 — one item failure must not stop independent selections
+            from server.memory.store.pg_memory import AdmissionContendedError
+
+            if isinstance(e, AdmissionContendedError):
+                results.append(
+                    _bulk_accept_result(item, "stale", "A memory changed during acceptance")
+                )
+                continue
             log.warning("conflicts.bulk_accept: item failed for %s: %s", item.memory_id, e)
             results.append(_bulk_accept_result(item, "failed", "Item could not be resolved"))
     return ConflictsBulkAcceptOutput(
@@ -534,7 +581,8 @@ async def _resolve_current_bulk_pair(
                 decision="revise",
                 reason="resolver suggestion accepted",
                 resolved_by=writer_actor(),
-            )
+            ),
+            expected_sha256={item.peer_id: item.peer_sha256},
         )
 
 

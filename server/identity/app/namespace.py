@@ -242,17 +242,11 @@ def registry_row(
         "default_conflict_policy": _set_or_stored(
             input.default_conflict_policy, existing, "default_conflict_policy", "auto_reinforce"
         ),
-        "captured_conflict_policy": _set_or_stored(
-            input.captured_conflict_policy,
-            existing,
-            "captured_conflict_policy",
-            "manual_review",
+        "captured_conflict_policy": _form_value_or_stored(
+            input, existing, "captured_conflict_policy", "manual_review"
         ),
-        "captured_conflict_confidence": _set_or_stored(
-            input.captured_conflict_confidence,
-            existing,
-            "captured_conflict_confidence",
-            0.98,
+        "captured_conflict_confidence": _form_value_or_stored(
+            input, existing, "captured_conflict_confidence", 0.98
         ),
         "auto_promote_gate": str((existing or {}).get("auto_promote_gate") or "k_supporters"),
         "evidence_threshold": int((existing or {}).get("evidence_threshold") or 5),
@@ -293,6 +287,17 @@ def _sent_or_stored(
     if field in input.model_fields_set:
         return getattr(input, field)
     return (existing or {}).get(field)
+
+
+def _form_value_or_stored(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, field: str, fresh: Any
+) -> Any:
+    """An omitted settings field keeps the row read under account_change; an explicit
+    field value is the administrator's edit. Fresh rows use the field's default."""
+    if field in input.model_fields_set:
+        return getattr(input, field)
+    stored = (existing or {}).get(field)
+    return fresh if stored is None else stored
 
 
 def _serialize_proposal_policy(policy: Any) -> str:

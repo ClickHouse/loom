@@ -383,8 +383,6 @@ export async function reregisterNamespace(
     daily_cost_cap_usd: ns.daily_cost_cap_usd ?? 0.0,
     consolidation_enabled: ns.consolidation_enabled,
     conflict_threshold: ns.conflict_threshold,
-    captured_conflict_policy: ns.captured_conflict_policy,
-    captured_conflict_confidence: ns.captured_conflict_confidence,
     requires_approval: ns.requires_approval ?? false,
     capture_generation_io: ns.capture_generation_io,
     ...patch,

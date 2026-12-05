@@ -16,8 +16,8 @@ from server.memory.store.conflicts import (
     allowlist_list,
     allowlist_remove,
     count_conflict_backlog,
-    latest_resolver_pair_audit,
     ids_in_scope,
+    latest_resolver_pair_audit,
     list_conflicted,
     lookup_keys_for_ids,
     lookup_target,
@@ -89,6 +89,8 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "GROUP BY judgement, provenance" in sql
     assert "toUnixTimestamp(e.conflict_checked_at) = 2" in sql
     assert "source_trace" not in sql
+    assert "m.capture_origin IN ('claude-code', 'codex')" in sql
+    assert "AS provenance" in sql
     assert "m.source_class = 'asserted' AND startsWith(m.actor, 'human:')" in sql
     assert params == {"org": "o", "ns": "n"}
 
@@ -218,7 +220,7 @@ async def test_tombstone_ids_writes_rmt_versions(
     monkeypatch.setattr(lifecycle, "get_by_id", fake_get_by_id)
 
     async def fake_write_versions_by_ids(
-        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False
+        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, exact=False
     ):
         row = memory_repo.MemoryRow(
             memory_id="11111111-2222-3333-4444-555555555555",

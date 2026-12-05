@@ -351,6 +351,8 @@ def mint_token(
     if is_reserved_subject(subject):
         # Only an end-user issuer's tokens carry these.
         raise ValueError(f"{RESERVED_SUBJECT}: {subject!r}")
+    if capture_origin and not is_service_account:
+        raise TokenError("capture_origin is only valid on an approved service-account credential")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -568,6 +570,7 @@ _NOT_FOR_END_USERS = (
     "creator",
     "saves_to",
     "parents",
+    "capture_origin",
 )
 
 

@@ -32,6 +32,14 @@ def capture_origin() -> str:
     auth = current_auth()
     origin = str(getattr(auth, "capture_origin", "") or "") if auth is not None else ""
     return origin if origin in {"claude-code", "codex"} else ""
+
+
+def revision_capture_origin(existing_sha256: str, new_sha256: str) -> str | None:
+    """Use the verified writer origin for changed content; maintenance-only copies keep
+    the row's stored origin through the version builder."""
+    return capture_origin() if existing_sha256 != new_sha256 else None
+
+
 def label_actor() -> str:
     """The principal an agent's usage label (`used`, `evidence`, `harm`) is stamped
     with: the token's actor, '-' with no auth. Never '', which marks the server's own

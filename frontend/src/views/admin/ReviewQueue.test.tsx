@@ -59,7 +59,8 @@ vi.mock("../../api/conflicts", () => ({
 vi.mock("../../api/definitions", () => ({
   listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
 }));
-vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
+const confirmAction = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../../components/ConfirmDialog", () => ({ confirmAction }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
@@ -197,6 +198,8 @@ describe("ReviewQueue", () => {
     vi.mocked(listAuditLog).mockReset();
     vi.mocked(listAuditLog).mockResolvedValue({ rows: [] });
     vi.mocked(acceptResolverSuggestions).mockReset();
+    confirmAction.mockReset();
+    confirmAction.mockResolvedValue(true);
     vi.mocked(listAllowlist).mockReset();
     vi.mocked(listLearnings).mockReset();
     vi.mocked(listProposals).mockReset();
@@ -346,6 +349,131 @@ describe("ReviewQueue", () => {
     ]);
     expect(await screen.findByText(/stale/)).toBeInTheDocument();
   }, 20000);
+
+  it("does not send a confirmed bulk action after the namespace visit changes", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    vi.mocked(listConflicts).mockImplementation(async (id) => ({
+      rows: [
+        { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
+        { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+      ],
+      next_before_version: null,
+    }));
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "c".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "a",
+            content_sha256: hashA,
+            pairs: [
+              {
+                peer_id: "b",
+                peer_sha256: hashB,
+                memory_sha256: hashA,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.99,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    let finishConfirm: (yes: boolean) => void = () => {};
+    confirmAction.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finishConfirm = resolve)));
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("Resolver update suggestions", {}, WAIT);
+    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled(), WAIT);
+
+    seed("ns-b", "admin");
+    await waitFor(
+      () => expect(listConflicts).toHaveBeenCalledWith({ org: ORG, namespace: "ns-b" }, expect.anything()),
+      WAIT,
+    );
+    await act(async () => finishConfirm(true));
+    expect(acceptResolverSuggestions).not.toHaveBeenCalled();
+  });
+
+  it("drops a bulk result that lands after switching namespaces", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    vi.mocked(listConflicts).mockImplementation(async (id) => ({
+      rows: [
+        { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
+        { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+      ],
+      next_before_version: null,
+    }));
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "c".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "a",
+            content_sha256: hashA,
+            pairs: [
+              {
+                peer_id: "b",
+                peer_sha256: hashB,
+                memory_sha256: hashA,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.99,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    let finishRequest: (result: ResolverAcceptResult) => void = () => {};
+    vi.mocked(acceptResolverSuggestions).mockImplementationOnce(
+      () => new Promise<ResolverAcceptResult>((resolve) => (finishRequest = resolve)),
+    );
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("Resolver update suggestions", {}, WAIT);
+    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledWith(
+      { org: ORG, namespace: "ns-a" },
+      expect.any(Array),
+    ), WAIT);
+
+    seed("ns-b", "admin");
+    await waitFor(
+      () => expect(listConflicts).toHaveBeenCalledWith({ org: ORG, namespace: "ns-b" }, expect.anything()),
+      WAIT,
+    );
+    await act(async () =>
+      finishRequest({
+        requested: 1,
+        resolved: 1,
+        stale: 0,
+        failed: 0,
+        results: [{ memory_id: "a", peer_id: "b", status: "resolved" }],
+      }),
+    );
+    expect(screen.queryByText("a: resolved")).toBeNull();
+  });
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null });
@@ -2285,15 +2413,26 @@ describe("ReviewQueue", () => {
     expect(screen.getByLabelText("Loading conflicts")).toBeInTheDocument();
   });
 
-  it("deciding the only conflict, with none past it, says 'No conflicts' without reading again", async () => {
-    vi.mocked(countReview).mockResolvedValue({ total: 1 });
+  it("refreshes the backlog to explicit zero after deciding the only conflict", async () => {
+    vi.mocked(countReview)
+      .mockResolvedValueOnce({ total: 1 })
+      .mockResolvedValue({
+        total: 0,
+        backlog: {
+          pending_judgement: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+          resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+          cosine_only: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+        },
+      });
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("k/one")], next_before_version: null });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await screen.findByText("value of k/one", {}, WAIT);
     await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
     expect(await screen.findByText("No conflicts", {}, WAIT)).toBeInTheDocument();
-    expect(listConflicts).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Conflict backlog · conflicted rows", {}, WAIT)).toBeInTheDocument();
+    await waitFor(() => expect(listConflicts).toHaveBeenCalledTimes(2), WAIT);
+    expect(screen.getByText(/0 captured/)).toBeInTheDocument();
   });
 
   it("holds the queue's picks and the reason while a decision is out", async () => {

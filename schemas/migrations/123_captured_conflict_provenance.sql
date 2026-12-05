@@ -8,10 +8,9 @@ ALTER TABLE loom.namespaces
 ALTER TABLE loom.namespaces
     ADD COLUMN IF NOT EXISTS captured_conflict_confidence Float32 DEFAULT 0.98;
 
--- Recreate the append-only history mirror so new memory versions preserve provenance.
-DROP VIEW IF EXISTS loom.memory_versions_mv;
-CREATE MATERIALIZED VIEW loom.memory_versions_mv TO loom.memory_versions
-AS SELECT
+-- Modify the insert trigger in place while adding provenance to its query.
+ALTER TABLE loom.memory_versions_mv MODIFY QUERY
+SELECT
     org, namespace, agent, user_id, session_id, memory_key, memory_type, value,
     value_json, confidence, source_trace, version, tombstoned_at, created_at,
     expires_at, pinned, run_id, entities, memory_id, redacted_at, redaction_reason,

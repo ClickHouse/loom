@@ -76,6 +76,7 @@ async def write_versions_by_ids(
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
     judged: bool = False,
     strict: bool = False,
+    exact: bool = False,
 ) -> int:
     """Write a new version of each live row in `memory_ids`: `update(existing)`'s
     overrides on every persisted column carried forward, a fresh `version` unless it
@@ -108,7 +109,7 @@ async def write_versions_by_ids(
 
     if not rows:
         return 0
-    await insert_versions_over_heads(rows, sources, ch=ch)
+    await insert_versions_over_heads(rows, sources, ch=ch, exact=exact)
     confirmed = rows
     if on_written is not None:
         # Under Postgres the commit is over each head read (`heads_unchanged(exact=True)`)
@@ -1245,6 +1246,7 @@ async def tombstone_cascade_by_ids(
     namespace: str,
     skip: Callable[[MemoryRow], bool] | None = None,
     strong: bool = False,
+    exact: bool = False,
 ) -> list[dict[str, Any]]:
     """Tombstone rows by memory_id AND mirror the tombstone onto every tier
     search reads (`strong`: the rows read current, for a `skip` that must see a write
@@ -1298,7 +1300,14 @@ async def tombstone_cascade_by_ids(
 
     # `write_versions_by_ids` mirrors the tombstone onto memory_embeddings at its version.
     await write_versions_by_ids(
-        org, memory_ids, _tombstone, ch=ch, namespace=namespace, skip=skip, strong=strong
+        org,
+        memory_ids,
+        _tombstone,
+        ch=ch,
+        namespace=namespace,
+        skip=skip,
+        strong=strong,
+        exact=exact,
     )
     # A decision's record goes with its writer's row, as on memory.delete; under Postgres
     # the tombstone's publication retires it (`pg_publish.retire_decision_records`).

@@ -35,6 +35,16 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value() -> None:
     assert auth.capture_origin == "claude-code"
     with pytest.raises(TokenError):
         mint_token("sa:claude", "o", ["n"], ["writer"], capture_origin="fake", secret="s3" * 16)
+    with pytest.raises(TokenError, match="service-account"):
+        mint_token(
+            "alice",
+            "o",
+            ["n"],
+            ["writer"],
+            is_service_account=False,
+            capture_origin="claude-code",
+            secret="s3" * 16,
+        )
 
     set_current_auth(auth)
     at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -55,6 +65,7 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value() -> None:
             "capture_origin": "codex",
         },
         now=at,
+        capture_origin="claude-code",
     )
     assert row["capture_origin"] == "claude-code"
     set_current_auth(None)
@@ -83,6 +94,50 @@ def test_memory_version_builder_carries_capture_origin() -> None:
         capture_origin="codex",
     )
     assert build_memory_version_row(row, version=2)["capture_origin"] == "codex"
+
+
+def test_content_changes_take_the_verified_writer_origin_and_copies_keep_the_old_one() -> None:
+    from datetime import datetime
+
+    from server.auth.jwt import mint_token, verify_token
+    from server.memory.app.provenance import revision_capture_origin
+    from server.memory.store.rows import MemoryRow, build_revision_row
+
+    token = mint_token(
+        "sa:claude", "o", ["n"], ["writer"], capture_origin="claude-code", secret="s3" * 16
+    )
+    set_current_auth(verify_token(token, secret="s3" * 16))
+    try:
+        row = MemoryRow(
+            memory_id="m1",
+            org="o",
+            namespace="n",
+            agent="agent",
+            user_id="-",
+            session_id="-",
+            memory_key="fact",
+            memory_type="semantic",
+            value="old",
+            confidence=1.0,
+            version=1,
+            pinned=False,
+            created_at=datetime(2026, 1, 1),
+            expires_at=None,
+            content_sha256="a" * 64,
+            capture_origin="codex",
+        )
+        assert revision_capture_origin("a" * 64, "a" * 64) is None
+        origin = revision_capture_origin("a" * 64, "b" * 64)
+        assert origin == "claude-code"
+        assert build_revision_row(row, {"value": "copy"})["capture_origin"] == "codex"
+        assert (
+            build_revision_row(row, {"value": "replacement"}, capture_origin=origin)[
+                "capture_origin"
+            ]
+            == "claude-code"
+        )
+    finally:
+        set_current_auth(None)
 
 
 @pytest.mark.parametrize(

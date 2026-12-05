@@ -369,6 +369,11 @@ export function ReviewQueue() {
 // ─── Conflicts panel ───────────────────────────────────────────────────
 
 const CONFLICT_PAGE = 50;
+const EMPTY_CONFLICT_BACKLOG: ConflictBacklog = {
+  pending_judgement: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+  resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+  cosine_only: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+};
 
 function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void }) {
   const identity = useIdentity();
@@ -569,7 +574,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
   if (rows.length === 0) {
     return (
       <>
-        <BacklogSummary backlog={backlog} />
+        <BacklogSummary backlog={backlog ?? EMPTY_CONFLICT_BACKLOG} />
         {bulkOutcome}
         <ListState
           kind="empty"
@@ -647,6 +652,10 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
 
   const acceptSelected = async () => {
     if (resolveReason || busy) return;
+    const myVisit = visit.current;
+    const myQueue = queueKey;
+    const myOrg = identity.org;
+    const myNamespace = identity.namespace;
     const items = selectableSuggestions.filter((s) => bulkSelected.has(s.key));
     if (!items.length) return;
     const yes = await confirmAction({
@@ -655,13 +664,14 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         "Each suggestion is rechecked against the latest resolver audit and both current memory revisions. Changed or protected conflicts will be left for review.",
       confirmLabel: "Accept suggestions",
     });
-    if (!yes) return;
+    if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
     setBusy(true);
     try {
       const result = await acceptResolverSuggestions(
-        { org: identity.org, namespace: identity.namespace },
+        { org: myOrg, namespace: myNamespace },
         items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
+      if (visit.current !== myVisit || queueNow.current !== myQueue) return;
       setBulkResults(result.results);
       setBulkSelected(new Set());
       toast(
@@ -670,9 +680,10 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       );
       if (result.resolved) setReload((n) => n + 1);
     } catch (e) {
+      if (visit.current !== myVisit || queueNow.current !== myQueue) return;
       toastError("Couldn't accept resolver suggestions", e);
     } finally {
-      setBusy(false);
+      if (visit.current === myVisit && queueNow.current === myQueue) setBusy(false);
     }
   };
 
@@ -699,7 +710,11 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         if (visit.current === myVisit) setReload((n) => n + 1);
         return;
       }
-      setBacklog(null); // refreshed with the next count after this decision
+      const sameVisit = visit.current === myVisit && queueNow.current === myQueue;
+      if (sameVisit) {
+        setBacklog(null);
+        setReload((n) => n + 1); // refresh the queue and its row-based backlog summary
+      }
       toast("Resolved", "ok");
       // The decided row and the peers the resolve wrote (affected_memory_ids: tombstoned or
       // made active) leave every list, on any visit; ids are org-wide, so no other queue
@@ -719,7 +734,6 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       // after it does not move the open conflict.
       const left = shown.length - dropped;
       setIndex((i) => Math.max(Math.min(i - before(i), left - 1), 0));
-      const sameVisit = visit.current === myVisit;
       if (typeof res.total === "number" && queueNow.current === myQueue) {
         // The resolve's own count, made after its writes, for the namespace on screen.
         const total = res.total;

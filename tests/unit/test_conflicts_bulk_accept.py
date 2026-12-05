@@ -194,10 +194,12 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
         yield
 
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
-    called: list[ConflictsResolveInput] = []
+    called: list[tuple[ConflictsResolveInput, dict[str, str] | None]] = []
 
-    async def resolve(inp: ConflictsResolveInput) -> ConflictsResolveOutput:
-        called.append(inp)
+    async def resolve(
+        inp: ConflictsResolveInput, *, expected_sha256: dict[str, str] | None = None
+    ) -> ConflictsResolveOutput:
+        called.append((inp, expected_sha256))
         return ConflictsResolveOutput(
             resolved=True, decision="revise", affected_memory_ids=[inp.peer_id or ""]
         )
@@ -219,7 +221,8 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     assert [r.status for r in out.results] == ["resolved", "stale", "stale"]
     assert (out.requested, out.resolved, out.stale, out.failed) == (3, 1, 2, 0)
     assert len(called) == 1
-    assert called[0].decision == "revise" and called[0].peer_id == "loser"
+    assert called[0][0].decision == "revise" and called[0][0].peer_id == "loser"
+    assert called[0][1] == {"loser": sha_b}
 
 
 async def _async_value(value):

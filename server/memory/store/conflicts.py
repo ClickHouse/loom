@@ -333,6 +333,7 @@ async def tombstone_ids(
     when: datetime,
     *,
     namespace: str,
+    expected_sha256: dict[str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Tombstone N rows of `namespace` by memory_id. `audit_note` is appended to
@@ -349,6 +350,10 @@ async def tombstone_ids(
         trace = carried_trace(row.source_trace)  # the delete_version marker is not carried
         return {"source_trace": f"{trace} | {audit_note}" if trace else audit_note}
 
+    def _unchanged(row: memory_repo.MemoryRow) -> bool:
+        expected = (expected_sha256 or {}).get(str(row.memory_id))
+        return expected is not None and str(row.content_sha256 or "") != expected
+
     # The tombstone must reach memory_embeddings too, or the losing side of a
     # conflict keeps surfacing in search.
     return await memory_repo.tombstone_cascade_by_ids(
@@ -356,6 +361,9 @@ async def tombstone_ids(
         memory_ids,
         when=when,
         update=_note,
+        skip=_unchanged if expected_sha256 is not None else None,
+        strong=expected_sha256 is not None,
+        exact=expected_sha256 is not None,
         ch=ch,
         namespace=namespace,
     )
