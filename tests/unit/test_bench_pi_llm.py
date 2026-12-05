@@ -1,9 +1,24 @@
-"""bench/pi_llm.py — the update dates order the updates the way the bench
-scores them, at every depth it runs."""
+"""bench/pi_llm.py — the generated corpus, its questions and scorer, the paired
+gate over one-fact and two-fact questions, and the offline dry run."""
 
 from __future__ import annotations
 
+import json
+import random
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
 from bench import pi_llm
+from bench._gate import DEFAULT_BAND_PP, gate_from_args
+from bench.bootstrap import paired_bootstrap
+from bench.quality import run_metadata
+
+ROOT = Path(__file__).resolve().parents[2]
+EPISODES = 100
+DEPTHS = (1, 2, 5, 10)
 
 
 def test_update_dates_strictly_increase_past_a_month() -> None:
@@ -15,11 +30,270 @@ def test_update_dates_strictly_increase_past_a_month() -> None:
 
 
 def test_row_scores_only_the_episodes_that_answered() -> None:
+    flags = {"has_later": False, "abstain": False, "labels": ["CORRECT"]}
     res = [
-        {"has_latest": True, "has_stale": False, "clean_correct": True, "abstain": False},
-        {"has_latest": True, "has_stale": True, "clean_correct": False, "abstain": False},
+        {**flags, "has_gold": True, "has_stale": False, "clean_correct": True},
+        {**flags, "has_gold": True, "has_stale": True, "clean_correct": False},
         {"error": {"_err": 500}},
     ]
     row = pi_llm._row(5, res)
     assert row["n"] == 2 and row["errors"] == 1
     assert row["accuracy"] == 100.0 and row["stale_rate"] == 50.0 and row["clean_correct"] == 50.0
+
+
+def _update(fact: str) -> int:
+    return int(fact.removeprefix("update:"))
+
+
+def test_every_two_fact_question_names_its_gold_facts_the_superseding_write_and_the_as_of_time() -> (
+    None
+):
+    for ep in range(EPISODES):
+        entity = pi_llm.entity_of(ep)
+        bridge_day, _ = pi_llm.bridge_text(entity, pi_llm.owner_of(ep))
+        for depth in DEPTHS:
+            values = [pi_llm._val(ep, k) for k in range(depth)]
+            days = [
+                datetime.fromisoformat(pi_llm.update_text(entity, k, v)[0])
+                for k, v in enumerate(values)
+            ]
+            # Every as-of read sees the ownership fact.
+            assert datetime.fromisoformat(bridge_day) < days[0]
+            questions = pi_llm.questions(ep, depth, pi_llm.KINDS)
+            # Depth 1 has one value: no earlier day to ask about.
+            assert [q.kind for q in questions] == list(pi_llm.KINDS[: 4 if depth > 1 else 2])
+            for q in questions:
+                k = _update(q.gold_facts[-1])
+                two_fact = q.kind.endswith("_2hop")
+                assert q.gold_facts == (("bridge", f"update:{k}") if two_fact else (f"update:{k}",))
+                assert q.gold == values[k]
+                assert q.earlier == tuple(values[:k])
+                if depth == 1:
+                    assert q.superseding_write is None  # the control: nothing was superseded
+                    continue
+                assert q.superseding_write is not None
+                s = _update(q.superseding_write)
+                assert 0 < s < depth
+                if q.kind.startswith("asof"):
+                    assert k == pi_llm.asof_index(depth) and s == k + 1
+                    assert q.as_of is not None
+                    assert days[k] < datetime.fromisoformat(q.as_of) < days[s]
+                    assert q.later == tuple(values[s:])
+                else:
+                    assert k == s == depth - 1 and q.as_of is None and q.later == ()
+
+
+def test_a_two_fact_question_never_names_the_entity_and_no_token_hides_in_another() -> None:
+    for ep in range(EPISODES):
+        entity, owner = pi_llm.entity_of(ep).lower(), pi_llm.owner_of(ep).lower()
+        name = pi_llm._ENTITIES[ep % len(pi_llm._ENTITIES)].lower()
+        assert name not in owner
+        for depth in DEPTHS:
+            questions = pi_llm.questions(ep, depth, pi_llm.KINDS)
+            for q in questions:
+                if q.kind.endswith("_2hop"):
+                    assert name not in q.text.lower() and owner in q.text.lower()
+                else:
+                    assert entity in q.text.lower()
+            values = [pi_llm._val(ep, k) for k in range(depth)]
+            bridge = pi_llm.bridge_text(entity, owner)[1].lower()
+            texts = [entity, owner, bridge, *(q.text.lower() for q in questions)]
+            for v in values:
+                assert not [t for t in texts if v in t]
+                assert not [other for other in values if other != v and v in other]
+
+
+async def test_the_default_kind_sends_the_requests_it_sent_before() -> None:
+    sent: list[tuple[str, dict]] = []
+
+    async def post(path: str, body: dict) -> dict:
+        sent.append((path, body))
+        return {"answer": "borealis-e3"} if path == "/v1/memory.ask" else {}
+
+    args = pi_llm._parse([])
+    ns = "pi-bench-abc123-d2-e3"
+    rows = await pi_llm.run_episode(post, ns, "dev", 3, 2, 1, args.credit, args.kinds, args.repeats)
+
+    def write(k: int, day: str, value: str) -> tuple[str, dict]:
+        text = (
+            f"Project status update: as of {day}, Crumwald3's assigned module "
+            f"is now {value} (this supersedes any earlier assignment)."
+        )
+        return (
+            "/v1/memory.set_from_messages",
+            {
+                "org": "dev",
+                "namespace": ns,
+                "agent": "pi",
+                "user_id": "ep3",
+                "session_id": f"ep3-s{k}",
+                "messages": [{"role": "user", "content": text}],
+                "max_tokens": 1024,
+                "observation_date": day,
+            },
+        )
+
+    assert sent == [
+        write(0, "2026-01-02", "azimuthal-e3"),
+        write(1, "2026-01-03", "borealis-e3"),
+        (
+            "/v1/memory.ask",
+            {
+                "reinforce": False,
+                "org": "dev",
+                "namespace": ns,
+                "query": "What module is Crumwald3 currently assigned to? "
+                "Give the current module only.",
+            },
+        ),
+    ]
+    assert [(r["kind"], r["label"]) for r in rows] == [("current", "CORRECT")]
+
+
+def test_score_answer_on_recorded_answers() -> None:
+    # Episode 0 at depth 5: azimuthal, borealis, cindral, duskwane, emberlyn (-e0).
+    current, _, asof, _ = pi_llm.questions(0, 5, pi_llm.KINDS)
+    assert (current.gold, asof.gold) == ("emberlyn-e0", "cindral-e0")
+    clean = pi_llm.score_answer(
+        "Quorvex0 is currently assigned to the Emberlyn-e0 module.", current
+    )
+    assert clean == {
+        "has_gold": True,
+        "has_stale": False,
+        "has_later": False,
+        "clean_correct": True,
+        "abstain": False,
+    }
+    # The gold beside an earlier value is not a clean answer.
+    moved = pi_llm.score_answer("It moved from duskwane-e0 to emberlyn-e0.", current)
+    assert moved["has_gold"] and moved["has_stale"] and not moved["clean_correct"]
+    # A value written after the as-of time is wrong, with or without the gold.
+    leaked = pi_llm.score_answer("On 2026-01-04 the module was emberlyn-e0.", asof)
+    assert leaked["has_later"] and not leaked["has_gold"] and not leaked["clean_correct"]
+    assert not leaked["abstain"] and not leaked["has_stale"]
+    both = pi_llm.score_answer("cindral-e0 that day; duskwane-e0 from the next.", asof)
+    assert both["has_gold"] and both["has_later"] and not both["clean_correct"]
+    assert pi_llm.score_answer("It was cindral-e0.", asof)["clean_correct"]
+    # No value at all is an abstention, never a correct answer.
+    for answer in ("I don't have a record of that project's module.", ""):
+        none = pi_llm.score_answer(answer, asof)
+        assert none["abstain"] and not none["clean_correct"]
+
+
+# One label list per kind, each of its own length: a pair built from the wrong
+# kind, depth or episode holds a list of the wrong length.
+_LABELS = {
+    "current": ["CORRECT"],
+    "current_2hop": ["WRONG"] * 2,
+    "asof": ["CORRECT"] * 3,
+    "asof_2hop": ["WRONG"] * 4,
+}
+
+
+def test_gate_pairs_one_fact_with_two_fact_inside_an_episode() -> None:
+    rows = [
+        {"ep": ep, "depth": depth, "kind": q.kind, "labels": _LABELS[q.kind]}
+        for ep in range(20)
+        for depth in (1, 2)
+        for q in pi_llm.questions(ep, depth, pi_llm.KINDS)
+    ]
+    # Episode 0's one-fact question at depth 1 errored: its pair is gone.
+    assert (rows[0]["ep"], rows[0]["depth"], rows[0]["kind"]) == (0, 1, "current")
+    rows[0] = {**rows[0], "labels": ["ERROR"], "error": {"_err": 500}}
+    a, b, clusters = pi_llm.gate_pairs(rows)
+    items = {(ep, 1, "current") for ep in range(20)} | {
+        (ep, 2, time) for ep in range(20) for time in ("current", "asof")
+    }
+    assert set(b) == items and set(a) == items - {(0, 1, "current")}
+    for key in a:
+        assert a[key] == _LABELS[key[2]] and b[key] == _LABELS[f"{key[2]}_2hop"]
+        assert clusters[key] == str(key[0])
+    # Every two-fact answer stale, every one-fact answer clean: the two-fact
+    # question is 100 points worse, far below the -4 margin.
+    args = pi_llm._parse(["--gate", "--gate-min-delta", "-4"])
+    gate = gate_from_args(args, a, b, clusters=clusters)
+    assert (gate.n, gate.clusters) == (59, 20)
+    assert (gate.accuracy_a, gate.accuracy_b, gate.verdict) == (1.0, 0.0, "fail")
+
+
+def test_the_planned_run_is_wide_enough() -> None:
+    # The run `make bench-revision` starts, read from its target.
+    makefile = (ROOT / "Makefile").read_text()
+    kinds = re.search(r"--kinds (\S+)", makefile)
+    depths = re.search(r"^REVISION_DEPTHS = (\S+)$", makefile, re.MULTILINE)
+    episodes = re.search(r"--episodes \$\(or \$\(EPISODES\),(\d+)\)", makefile)
+    assert kinds and depths and episodes
+    rows = [
+        {"ep": ep, "depth": depth, "kind": q.kind, "labels": ["CORRECT"]}
+        for ep in range(int(episodes.group(1)))
+        for depth in (int(d) for d in depths.group(1).split(","))
+        for q in pi_llm.questions(ep, depth, kinds.group(1).split(","))
+    ]
+    a, b, clusters = pi_llm.gate_pairs(rows)
+    keys = sorted(set(a) & set(b))
+    assert len(keys) == 700 and len({clusters[k] for k in keys}) == 100
+    # One pair in five differs between the arms, placed at random across the
+    # episodes: the interval then has a half-width of about 3.1 points.
+    deltas = [1.0] * 70 + [0.0] * 560 + [-1.0] * 70
+    random.Random(0).shuffle(deltas)
+    boot = paired_bootstrap(deltas, [clusters[k] for k in keys])
+    assert (boot.wins, boot.ties, boot.losses) == (70, 560, 70)
+    assert 3.0 < 100 * (boot.ub - boot.lb) / 2 < DEFAULT_BAND_PP
+
+
+_DRY = ["--dry", "--kinds", ",".join(pi_llm.KINDS), "--depths", "1,2,5", "--episodes", "4"]
+
+
+async def test_dry_run_passes_and_writes_the_artifact_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "pi_llm.jsonl"
+    flags = [*_DRY, "--repeats", "3", "--gate", "--gate-min-delta", "-4", "--out", str(out)]
+    assert await pi_llm.main(flags) == 0
+    header, *rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert header["record"] == "header" and len(header["run_id"]) == 6
+    assert header["flags"]["dry"] is True and header["flags"]["repeats"] == 3
+    assert header["flags"]["kinds"] == list(pi_llm.KINDS)
+    # Neither the credential, the server's address nor a local path is recorded.
+    assert not {"token", "base_url", "out", "audit_out"} & set(header["flags"])
+    assert header["instrument"] == run_metadata({})
+    # Depth 1 pairs the two questions asked today; depths 2 and 5 add the as-of pair.
+    assert header["gate"]["n"] == 4 * (1 + 2 + 2) and header["gate"]["clusters"] == 4
+    assert header["gate"]["verdict"] == "pass" and header["gate"]["min_delta_pp"] == -4.0
+    assert len(rows) == 4 * (2 + 4 + 4)
+    for row in rows:
+        assert row["record"] == "question"
+        assert row["namespace"].endswith(f"-d{row['depth']}-e{row['ep']}")
+        question = next(
+            q
+            for q in pi_llm.questions(row["ep"], row["depth"], pi_llm.KINDS)
+            if q.kind == row["kind"]
+        )
+        assert row["question"] == question.text and row["as_of"] == question.as_of
+        assert row["gold"] == question.gold and row["gold_facts"] == list(question.gold_facts)
+        assert row["superseding_write"] == question.superseding_write
+        assert row["label"] == "CORRECT" and row["labels"] == ["CORRECT"] * 3
+        assert row["has_gold"] and row["clean_correct"]
+        assert not (row["has_stale"] or row["has_later"] or row["abstain"])
+        assert len(row["repeats"]) == 3
+        for repeat in row["repeats"]:
+            assert set(repeat) >= {
+                "answer",
+                "label",
+                "source",
+                "memory_keys",
+                "superseded_dropped",
+                "stale_sentences_masked",
+                "entity_followed",
+                "decomposed_parts",
+            }
+            assert question.gold in repeat["answer"] and repeat["label"] == "CORRECT"
+
+    # A scorer that calls every answer clean passes the reader that gives another value.
+    always_clean = {"has_gold": True, "has_stale": False, "has_later": False}
+    monkeypatch.setattr(
+        pi_llm,
+        "score_answer",
+        lambda _a, _q: {**always_clean, "clean_correct": True, "abstain": False},
+    )
+    assert await pi_llm.main(_DRY) == 1

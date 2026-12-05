@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -270,6 +270,41 @@ bench-quality-gate:
 		--top-k 10 \
 		--min-recall $(or $(MIN_RECALL),0.80) \
 		--out /tmp/loom_quality_gate_$$(date +%s).csv
+
+# Corrections and time: four harnesses on one generated corpus, the episodes of
+# bench/pi_llm.py. A real-provider run, never CI: the defaults write 400
+# namespaces and send 4,200 memory.ask calls.
+#   make bench-revision EPISODES=5        # what ran, before the full run
+#   make bench-revision OUT=/tmp/revision ORG=dev DEPTHS=1,2,5,10 REPEATS=3
+# The legs run in one shell that continues past a leg with failed cases and
+# exits non-zero at the end if any leg did. pi_llm.py and fama_forgetting.py
+# call the server (LOOM_BASE_URL, and an org-admin LOOM_API_KEY for the
+# erasure); models_used, forget_switch_eval.py and the audit inside pi_llm.py
+# read the server's .env at the repository root.
+REVISION_DEPTHS = 1,2,5,10
+REVISION_PI_LLM = bench/pi_llm.py --namespace bench-revision \
+	--kinds current,current_2hop,asof,asof_2hop \
+	--depths $(or $(DEPTHS),$(REVISION_DEPTHS)) --episodes $(or $(EPISODES),100) \
+	--repeats $(or $(REPEATS),3) --gate --gate-min-delta -4
+
+bench-revision:
+	@out=$(or $(OUT),/tmp/loom_revision_$$(date +%s)); mkdir -p $$out; rc=0; \
+	$(BENCH_PYTHON) -m bench.models_used --out $$out/models.json || rc=1; \
+	$(BENCH_PYTHON) $(REVISION_PI_LLM) \
+		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) --org $(or $(ORG),dev) \
+		--out $$out/pi_llm.jsonl --audit-out $$out/supersession_audit.json || rc=1; \
+	$(BENCH_PYTHON) bench/fama_forgetting.py \
+		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) --org $(or $(ORG),dev) \
+		--episodes $(or $(EPISODES),100) --out $$out/fama_forgetting.csv || rc=1; \
+	$(BENCH_PYTHON) bench/forget_switch_eval.py --corpus-episodes $(or $(EPISODES),100) \
+		--runs $(or $(REPEATS),3) --out $$out/forget_switch_eval.json || rc=1; \
+	echo "bench-revision: artifacts in $$out"; exit $$rc
+
+# The pi_llm.py leg with scripted readers in place of the server: the flags,
+# the scorer, the gate and the artifact writer, offline.
+bench-revision-dry:
+	@out=$(or $(OUT),/tmp/loom_revision_dry_$$(date +%s)); mkdir -p $$out; \
+	$(BENCH_PYTHON) $(REVISION_PI_LLM) --dry --out $$out/pi_llm.jsonl
 
 # Code-intelligence gates (real-provider deployment; NEVER CI — the CI
 # embedder is fake, and a green gate on fake embeddings is worse than none).

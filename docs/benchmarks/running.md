@@ -187,6 +187,7 @@ judge. `OPENAI_BASE_URL` points them at a compatible gateway; `BENCH_READER_MODE
 ```bash
 make test-unit                      # includes `pytest bench -q`: every harness's scoring core
 make bench-code-intel-dry           # code_intel_qa scorer on a perfect synthetic retrieval
+make bench-revision-dry             # pi_llm scorer, gate and artifact writer on two scripted readers
 python bench/coding_agent_qa.py --dry
 python bench/code_plane_ablation.py selftest
 python bench/acceptance/code_agent.py --dry
@@ -235,6 +236,57 @@ BENCH_N=3 make bench-matrix                     # smoke: 3 items per config
 `make bench-matrix` writes `bench/MATRIX_RESULTS.md` and per-config CSVs under
 `bench/matrix_runs/`. Neither is gitignored; keep them out of a commit. Pass the
 calibration JSON to any gated bench with `--judge-calibration`.
+
+### Corrections and time
+
+`make bench-revision` runs four harnesses on one generated corpus: the episodes of
+`pi_llm.py`, in which a team owns a coined project and the project's module is updated
+`depth` times. Committed code rebuilds the corpus, so it needs no download. The legs run
+in one shell: a leg with failed cases does not stop the next, and the target exits
+non-zero if any leg did.
+
+```bash
+make bench-revision-dry          # offline: the flags, the scorer, the gate and the JSONL writer
+make bench-revision EPISODES=5   # a short run that shows what ran, before the full one
+make bench-revision              # 100 episodes at depths 1, 2, 5 and 10, three asks per question
+```
+
+| Variable   | Default                        | Sets                                                       |
+| ---------- | ------------------------------ | ---------------------------------------------------------- |
+| `EPISODES` | `100`                          | episodes per depth in `pi_llm.py`; cases in the other legs |
+| `DEPTHS`   | `1,2,5,10`                     | updates per episode in `pi_llm.py`                         |
+| `REPEATS`  | `3`                            | asks per question; runs of `forget_switch_eval.py`         |
+| `ORG`      | `dev`                          | the org the bench namespaces are minted in                 |
+| `OUT`      | `/tmp/loom_revision_<unix ts>` | the directory the artifacts land in                        |
+
+| Leg                                                                                                     | Needs                                                                                                                | Writes                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `python -m bench.models_used`                                                                           | the server's `.env` at the repository root                                                                           | `models.json`: every model the server runs with                                                                                   |
+| `pi_llm.py` with the four `--kinds`, `--gate` and `--gate-min-delta -4`                                 | `LOOM_BASE_URL`, an org-admin `LOOM_API_KEY` (the erasure), and the server's embedder, extraction LLM and ask models | `pi_llm.jsonl`: a header (flags, instrument, gate), then one line per namespace and question with every repeat's answer and label |
+| `supersession_audit.audit`, which `pi_llm.py --audit-out` calls on its namespaces before it erases them | the server's `.env` (it reads ClickHouse) and `OPENAI_API_KEY` for its judge                                         | `supersession_audit.json`                                                                                                         |
+| `fama_forgetting.py --episodes`                                                                         | `LOOM_BASE_URL` and `LOOM_API_KEY`; no LLM                                                                           | `fama_forgetting.csv`                                                                                                             |
+| `forget_switch_eval.py --corpus-episodes`                                                               | the server's `.env`: the extraction LLM and a ClickHouse connection                                                  | `forget_switch_eval.json`                                                                                                         |
+
+At the defaults `pi_llm.py` writes 400 namespaces with 2,200 `memory.set_from_messages`
+calls and sends 4,200 `memory.ask` calls; `forget_switch_eval.py` makes 435 extraction
+calls, and the audit one judge call per rewritten version of a key (1,400 when every
+update rewrites one key).
+
+`pi_llm.py` asks four kinds of question on one ingest: the project's module today
+(`current`); the module of "the project owned by team …" (`current_2hop`), which never
+names the project and so needs the ownership fact and the latest update; and both again
+as of the day of a middle update (`asof`, `asof_2hop`, sent with `as_of`). An answer is
+scored by token match, and an item keeps the majority of its repeats' labels, so an
+abstention is wrong. The gate pairs each one-fact question with the two-fact question of
+the same episode, depth and time and resamples whole episodes
+([the verdict](./methodology.md#the-verdict)). It reads `pass` when the lower bound of
+two-fact minus one-fact accuracy is above -4 points, `fail` when the upper bound is below
+it, and `unresolved` otherwise; an unresolved run needs more episodes, not more repeats.
+
+Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
+`stale_sentences_masked`, which show whether the second hop and the supersession filter
+ran. The audit pairs versions of one key: a value retired behind another key is not a
+pair, and both audit rates are null when no key was rewritten.
 
 ### Code index
 
@@ -365,7 +417,8 @@ non-commercial: research runs only.
 | MemoryData testbed         | `bench/memorydata/`                                                                                                   | Clone the testbed and add the adapter ([README](../../bench/memorydata/README.md))                                                                                | not recorded               |
 
 `pi_llm.py`, `nested_kv.py`, `locomo.py` (LoCoMo-shaped turns for latency) and
-`hard_distractors.py` generate their own corpus.
+`hard_distractors.py` generate their own corpus. `fama_forgetting.py --episodes` and
+`forget_switch_eval.py --corpus-episodes` build their cases from `pi_llm.py`'s episodes.
 
 ### Deployment data
 
@@ -403,6 +456,7 @@ These read data that belongs to a deployment and never enters the repository:
 | Harness                               | Default output                                                        |
 | ------------------------------------- | --------------------------------------------------------------------- |
 | Make targets                          | `/tmp/<name>_<unix ts>.csv` as listed above, or stdout                |
+| `make bench-revision`                 | `OUT` (default `/tmp/loom_revision_<unix ts>/`), one file per leg     |
 | `quality.py`                          | `--out` (default `bench/quality.csv`) plus `<out>.meta.json`          |
 | `extraction_eval.py`, `graph_eval.py` | `--out` (default `bench/extraction_eval.csv`, `bench/graph_eval.csv`) |
 | `matrix.py`                           | `bench/MATRIX_RESULTS.md`, `bench/matrix_runs/<config>.csv`           |

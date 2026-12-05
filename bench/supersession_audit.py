@@ -21,9 +21,18 @@ The *false-supersession rate* is `unrelated + restates`: the versions that
 should not have replaced anything (a reuse buries a fact; a restatement is a
 row with no information). `narrows` is the omission rate. `corrects` and
 `contradicts` are the pairs the temporal and conflict work should be looking at.
+Both rates are null (printed `n/a`) when no pair was labelled: a namespace whose
+keys were never rewritten has no rate, not a rate of zero.
+
+The audit pairs versions of one key. A value retired behind another key
+(`superseded_by`) is not a pair and is not audited.
 
     OPENAI_API_KEY=... python bench/supersession_audit.py --org <org> \\
         --namespace <namespace> --days 7 --sample 200 --out /tmp/audit.json
+
+`--namespace` repeats: one audit over several namespaces. `audit()` is the same
+run as a function; `bench/pi_llm.py --audit-out` calls it on the namespaces it
+minted, before it erases them.
 
 Reads ClickHouse through `server.core.ch` (the server's own `.env`, run from the
 repo root), read-only. Pure core (`pair_versions`, `summarize`) tested in
@@ -47,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 LABELS = ("restates", "extends", "narrows", "corrects", "contradicts", "unrelated")
 FALSE_SUPERSESSION = ("unrelated", "restates")
+DEFAULT_JUDGE = "gpt-4o-mini"
 
 JUDGE_SYSTEM = (
     "You audit updates to a memory store. You are shown the OLDER and the NEWER "
@@ -80,13 +90,18 @@ class Summary:
     pairs: int
     labels: Counter = field(default_factory=Counter)
 
+    # Both rates are None when no pair was labelled: there is nothing to rate.
     @property
-    def false_supersession_rate(self) -> float:
-        return sum(self.labels[k] for k in FALSE_SUPERSESSION) / self.pairs if self.pairs else 0.0
+    def false_supersession_rate(self) -> float | None:
+        return sum(self.labels[k] for k in FALSE_SUPERSESSION) / self.pairs if self.pairs else None
 
     @property
-    def omission_rate(self) -> float:
-        return self.labels["narrows"] / self.pairs if self.pairs else 0.0
+    def omission_rate(self) -> float | None:
+        return self.labels["narrows"] / self.pairs if self.pairs else None
+
+
+def _pct(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{100 * rate:.1f}%"
 
 
 def pair_versions(rows: list[dict[str, Any]]) -> list[VersionPair]:
@@ -181,7 +196,7 @@ async def _judge(
     return parse_label(str(data["choices"][0]["message"]["content"] or ""))
 
 
-async def _fetch(org: str, namespace: str, days: int, ch: Any) -> list[dict[str, Any]]:
+async def _fetch(org: str, namespaces: list[str], days: int, ch: Any) -> list[dict[str, Any]]:
     # Every version of every key that received more than one version in the
     # window, across sessions (a supersession is a later session writing the
     # same key). No FINAL — the versions table is the history, not the state.
@@ -190,42 +205,53 @@ async def _fetch(org: str, namespace: str, days: int, ch: Any) -> list[dict[str,
         SELECT namespace, agent, user_id, session_id, memory_key, version, value,
                toString(created_at) AS created_at
         FROM loom.memory_versions
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
           AND (org, namespace, agent, user_id, memory_key) IN (
               SELECT org, namespace, agent, user_id, memory_key
               FROM loom.memory_versions
-              WHERE org = {org:String} AND namespace = {ns:String}
+              WHERE org = {org:String} AND namespace IN {nss:Array(String)}
                 AND created_at > now() - INTERVAL {days:UInt32} DAY
               GROUP BY org, namespace, agent, user_id, memory_key
               HAVING uniq(version) > 1)
           AND redacted_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "days": int(days)},
+        params={"org": org, "nss": list(namespaces), "days": int(days)},
     )
 
 
-async def main_async(args: argparse.Namespace) -> int:
+async def audit(
+    org: str,
+    namespaces: list[str],
+    *,
+    days: int = 7,
+    sample: int = 200,
+    seed: int = 7,
+    judge: str = DEFAULT_JUDGE,
+    concurrency: int = 4,
+) -> dict[str, Any]:
+    """Label the version pairs of `namespaces` (`sample` of them; 0 = every pair),
+    print the summary and return the record `--out` writes."""
     import httpx
 
     from server.core.ch import get_client
 
     ch = get_client()
     await ch.connect()
-    rows = await _fetch(args.org, args.namespace, args.days, ch)
+    rows = await _fetch(org, namespaces, days, ch)
     pairs = pair_versions(rows)
-    rng = random.Random(args.seed)
-    if args.sample and len(pairs) > args.sample:
-        pairs = rng.sample(pairs, args.sample)
+    rng = random.Random(seed)
+    if sample and len(pairs) > sample:
+        pairs = rng.sample(pairs, sample)
     identical = sum(1 for p in pairs if _identical(p))
     print(
-        f"supersession audit: {args.org}/{args.namespace} days={args.days} "
+        f"supersession audit: {org} namespaces={len(namespaces)} days={days} "
         f"version rows={len(rows)} pairs={len(pairs)} byte-identical={identical}"
     )
     api_key = os.environ.get("OPENAI_API_KEY", "")
     usage = {"tin": 0, "tout": 0, "calls": 0}
     if not api_key:
         print("OPENAI_API_KEY unset: labelling only byte-identical pairs as restates")
-    sem = asyncio.Semaphore(args.concurrency)
+    sem = asyncio.Semaphore(concurrency)
     async with httpx.AsyncClient() as client:
 
         async def one(p: VersionPair) -> None:
@@ -234,14 +260,13 @@ async def main_async(args: argparse.Namespace) -> int:
                     p.label = "restates" if _identical(p) else ""
                     return
                 try:
-                    p.label = await _judge(
-                        client, api_key=api_key, model=args.judge, p=p, usage=usage
-                    )
+                    p.label = await _judge(client, api_key=api_key, model=judge, p=p, usage=usage)
                 except Exception as e:  # noqa: BLE001 — one failed judge is an unlabelled pair
                     print(f"  judge failed for {p.memory_key}: {e}", file=sys.stderr)
 
         await asyncio.gather(*[one(p) for p in pairs])
     s = summarize(pairs)
+    false_rate, omission_rate = s.false_supersession_rate, s.omission_rate
     print(
         f"\n# labelled pairs: {s.pairs}  (judge calls {usage['calls']}, "
         f"tokens in/out {usage['tin']}/{usage['tout']})"
@@ -249,47 +274,46 @@ async def main_async(args: argparse.Namespace) -> int:
     for k in LABELS:
         n = s.labels[k]
         print(f"  {k:<12} {n:>5}  {100 * n / s.pairs if s.pairs else 0:5.1f}%")
-    print(
-        "\n  false-supersession rate (unrelated + restates): "
-        f"{100 * s.false_supersession_rate:.1f}%"
+    print(f"\n  false-supersession rate (unrelated + restates): {_pct(false_rate)}")
+    print(f"  omission rate (narrows):                        {_pct(omission_rate)}")
+    return {
+        "org": org,
+        "namespaces": list(namespaces),
+        "days": days,
+        "judge": judge,
+        "version_rows": len(rows),
+        "pairs": len(pairs),
+        "labelled": s.pairs,
+        "labels": dict(s.labels),
+        "false_supersession_rate": None if false_rate is None else round(false_rate, 4),
+        "omission_rate": None if omission_rate is None else round(omission_rate, 4),
+        "examples": {
+            k: [
+                {"key": p.memory_key, "older": p.older_value[:200], "newer": p.newer_value[:200]}
+                for p in pairs
+                if p.label == k
+            ][:5]
+            for k in LABELS
+        },
+    }
+
+
+async def main_async(args: argparse.Namespace) -> int:
+    record = await audit(
+        args.org,
+        args.namespace,
+        days=args.days,
+        sample=args.sample,
+        seed=args.seed,
+        judge=args.judge,
+        concurrency=args.concurrency,
     )
-    print(f"  omission rate (narrows):                        {100 * s.omission_rate:.1f}%")
     if args.out:
-        Path(args.out).write_text(
-            json.dumps(
-                {
-                    "org": args.org,
-                    "namespace": args.namespace,
-                    "days": args.days,
-                    "judge": args.judge,
-                    "version_rows": len(rows),
-                    "pairs": len(pairs),
-                    "labelled": s.pairs,
-                    "labels": dict(s.labels),
-                    "false_supersession_rate": round(s.false_supersession_rate, 4),
-                    "omission_rate": round(s.omission_rate, 4),
-                    "examples": {
-                        k: [
-                            {
-                                "key": p.memory_key,
-                                "older": p.older_value[:200],
-                                "newer": p.newer_value[:200],
-                            }
-                            for p in pairs
-                            if p.label == k
-                        ][:5]
-                        for k in LABELS
-                    },
-                },
-                indent=1,
-                default=str,
-            )
-        )
+        Path(args.out).write_text(json.dumps(record, indent=1, default=str))
         print(f"wrote {args.out}")
-    if args.max_false_rate is not None and s.false_supersession_rate > args.max_false_rate:
-        print(
-            f"GATE: false-supersession rate {s.false_supersession_rate:.3f} > {args.max_false_rate}"
-        )
+    rate = record["false_supersession_rate"]
+    if args.max_false_rate is not None and rate is not None and rate > args.max_false_rate:
+        print(f"GATE: false-supersession rate {rate:.3f} > {args.max_false_rate}")
         return 1
     return 0
 
@@ -299,11 +323,13 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--org", required=True)
-    p.add_argument("--namespace", required=True)
+    p.add_argument(
+        "--namespace", action="append", required=True, help="repeat to audit several namespaces"
+    )
     p.add_argument("--days", type=int, default=7)
     p.add_argument("--sample", type=int, default=200, help="0 = every pair")
     p.add_argument("--seed", type=int, default=7)
-    p.add_argument("--judge", default="gpt-4o-mini")
+    p.add_argument("--judge", default=DEFAULT_JUDGE)
     p.add_argument("--concurrency", type=int, default=4)
     p.add_argument("--max-false-rate", type=float, default=None)
     p.add_argument("--out", default="")

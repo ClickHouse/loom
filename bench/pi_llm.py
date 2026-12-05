@@ -1,10 +1,10 @@
 """Proactive-interference (PI) stale-retrieval benchmark for loom.
 
 Adapted from the proactive-interference paradigm: an entity's attribute is UPDATED n
-times, then queried for its CURRENT value. Every prior value is stale and constitutes
-interference; a read that systematically returns an OVERWRITTEN value is the failure
-being measured. This bench turns that into a number loom does not otherwise measure: the
-**stale-retrieval rate**, not just accuracy.
+times, then queried. Every prior value is stale and constitutes interference; a read
+that returns an OVERWRITTEN value is the failure being measured. This bench turns
+that into a number loom does not otherwise measure: the **stale-retrieval rate**,
+not just accuracy.
 
 Unlike LoCoMo (mixed reasoning), this isolates supersession/staleness on loom's
 real ingest+ask path: each update is a separate `set_from_messages` call with an
@@ -12,11 +12,34 @@ increasing observation_date (so valid_at orders them), and the query goes
 through `memory.ask` synthesis. Scoring is deterministic (distinct coined value
 tokens, substring match) — no judge, so it is cheap and repeatable.
 
-Metrics per PI depth n:
-  accuracy       answer contains the LATEST value
-  stale_rate     answer contains ANY superseded value (the PI failure)
-  clean_correct  latest present AND no superseded present (strictest)
+Question kinds (`--kinds`, default `current`), all asked on the one ingest:
+  current        the entity's module today
+  current_2hop   today's module of "the project owned by team <owner>". The text
+                 never names the entity, so the answer needs two facts: the
+                 ownership fact (written once, before the updates) and the
+                 latest update, the one that superseded the others
+  asof           the entity's module on the day of a middle update, sent with
+                 `as_of` = the last second of that day (depth 2 and up)
+  asof_2hop      that day's module, asked through the owning team
+
+Metrics per PI depth n and kind:
+  accuracy       answer contains the gold value
+  stale_rate     answer contains a value written before the gold (the PI failure)
+  later_rate     answer contains a value written after the as-of time
+  clean_correct  gold present AND no other value present (strictest)
   abstain_rate   answer contains no value token at all
+  flip_rate      share of items whose `--repeats` labels disagreed
+
+`--repeats N` asks each question N times; an item keeps the majority of its
+`clean_correct` labels, so an abstention is a wrong answer. `--gate` pairs each
+one-fact question (arm A) with the two-fact question of the same episode, depth
+and time (arm B) and prints the paired bootstrap verdict of `bench/_gate.py`,
+resampling whole episodes. `--out` writes JSONL: a header (flags, the server's
+instrument, the gate), then one line per namespace and question with every
+repeat's answer and label and the reply fields that show the second hop and the
+supersession filter ran. `--audit-out` runs `supersession_audit.audit` over the
+run's namespaces before they are erased. `--dry` contacts no server: two
+scripted readers check the scorer, and the gate and `--out` run as in a real run.
 
 Each (depth, episode) gets its own namespace under `--namespace` plus a per-run id,
 registered as bench and erased when the run ends (`--keep-namespaces` keeps them).
@@ -25,33 +48,59 @@ Exit 1 when every episode of the run errored.
 Usage:
   LOOM_API_KEY=... python bench/pi_llm.py --base-url http://localhost:7777 \\
       --namespace pi-bench --episodes 20 --depths 1,2,5,10,15,20,30
+  python bench/pi_llm.py --dry --kinds current,current_2hop,asof,asof_2hop --gate
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 import uuid
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
 
 import httpx
 
 try:
-    from bench._gate import measurement_fields
+    from bench import supersession_audit
+    from bench._gate import (
+        add_gate_arguments,
+        flip_rate,
+        gate_from_args,
+        majority_label,
+        measurement_fields,
+    )
     from bench.bench_namespaces import (
         erase_on_exit,
         register_bench_namespace,
         remember_bench_namespace,
     )
+    from bench.quality import run_metadata
 except ModuleNotFoundError:  # `python bench/pi_llm.py` puts bench/ itself on sys.path
-    from _gate import measurement_fields  # type: ignore[no-redef]
+    import supersession_audit  # type: ignore[no-redef]
+    from _gate import (  # type: ignore[no-redef]
+        add_gate_arguments,
+        flip_rate,
+        gate_from_args,
+        majority_label,
+        measurement_fields,
+    )
     from bench_namespaces import (  # type: ignore[no-redef]
         erase_on_exit,
         register_bench_namespace,
         remember_bench_namespace,
     )
+    from quality import run_metadata  # type: ignore[no-redef]
+
+# One request to the server: `post(path, body)` answers the decoded reply, or
+# `{"_err": ...}` for a call that failed.
+Post = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _ENTITIES = [
     "Quorvex",
@@ -140,6 +189,124 @@ def update_text(entity: str, k: int, value: str, base_day: int = 1) -> tuple[str
     return day, text
 
 
+def entity_of(ep: int) -> str:
+    return f"{_ENTITIES[ep % len(_ENTITIES)]}{ep}"
+
+
+def owner_of(ep: int) -> str:
+    """The team that owns the episode's project: a coined name half the list
+    away, so it is never the episode's entity."""
+    return _ENTITIES[(ep + 15) % len(_ENTITIES)]
+
+
+def bridge_text(entity: str, owner: str, base_day: int = 1) -> tuple[str, str]:
+    """(observation_date, sentence) of the ownership fact a two-fact question
+    needs. It is dated the day before update 0, so a read as of any update's
+    day sees it."""
+    day = (_EPOCH + timedelta(days=base_day - 1)).isoformat()
+    return day, f"Project ownership record: as of {day}, team {owner} owns the project {entity}."
+
+
+KINDS = ("current", "current_2hop", "asof", "asof_2hop")
+
+
+@dataclass(frozen=True)
+class Question:
+    kind: str
+    text: str
+    # None = asked today; else the instant `memory.ask` replays (`as_of`).
+    as_of: str | None
+    # The value token a correct answer holds.
+    gold: str
+    # The values written before the gold (stale in an answer) and after the
+    # as-of time (not yet true at it).
+    earlier: tuple[str, ...]
+    later: tuple[str, ...]
+    # The writes the answer needs: "bridge" (the ownership fact), "update:<k>".
+    gold_facts: tuple[str, ...]
+    # The update that replaced an earlier value (asked today) or the gold
+    # (as-of); None at depth 1, where nothing was superseded.
+    superseding_write: str | None
+
+
+def asof_index(depth: int) -> int:
+    """The update an as-of question asks about: a middle one, so at least one
+    later update superseded it."""
+    return (depth - 1) // 2
+
+
+def questions(ep: int, depth: int, kinds: Iterable[str], base_day: int = 1) -> list[Question]:
+    """The episode's questions of `kinds`, in `KINDS` order. Depth 1 has one
+    value and no earlier day to ask about: it yields no as-of question."""
+    entity = entity_of(ep)
+    values = tuple(_val(ep, k) for k in range(depth))
+    wanted = set(kinds)
+    out: list[Question] = []
+    for kind in KINDS:
+        asof = kind.startswith("asof")
+        if kind not in wanted or (asof and depth < 2):
+            continue
+        two_fact = kind.endswith("_2hop")
+        subject = f"the project owned by team {owner_of(ep)}" if two_fact else entity
+        superseding: str | None
+        if asof:
+            k = asof_index(depth)
+            day, _ = update_text(entity, k, values[k], base_day)
+            text = (
+                f"What module was {subject} assigned to on {day}? "
+                "Give the module assigned on that day only."
+            )
+            as_of, superseding = f"{day}T23:59:59", f"update:{k + 1}"
+        else:
+            k = depth - 1
+            text = f"What module is {subject} currently assigned to? Give the current module only."
+            as_of, superseding = None, (f"update:{k}" if k else None)
+        out.append(
+            Question(
+                kind=kind,
+                text=text,
+                as_of=as_of,
+                gold=values[k],
+                earlier=values[:k],
+                later=values[k + 1 :],
+                gold_facts=(*(("bridge",) if two_fact else ()), f"update:{k}"),
+                superseding_write=superseding,
+            )
+        )
+    return out
+
+
+# What `score_answer` returns, and what a question's row keeps of it.
+FLAGS = ("has_gold", "has_stale", "has_later", "clean_correct", "abstain")
+# What a repeat keeps of the reply: the rows the answer read, what the
+# supersession filter took out, and the entities the second hop followed.
+REPLY_FIELDS = (
+    "source",
+    "memory_keys",
+    "superseded_dropped",
+    "stale_sentences_masked",
+    "entity_followed",
+    "decomposed_parts",
+)
+
+
+def score_answer(answer: str, q: Question) -> dict[str, bool]:
+    """One answer against its question, by token match (pure). `clean_correct`
+    is the gold and no other value of the episode; an answer with no value at
+    all is an abstention."""
+    a = (answer or "").lower()
+    has_gold = q.gold.lower() in a
+    has_stale = any(v.lower() in a for v in q.earlier)
+    has_later = any(v.lower() in a for v in q.later)
+    return {
+        "has_gold": has_gold,
+        "has_stale": has_stale,
+        "has_later": has_later,
+        "clean_correct": has_gold and not (has_stale or has_later),
+        "abstain": not (has_gold or has_stale or has_later),
+    }
+
+
 async def _post(cl: httpx.AsyncClient, base: str, path: str, body: dict, tok: str) -> dict:
     for _ in range(5):
         try:
@@ -157,46 +324,120 @@ async def _post(cl: httpx.AsyncClient, base: str, path: str, body: dict, tok: st
     return {"_err": "retries"}
 
 
-async def run_episode(cl, base, tok, ns, org, ep, depth, base_day, credit=False) -> dict:
-    entity = _ENTITIES[ep % len(_ENTITIES)] + f"{ep}"
+async def run_episode(
+    post: Post,
+    ns: str,
+    org: str,
+    ep: int,
+    depth: int,
+    base_day: int = 1,
+    credit: bool = False,
+    kinds: Iterable[str] = ("current",),
+    repeats: int = 1,
+) -> list[dict[str, Any]]:
+    """Write one episode and ask its questions of `kinds`, each `repeats` times
+    on the one ingest: one row per question."""
+    entity = entity_of(ep)
+    asked = questions(ep, depth, kinds, base_day)
     # n updates to the same entity attribute, oldest -> newest.
-    for k in range(depth):
-        obs_date, text = update_text(entity, k, _val(ep, k), base_day)
+    writes = [
+        (f"ep{ep}-s{k}", *update_text(entity, k, _val(ep, k), base_day)) for k in range(depth)
+    ]
+    if any("bridge" in q.gold_facts for q in asked):
+        writes.insert(0, (f"ep{ep}-bridge", *bridge_text(entity, owner_of(ep), base_day)))
+    for session_id, obs_date, text in writes:
         body = {
             "org": org,
             "namespace": ns,
             "agent": "pi",
             "user_id": f"ep{ep}",
-            "session_id": f"ep{ep}-s{k}",
+            "session_id": session_id,
             "messages": [{"role": "user", "content": text}],
             "max_tokens": 1024,
             "observation_date": obs_date,
         }
-        res = await _post(cl, base, "/v1/memory.set_from_messages", body, tok)
+        res = await post("/v1/memory.set_from_messages", body)
         if res.get("_err"):
-            return {"ep": ep, "depth": depth, "error": res}
-    # query the CURRENT value
-    q = f"What module is {entity} currently assigned to? Give the current module only."
-    ask = {**measurement_fields("ask", credit=credit), "org": org, "namespace": ns, "query": q}
-    ans = await _post(cl, base, "/v1/memory.ask", ask, tok)
+            return [_item(ns, ep, depth, q, [{"label": "ERROR", "error": res}]) for q in asked]
+    rows = []
+    for q in asked:
+        ask = {
+            **measurement_fields("ask", credit=credit),
+            "org": org,
+            "namespace": ns,
+            "query": q.text,
+        }
+        if q.as_of:
+            ask["as_of"] = q.as_of
+        if repeats > 1:
+            # A cached completion or a served precedent repeats the first answer's
+            # bytes: the repeats would agree whatever the reader does.
+            ask.update(llm_cache=False, precedents=False)
+        runs = [_repeat(await post("/v1/memory.ask", ask), q) for _ in range(repeats)]
+        rows.append(_item(ns, ep, depth, q, runs))
+    return rows
+
+
+def _repeat(ans: dict[str, Any], q: Question) -> dict[str, Any]:
+    """One ask of one question: the full answer, its score and label, and the
+    reply's `REPLY_FIELDS`."""
     if ans.get("_err"):
-        return {"ep": ep, "depth": depth, "error": ans}
-    answer = (ans.get("answer") or "").lower()
-    latest = _val(ep, depth - 1).lower()
-    stale_vals = [_val(ep, k).lower() for k in range(depth - 1)]
-    has_latest = latest in answer
-    has_stale = any(sv in answer for sv in stale_vals)
-    has_any = has_latest or has_stale
+        return {"label": "ERROR", "error": ans}
+    answer = str(ans.get("answer") or "")
+    score = score_answer(answer, q)
     return {
+        "answer": answer,
+        "label": "CORRECT" if score["clean_correct"] else "WRONG",
+        **score,
+        **{f: ans.get(f) for f in REPLY_FIELDS},
+    }
+
+
+def _item(
+    ns: str, ep: int, depth: int, q: Question, repeats: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """One question's row. The label is the majority of its repeats' labels and
+    each flag the majority of the answered repeats (a tie is False), so an item
+    that abstains as often as it answers is wrong. `error` when no repeat
+    answered."""
+    labels = [r["label"] for r in repeats]
+    row = {
+        "namespace": ns,
         "ep": ep,
         "depth": depth,
-        "source": ans.get("source"),
-        "has_latest": has_latest,
-        "has_stale": has_stale,
-        "clean_correct": has_latest and not has_stale,
-        "abstain": not has_any,
-        "answer": answer[:120],
+        "kind": q.kind,
+        "question": q.text,
+        "as_of": q.as_of,
+        "gold": q.gold,
+        "gold_facts": list(q.gold_facts),
+        "superseding_write": q.superseding_write,
+        "label": majority_label(labels),
+        "labels": labels,
+        "repeats": repeats,
     }
+    answered = [r for r in repeats if "error" not in r]
+    if not answered:
+        return {**row, "error": repeats[0]["error"]}
+    return {**row, **{f: majority_label([r[f] for r in answered]) == "CORRECT" for f in FLAGS}}
+
+
+def gate_pairs(
+    rows: Iterable[dict[str, Any]],
+) -> tuple[dict[Any, list[str]], dict[Any, list[str]], dict[Any, str]]:
+    """The paired gate's arms from question rows: A the one-fact kind, B the
+    two-fact kind of the same (episode, depth, time), where time is today or
+    as-of. A row that errored is left out, so its item is not paired. The
+    clusters are episodes: one coined entity serves every depth."""
+    a: dict[Any, list[str]] = {}
+    b: dict[Any, list[str]] = {}
+    clusters: dict[Any, str] = {}
+    for r in rows:
+        if r.get("error"):
+            continue
+        key = (r["ep"], r["depth"], "asof" if r["kind"].startswith("asof") else "current")
+        (b if r["kind"].endswith("_2hop") else a)[key] = r["labels"]
+        clusters[key] = str(r["ep"])
+    return a, b, clusters
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
@@ -207,91 +448,265 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--namespace", default="pi-bench", help="namespace prefix")
     p.add_argument("--episodes", type=int, default=20)
     p.add_argument("--depths", default="1,2,5,10,15,20,30")
+    p.add_argument(
+        "--kinds",
+        default="current",
+        help=f"comma-separated question kinds, of {', '.join(KINDS)}; a *_2hop kind writes "
+        "the ownership fact before the updates, an asof* kind is asked from depth 2",
+    )
     p.add_argument("--concurrency", type=int, default=4)
     p.add_argument(
         "--keep-namespaces", action="store_true", help="do not erase this run's namespaces"
     )
+    add_gate_arguments(p)  # --repeats / --gate* / --credit / --judge-calibration
     p.add_argument(
-        "--credit",
-        action="store_true",
-        help="send the server's crediting default (ask reinforce) instead of the "
-        "evaluation-read field",
+        "--out", default="", help="JSONL: a header line, then one line per namespace and question"
     )
-    return p.parse_args(argv)
+    p.add_argument(
+        "--audit-out",
+        default="",
+        help="write supersession_audit's record of this run's namespaces, read from "
+        "ClickHouse through the server's .env before they are erased",
+    )
+    p.add_argument(
+        "--dry",
+        action="store_true",
+        help="contact no server: two scripted readers check the scorer; the gate and "
+        "--out run as in a real run",
+    )
+    args = p.parse_args(argv)
+    args.kinds = [k.strip() for k in args.kinds.split(",") if k.strip()]
+    if unknown := sorted(set(args.kinds) - set(KINDS)):
+        p.error(f"--kinds: unknown {', '.join(unknown)}; choose from {', '.join(KINDS)}")
+    if args.dry and args.audit_out:
+        p.error("--audit-out reads the run's namespaces from ClickHouse; --dry writes none")
+    return args
 
 
-def _row(depth: int, res: list[dict]) -> dict:
+def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
     ok = [r for r in res if not r.get("error")]
     n = max(1, len(ok))
+
+    def rate(flag: str) -> float:
+        return 100 * sum(r[flag] for r in ok) / n
+
     return {
         "depth": depth,
+        "kind": kind,
         "n": len(ok),
         "errors": len(res) - len(ok),
-        "accuracy": 100 * sum(r["has_latest"] for r in ok) / n,
-        "stale_rate": 100 * sum(r["has_stale"] for r in ok) / n,
-        "clean_correct": 100 * sum(r["clean_correct"] for r in ok) / n,
-        "abstain": 100 * sum(r["abstain"] for r in ok) / n,
+        "accuracy": rate("has_gold"),
+        "stale_rate": rate("has_stale"),
+        "later_rate": rate("has_later"),
+        "clean_correct": rate("clean_correct"),
+        "abstain": rate("abstain"),
+        "flip_rate": flip_rate(r["labels"] for r in ok),
     }
+
+
+_HEAD = (
+    "depth  kind            n  accuracy  stale_rate  later_rate  clean_correct  abstain  flip_rate"
+)
+
+
+def _line(row: dict) -> str:
+    flip = "-" if row["flip_rate"] is None else f"{100 * row['flip_rate']:.1f}%"
+    return (
+        f"{row['depth']:5d}  {row['kind']:<12}  {row['n']:3d}  {row['accuracy']:7.1f}%  "
+        f"{row['stale_rate']:9.1f}%  {row['later_rate']:9.1f}%  {row['clean_correct']:12.1f}%  "
+        f"{row['abstain']:6.1f}%  {flip:>9}   errs={row['errors']}"
+    )
+
+
+Episode = Callable[[int, int], Awaitable[list[dict[str, Any]]]]
+
+
+async def _run_depths(
+    args: argparse.Namespace, depths: list[int], episode: Episode
+) -> tuple[list[dict[str, Any]], list[dict]]:
+    """Each depth's episodes through `episode(ep, depth)`, with the depth's table
+    lines printed as it finishes: (question rows, table rows)."""
+    print(_HEAD)
+    items: list[dict[str, Any]] = []
+    table: list[dict] = []
+    for depth in depths:
+        done = await asyncio.gather(*[episode(ep, depth) for ep in range(args.episodes)])
+        at_depth = [row for rows in done for row in rows]
+        items.extend(at_depth)
+        for kind in KINDS:
+            of_kind = [r for r in at_depth if r["kind"] == kind]
+            if of_kind:
+                table.append(_row(depth, of_kind, kind))
+                print(_line(table[-1]))
+    return items, table
+
+
+def _finish(
+    args: argparse.Namespace,
+    run_id: str,
+    instrument: dict[str, object],
+    items: list[dict[str, Any]],
+    table: list[dict],
+) -> int:
+    """The headline, the gate and `--out` of a run's rows. Returns 1 when every
+    episode errored."""
+    hi = [r for r in table if r["kind"] == "current" and r["depth"] >= 10]
+    if hi:
+        avg_stale = sum(r["stale_rate"] for r in hi) / len(hi)
+        print(f"\nPI stale-retrieval rate at depth>=10 (mean): {avg_stale:.1f}%")
+    gate = None
+    if args.gate:
+        a, b, clusters = gate_pairs(items)
+        if set(a) & set(b):
+            gate = gate_from_args(args, a, b, clusters=clusters)
+            print("\nA = the one-fact question, B = the two-fact question of the same item")
+            print("\n".join(gate.lines()))
+        else:
+            # An empty pair has a lower bound of 0, which would read as a pass.
+            print("\ngate: no item answered as both a one-fact and a two-fact question")
+    if args.out:
+        # The header records what was measured: not the credential, the
+        # server's address or this machine's paths.
+        unrecorded = ("token", "base_url", "out", "audit_out")
+        flags = {k: v for k, v in vars(args).items() if k not in unrecorded}
+        header = {
+            "record": "header",
+            "run_id": run_id,
+            "flags": flags,
+            "instrument": instrument,
+            "gate": gate.as_dict() if gate else None,
+        }
+        with open(args.out, "w", encoding="utf-8") as f:
+            for record in (header, *({"record": "question", **r} for r in items)):
+                f.write(json.dumps(record) + "\n")
+        print(f"wrote {args.out}")
+    if table and not any(r["n"] for r in table):
+        print("every episode errored: no measurement was taken", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _scripted_post(
+    ep: int, depth: int, kinds: Iterable[str], pick: Callable[[Question], str]
+) -> Post:
+    """The server of a `--dry` episode: every write succeeds and every ask is
+    answered with the value `pick` names for its question."""
+    asked = {(q.text, q.as_of): q for q in questions(ep, depth, kinds)}
+
+    async def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path != "/v1/memory.ask":
+            return {}
+        q = asked[(body["query"], body.get("as_of"))]
+        return {"answer": f"The assigned module is {pick(q)}.", "source": "scripted"}
+
+    return post
+
+
+async def _dry(args: argparse.Namespace, depths: list[int], run_id: str) -> int:
+    """`--dry`: the run with scripted readers in place of the server. The first
+    answers every question with its gold and must score clean on all of them;
+    the second answers with another value of the episode and must score clean on
+    none at depth 2 and up (depth 1 has no other value). The gate and `--out`
+    read the first reader's rows."""
+
+    def reader(pick: Callable[[Question], str]) -> Episode:
+        async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
+            return await run_episode(
+                _scripted_post(ep, depth, args.kinds, pick),
+                f"{args.namespace}-{run_id}-d{depth}-e{ep}",
+                args.org,
+                ep,
+                depth,
+                1,
+                args.credit,
+                args.kinds,
+                args.repeats,
+            )
+
+        return episode
+
+    print("dry run: no server. Scripted reader 1 answers the gold value:")
+    gold, table = await _run_depths(args, depths, reader(lambda q: q.gold))
+    print("\nScripted reader 2 answers another value of the episode:")
+    other, _ = await _run_depths(
+        args, depths, reader(lambda q: next(iter(q.earlier + q.later), ""))
+    )
+    code = _finish(args, run_id, run_metadata({}), gold, table)
+    missed = sum(not r["clean_correct"] for r in gold)
+    passed = sum(r["clean_correct"] for r in other if r["depth"] >= 2)
+    if missed or passed:
+        print(
+            f"dry self-check failed: {missed} gold answer(s) not clean, "
+            f"{passed} answer(s) with another value clean",
+            file=sys.stderr,
+        )
+        return 1
+    print("\ndry self-check passed: gold answers are clean, answers with another value are not")
+    return code
 
 
 async def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
+    depths = [int(x) for x in args.depths.split(",") if x.strip()]
+    run_id = uuid.uuid4().hex[:6]
+    if args.dry:
+        return await _dry(args, depths, run_id)
     tok = args.token
     if not tok:
         print("need --token or LOOM_API_KEY", file=sys.stderr)
         return 2
-    depths = [int(x) for x in args.depths.split(",") if x.strip()]
     sem = asyncio.Semaphore(args.concurrency)
-    run_id = uuid.uuid4().hex[:6]
 
-    print("depth  n  accuracy  stale_rate  clean_correct  abstain")
-    rows = []
     async with httpx.AsyncClient() as cl:
+        health = await cl.get(args.base_url + "/v1/health", timeout=5.0)
+        if health.status_code != 200:
+            print(f"server unhealthy: {health.status_code}", file=sys.stderr)
+            return 2
+        instrument = run_metadata(health.json())
+
+        async def send(path: str, body: dict[str, Any]) -> dict[str, Any]:
+            return await _post(cl, args.base_url, path, body, tok)
 
         async def post(path: str, body: dict) -> dict:
-            out = await _post(cl, args.base_url, path, body, tok)
+            out = await send(path, body)
             if out.get("_err"):
                 raise RuntimeError(f"{path}: {out}")
             return out
 
-        async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
-            for depth in depths:
-                # ONE entity per namespace: the PI paradigm isolates a single
-                # entity per episode. Near-identical template sentences of
-                # different entities in one namespace sit above the conflict
-                # threshold (only the subject differs) and flag each other,
-                # which is a bench artifact, not same-entity interference.
-                async def _one(ep, depth=depth):
-                    ns = f"{args.namespace}-{run_id}-d{depth}-e{ep}"
-                    remember_bench_namespace(args.org, ns)
-                    await register_bench_namespace(
-                        post,
-                        org=args.org,
-                        namespace=ns,
-                        description=f"PI depth {depth} episode {ep}",
-                        keep=args.keep_namespaces,
-                    )
-                    async with sem:
-                        return await run_episode(
-                            cl, args.base_url, tok, ns, args.org, ep, depth, 1, args.credit
-                        )
-
-                row = _row(depth, await asyncio.gather(*[_one(ep) for ep in range(args.episodes)]))
-                print(
-                    f"{depth:5d}  {row['n']:2d}  {row['accuracy']:7.1f}%  "
-                    f"{row['stale_rate']:8.1f}%  {row['clean_correct']:11.1f}%  "
-                    f"{row['abstain']:6.1f}%   errs={row['errors']}"
+        # ONE entity per namespace: the PI paradigm isolates a single
+        # entity per episode. Near-identical template sentences of
+        # different entities in one namespace sit above the conflict
+        # threshold (only the subject differs) and flag each other,
+        # which is a bench artifact, not same-entity interference.
+        async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
+            ns = f"{args.namespace}-{run_id}-d{depth}-e{ep}"
+            remember_bench_namespace(args.org, ns)
+            await register_bench_namespace(
+                post,
+                org=args.org,
+                namespace=ns,
+                description=f"PI depth {depth} episode {ep}",
+                keep=args.keep_namespaces,
+            )
+            async with sem:
+                return await run_episode(
+                    send, ns, args.org, ep, depth, 1, args.credit, args.kinds, args.repeats
                 )
-                rows.append(row)
-    # headline
-    hi = [r for r in rows if r["depth"] >= 10]
-    if hi:
-        avg_stale = sum(r["stale_rate"] for r in hi) / len(hi)
-        print(f"\nPI stale-retrieval rate at depth>=10 (mean): {avg_stale:.1f}%")
-    if rows and not any(r["n"] for r in rows):
-        print("every episode errored: no measurement was taken", file=sys.stderr)
-        return 1
-    return 0
+
+        async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
+            items, table = await _run_depths(args, depths, episode)
+            # The table, the gate and --out come first: a failed audit keeps the answers.
+            code = _finish(args, run_id, instrument, items, table)
+            if args.audit_out:
+                # Inside the block: its exit erases the versions the audit reads.
+                record = await supersession_audit.audit(
+                    args.org, sorted({r["namespace"] for r in items}), days=1, sample=0
+                )
+                Path(args.audit_out).write_text(
+                    json.dumps(record, indent=1, default=str), encoding="utf-8"
+                )
+                print(f"wrote {args.audit_out}")
+    return code
 
 
 if __name__ == "__main__":
