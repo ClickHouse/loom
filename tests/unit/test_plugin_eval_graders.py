@@ -144,7 +144,10 @@ def test_the_good_agents_calls_pass_every_scored_grader_of_a_memory_case(case: s
     that follows the skill then fails the case. The stream holds no op of the
     research note's task, so that case's graders read no call: an absence grader
     passes, and a grader with a `min` above 0 fails until the stream holds the
-    task. A grader with `arm: with-only` is not scored and is left out."""
+    task and `_good_agent_calls` gives that case its ops. The split at
+    `_REVIEW_BATCH` names the review batch alone and gives every other op to the
+    alert investigation, so it must name the research note's task too. A grader
+    with `arm: with-only` is not scored and is left out."""
     calls = _good_agent_calls(case)
     failed: list[str] = []
     for path in sorted((_MEMORY_CASES / case / "graders").glob("*.md")):
