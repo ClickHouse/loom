@@ -65,6 +65,7 @@ from server.identity.app.grants import (
     create_grant,
     enforce_code_ceiling,
     enforce_principal_target,
+    grant_stored,
 )
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
@@ -175,17 +176,14 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
 
 
 async def _granted(input: GrantsInviteInput, subject: str) -> GrantsInviteOutput:
-    from server.auth.aliases import canonical_subject
-
-    # Where `create_grant` writes it: an email-shaped handle another account verified moves
-    # onto that account's handle, and the answer names the same one.
-    subject = await canonical_subject(input.org, subject)
-    await create_grant(
+    # The answer names the subject the row is stored under: an email-shaped handle another
+    # account verified moves onto that account's handle.
+    _, stored = await grant_stored(
         GrantsCreateInput(
             org=input.org, namespace=input.namespace, subject=subject, role=input.role
         )
     )
-    return GrantsInviteOutput(outcome="granted", role=input.role, subject=subject)
+    return GrantsInviteOutput(outcome="granted", role=input.role, subject=stored)
 
 
 async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> bool:

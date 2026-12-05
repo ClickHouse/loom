@@ -199,10 +199,7 @@ async def create_grant(
     not write over, checked on the row read under the grant's claim. `issuer`
     is stamped as `granted_by` in place of the caller: the maker of an
     invitation the caller accepts."""
-    await enforce_code_ceiling(input.org, input.namespace, input.role)
-    enforce_principal_target(input.namespace, input.subject)
-    async with _group_held(input.org, input.subject):
-        now = await _create_grant(input, may_replace, issuer)
+    now, _ = await grant_stored(input, may_replace, issuer=issuer)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
@@ -212,12 +209,27 @@ async def create_grant(
     )
 
 
+async def grant_stored(
+    input: GrantsCreateInput,
+    may_replace: Callable[[GrantState], None] | None = None,
+    *,
+    issuer: str | None = None,
+) -> tuple[datetime, str]:
+    """`create_grant`'s write: when it was granted, and the subject the row is stored
+    under, which `grants.create` does not answer."""
+    await enforce_code_ceiling(input.org, input.namespace, input.role)
+    enforce_principal_target(input.namespace, input.subject)
+    async with _group_held(input.org, input.subject):
+        return await _create_grant(input, may_replace, issuer)
+
+
 async def _create_grant(
     input: GrantsCreateInput,
     may_replace: Callable[[GrantState], None] | None,
     issuer: str | None = None,
-) -> datetime:
-    """`grants.create`'s write and what follows it; returns when it was granted."""
+) -> tuple[datetime, str]:
+    """`grants.create`'s write and what follows it; returns when it was granted and the
+    subject it was written under."""
     # A grant to a verified email is written under its account's login handle, so the
     # person keeps one row; any other spelling is written as typed. The downgrade
     # guard reads that same row.
@@ -231,7 +243,7 @@ async def _create_grant(
         from server.code.app.index import maintainers
 
         await maintainers.sync_quietly(input.org, input.namespace)
-    return now
+    return now, subject
 
 
 async def _write_or_lower(

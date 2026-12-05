@@ -174,8 +174,8 @@ def _mail_server(raw: str) -> str:
     """`raw` when a send can connect to it: `smtps://` or `smtp://`, a host and, if one is
     given, a port from 1 to 65535."""
     if raw:
-        u = urlsplit(raw)
         try:
+            u = urlsplit(raw)
             port_ok = u.port is None or u.port > 0
             ok = u.scheme in ("smtp", "smtps") and bool(u.hostname) and port_ok
         except ValueError:
