@@ -109,7 +109,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Library also carries the place it shows (`?collection=`, or `?place=all`).
   knowledge: ["doc", "collection", "place"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
-  // The Runs page also carries its agent filter, so a link opens on one agent's runs.
+  // The Runs page also starts its agent filter from the address (`?agent=`), so a link
+  // opens on one agent's runs.
   runs: ["run", "agent"],
   // The skill whose page is open (`?skill=builtin/<name>`) and the tab open on it.
   skills: ["skill", "tab"],
