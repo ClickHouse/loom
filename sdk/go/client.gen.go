@@ -857,6 +857,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorLastPass is a model used by Loom operations.
+type CuratorLastPass = wire.CuratorLastPass
+
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer
 
@@ -1579,6 +1582,24 @@ type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInpu
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSuitesGetInput is the request to knowledge.suites.get.
+type KnowledgeSuitesGetInput = wire.KnowledgeSuitesGetInput
+
+// KnowledgeSuitesGetOutput is the response from knowledge.suites.get.
+type KnowledgeSuitesGetOutput = wire.KnowledgeSuitesGetOutput
+
+// KnowledgeSuitesListInput is the request to knowledge.suites.list.
+type KnowledgeSuitesListInput = wire.KnowledgeSuitesListInput
+
+// KnowledgeSuitesListOutput is the response from knowledge.suites.list.
+type KnowledgeSuitesListOutput = wire.KnowledgeSuitesListOutput
+
+// KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
+type KnowledgeSuitesPublishInput = wire.KnowledgeSuitesPublishInput
+
+// KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
+type KnowledgeSuitesPublishOutput = wire.KnowledgeSuitesPublishOutput
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
@@ -3002,6 +3023,12 @@ type SkillCheckOutput = wire.SkillCheckOutput
 // SkillCurrent is a model used by Loom operations.
 type SkillCurrent = wire.SkillCurrent
 
+// SkillDeleteInput is the request to skill.delete.
+type SkillDeleteInput = wire.SkillDeleteInput
+
+// SkillDeleteOutput is the response from skill.delete.
+type SkillDeleteOutput = wire.SkillDeleteOutput
+
 // SkillFile is a model used by Loom operations.
 type SkillFile = wire.SkillFile
 
@@ -3067,6 +3094,45 @@ type SourceRef = wire.SourceRef
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
+
+// StewardshipAssignInput is the request to stewardship.assign.
+type StewardshipAssignInput = wire.StewardshipAssignInput
+
+// StewardshipAssignOutput is the response from stewardship.assign.
+type StewardshipAssignOutput = wire.StewardshipAssignOutput
+
+// StewardshipCounts is a model used by Loom operations.
+type StewardshipCounts = wire.StewardshipCounts
+
+// StewardshipGetInput is the request to stewardship.get.
+type StewardshipGetInput = wire.StewardshipGetInput
+
+// StewardshipGetOutput is the response from stewardship.get.
+type StewardshipGetOutput = wire.StewardshipGetOutput
+
+// StewardshipItem is a model used by Loom operations.
+type StewardshipItem = wire.StewardshipItem
+
+// StewardshipListInput is the request to stewardship.list.
+type StewardshipListInput = wire.StewardshipListInput
+
+// StewardshipListOutput is the response from stewardship.list.
+type StewardshipListOutput = wire.StewardshipListOutput
+
+// StewardshipReview is a model used by Loom operations.
+type StewardshipReview = wire.StewardshipReview
+
+// StewardshipReviewRow is a model used by Loom operations.
+type StewardshipReviewRow = wire.StewardshipReviewRow
+
+// SuiteCase is a model used by Loom operations.
+type SuiteCase = wire.SuiteCase
+
+// SuiteHead is a model used by Loom operations.
+type SuiteHead = wire.SuiteHead
+
+// SuiteOrigin is a model used by Loom operations.
+type SuiteOrigin = wire.SuiteOrigin
 
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
@@ -3534,6 +3600,7 @@ type Client struct {
 	Run              RunService
 	Session          SessionService
 	Skill            SkillService
+	Stewardship      StewardshipService
 	Task             TaskService
 	Tracker          TrackerService
 	UI               UIService
@@ -3584,6 +3651,7 @@ func (c *Client) initServices() {
 	c.Run = RunService{client: &c.clientTransport}
 	c.Session = SessionService{client: &c.clientTransport}
 	c.Skill = SkillService{client: &c.clientTransport}
+	c.Stewardship = StewardshipService{client: &c.clientTransport}
 	c.Task = TaskService{client: &c.clientTransport}
 	c.Tracker = TrackerService{client: &c.clientTransport}
 	c.UI = UIService{client: &c.clientTransport}
@@ -3710,6 +3778,9 @@ type SessionService struct{ client *clientTransport }
 
 // SkillService provides the operations on Client.Skill.
 type SkillService struct{ client *clientTransport }
+
+// StewardshipService provides the operations on Client.Stewardship.
+type StewardshipService struct{ client *clientTransport }
 
 // TaskService provides the operations on Client.Task.
 type TaskService struct{ client *clientTransport }
@@ -6223,6 +6294,44 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
 }
 
+// SuitesGet calls knowledge.suites.get.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesGet(ctx context.Context, suite string, opts ...Option[KnowledgeSuitesGetInput]) (*KnowledgeSuitesGetOutput, error) {
+	in := applyOptions(opts)
+	in.Suite = suite
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesGetOutput](s.client, ctx, "knowledge.suites.get", in)
+}
+
+// SuitesList calls knowledge.suites.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesList(ctx context.Context, opts ...Option[KnowledgeSuitesListInput]) (*KnowledgeSuitesListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesListOutput](s.client, ctx, "knowledge.suites.list", in)
+}
+
+// SuitesPublish calls knowledge.suites.publish.
+func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesPublishInput) (*KnowledgeSuitesPublishOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesPublishOutput](s.client, ctx, "knowledge.suites.publish", in)
+}
+
 // Synthesize calls knowledge.synthesize.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) Synthesize(ctx context.Context, task string, opts ...Option[KnowledgeSynthesizeInput]) (*KnowledgeSynthesizeOutput, error) {
@@ -8525,6 +8634,20 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
 }
 
+// Delete calls skill.delete.
+// Use WithInput to supply additional request fields.
+func (s SkillService) Delete(ctx context.Context, name string, opts ...Option[SkillDeleteInput]) (*SkillDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillDeleteOutput](s.client, ctx, "skill.delete", in)
+}
+
 // Get calls skill.get.
 // Use WithInput to supply additional request fields.
 func (s SkillService) Get(ctx context.Context, name string, opts ...Option[SkillGetInput]) (*SkillGetOutput, error) {
@@ -8561,6 +8684,53 @@ func (s SkillService) Save(ctx context.Context, in SkillSaveInput) (*SkillSaveOu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillSaveOutput](s.client, ctx, "skill.save", in)
+}
+
+// Assign calls stewardship.assign.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Assign(ctx context.Context, targetKind string, opts ...Option[StewardshipAssignInput]) (*StewardshipAssignOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipAssignOutput](s.client, ctx, "stewardship.assign", in)
+}
+
+// Get calls stewardship.get.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Get(ctx context.Context, targetKind string, opts ...Option[StewardshipGetInput]) (*StewardshipGetOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipGetOutput](s.client, ctx, "stewardship.get", in)
+}
+
+// List calls stewardship.list.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) List(ctx context.Context, opts ...Option[StewardshipListInput]) (*StewardshipListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipListOutput](s.client, ctx, "stewardship.list", in)
 }
 
 // Accept calls task.accept.

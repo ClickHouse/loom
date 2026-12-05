@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from server.identity.domain.skill_state import DRAFT, REJECTED, SAVE, Row, SkillState
+from server.identity.domain.skill_state import DRAFT, REJECTED, Row, SkillState
 from server.memory.domain.trust import PROCESS_PREFIX
 
 SKILLS_MAX = 200  # not a setting: the per-namespace bound a save's refusal names
@@ -52,14 +52,11 @@ def saved_by_person(row: Row) -> bool:
 
 
 def bound_refusal(
-    name: str,
-    states: Mapping[str, SkillState],
-    rows: Sequence[Row],
-    *,
-    service_account: bool,
+    name: str, states: Mapping[str, SkillState], *, service_account: bool
 ) -> Refusal | None:
     """The bound a save of `name` would break, None when it may write. `states` is the
-    fold of each skill the namespace's rows name, `rows` the rows of `name`."""
+    fold of each skill the namespace's rows name. A deleted revision counts under no
+    bound from its `delete` row on, whether or not its rows have left the table."""
     state = states.get(name)
     exists = state is not None and state.latest_revision > 0
     if not exists and sum(1 for s in states.values() if s.latest_revision) >= SKILLS_MAX:
@@ -68,7 +65,7 @@ def bound_refusal(
             f"the namespace holds {SKILLS_MAX} skills, the most it may; delete one with "
             "`skill.delete` to save another",
         )
-    if sum(1 for row in rows if row["act"] == SAVE) >= SAVES_MAX:
+    if state is not None and len(state.revisions) >= SAVES_MAX:
         return Refusal(
             "revisions_max",
             f"the skill holds {SAVES_MAX} saved revisions, the most it may; delete "

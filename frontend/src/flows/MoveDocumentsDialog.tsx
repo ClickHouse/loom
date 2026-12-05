@@ -4,7 +4,9 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { moveKnowledge, type KnowledgeMoveResult, type MoveRefusal } from "../api";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui";
+import { CollectionsListNote } from "../components/ui/CollectionsListNote";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import type { CollectionsListState } from "../lib/collections";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 
@@ -72,7 +74,7 @@ export function MoveDocumentsDialog({
   places: MovePlace[];
   /** The collections are still being read, their read failed, or there are more than the
    *  Library reads: `places` may lack some. */
-  placesReading?: "loading" | "failed" | "truncated" | null;
+  placesReading?: CollectionsListState;
   /** The place it opens on (a drop on the Library's tree); none picked otherwise. */
   initialTo?: string;
   /** Add to collection uses the same relocation, with only collection destinations. */
@@ -170,15 +172,7 @@ export function MoveDocumentsDialog({
             ))}
           </Select>
           {target && <p className="text-sm text-text-muted">{sharing(target)}</p>}
-          {placesReading === "loading" && <p className="text-sm text-text-muted">Reading the collections…</p>}
-          {placesReading === "failed" && (
-            <p className="text-sm text-text-muted">The collections could not be read, so they are not listed here.</p>
-          )}
-          {placesReading === "truncated" && (
-            <p className="text-sm text-text-muted">
-              Not every collection is listed: there are more than the Library reads.
-            </p>
-          )}
+          <CollectionsListNote state={placesReading} />
           {destinations.length === 0 && !placesReading && (
             <p className="text-sm text-text-muted">
               {adding

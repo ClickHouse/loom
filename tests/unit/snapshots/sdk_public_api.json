@@ -1064,6 +1064,18 @@
               "body",
               "options"
             ],
+            "suites_get": [
+              "body",
+              "options"
+            ],
+            "suites_list": [
+              "body",
+              "options"
+            ],
+            "suites_publish": [
+              "body",
+              "options"
+            ],
             "synthesize": [
               "body",
               "options"
@@ -1808,6 +1820,10 @@
               "body",
               "options"
             ],
+            "delete": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"
@@ -1817,6 +1833,23 @@
               "options"
             ],
             "save": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "stewardship": {
+          "class": "StewardshipOps",
+          "methods": {
+            "assign": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
               "body",
               "options"
             ]

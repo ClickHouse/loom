@@ -1326,6 +1326,34 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
     mixed-version gate does not check this rule.
 
+86. **Regression suites** (`loom.knowledge_suites`, migration
+    `130_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
+    namespace erasure it runs has no step for the table. So `knowledge.suites.publish`
+    answers 503 `OVERLOADED` while any live replica of any deployment on the store is
+    below schema version 130, or no heartbeat has been read (`machines.fleet_at`): no
+    suite is written until every replica can erase one. `knowledge.suites.get` and
+    `knowledge.suites.list` are not held. A rollback after suites exist leaves the rows
+    in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that
+    erasure again once N serves
+    ([regression suites](regression-suites.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)). The three case kinds ship
+    together: a later kind is a value N-1 would refuse to read back, so it takes two
+    releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
+    mixed-version gate does not.
+
+87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
+    N-1's erasure saga has no step for the table. So while any live replica's schema
+    version is below 132, or no heartbeat has been read, N refuses `stewardship.assign`
+    with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are
+    served, and N-1 serves none of the three. No row exists before the fleet is on N,
+    so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
+    erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
+    them; request it again once N serves alone
+    ([stewardship](stewardship.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
+    not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

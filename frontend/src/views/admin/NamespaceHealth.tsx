@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
+import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   EXTRACTION_LIMIT,
@@ -24,6 +25,9 @@ const CALIBRATION_FROM: Record<string, string> = {
   scalar: "the default settings",
 };
 
+// The windows the memory report is read over, in days.
+const WINDOW_DAYS = [7, 30, 90, 365];
+
 type Read<T> = { value: T } | { error: unknown } | null;
 
 /** One read per section, so a failed one leaves the others on screen. */
@@ -43,22 +47,43 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, deps: unknown[]):
 }
 
 /**
- * One namespace's own health: how much of what it stores is ever recalled
- * (memory.health), the similarity gates its searches run under (calibration.get), and
- * its newest extraction batches (memory.extraction_status).
+ * One namespace's own health: how much of what it stores is recalled within the window
+ * picked above the report (memory.health), the similarity gates its searches run under
+ * (calibration.get), and its newest extraction batches (memory.extraction_status).
  */
 export function NamespaceHealthPanel() {
   const identity = useIdentity();
   const deps = [identity.org, identity.namespace];
-  const [health, rereadHealth] = useRead((signal) => getMemoryHealth(identity, { signal }), deps);
+  const [windowDays, setWindowDays] = useState(30);
+  const [health, rereadHealth] = useRead(
+    (signal) => getMemoryHealth(identity, { silentAfterDays: windowDays, signal }),
+    [...deps, windowDays],
+  );
   const [calibration, rereadCalibration] = useRead((signal) => getCalibration(identity, { signal }), deps);
   const [batches, rereadBatches] = useRead((signal) => getExtractionBatches(identity, { signal }), deps);
 
   return (
     <div className="space-y-6">
-      {section(health, "memory report", rereadHealth, (h) => (
-        <MemoryReport health={h} />
-      ))}
+      {/* The select sits outside the report's states: it stays usable while a read runs
+          and after one failed. */}
+      <div className="space-y-3">
+        <Select
+          label="Window"
+          orientation="horizontal"
+          value={String(windowDays)}
+          onSelect={(value) => setWindowDays(Number(value))}
+          className="w-56"
+        >
+          {WINDOW_DAYS.map((days) => (
+            <Select.Item key={days} value={String(days)}>
+              {days} days
+            </Select.Item>
+          ))}
+        </Select>
+        {section(health, "memory report", rereadHealth, (h) => (
+          <MemoryReport health={h} />
+        ))}
+      </div>
       {section(calibration, "search gates", rereadCalibration, (c) => (
         <SearchGates calibration={c} />
       ))}
@@ -76,14 +101,21 @@ function section<T>(read: Read<T>, things: string, retry: () => void, show: (val
 }
 
 function MemoryReport({ health }: { health: MemoryHealth }) {
+  // A share of the live rows, not of the silent ones; an empty namespace has none to divide by.
+  const olderShare = health.live > 0 ? Math.round((health.silent_older / health.live) * 100) : 0;
   return (
-    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+    <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
       <Stat label="Live memories" value={health.live.toLocaleString()} />
       <Stat label="Ever recalled" value={health.recalled_ever.toLocaleString()} />
       <Stat
         label="Silent"
         value={`${Math.round(health.silent_share * 100)}%`}
         hint={`not recalled in ${health.silent_after_days} days`}
+      />
+      <Stat
+        label="Silent the whole window"
+        value={health.silent_older.toLocaleString()}
+        hint={`${olderShare}% of live · older than ${health.silent_after_days} days and not recalled in them`}
       />
       <Stat label="Expiring in 7 days" value={health.staleness.expiring_7d.toLocaleString()} />
     </div>

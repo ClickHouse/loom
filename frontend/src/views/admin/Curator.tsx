@@ -3,7 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
 import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
 import { Table } from "@clickhouse/click-ui/Table";
-import { getMemoryById } from "../../api";
+import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   curatorStatus,
   type CuratorFinding,
@@ -12,10 +12,10 @@ import {
   type CuratorProposals,
   type CuratorStatus,
 } from "../../api/curator";
-import { Loading, Panel, SectionHeading, Stat } from "../../components/ui";
+import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { errorLine } from "../../lib/errorWords";
-import { fmtInt } from "../../lib/format";
+import { fmtInt, listTimeTitle, parseChTime, relativeTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
@@ -62,6 +62,116 @@ function Card({ title, actions, children }: { title: string; actions?: ReactNode
 }
 
 const Line = ({ children }: { children: ReactNode }) => <p className="m-0 text-sm text-text-muted">{children}</p>;
+
+/** How a pass ended, by the server's code. A code this build has no words for is shown as
+ *  it is. */
+const OUTCOMES: Record<string, string> = {
+  ok: "counted every section",
+  time_bound: "reached its time limit and counted part of the sections",
+  mode_changed: "stopped when the mode was turned off",
+  erasure: "kept no count, because an erasure reached the namespace",
+  error: "a read failed",
+  abandoned: "it never finished",
+};
+
+/** What the tab says of a pass: when it started and how it ended. */
+interface PassFacts {
+  startedAt: string;
+  status: string;
+  outcome: string;
+}
+
+/** The newest pass in one line. */
+function LastPass({ pass }: { pass: PassFacts }) {
+  const how = OUTCOMES[pass.outcome] ?? pass.outcome;
+  const ended =
+    pass.status === "active"
+      ? "still running"
+      : pass.status === "failed"
+        ? `failed: ${how || "no reason recorded"}`
+        : how;
+  return (
+    <Line>
+      Last pass <ListTime time={pass.startedAt} />
+      {ended && `: ${ended}`}
+    </Line>
+  );
+}
+
+/** When the state's pass is due: relative, with the UTC time beside it. A time that is not
+ *  ahead reads "now", since the worker's next tick takes the pass; `late` says how long ago
+ *  it was due, which only the overdue state does. */
+function due(time: string | null | undefined, late: boolean): string {
+  const at = parseChTime(time);
+  if (!at) return "soon";
+  // Within a second ahead is the two clocks' skew, as `relativeTime` reads it.
+  if (!late && at.getTime() - Date.now() <= 1000) return "now";
+  return `${relativeTime(time)} (${listTimeTitle(time)})`;
+}
+
+/** What each state says, and the badge that leads it. A state this build has no words for
+ *  draws the last pass and the link alone. */
+const STATES: Record<
+  string,
+  { badge: string; tone: "neutral" | "success" | "info" | "warning" | "danger"; say: (dueAt: string) => string }
+> = {
+  off: {
+    badge: "Off",
+    tone: "neutral",
+    say: () =>
+      "No scheduled pass reads this namespace. With the mode Findings only, a pass counts what this tab lists and records that it ran; it calls no model. The findings below are computed each time the tab opens, in either mode.",
+  },
+  deployment_off: {
+    badge: "Not running",
+    tone: "neutral",
+    say: () =>
+      "An operator has not turned the curator on for this deployment, so no scheduled pass runs. The findings below are computed each time the tab opens.",
+  },
+  waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
+  overdue: {
+    badge: "Overdue",
+    tone: "warning",
+    say: (at) => `A pass was due ${at}. The worker is behind or stopped.`,
+  },
+  failed: { badge: "Failed", tone: "danger", say: (at) => `The last pass failed. The next is due ${at}.` },
+  ok: { badge: "On", tone: "success", say: (at) => `The next pass is due ${at}.` },
+};
+
+/** Whether the scheduled pass runs in the namespace, its newest pass, and the way to the
+ *  passes on the Runs page. A server that sends no state draws nothing. */
+function ScheduledPass({ status }: { status: CuratorStatus }) {
+  const navigate = useStore((s) => s.navigate);
+  if (!status.state) return null;
+  const words = STATES[status.state];
+  const last = status.last_pass;
+  return (
+    <Card
+      title="Scheduled pass"
+      actions={
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          onClick={() => navigate("runs", { query: { agent: PASS_AGENT } })}
+        >
+          Pass history
+        </Link>
+      }
+    >
+      <div className="space-y-2">
+        {words && (
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <Badge text={words.badge} state={words.tone} size="sm" />
+            <p className="m-0 min-w-0 flex-1 text-sm">
+              {words.say(due(status.next_due_at, status.state === "overdue"))}
+            </p>
+          </div>
+        )}
+        {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+      </div>
+    </Card>
+  );
+}
 
 /** The proposal queue in counts, with the way to the tab that decides them. */
 function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
@@ -242,15 +352,19 @@ function FindingsCard({
  * writes one of them. So a finding opens by its id: the fact's holder is read first, and
  * the drawer opens on that holder's row.
  *
- * It reads once when it opens, for a role that reaches the report. Any other role sees what
- * it needs and nothing is read. A deployment that does not serve the report says so in one
- * line.
+ * It reads once when it opens, for a role that reaches the report, and leads with whether
+ * the scheduled pass runs in the namespace. Any other role sees the role the report needs,
+ * under the newest pass the run list serves it: when it ran and how it ended. A deployment
+ * that does not serve the report says so in one line.
  */
 export function CuratorPanel() {
   const identity = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
   const reason = useOpReason("curator.status", identity.namespace);
+  // A pass's row is a run of the namespace, which a role below the report's can list.
+  const listsRuns = useOpReason("run.list", identity.namespace) === null;
+  const [newest, setNewest] = useState<PassFacts | null>(null);
   const [status, setStatus] = useState<CuratorStatus | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -280,6 +394,31 @@ export function CuratorPanel() {
 
   useAbortableEffect(
     (signal, live) => {
+      setNewest(null);
+      if (!reason || !listsRuns) return;
+      listRunsPage(
+        { org: identity.org, namespace: identity.namespace },
+        { agent: PASS_AGENT, limit: 1, fields: ["run_id", "agent", "status", "started_at", "metadata"], signal },
+      )
+        .then((page) => {
+          // A caller's run can carry the curator's name: only a pass's id makes a row one.
+          const row = page.runs.find(isPassRun);
+          if (!live() || !row) return;
+          const outcome = row.metadata?.outcome;
+          setNewest({
+            startedAt: row.started_at,
+            status: row.status,
+            outcome: typeof outcome === "string" ? outcome : "",
+          });
+        })
+        // The line is an extra under the role the report needs: a failed read leaves that alone.
+        .catch(() => {});
+    },
+    [identity.org, identity.namespace, reason, listsRuns],
+  );
+
+  useAbortableEffect(
+    (signal, live) => {
       if (!asked) return;
       const { finding } = asked;
       const say = (text: string) => live() && setUnopened({ finding, text });
@@ -298,7 +437,13 @@ export function CuratorPanel() {
     [asked],
   );
 
-  if (reason) return <Line>{reason}</Line>;
+  if (reason)
+    return (
+      <div className="space-y-2">
+        {newest && <LastPass pass={newest} />}
+        <Line>{reason}</Line>
+      </div>
+    );
   if (error)
     return isOpAbsent(error) ? (
       <Line>The curator's findings are not available on this deployment yet.</Line>
@@ -313,6 +458,7 @@ export function CuratorPanel() {
   const list = { onOpen: open, unopened };
   return (
     <div ref={nav} className="space-y-4">
+      <ScheduledPass status={status} />
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
       <FindingsCard title="Needs a second look" section={status.flagged} {...list} />
       <FindingsCard title="Out of date" section={status.stale} {...list} />
