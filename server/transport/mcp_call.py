@@ -215,14 +215,21 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     """A search naming another org has no default namespace there, so whatever its
     scope it addresses the caller's home among that org's fan-out, else its first.
     Reaching none there, it is refused as having nothing to search (`loom_search`
-    drops a namespace, so asking for one would loop). A fan-out it cannot read is
-    ledgered and raised, as there is no default to fall back to: a server fault, or
-    any error that is not Loom's, answers a 503; the caller's own (an org another
-    cell holds, a name past the limit) a tool error, as the gate's."""
+    drops a namespace, so asking for one would loop). The cell first checks that it
+    holds the org, as the gate would: another cell's org reads no namespaces here, so
+    the refusal would say there is nothing to search instead of where the org is. A
+    fan-out or tenancy check that fails is ledgered and raised, as there is no default
+    to fall back to: a server fault answers as raised, any error that is not Loom's a
+    503, and the caller's own (an org another cell holds, a name past the limit) a tool
+    error, as the gate's."""
+    from server.auth import tenancy
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
     try:
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so this
+        # answers only whether this cell holds it.
+        await tenancy.ensure_held(org, auth)
         fanout = await resolve_fanout(org)
     except Exception as e:  # any error is answered: not Loom's, as a 503
         err = (

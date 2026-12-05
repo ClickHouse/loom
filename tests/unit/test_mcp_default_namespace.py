@@ -633,6 +633,38 @@ def test_the_callers_own_fanout_error_in_another_org_answers_as_a_tool_error(
     assert rows == [raised.code]
 
 
+def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a cell, another cell's org reads no namespaces here: the search answers
+    WRONG_CELL, as the gate would, before an empty fan-out could refuse it as having
+    nothing to search."""
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+    import server.auth.tenancy as tenancy
+    import server.transport.mcp_call as mcp_call
+    from server.core.errors import WrongCellError
+
+    async def _empty(org: str, *a: Any, **k: Any) -> Any:
+        return SimpleNamespace(namespaces=())
+
+    async def _elsewhere(org: str | None, auth: Any) -> None:
+        raise WrongCellError(str(org))
+
+    rows: list[str] = []
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _empty)
+    monkeypatch.setattr(tenancy, "ensure_held", _elsewhere)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, request_id="", **k: rows.append(error_code),
+    )
+    with pytest.raises(WrongCellError):
+        _bind(monkeypatch, "search.query", {"org": "acme", "query": "q"}, _platform_admin())
+    assert rows == ["WRONG_CELL"]
+
+
 @pytest.mark.parametrize("namespace", [None, "-", ""])
 def test_a_failed_fanout_in_another_org_is_a_503_whatever_it_raised(
     monkeypatch: pytest.MonkeyPatch, namespace: str | None
