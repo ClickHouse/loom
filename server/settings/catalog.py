@@ -6783,6 +6783,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # rows on the full sort-key prefix.
     "memory.copy_rule.delete": 400,
     "memory.copy_rule.list": 300,
+    # Three reads: the rule, at most 1001 whole source rows on the source's prefix (a
+    # filtered memory.apply resolve) and the destination's rows at those keys.
+    "memory.copy_rule.run": 2000,
     "memory.copy_rule.set": 400,
     "memory.copy_to": 400,
     "memory.cross_promote": 400,

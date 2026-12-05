@@ -75,6 +75,8 @@ _READ = {
     # The facts on trial and their graded counts
     "memory.proposals",
     "memory.copy_rule.list",
+    # A preview of what a rule would propose: it writes no memory.
+    "memory.copy_rule.run",
 }
 _UPDATE = {
     "memory.update",

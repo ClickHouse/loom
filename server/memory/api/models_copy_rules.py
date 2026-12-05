@@ -1,10 +1,10 @@
-"""Wire models for a namespace's copy rules: `memory.copy_rule.set`, `list` and
-`delete`. Handlers are in server/memory/app/copy_rules.py."""
+"""Wire models for a namespace's copy rules: `memory.copy_rule.set`, `list`, `delete`
+and `run`. Handlers are in server/memory/app/copy_rules.py."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -89,3 +89,71 @@ class MemoryCopyRuleDeleteOutput(BaseModel):
     rule_id: str
     # False when the rule was deleted already.
     deleted: bool
+
+
+class CopyRuleRow(BaseModel):
+    # The source memory's key.
+    memory_key: str
+    # The agent label the source memory is filed under.
+    agent: str
+    # The session the source memory is filed under; `-` for none.
+    session_id: str
+    # The source memory's id in the source namespace.
+    memory_id: str
+    # The source memory's content hash; blank for a memory graded `high`.
+    content_sha256: str
+    # `would_apply`: a run would propose the memory; `noop`: the destination holds this
+    # memory's copy and a run leaves it as it is; `refused`: a run does not copy it.
+    status: Literal["would_apply", "noop", "refused"]
+    # Why the memory is `noop` (`pending`, `diverged`) or `refused` (`collision`,
+    # `removed`, `rejected`, `pending_review`, `not_served`, `sensitive`, `redacted`,
+    # `type_not_copied`, `is_a_copy`); blank for `would_apply`.
+    reason: str = ""
+    # The id of this memory's copy in the destination, a deleted one included; blank
+    # when the destination holds none.
+    target_memory_id: str = ""
+
+
+class MemoryCopyRuleRunInput(BaseModel):
+    """Preview what a copy rule would propose, memory by memory; nothing is written."""
+
+    org: str
+    # The destination: the namespace that keeps the rule.
+    namespace: str
+    # The rule to evaluate; an id the namespace does not hold, or a deleted rule,
+    # answers 404.
+    rule_id: str
+    # The most rows in the answer, 1 to 1000, default 100; the counts cover every
+    # memory evaluated, whatever the limit.
+    limit: int = Field(default=100, ge=1, le=1000)
+
+
+class MemoryCopyRuleRunOutput(BaseModel):
+    # The rule evaluated.
+    rule_id: str
+    # The revision of the rule's conditions that was evaluated.
+    revision: int
+    # The namespace the rule reads.
+    from_namespace: str
+    # The sha256 of the stored conditions that were evaluated.
+    conditions_sha256: str
+    # Source memories the conditions select that the caller reads, at most 1000; the
+    # four counts below add up to it.
+    matched: int
+    # Memories a run would propose.
+    would_apply: int
+    # Memories whose copy the destination holds and a run leaves as it is.
+    noop: int
+    # Memories a run does not copy.
+    refused: int
+    # Memories the destination already holds a served copy of, with the same content;
+    # counted here and left out of `rows`.
+    already_copied: int
+    # True when more than 1000 memories matched: the first 1000 by key, agent and
+    # session were evaluated.
+    truncated: bool
+    # How many memories each `reason` names.
+    reasons: dict[str, int] = Field(default_factory=dict)
+    # The evaluated memories that are not already copied, ordered by key, agent and
+    # session, at most `limit`.
+    rows: list[CopyRuleRow] = Field(default_factory=list)

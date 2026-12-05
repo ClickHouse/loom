@@ -5480,6 +5480,28 @@ fn memory_copy_rule_delete() {
     assert!(encoded.is_object());
 }
 #[test]
+fn memory_copy_rule_run() {
+    let value: clickhouse_loom::MemoryCopyRuleRunInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"rule_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleRunOutput = serde_json::from_str("{\"rule_id\":\"sample\",\"revision\":1,\"from_namespace\":\"sample\",\"conditions_sha256\":\"sample\",\"matched\":1,\"would_apply\":1,\"noop\":1,\"refused\":1,\"already_copied\":1,\"truncated\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reasons"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "memory.copy_rule.run:reasons"
+    );
+    assert_eq!(
+        encoded["rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.copy_rule.run:rows"
+    );
+}
+#[test]
 fn learnings_list() {
     let value: clickhouse_loom::LearningsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

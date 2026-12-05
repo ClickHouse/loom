@@ -656,6 +656,33 @@ async def key_holds_established_fact(
     return int((row or {}).get("n") or 0) > 0
 
 
+async def rows_at_keys(
+    org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Every row the namespace holds at `memory_keys` under any identity, tombstones and
+    every status included, with no value: the identity, `memory_id`, `status`,
+    `tombstoned_at`, the stored `content_sha256` and the copy lineage. ClickHouse's rows
+    under either authority. It carries no `LIMIT`: the caller decides from every row a
+    key holds, and a cut answer would report a held key as free."""
+    keys = sorted({k for k in memory_keys if k})
+    if not keys:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT memory_id, agent, user_id, session_id, memory_key, status, tombstoned_at,
+               content_sha256, cross_promoted_from_memory_id, cross_promoted_from_namespace
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_key IN {{keys:Array(String)}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        params={"org": org, "ns": namespace, "keys": keys},
+    )
+    for r in rows:
+        r["content_sha256"] = hash_text(r.get("content_sha256"))
+    return rows
+
+
 async def pending_heads_by_keys(
     org: str,
     namespace: str,

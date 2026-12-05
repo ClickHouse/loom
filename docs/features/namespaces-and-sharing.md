@@ -141,13 +141,15 @@ halfway leaves the source intact and the target without the row. The learnings q
 A copy rule is a namespace's saved criteria for copying memories into it from another
 namespace of the same org. It is stored in the namespace it writes into, so that
 namespace's viewers see what feeds it and its administrators can delete it. A stored rule
-copies nothing: it records a source, conditions and an owner.
+copies nothing: it records a source, conditions and an owner, and a preview shows what it
+would propose.
 
 | Operation                 | Role   | Does                                                                                  |
 | ------------------------- | ------ | ------------------------------------------------------------------------------------- |
 | `memory.copy_rule.set`    | writer | Save a rule, or replace your own. The whole rule is sent each time.                   |
 | `memory.copy_rule.list`   | viewer | List the namespace's rules, or the one named by `rule_id`.                            |
 | `memory.copy_rule.delete` | writer | Delete a rule: its owner, or an administrator of the namespace. No memory is deleted. |
+| `memory.copy_rule.run`    | writer | Preview what a rule would propose, memory by memory. No memory is written.            |
 
 A rule stores:
 
@@ -175,6 +177,7 @@ Choose a source name and conditions you are willing to show them.
 $ loom call memory.copy_rule.set --namespace team-support rule_id=runbooks \
     from_namespace=alice-notes conditions:='{"tags_all": ["runbook"], "verified": true}'
 $ loom call memory.copy_rule.list --namespace team-support
+$ loom call memory.copy_rule.run --namespace team-support rule_id=runbooks
 $ loom call memory.copy_rule.delete --namespace team-support rule_id=runbooks
 ```
 
@@ -207,9 +210,64 @@ const saved = await client.memory.copyRuleSet({
 console.log(saved.rule.revision, saved.rule.enabled); // 1 false
 ```
 
-Agents read the rules with `memory.copy_rule.list` through `loom_op`. `set` and `delete`
-are not on MCP, and the dashboard has no page for copy rules.
-[Copy rules](../architecture/copy-rules.md) describes the checks, the table and erasure.
+#### What a condition selects
+
+A memory is selected when it meets every condition the rule states. Any writer of the
+source namespace can make a memory meet a condition, except `verified`:
+
+| Condition             | A memory meets it when                                                           | Who can make it so                                                 |
+| --------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `memory_type`         | Its type equals the value.                                                       | The writer who saves it.                                           |
+| `key_prefix`          | Its key starts with the value.                                                   | The writer who saves it.                                           |
+| `tags_all`            | It carries every tag listed.                                                     | Any writer of the source.                                          |
+| `tags_any`            | It carries at least one tag listed.                                              | Any writer of the source.                                          |
+| `pinned`              | It is pinned.                                                                    | Any writer of the source.                                          |
+| `verified`            | A person verified its current text, and that person is not the one who wrote it. | A person who writes to the source, other than the memory's writer. |
+| `updated_within_days` | It was last updated at most that many days ago.                                  | Any writer of the source, by saving it again.                      |
+| `agent`               | It is filed under that agent label.                                              | The writer who saves it, who chooses the label.                    |
+
+An edit ends a verification, since the verification names the text that was verified. A
+match selects a memory for a proposal: it approves nothing in the destination.
+
+#### Preview a rule
+
+`memory.copy_rule.run` evaluates a rule and writes no memory. A writer of the destination
+who can read the source calls it; a caller who cannot read the source is refused with no
+count. A paused rule previews like an enabled one. The answer counts the memories the rule
+selects (`matched`, at most 1000, with `truncated: true` when more match) and lists each
+one that is not already copied with a `status` and a `reason`:
+
+| `status`      | `reason`          | Meaning                                                                                      |
+| ------------- | ----------------- | -------------------------------------------------------------------------------------------- |
+| `would_apply` |                   | A run would propose this memory to the destination.                                          |
+| `noop`        | `pending`         | The destination holds this memory as a proposal nobody has decided yet.                      |
+| `noop`        | `diverged`        | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
+| `refused`     | `collision`       | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
+| `refused`     | `removed`         | Someone deleted the copy from the destination, and the source has not changed since.         |
+| `refused`     | `rejected`        | A reviewer rejected this text in the destination.                                            |
+| `refused`     | `pending_review`  | The source memory is itself a proposal, or a rejected one.                                   |
+| `refused`     | `not_served`      | The source memory is superseded, conflicted, a duplicate, expired or not active.             |
+| `refused`     | `sensitive`       | The source memory is graded `high`.                                                          |
+| `refused`     | `redacted`        | The source memory is redacted.                                                               |
+| `refused`     | `type_not_copied` | The source memory is a `profile` or a `definition`.                                          |
+| `refused`     | `is_a_copy`       | The source memory is itself a copy from another namespace.                                   |
+
+A memory the destination already holds an unchanged copy of is counted in `already_copied`
+and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
+holds keys, ids and content hashes of source memories, and no memory text.
+
+A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
+`-`), or a memory outside the caller's read scope. None of them is counted.
+
+```console
+$ loom call memory.copy_rule.run --namespace team-support rule_id=runbooks limit=20
+```
+
+Agents read the rules with `memory.copy_rule.list` and preview one with
+`memory.copy_rule.run` through `loom_op`. `set` and `delete` are not on MCP, and the
+dashboard has no page for copy rules.
+[Copy rules](../architecture/copy-rules.md) describes the checks, the evaluation, the table
+and erasure.
 
 ## A namespace a team shares
 
