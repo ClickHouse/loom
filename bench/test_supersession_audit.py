@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -9,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench.supersession_audit import (
     VersionPair,
+    _fetch,
+    _pct,
     pair_versions,
     parse_label,
     summarize,
@@ -68,3 +71,27 @@ def test_summary_rates_count_reuse_and_restatement_as_false_supersession() -> No
     assert s.labels["restates"] == 2 and s.labels["unrelated"] == 1
     assert round(s.false_supersession_rate, 3) == 0.5
     assert round(s.omission_rate, 3) == round(1 / 6, 3)
+
+
+def test_rates_are_null_without_a_labelled_pair() -> None:
+    # No pair, or pairs the judge never labelled: there is no rate, not a rate of zero.
+    for pairs in ([], [VersionPair("n", "k", 1, 2, "a", "b")]):
+        s = summarize(pairs)
+        assert s.pairs == 0
+        assert s.false_supersession_rate is None and s.omission_rate is None
+    assert _pct(None) == "n/a" and _pct(0.0) == "0.0%" and _pct(0.125) == "12.5%"
+
+
+def test_fetch_binds_every_namespace() -> None:
+    class Recorder:
+        async def query_all(self, sql: str, params: dict) -> list[dict]:
+            self.sql, self.params = sql, params
+            return []
+
+    ch = Recorder()
+    names = ["bench-revision-ab12cd-d1-e0", "bench-revision-ab12cd-d2-e0", "x') OR ('1'='1"]
+    assert asyncio.run(_fetch("dev", names, 1, ch)) == []
+    assert ch.params == {"org": "dev", "nss": names, "days": 1}
+    # The outer read and the key subquery both scope to the bound list.
+    assert ch.sql.count("namespace IN {nss:Array(String)}") == 2
+    assert not [n for n in names if n in ch.sql]
