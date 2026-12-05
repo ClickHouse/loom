@@ -8,7 +8,10 @@
 // run's seconds. hooks/loom-test-report.mjs notes them for a command that is
 // one pytest run of one test file (`noteCommand`), in the session's private
 // state, for a session whose end may store them: for each file, the costliest
-// whole run that passed and its latest runs filtered with -k. A run that
+// whole run that passed and its latest runs filtered with -k. Other commands
+// may stand before the run in its shell call, and may print the last line of
+// a run that ended earlier: a report is the command's only when its run began
+// after the hook last read the file. A run that
 // outlives its shell call writes the file after that call's hook ran: a
 // report read later is its when pytest began the run that wrote it before
 // that call returned, and the launcher reads the file once more before it
@@ -53,9 +56,9 @@ const MAX_PATH = 160;
 const MAX_FILES = 8;
 const MAX_SAMPLES = 15;
 
-// The session's runs: `{ pending, dropped, files }`, by each file's absolute
-// path. `dropped` is the time by which a run that lost its place as the
-// pending one had begun.
+// The session's runs: `{ pending, dropped, read, files }`, by each file's
+// absolute path. `dropped` is the time by which a run that lost its place as
+// the pending one had begun, and `read` the time a hook last read the report.
 const RUNS = "test-cost";
 // The repository's row as the session read it last, in the checkout at
 // `root`: `{ read, root, repo, asked, row }`, with the repository's id and
@@ -92,8 +95,17 @@ function located(run, cwd) {
 
 /** Whether the report of `cost` (`runCost`) is one a run of `run`'s file
  *  wrote: its first case is in that file. pytest names the file from its
- *  root, a folder at or above the file's. */
-const ofFile = (run, cost) => Boolean(cost.file) && run.file.split(path.sep).join("/").endsWith(`/${cost.file}`);
+ *  root, a folder at or above the file's. A case that a data-driven suite
+ *  reads from a data file names that file, which is no Python file: the
+ *  report is then the file's when the case's class is under the file's
+ *  module, which pytest names from its root too. */
+function ofFile(run, cost) {
+  const file = run.file.split(path.sep).join("/");
+  if (!cost.file) return false;
+  if (cost.file.endsWith(".py")) return file.endsWith(`/${cost.file}`);
+  const folders = file.replace(/\.py$/, "").split("/");
+  return folders.some((_, at) => `${cost.classname}.`.startsWith(`${folders.slice(at).join(".")}.`));
+}
 
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
  *  report it wrote. A report whose first case is in another file is another
@@ -126,11 +138,14 @@ function add(state, run, cost) {
   state.files = Object.fromEntries(held.filter((entry) => entry !== dropped));
 }
 
+/** When pytest began the run that wrote `report` (`newReport`), whose head
+ *  gives `cost`: the time the file was written less the suite's seconds. */
+const beganAt = (report, cost) => report.mtimeMs - cost.time * 1000;
+
 /** Count `report` (`newReport`) for the session's pending run, and say
  *  whether it was that run's: its first case is in the run's file (`ofFile`)
  *  and the run that wrote it began before the pending run's command
- *  returned. pytest began it at the time the file was written less the
- *  suite's seconds. A command that came later, whatever it is and whether or
+ *  returned (`beganAt`). A command that came later, whatever it is and whether or
  *  not a hook saw it, began its run after that. A run of the file that
  *  something else started while the pending run was in its call began before
  *  it too: its report, read with a command that is not that run, is taken
@@ -141,7 +156,7 @@ function settle(state, report) {
   const cost = report ? runCost(report.head) : null;
   const pending = state.pending;
   if (!cost || !pending || !ofFile(pending, cost)) return false;
-  const began = report.mtimeMs - cost.time * 1000;
+  const began = beganAt(report, cost);
   if (began > pending.at || began <= (state.dropped ?? 0)) return false;
   add(state, pending, cost);
   state.pending = undefined;
@@ -157,7 +172,15 @@ function settle(state, report) {
  * file (`fileRun`) and its output shows pytest's summary with the cases, the
  * failures and the seconds the report holds: a run the option did not reach
  * writes no report, and the one read after it is an earlier run's. The
- * seconds alone do not tell two short runs apart. Any other report is the
+ * seconds alone do not tell two short runs apart. Nor does the summary where
+ * a command before the run printed it: one that reads the output an earlier
+ * run saved (`tail -5 out.txt; pytest <file>`) shows that run's last line,
+ * and where its own run outlives the call, the report read is that run's
+ * too. So the report's run began after the hook last read the report
+ * (`read`), as the command did: a run that began before it was started by an
+ * earlier command. Every call notes that time, a command with no file run
+ * too. A run put in the background at once begins after its own call's hook,
+ * and is not told apart from a later command's. Any other report is the
  * pending run's when it is of that run's file and its run began by the time
  * the run's command returned (`settle`), and no run's otherwise. So a run
  * that was put in the background before pytest began is not counted.
@@ -181,7 +204,6 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
     const run = located(fileRun(command, output), cwd);
     const state = readSessionState(RUNS, sessionId);
-    if (!run && !state.pending) return;
     const cost = report ? runCost(report.head) : null;
     const open = Boolean(run && run.seconds === null);
     // The summary's seconds and the report's are two clocks on one run.
@@ -189,6 +211,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       run &&
       !open &&
       cost &&
+      beganAt(report, cost) > (state.read ?? 0) &&
       run.cases === cost.tests &&
       run.failed === cost.failed &&
       Math.abs(run.seconds - cost.time) <= Math.max(1, run.seconds / 20);
@@ -204,6 +227,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       else if (pending && pending.file !== run.file) state.dropped = pending.at;
       state.pending = other ? undefined : { file: run.file, whole: run.whole, at: Date.now() };
     }
+    state.read = Date.now();
     writeSessionState(RUNS, sessionId, state);
   } catch {
     /* nothing noted */
