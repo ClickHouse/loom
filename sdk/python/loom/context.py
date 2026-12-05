@@ -35,9 +35,11 @@ class ContextPack:
     truncated: bool = False
     token_budget: int = 0
     mode: str = "task"
-    # Budget pressure: rendered size on the server's estimator and its share
-    # of token_budget. Watch it climb across sessions to schedule a rewrite
-    # of the always-loaded sections before the pack starts truncating.
+    # Budget pressure: rendered size on the server's estimator, and the share
+    # of token_budget the pack fills without its other_namespaces section,
+    # which is served on top of the budget. Watch the share climb across
+    # sessions to schedule a rewrite of the always-loaded sections before the
+    # pack starts truncating.
     tokens_estimate: int = 0
     fill_ratio: float = 0.0
     # Leading run of `rendered` that is the same for every query this
@@ -225,7 +227,10 @@ class ContextClient:
           query: task/question used to select relevant memories and docs.
           situation: free-text situation used to match procedures.
           token_budget: overall budget — the server REJECTS values outside
-            200-12000 (422), it does not clamp. Sections get per-mode
+            200-12000 (422), it does not clamp. The other_namespaces section
+            (the guide and pinned rows of the other namespaces the caller
+            has taken up) is served on top of it, at most 400 tokens more,
+            and leaves the other sections as they are. Sections get per-mode
             shares, overridable via `section_token_budgets` (keys:
             working_memory, memory_stack, profile, memories, procedures,
             decisions, knowledge, conversations). `top_k` is likewise bounded 1-20.
@@ -235,7 +240,7 @@ class ContextClient:
           include_knowledge / include_conversations / include_chunks:
             opt-in sections beyond the always-on core.
           block_order: override section placement; unlisted sections keep
-            Loom's default order (working memory first).
+            Loom's default order (other_namespaces, then working memory).
           only_sections: restrict the pack to these sections — a per-prompt
             caller that already holds the session primer asks for
             ["memories", "decisions", "procedures"] and pays for nothing else.

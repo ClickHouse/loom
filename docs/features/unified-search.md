@@ -207,7 +207,7 @@ plugins' session primer and per-prompt recall call it.
 | ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
 | `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp.                                                                                                                                                                                                                                    |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `other_namespaces` section is served on top of it: `rendered` is longer by that section, at most 400 tokens and its tags.                                                                                                      |
 | `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
 | `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
@@ -215,10 +215,19 @@ plugins' session primer and per-prompt recall call it.
 | `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
-Section order: `working_memory`, `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`,
-`memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent sections lead, so
-the start of `rendered` is the same bytes for every question until working memory, profile, pins or the namespace's
-guide change.
+Section order: `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`, `mentor`,
+`memory_stack`, `memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent
+sections lead, so the start of `rendered` is the same bytes for every question until working memory, profile, pins
+or a guide change.
+
+- `other_namespaces` holds the guide and the pinned rows of up to three other namespaces the caller has taken up
+  ([what a session is given from other namespaces](./namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)).
+  It is served on top of `token_budget`: the pack is cut at `token_budget * 4` characters plus the section's
+  `section_meta.other_namespaces.added_chars`, so every other section is the same bytes with and without it. The
+  addition is the section's length with its tags, and never more than its default budget of 400 tokens:
+  `section_token_budgets` can raise the section, and what it holds past 400 tokens is spent from `token_budget`. A
+  `block_order` that puts another section ahead of it gives the guarantee up: the pack's cut can then fall inside
+  `other_namespaces`.
 
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
@@ -232,7 +241,9 @@ guide change.
   the block charges and judges that summary by its head. Its line ends with
   `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
   key and agent, and its user and session where they are not `-`.
-- `tokens_estimate` and `fill_ratio` report budget pressure.
+- `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
+  `fill_ratio` is the tokens without the `other_namespaces` section over `token_budget`, so it is the same figure
+  with and without that section.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
@@ -256,7 +267,9 @@ guide change.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a
-  [guide](./namespaces-and-sharing.md#a-namespaces-guide).
+  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `other_namespaces` renders only when one of the
+  first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for a token
+  narrowed to one user or session.
 
 Section contents and limits: [working memory and profiles](./memory/working-memory-and-profiles.md),
 [procedures and learnings](./memory/procedures-and-learnings.md).
