@@ -6856,6 +6856,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::SkillDeleteOutput>, crate::CallFailure> {
         self.call("skill.delete", &request, options)
     }
+    /// Call `stewardship.assign`.
+    pub fn stewardship_assign(
+        &self,
+        request: crate::StewardshipAssignInput,
+    ) -> Result<crate::StewardshipAssignOutput, crate::Error> {
+        self.stewardship_assign_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `stewardship.assign` with per-request options and metadata.
+    pub fn stewardship_assign_with_options(
+        &self,
+        request: crate::StewardshipAssignInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::StewardshipAssignOutput>, crate::CallFailure> {
+        self.call("stewardship.assign", &request, options)
+    }
+    /// Call `stewardship.list`.
+    pub fn stewardship_list(
+        &self,
+        request: crate::StewardshipListInput,
+    ) -> Result<crate::StewardshipListOutput, crate::Error> {
+        self.stewardship_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `stewardship.list` with per-request options and metadata.
+    pub fn stewardship_list_with_options(
+        &self,
+        request: crate::StewardshipListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::StewardshipListOutput>, crate::CallFailure> {
+        self.call("stewardship.list", &request, options)
+    }
+    /// Call `stewardship.get`.
+    pub fn stewardship_get(
+        &self,
+        request: crate::StewardshipGetInput,
+    ) -> Result<crate::StewardshipGetOutput, crate::Error> {
+        self.stewardship_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `stewardship.get` with per-request options and metadata.
+    pub fn stewardship_get_with_options(
+        &self,
+        request: crate::StewardshipGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::StewardshipGetOutput>, crate::CallFailure> {
+        self.call("stewardship.get", &request, options)
+    }
     /// Call `knowledge.suites.publish`.
     pub fn knowledge_suites_publish(
         &self,

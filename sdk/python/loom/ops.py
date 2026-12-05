@@ -394,6 +394,9 @@ OpName = Literal[
     "skill.get",
     "skill.list",
     "skill.save",
+    "stewardship.assign",
+    "stewardship.get",
+    "stewardship.list",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -803,6 +806,9 @@ OP_NAMES: tuple[str, ...] = (
     "skill.get",
     "skill.list",
     "skill.save",
+    "stewardship.assign",
+    "stewardship.get",
+    "stewardship.list",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -5116,6 +5122,42 @@ OPS: dict[str, OpSpec] = {
         600,
         True,
         False,
+    ),
+    "stewardship.assign": OpSpec(
+        "stewardship.assign",
+        "StewardshipAssignInput",
+        "StewardshipAssignBody",
+        "StewardshipAssignOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
+    "stewardship.get": OpSpec(
+        "stewardship.get",
+        "StewardshipGetInput",
+        "StewardshipGetBody",
+        "StewardshipGetOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "stewardship.list": OpSpec(
+        "stewardship.list",
+        "StewardshipListInput",
+        "StewardshipListBody",
+        "StewardshipListOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
     ),
     "task.accept": OpSpec(
         "task.accept",
@@ -21474,6 +21516,176 @@ class SkillSaveOutput(TypedDict, total=False):
 class SkillCurrent(TypedDict, total=False):
     revision: Required[int]
     content_sha256: Required[str]
+
+
+class StewardshipAssignInput(TypedDict, total=False):
+    "Name who answers for a shared memory and how often it is reviewed, or the"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "namespace"]]
+    target_key: NotRequired[str]
+    agent: NotRequired[str]
+    steward: NotRequired[Optional[str]]
+    review_every_days: NotRequired[Optional[int]]
+
+
+class StewardshipAssignBody(TypedDict, total=False):
+    "Name who answers for a shared memory and how often it is reviewed, or the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "namespace"]]
+    target_key: NotRequired[str]
+    agent: NotRequired[str]
+    steward: NotRequired[Optional[str]]
+    review_every_days: NotRequired[Optional[int]]
+
+
+class StewardshipAssignOutput(TypedDict, total=False):
+    changed: Required[bool]
+    item: NotRequired[Optional["StewardshipItem"]]
+
+
+class StewardshipItem(TypedDict, total=False):
+    target_kind: Required[Literal["memory", "namespace"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    steward: NotRequired[str]
+    responsible: NotRequired[str]
+    review_every_days: NotRequired[int]
+    assigned_by: NotRequired[str]
+    assigned_at: NotRequired[Optional[str]]
+    state: NotRequired[
+        Optional[
+            Literal[
+                "missing",
+                "never_reviewed",
+                "out_of_date",
+                "correction_requested",
+                "needs_evidence",
+                "overdue",
+                "due",
+                "current",
+            ]
+        ]
+    ]
+    problem: NotRequired[
+        Optional[Literal["unassigned", "steward_revoked", "steward_no_grant", "group_inactive"]]
+    ]
+    next_review_at: NotRequired[Optional[str]]
+    last_review: NotRequired[Optional["StewardshipReview"]]
+
+
+class StewardshipReview(TypedDict, total=False):
+    reviewed_by: Required[str]
+    reviewed_at: Required[str]  # date-time as ISO-8601 text
+    result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
+    target_version: Required[int]
+    target_version_text: Required[str]
+
+
+class StewardshipGetInput(TypedDict, total=False):
+    "One target's assignment, state and newest reviews."
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "namespace"]]
+    target_key: NotRequired[str]
+    agent: NotRequired[str]
+
+
+class StewardshipGetBody(TypedDict, total=False):
+    "One target's assignment, state and newest reviews."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "namespace"]]
+    target_key: NotRequired[str]
+    agent: NotRequired[str]
+
+
+class StewardshipGetOutput(TypedDict, total=False):
+    found: Required[bool]
+    item: NotRequired[Optional["StewardshipItem"]]
+    reviews: NotRequired[list["StewardshipReviewRow"]]
+
+
+class StewardshipReviewRow(TypedDict, total=False):
+    reviewed_by: Required[str]
+    reviewed_at: Required[str]  # date-time as ISO-8601 text
+    result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
+    target_version: Required[int]
+    target_version_text: Required[str]
+    of_current_content: Required[bool]
+
+
+class StewardshipListInput(TypedDict, total=False):
+    "The namespace's items under stewardship: who maintains what, and what needs"
+
+    org: Required[str]
+    namespace: Required[str]
+    state: NotRequired[
+        list[
+            Literal[
+                "missing",
+                "never_reviewed",
+                "out_of_date",
+                "correction_requested",
+                "needs_evidence",
+                "overdue",
+                "due",
+                "current",
+            ]
+        ]
+    ]
+    problems_only: NotRequired[bool]
+    mine: NotRequired[bool]
+    limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
+
+
+class StewardshipListBody(TypedDict, total=False):
+    "The namespace's items under stewardship: who maintains what, and what needs"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    state: NotRequired[
+        list[
+            Literal[
+                "missing",
+                "never_reviewed",
+                "out_of_date",
+                "correction_requested",
+                "needs_evidence",
+                "overdue",
+                "due",
+                "current",
+            ]
+        ]
+    ]
+    problems_only: NotRequired[bool]
+    mine: NotRequired[bool]
+    limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
+
+
+class StewardshipListOutput(TypedDict, total=False):
+    items: NotRequired[list["StewardshipItem"]]
+    truncated: NotRequired[bool]
+    counts: NotRequired["StewardshipCounts"]
+    fallback_steward: NotRequired[str]
+    fallback_problem: NotRequired[
+        Optional[Literal["unassigned", "steward_revoked", "steward_no_grant", "group_inactive"]]
+    ]
+
+
+class StewardshipCounts(TypedDict, total=False):
+    "Counts over every item of the namespace, whatever the request's filters."
+
+    total: NotRequired[int]
+    by_state: NotRequired[dict[str, int]]
+    by_problem: NotRequired[dict[str, int]]
 
 
 class TaskAcceptInput(TypedDict, total=False):

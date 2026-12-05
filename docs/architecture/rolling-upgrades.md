@@ -1341,7 +1341,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
     mixed-version gate does not.
 
-87. **Namespace invitations** (`loom.namespace_invites`, migration
+87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
+    N-1's erasure saga has no step for the table. So while any live replica's schema
+    version is below 132, or no heartbeat has been read, N refuses `stewardship.assign`
+    with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are
+    served, and N-1 serves none of the three. No row exists before the fleet is on N,
+    so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
+    erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
+    them; request it again once N serves alone
+    ([stewardship](stewardship.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
+    not.
+
+88. **Namespace invitations** (`loom.namespace_invites`, migration
     `131_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1

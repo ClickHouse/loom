@@ -183,6 +183,7 @@ def test_the_journal_files() -> None:
         "128_skills.sql",
         "130_knowledge_suites.sql",
         "131_namespace_invites.sql",
+        "132_stewardship_events.sql",
     ]
 
 
