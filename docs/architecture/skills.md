@@ -1,6 +1,6 @@
 # Skill packages
 
-A skill is a folder: a `SKILL.md` whose YAML frontmatter names and describes it, and text files beside it. This page describes the package rules Loom holds such a folder to, the content hash that names a package, the report of the operations a package names, and the catalog of built-in skills that `skill.list` and `skill.get` answer. After it you can read every refusal `skill.check` answers, say why the rule has its number, and say where each part of a catalog answer is read from.
+A skill is a folder: a `SKILL.md` whose YAML frontmatter names and describes it, and text files beside it. This page describes the package rules Loom holds such a folder to, the content hash that names a package, the report of the operations a package names, and the catalog of built-in skills that `skill.list` and `skill.get` answer. After it you can read every refusal `skill.check` answers, say why the rule has its number, and say which files a catalog answer is read from.
 
 `skill.check` is the one place the rules run. It stores nothing: no table, no setting, no migration. The [operations reference](../reference/operations/skill.md) lists its fields and the [status page](../reference/status.md) its maturity.
 
@@ -196,7 +196,7 @@ A job that runs the command needs a token scoped to a namespace at `viewer` or a
 - `server/identity/api/models_skills.py`, `server/identity/api/ops_skills.py`: the wire models and the declarations.
 - `sdk/python/loom/skills.py`: `read_folder`. `sdk/python/loom/cli_skill.py`: the commands.
 - Tests: `tests/unit/test_skill_format_rules.py`, `tests/unit/test_skill_format_frontmatter.py`, `tests/unit/test_skill_format_hash.py`, `tests/unit/test_skill_format_repository_folders.py` (the rules over every skill folder in this repository), `tests/unit/test_skill_check_operations.py`, `tests/unit/test_sdk_skill_folder.py`, `tests/integration/test_skill_check.py`.
-- Tests of the catalog: `tests/unit/test_skill_catalog_lists_builtins.py`, `tests/unit/test_skill_catalog_get_builtin.py`, `tests/unit/test_skill_catalog_missing.py`, `tests/unit/test_skill_catalog_notice.py`, `tests/unit/test_served_skills_reader_moved.py`, `tests/unit/test_sdk_skill_commands.py`, `tests/integration/test_skill_catalog.py`.
+- Tests of the catalog: `tests/unit/test_skill_catalog_lists_builtins.py`, `tests/unit/test_skill_catalog_get_builtin.py`, `tests/unit/test_skill_catalog_missing.py`, `tests/unit/test_skill_catalog_notice.py`, `tests/unit/test_skill_catalog_fails_closed.py`, `tests/unit/test_served_skills_reader_moved.py`, `tests/unit/test_sdk_skill_commands.py`, `tests/integration/test_skill_catalog.py`.
 
 ## Related
 
