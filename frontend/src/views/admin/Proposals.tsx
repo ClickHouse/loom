@@ -34,6 +34,7 @@ import { MetaList, MetaRow } from "../../components/ui/Meta";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
+import { ProposalChecks } from "./ProposalChecks";
 
 const HEADERS = [
   { label: "Fact" },
@@ -362,6 +363,14 @@ export function ProposalsPanel() {
           <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">
             {valueText(review.row.value)}
           </pre>
+        )}
+        {/* For the hash read with the text above, which is the hash a decision sends. */}
+        {review?.row?.content_sha256 && !review.error && (
+          <ProposalChecks
+            scope={scope}
+            memoryKey={review.proposal.memory_key}
+            contentSha256={review.row.content_sha256}
+          />
         )}
         <div className="mt-4">
           <TextAreaField

@@ -290,6 +290,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
+        "knowledge.source.worker_link": (
+            "Experimental source worker setup; the dashboard has no team source view yet"
+        ),
         "knowledge.source.worker_preview": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
@@ -299,8 +302,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
-        "knowledge.suites.results": (
-            "the dashboard's proposal review has no suite checks panel yet"
+        "knowledge.source.worker_unlink": (
+            "Experimental source worker setup; the dashboard has no team source view yet"
         ),
         "skill.decide": "Experimental skills library; the dashboard has no skill review view yet",
     },
@@ -310,4 +313,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "copy rules are kept through the API, an SDK or the CLI; the dashboard has no "
         "page for them",
     ),
+    {
+        "memory.copy_rule.run": (
+            "called through the API, an SDK or the CLI; the dashboard has no control for it"
+        ),
+    },
 )

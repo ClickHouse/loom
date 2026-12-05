@@ -827,6 +827,9 @@ type CopyRule = wire.CopyRule
 // CopyRuleConditions is a model used by Loom operations.
 type CopyRuleConditions = wire.CopyRuleConditions
 
+// CopyRuleRow is a model used by Loom operations.
+type CopyRuleRow = wire.CopyRuleRow
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
 
@@ -1601,6 +1604,12 @@ type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
 // KnowledgeSourceWorkerItem is a model used by Loom operations.
 type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
+// KnowledgeSourceWorkerLinkInput is the request to knowledge.source.worker_link.
+type KnowledgeSourceWorkerLinkInput = wire.KnowledgeSourceWorkerLinkInput
+
+// KnowledgeSourceWorkerLinkOutput is the response from knowledge.source.worker_link.
+type KnowledgeSourceWorkerLinkOutput = wire.KnowledgeSourceWorkerLinkOutput
+
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation = wire.KnowledgeSourceWorkerObservation
 
@@ -1639,6 +1648,12 @@ type KnowledgeSourceWorkerStoredOutput = wire.KnowledgeSourceWorkerStoredOutput
 
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
+
+// KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
+type KnowledgeSourceWorkerUnlinkInput = wire.KnowledgeSourceWorkerUnlinkInput
+
+// KnowledgeSourceWorkerUnlinkOutput is the response from knowledge.source.worker_unlink.
+type KnowledgeSourceWorkerUnlinkOutput = wire.KnowledgeSourceWorkerUnlinkOutput
 
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput = wire.KnowledgeSuitesGetInput
@@ -1825,6 +1840,12 @@ type MemoryCopyRuleListInput = wire.MemoryCopyRuleListInput
 
 // MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
 type MemoryCopyRuleListOutput = wire.MemoryCopyRuleListOutput
+
+// MemoryCopyRuleRunInput is the request to memory.copy_rule.run.
+type MemoryCopyRuleRunInput = wire.MemoryCopyRuleRunInput
+
+// MemoryCopyRuleRunOutput is the response from memory.copy_rule.run.
+type MemoryCopyRuleRunOutput = wire.MemoryCopyRuleRunOutput
 
 // MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
 type MemoryCopyRuleSetInput = wire.MemoryCopyRuleSetInput
@@ -3101,6 +3122,9 @@ type SessionBriefStats = wire.SessionBriefStats
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary = wire.SessionBriefSummary
 
+// SkillBinding is a model used by Loom operations.
+type SkillBinding = wire.SkillBinding
+
 // SkillCheckInput is the request to skill.check.
 type SkillCheckInput = wire.SkillCheckInput
 
@@ -3581,6 +3605,12 @@ type WorkerEnrollInput = wire.WorkerEnrollInput
 // WorkerEnrollOutput is a model used by Loom operations.
 type WorkerEnrollOutput = wire.WorkerEnrollOutput
 
+// WorkerLinkInput is a model used by Loom operations.
+type WorkerLinkInput = wire.WorkerLinkInput
+
+// WorkerLinkOutput is a model used by Loom operations.
+type WorkerLinkOutput = wire.WorkerLinkOutput
+
 // WorkerMode is a model used by Loom operations.
 type WorkerMode = wire.WorkerMode
 
@@ -3607,6 +3637,12 @@ type WorkerRegisterInput = wire.WorkerRegisterInput
 
 // WorkerRegisterOutput is a model used by Loom operations.
 type WorkerRegisterOutput = wire.WorkerRegisterOutput
+
+// WorkerUnlinkInput is a model used by Loom operations.
+type WorkerUnlinkInput = wire.WorkerUnlinkInput
+
+// WorkerUnlinkOutput is a model used by Loom operations.
+type WorkerUnlinkOutput = wire.WorkerUnlinkOutput
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
 type WorkingMemoryAppendInput = wire.WorkingMemoryAppendInput
@@ -6399,6 +6435,17 @@ func (s KnowledgeService) SourceWorkerEnroll(ctx context.Context, in KnowledgeSo
 	return callOperation[KnowledgeSourceWorkerEnrollOutput](s.client, ctx, "knowledge.source.worker_enroll", in)
 }
 
+// SourceWorkerLink calls knowledge.source.worker_link.
+func (s KnowledgeService) SourceWorkerLink(ctx context.Context, in KnowledgeSourceWorkerLinkInput) (*KnowledgeSourceWorkerLinkOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerLinkOutput](s.client, ctx, "knowledge.source.worker_link", in)
+}
+
 // SourceWorkerPreview calls knowledge.source.worker_preview.
 func (s KnowledgeService) SourceWorkerPreview(ctx context.Context, in KnowledgeSourceWorkerPreviewInput) (*KnowledgeSourceWorkerPreviewOutput, error) {
 	if in.Namespace == "" {
@@ -6432,6 +6479,20 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
+}
+
+// SourceWorkerUnlink calls knowledge.source.worker_unlink.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceWorkerUnlink(ctx context.Context, name string, opts ...Option[KnowledgeSourceWorkerUnlinkInput]) (*KnowledgeSourceWorkerUnlinkOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerUnlinkOutput](s.client, ctx, "knowledge.source.worker_unlink", in)
 }
 
 // SuitesGet calls knowledge.suites.get.
@@ -6791,6 +6852,20 @@ func (s MemoryService) CopyRuleList(ctx context.Context, opts ...Option[MemoryCo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryCopyRuleListOutput](s.client, ctx, "memory.copy_rule.list", in)
+}
+
+// CopyRuleRun calls memory.copy_rule.run.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) CopyRuleRun(ctx context.Context, ruleID string, opts ...Option[MemoryCopyRuleRunInput]) (*MemoryCopyRuleRunOutput, error) {
+	in := applyOptions(opts)
+	in.RuleID = ruleID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleRunOutput](s.client, ctx, "memory.copy_rule.run", in)
 }
 
 // CopyRuleSet calls memory.copy_rule.set.

@@ -624,6 +624,14 @@ key. Under a proposal's text the tab shows the [advice](memory/writing.md#propos
 the review shows the same as **Advice**, below the graded runs. The advice decides nothing:
 both decisions stay in the review. A server that sends no advice shows none.
 
+For an administrator of the namespace the review also holds **Suite checks**, between the
+text and the reason field: how the regression suite that covers the key went for the text
+shown. It gives the state, who recorded the results, with which model and when, and one row
+a case with its baseline outcome, its outcome with the proposed text and the change between
+the two; a case's id opens its prompt and its expected behaviour. A key no suite covers says
+so. The panel decides nothing, and a failed read of it leaves both decisions as they are.
+See [Suite checks in a proposal's review](regression-suites.md#suite-checks-in-a-proposals-review).
+
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the
 proposals that waited longest. It counts the list, and says which end it shows when the list
 is cut ("the oldest 100 of 140 proposals"). A server a release behind lists the newest first
@@ -730,9 +738,10 @@ Close button ask before they drop it, as does leaving the page while the dialog 
 
 **Retire…** in a row's menu asks first, then publishes the suite's cases with no key and
 no prefix, on the revision the row showed. The suite then covers nothing, and its cases
-stay stored until the namespace is erased. When the suite was published after the list
-was read, nothing is retired: the page says the suite changed and reads the list again.
-A retired suite covers keys again once a key or a prefix is added on its page and
+stay stored until the namespace is erased. The results recorded for the revision the row
+showed stop counting, and the confirmation says so. When the suite was published after
+the list was read, nothing is retired: the page says the suite changed and reads the list
+again. A retired suite covers keys again once a key or a prefix is added on its page and
 published.
 
 The page needs `admin` on the namespace. Below admin it reads nothing, names the role it

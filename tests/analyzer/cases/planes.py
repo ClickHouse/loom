@@ -1228,12 +1228,42 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
-    cap reads and the list."""
+    cap reads and the list; then a preview's two reads, the source memories a rule
+    selects (one condition, then all eight, then under a narrowed scope) and the
+    destination's rows at their keys."""
+    from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
+    from server.memory.store.reads import rows_at_keys
 
     await store.find(ORG, NS, "runbooks", ch=ch)
     await store.live_count(ORG, NS, ch=ch)
     await store.list_live(ORG, NS, 100, ch=ch)
+    every = {
+        "memory_type": "semantic",
+        "key_prefix": "runbook/",
+        "tags_all": ["runbook"],
+        "tags_any": ["oncall"],
+        "pinned": True,
+        "verified": True,
+        "updated_within_days": 30,
+        "agent": AGENT,
+    }
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    for conditions, scope in (
+        ({"pinned": True}, WHOLE_NAMESPACE),
+        (every, WHOLE_NAMESPACE),
+        (every, own_user),
+    ):
+        await store.candidates(
+            ORG,
+            NS,
+            CopyRuleConditions.model_validate(conditions),
+            now=_DT,
+            scope=scope,
+            limit=1001,
+            ch=ch,
+        )
+    await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's

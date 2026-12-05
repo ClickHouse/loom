@@ -191,6 +191,7 @@ class _World:
             worker=lambda worker: self.worker if worker == _WORKER else None,
             worker_approval=self._approval,
             fence_delivery=AsyncMock(),
+            owner_standing=connected_accounts.worker_owner_standing,
         )
         w = source_sync_worker
         monkeypatch.setattr(w, "current_directory", lambda: self.directory)

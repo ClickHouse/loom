@@ -937,6 +937,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "is `enabled`; `readable: false` marks conditions this server cannot "
         "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
     ),
+    "memory.copy_rule.run": (
+        "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
+        "propose into this namespace; nothing is written. Counts every source "
+        "memory the rule selects: `would_apply` (would be proposed), "
+        "`already_copied`, `noop` and `refused`, with `reasons` counting each "
+        "cause. `rows` lists up to `limit` of them by key with `status` and "
+        "`reason`: `collision` = another memory holds the key; `removed` / "
+        "`rejected` = a person deleted or rejected this copy; `pending` = "
+        "awaiting review; `diverged` = the source or the copy changed since it "
+        "was copied. "
+        "`truncated` = more than 1000 matched. No memory text is returned. "
+        "Needs read access to the rule's source namespace."
+    ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
         "per key. `approved_sha256` maps each key to the `content_sha256` of "

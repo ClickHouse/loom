@@ -1759,6 +1759,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_enroll", body, **options),
         )
 
+    async def source_worker_link(
+        self, body: _ops.KnowledgeSourceWorkerLinkBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerLinkOutput:
+        """`knowledge.source.worker_link`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerLinkOutput",
+            await self._agent.call("knowledge.source.worker_link", body, **options),
+        )
+
     async def source_worker_preview(
         self, body: _ops.KnowledgeSourceWorkerPreviewBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerPreviewOutput:
@@ -1784,6 +1793,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerRegisterOutput",
             await self._agent.call("knowledge.source.worker_register", body, **options),
+        )
+
+    async def source_worker_unlink(
+        self, body: _ops.KnowledgeSourceWorkerUnlinkBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerUnlinkOutput:
+        """`knowledge.source.worker_unlink`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerUnlinkOutput",
+            await self._agent.call("knowledge.source.worker_unlink", body, **options),
         )
 
     async def suites_get(
@@ -2029,6 +2047,15 @@ class MemoryOps:
         return cast(
             "_ops.MemoryCopyRuleListOutput",
             await self._agent.call("memory.copy_rule.list", body, **options),
+        )
+
+    async def copy_rule_run(
+        self, body: _ops.MemoryCopyRuleRunBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleRunOutput:
+        """`memory.copy_rule.run`."""
+        return cast(
+            "_ops.MemoryCopyRuleRunOutput",
+            await self._agent.call("memory.copy_rule.run", body, **options),
         )
 
     async def copy_rule_set(

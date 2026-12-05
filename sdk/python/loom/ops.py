@@ -218,9 +218,11 @@ OpName = Literal[
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
+    "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_unlink",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -247,6 +249,7 @@ OpName = Literal[
     "memory.consolidate",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
+    "memory.copy_rule.run",
     "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
@@ -636,9 +639,11 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
+    "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_unlink",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -665,6 +670,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.consolidate",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
+    "memory.copy_rule.run",
     "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
@@ -3023,6 +3029,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_link": OpSpec(
+        "knowledge.source.worker_link",
+        "KnowledgeSourceWorkerLinkInput",
+        "KnowledgeSourceWorkerLinkBody",
+        "KnowledgeSourceWorkerLinkOutput",
+        False,
+        "viewer",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "knowledge.source.worker_preview": OpSpec(
         "knowledge.source.worker_preview",
         "KnowledgeSourceWorkerPreviewInput",
@@ -3056,6 +3074,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         1000,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_unlink": OpSpec(
+        "knowledge.source.worker_unlink",
+        "KnowledgeSourceWorkerUnlinkInput",
+        "KnowledgeSourceWorkerUnlinkBody",
+        "KnowledgeSourceWorkerUnlinkOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
         True,
         False,
     ),
@@ -3370,6 +3400,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "memory.copy_rule.run": OpSpec(
+        "memory.copy_rule.run",
+        "MemoryCopyRuleRunInput",
+        "MemoryCopyRuleRunBody",
+        "MemoryCopyRuleRunOutput",
+        False,
+        "writer",
+        "experimental",
+        2000,
+        True,
+        False,
     ),
     "memory.copy_rule.set": OpSpec(
         "memory.copy_rule.set",
@@ -13542,6 +13584,29 @@ class KnowledgeSourceWorkerEnrollOutput(TypedDict, total=False):
     connection_generation: NotRequired[Optional[str]]
 
 
+class KnowledgeSourceWorkerLinkInput(TypedDict, total=False):
+    "Link the caller's own enrolled worker account to a collection's team worker source."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerLinkBody(TypedDict, total=False):
+    "Link the caller's own enrolled worker account to a collection's team worker source."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerLinkOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
+    link_generation: NotRequired[Optional[str]]
+
+
 class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
     "Preview a worker source on the caller's linked account; nothing is written."
 
@@ -13665,6 +13730,28 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]]
     source_id: NotRequired[Optional[str]]
     name: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):
+    "Unlink a reader's worker account from a worker source."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    reader: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerUnlinkBody(TypedDict, total=False):
+    "Unlink a reader's worker account from a worker source."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    reader: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerUnlinkOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
 
 
 class KnowledgeSuitesGetInput(TypedDict, total=False):
@@ -15055,6 +15142,50 @@ class CopyRule(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     readable: NotRequired[bool]
+
+
+class MemoryCopyRuleRunInput(TypedDict, total=False):
+    "Preview what a copy rule would propose, memory by memory; nothing is written."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: Required[str]
+    limit: NotRequired[int]
+
+
+class MemoryCopyRuleRunBody(TypedDict, total=False):
+    "Preview what a copy rule would propose, memory by memory; nothing is written."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: Required[str]
+    limit: NotRequired[int]
+
+
+class MemoryCopyRuleRunOutput(TypedDict, total=False):
+    rule_id: Required[str]
+    revision: Required[int]
+    from_namespace: Required[str]
+    conditions_sha256: Required[str]
+    matched: Required[int]
+    would_apply: Required[int]
+    noop: Required[int]
+    refused: Required[int]
+    already_copied: Required[int]
+    truncated: Required[bool]
+    reasons: NotRequired[dict[str, int]]
+    rows: NotRequired[list["CopyRuleRow"]]
+
+
+class CopyRuleRow(TypedDict, total=False):
+    memory_key: Required[str]
+    agent: Required[str]
+    session_id: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+    status: Required[Literal["would_apply", "noop", "refused"]]
+    reason: NotRequired[str]
+    target_memory_id: NotRequired[str]
 
 
 class MemoryCopyRuleSetInput(TypedDict, total=False):
@@ -21800,6 +21931,7 @@ class SkillGetOutput(TypedDict, total=False):
     description: NotRequired[str]
     frontmatter: NotRequired[dict[str, Any]]
     notice: NotRequired[str]
+    binding: NotRequired["SkillBinding"]
     content: NotRequired[str]
     files: NotRequired[list["SkillFileEntry"]]
     origin: NotRequired["SkillOrigin"]
@@ -21819,6 +21951,11 @@ class SkillGetOutput(TypedDict, total=False):
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
     history: NotRequired[list["SkillHistoryEntry"]]
+
+
+class SkillBinding(TypedDict, total=False):
+    namespace: NotRequired[str]
+    writable: NotRequired[bool]
 
 
 class SkillFileEntry(TypedDict, total=False):
