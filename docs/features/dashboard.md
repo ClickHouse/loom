@@ -133,6 +133,15 @@ Until then the grant is kept as typed and reaches nobody. With sign-in on, **Set
 **Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,
 agent or script.
 
+**Settings** on a namespace you manage changes its description, visibility, spend caps,
+join rule and capture consent. On a memory namespace it also sets the
+[proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
+runs that mark a proposal ready to accept and, when rejecting is automatic, the count of
+failed graded runs that rejects one. Loom never accepts a proposal; an admin of the
+namespace who did not propose it does. The same dialog sets the extraction
+[coverage sweep](memory/extraction.md#operator-extraction-policy) to always, never, or
+left to Loom, which runs it only on fact-dense turns.
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows
