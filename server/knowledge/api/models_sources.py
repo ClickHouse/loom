@@ -8,6 +8,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.domain.assigned_source import (
+    DEFAULT_MAX_DOCUMENTS,
+    MAX_ASSIGNED_ITEMS,
+    MAX_ITEM_ID_BYTES,
+)
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
@@ -134,9 +139,9 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
     # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
-    # store's recordings; `mcp`: a source worker's registration, which this build lists,
-    # inspects, reads live and removes; its other operations refuse it with
-    # `SOURCE_WORKER_OWNED`).
+    # store's recordings; `mcp`: a source worker's registration, or a source assigned to a
+    # worker subject, which this build lists, inspects and removes, and reads live when
+    # it is a registration; its other operations refuse it with `SOURCE_WORKER_OWNED`).
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
@@ -166,6 +171,12 @@ class KnowledgeSourceEntry(BaseModel):
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # Only for a source assigned to a worker subject: the subject whose token syncs it,
+    # the reader that subject runs, and the subject that assigned it, which alone
+    # changes it. '' for every other source.
+    worker_subject: str = ""
+    reader: str = ""
+    managed_by: str = ""
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -512,6 +523,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # Only for a source assigned to a worker subject: the subject whose token syncs it,
+    # the reader that subject runs, and the subject that assigned it, which alone
+    # changes it. '' for every other source.
+    worker_subject: str = ""
+    reader: str = ""
+    managed_by: str = ""
 
 
 class KnowledgeSourceCheckInput(BaseModel):
@@ -635,3 +652,76 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
     name: str
     # Whether this deployment runs the sync worker; false: the request waits until it does.
     enabled: bool = False
+
+
+class KnowledgeSourceAssignedItem(BaseModel):
+    # The account host's id of one document, or of the one container of a `listed` source.
+    id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
+
+
+class KnowledgeSourceWorkerAssignInput(BaseModel):
+    """Assign a document source to a worker subject, or change that assignment: the
+    subject's own token then syncs the source into this namespace, where every reader of
+    the namespace reads its copies. The namespace must be the worker subject's own (an
+    agent's namespace), and a namespace administrator other than that subject assigns.
+    The assignment names a reader, the host's id of a connection and the documents; it
+    holds no address, tool name or credential, which the host's tool channel adds. A
+    call that changes nothing writes nothing. Only the subject that assigned the source
+    changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or
+    connection is a remove and a new assignment (SOURCE_REPLACED). Refused while the
+    agent has lent the namespace to another agent (SOURCE_WORKER_NAMESPACE_SHARED)."""
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The worker subject's own namespace.")
+    name: str = Field(..., max_length=64, description="The source name, unique in the namespace.")
+    worker_subject: str = Field(
+        ...,
+        max_length=256,
+        description="The agent's subject (sa:<trust>:<agent>) whose token syncs the source.",
+    )
+    reader: str = Field(
+        ...,
+        max_length=32,
+        description="The reader the worker runs: a lower-case letter, then letters, digits or _.",
+    )
+    ref: str = Field(
+        ...,
+        max_length=64,
+        description="The host's id of the connection: lower-case letters, digits and -.",
+    )
+    generation: int = Field(..., description="The connection's generation at the host, from 1.")
+    profile_digest: str = Field(
+        ..., max_length=64, description="The approved reader profile's SHA-256, 64 hex digits."
+    )
+    selection: str = Field(
+        ...,
+        max_length=16,
+        description="`selected`: the items are the documents; `listed`: the one item is a "
+        "container the worker lists on each pass.",
+    )
+    changed_since: bool = Field(
+        False, description="Ask the container only for what changed since the last pass."
+    )
+    items: list[KnowledgeSourceAssignedItem] = Field(
+        ...,
+        max_length=MAX_ASSIGNED_ITEMS,
+        description=f"1-{MAX_ASSIGNED_ITEMS} distinct ids, each at most {MAX_ITEM_ID_BYTES} "
+        "bytes, for `selected`; exactly one container id for `listed`.",
+    )
+    max_documents: int = Field(
+        DEFAULT_MAX_DOCUMENTS,
+        description="The documents the source keeps, at most; from 1 to the deployment's "
+        "LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS.",
+    )
+    paused: bool = Field(False, description="Keep the assignment and stop its sync.")
+
+
+class KnowledgeSourceWorkerAssignOutput(BaseModel):
+    # The source assigned.
+    name: str
+    # The registration's id: the same across changes, new after a remove.
+    source_id: str
+    # Whether this call made the source.
+    created: bool = False
+    # Whether this call wrote a row; false when the assignment was already as sent.
+    changed: bool = False

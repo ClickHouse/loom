@@ -6681,6 +6681,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
+    # A few reads, then up to 5 s once for the namespace's lease and one insert.
+    "knowledge.source.worker_assign": 1000,
     "knowledge.source.worker_approve": 400,
     "knowledge.source.worker_enroll": 5000,
     "knowledge.source.worker_preview": 60000,

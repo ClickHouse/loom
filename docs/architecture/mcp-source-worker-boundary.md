@@ -206,7 +206,10 @@ server descriptions cannot expand the accepted operations or outbound addresses.
 Returned data is evidence for the requested resource only. An account host can
 implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
-credential export. An agent's own integration does not establish that authority.
+credential export. A host connection gives authority for the host identity's own
+namespace only, and only when an administrator of that namespace, not the agent,
+assigned the source
+([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
 
 ## Live read statuses
 

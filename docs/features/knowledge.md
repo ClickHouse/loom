@@ -436,6 +436,53 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
+### A source assigned to a worker subject
+
+An agent that runs beside an account host reads its documents through the host's own
+tool channel, which holds the credential. A namespace administrator assigns such a
+source to the agent's worker subject with `knowledge.source.worker_assign`
+(experimental; `loom knowledge source assign`). The assignment names who syncs
+(`worker_subject`, the agent's subject `sa:<trust>:<agent>`), the reader that subject
+runs, the host's id of the connection (`ref`) and its `generation`, the digest of the
+approved reader profile, and what to read: 1 to 1,000 document ids with
+`selection: selected`, or one container id with `selection: listed`. It takes no address,
+tool name or credential, writes no document and starts no sync.
+
+```bash
+loom knowledge source assign --namespace fleet-scout --name notes \
+  --worker-subject sa:fleet:scout --reader pages --ref notes-1 --generation 1 \
+  --profile-digest <64 hex digits> --selection selected --item page-1 --item page-2
+```
+
+The answer is `{name, source_id, created, changed}`. The same call again writes nothing
+and answers `changed: false`, so a host can apply its wanted state as often as it
+likes; a changed `generation`, `profile_digest`, `selection`, item list,
+`max_documents` (2,000 by default, at most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`) or
+`paused` writes one version of the same source.
+
+- The source lives only in the worker subject's own namespace, and every reader of that
+  namespace reads its copies (`access_rule` answers `collection_wide`). Any other
+  namespace answers `SOURCE_WORKER_NAMESPACE` (422).
+- The worker subject does not assign a source to itself
+  (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
+  changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
+- Another worker subject, reader or connection is another source: `SOURCE_REPLACED`
+  (409) says to remove it and assign it again.
+- While the agent has lent its namespace to another agent the assignment answers
+  `SOURCE_WORKER_NAMESPACE_SHARED` (409), and while the namespace holds an assigned
+  source `grants.share_agent` answers `NAMESPACE_HOLDS_ASSIGNED_SOURCE` (409).
+- During a rolling upgrade it answers `OVERLOADED` (503, `retry_after_s` 30) until
+  every process runs the build that stores it
+  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 79).
+
+`knowledge.source.list` and `inspect` show an assigned source to every reader of the
+namespace with its items, `worker_subject`, `reader` and `managed_by`, the subject that
+assigned it. The dashboard lists it with "Synced by" and "Managed by" and offers no
+action on it: it is changed where it was assigned. The other source operations refuse it
+with `SOURCE_WORKER_OWNED`, and `knowledge.source.remove` retires it for the namespace's
+administrator. The design is in
+[document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
+
 ### Who reads a source's copies
 
 Who reads an imported copy depends on the source, not only on the namespace or
@@ -445,11 +492,11 @@ states it in `access_rule`, as codes:
 
 | `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                               |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential.                                                                                                                                              |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                         |
 | `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
 | `owner_only`                | At most the source's owner: a connected `notion` source.                                                                                                                                                                                                                           |
 | `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
-| `not_stated`                | The answer does not say. It never means nobody: a worker source's readers follow from its registration, and a source another build wrote may be served by that build.                                                                                                              |
+| `not_stated`                | The answer does not say. It never means nobody: the readers of a worker source that is not assigned follow from its registration, and a source another build wrote may be served by that build.                                                                                    |
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
@@ -467,7 +514,9 @@ states it in `access_rule`, as codes:
 - `later_matches`: whether a later sync pass may bring in documents the items do not
   name now. `false` when every item of a `gdrive` source is one `file`; `true` for a
   folder, shared drive, filter, page, database or project, and for a `recording` source,
-  which list a set on each pass. `null` when the policy is `not_stated`, and for a
+  which list a set on each pass. A source assigned to a worker subject answers `true`
+  when it lists a container and `false` when it names its documents. `null` when the
+  policy is `not_stated`, and for a
   caller who is not shown the items: a reader who is not a connected source's owner gets
   the other four fields.
 

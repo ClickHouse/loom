@@ -1,0 +1,238 @@
+"""knowledge.source.worker_assign: a namespace administrator names the worker subject
+that may sync one document source into that subject's own namespace.
+
+An agent beside an account host has no person to own a source and no credential Loom may
+hold: the host's tool channel adds the credential. So the assignment names only who syncs
+(an agent's subject), through which reader and which of the host's connections, and the
+documents. It writes no document and starts no turn.
+
+The copies will live in the namespace itself, read by every reader of it, so the audience
+is fixed where the source is assigned: only in the worker subject's own namespace, never by
+that subject, and not while the agent has lent the namespace to another agent
+(`grants.share_agent` refuses the other way round). Add and change are one op, since a host
+applies its wanted state repeatedly: a call that changes nothing writes nothing.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from typing import Any
+
+import pydantic
+
+from server.auth import agents, machines
+from server.auth.context import current_caller
+from server.core import ch
+from server.core.ch import sequential_reads
+from server.core.errors import (
+    AuthInsufficientError,
+    BadConfigError,
+    OverloadedError,
+    SourceReplacedError,
+    SourceWorkerNamespaceSharedError,
+    ValidationError,
+)
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceWorkerAssignInput,
+    KnowledgeSourceWorkerAssignOutput,
+)
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    AssignedSourceRefused,
+    decode_assigned_source,
+    encode_assigned_source,
+)
+from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as store
+from server.settings import settings
+
+# What a change keeps: another worker subject, reader or connection is another source,
+# whose copies need a new id.
+_FIXED = ("reader", "ref")
+
+
+def _registration(
+    input: KnowledgeSourceWorkerAssignInput,
+) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
+    """The assignment as sent, checked; BAD_CONFIG names the fields refused, never
+    their values."""
+    try:
+        config = AssignedSourceConfig(
+            version=1,
+            reader=input.reader,
+            ref=input.ref,
+            generation=input.generation,
+            profile_digest=input.profile_digest,
+            selection=input.selection,  # type: ignore[arg-type]  # the model refuses another
+            changed_since=input.changed_since,
+            max_documents=input.max_documents,
+            paused=input.paused,
+        )
+        items = tuple(AssignedItem(id=item.id) for item in input.items)
+    except pydantic.ValidationError as e:
+        fields = sorted({str(error["loc"][0]) if error["loc"] else "items" for error in e.errors()})
+        raise BadConfigError(f"the assignment is refused: check {', '.join(fields)}") from None
+    limit = settings.knowledge_source_max_documents
+    if config.max_documents > limit:
+        raise BadConfigError(f"max_documents is at most {limit} on this deployment")
+    return config, items
+
+
+async def _require_home(org: str, namespace: str, worker_subject: str) -> None:
+    """An assigned source lives only in its worker subject's own namespace: an agent's
+    subject, its namespace by name, and the directory row the agent's trust made."""
+    found = agents.parse(worker_subject)
+    if (
+        found is None
+        or agents.home_of(worker_subject) != namespace
+        or not await store.is_agent_home(
+            org, namespace, tag=agents.tag(found[0]), agent=worker_subject
+        )
+    ):
+        raise ValidationError(
+            f"{namespace!r} is not the own namespace of the agent worker_subject names; a "
+            "source is assigned only there",
+            code="SOURCE_WORKER_NAMESPACE",
+        )
+
+
+async def _require_fleet() -> None:
+    """Refuse while a live process of any deployment may run a build without the
+    `worker_subject` column: its rewrite would drop the subject
+    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too."""
+    if not await machines.fleet_at(ch.get_client(), domain.ASSIGNED_SOURCE_MIGRATION):
+        raise OverloadedError(
+            "not every Loom process reads an assigned source yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+
+
+def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> KnowledgeSource | None:
+    """The version row that turns the assignment `held` into `row`, or None when they
+    say the same. Refused for anyone but the subject that assigned it, and when the
+    worker subject, reader or connection differs."""
+    if held.registrant_subject != registrant:
+        raise AuthInsufficientError(
+            f"source {held.name!r} is managed where it was turned on; change it there",
+            code="SOURCE_MANAGED_BY_REGISTRANT",
+        )
+    replaced = SourceReplacedError(
+        f"source {held.name!r} is assigned to another worker subject, reader or connection; "
+        "remove it and assign it again"
+    )
+    try:
+        was, was_items = decode_assigned_source(held)
+    except AssignedSourceRefused:
+        # A stored assignment this build does not read is never changed in place.
+        raise replaced from None
+    now, now_items = decode_assigned_source(row)
+    if held.worker_subject != row.worker_subject or any(
+        getattr(was, field) != getattr(now, field) for field in _FIXED
+    ):
+        raise replaced
+    if (was, was_items) == (now, now_items):
+        return None
+    # The same registration: its id and creation carry on, so its copies stay its own.
+    return dataclasses.replace(
+        row, source_id=held.source_id, created_at=held.created_at, created_by=held.created_by
+    )
+
+
+async def handle_knowledge_source_worker_assign(
+    input: KnowledgeSourceWorkerAssignInput,
+) -> KnowledgeSourceWorkerAssignOutput:
+    registrant, _org = current_caller()
+    if not registrant:
+        # With sign-in off no subject assigns, and so none could later be held to it.
+        raise AuthInsufficientError("a signed-in namespace administrator assigns a source")
+    if input.worker_subject == registrant:
+        raise AuthInsufficientError(
+            "a worker subject does not assign a source to itself",
+            code="SOURCE_WORKER_SELF_ASSIGNED",
+        )
+    name = domain.normalize_name(input.name)
+    if not domain.valid_name(name):
+        raise ValidationError(
+            "source name: 2-32 lower-case letters, digits, - or _, starting with a letter",
+            code="BAD_NAME",
+        )
+    config, items = _registration(input)
+    try:
+        row = encode_assigned_source(
+            org=input.org,
+            namespace=input.namespace,
+            name=name,
+            source_id=str(uuid.uuid4()),
+            worker_subject=input.worker_subject,
+            registrant=registrant,
+            config=config,
+            items=items,
+        )
+    except AssignedSourceRefused:
+        raise BadConfigError(
+            "items: distinct ids, one or more for `selected` and exactly one for `listed`"
+        ) from None
+    async with source_ops.sources_lease(input.org, input.namespace):
+        # Under the lease nothing else writes this namespace's sources, and an agent's
+        # share waits for it, so the checks hold until the insert.
+        with sequential_reads():
+            await _require_home(input.org, input.namespace, input.worker_subject)
+            if await store.lent_by(input.org, input.namespace, input.worker_subject):
+                raise SourceWorkerNamespaceSharedError(
+                    f"the agent of {input.namespace!r} has lent it to another agent; a source "
+                    "is assigned once it has taken its shares back"
+                )
+            await _require_fleet()
+            held = await store.get_source(input.org, input.namespace, name)
+        if held is not None and domain.is_assigned(held):
+            changed = _change(held, row, registrant)
+            if changed is not None:
+                await store.insert_assigned_source(changed)
+            return KnowledgeSourceWorkerAssignOutput(
+                name=name, source_id=held.source_id, created=False, changed=changed is not None
+            )
+        with sequential_reads():
+            await source_ops._require_no_erasure(input.org, input.namespace)
+        # A native or sealed source of the name refuses here, as for an add.
+        await source_ops._require_free(input.org, input.namespace, name)
+        # A new source starts with a full listing, never on the stamp an earlier source
+        # of this name left; reset before the row goes active.
+        await store.write_state(input.org, input.namespace, name, state_value="", detail={})
+        await store.insert_assigned_source(row)
+    return KnowledgeSourceWorkerAssignOutput(
+        name=name, source_id=row.source_id, created=True, changed=True
+    )
+
+
+async def holds_assigned_source(org: str, namespace: str) -> bool:
+    """Whether the namespace holds an active source assigned to a worker subject, read
+    so that one written on another replica is found."""
+    with sequential_reads():
+        return await store.holds_assigned(org, namespace)
+
+
+def worker_assign_audit_subject(
+    input: KnowledgeSourceWorkerAssignInput, response: Any
+) -> dict[str, Any]:
+    """Which source was assigned to whom and whether a row was written; the items and
+    the connection stay in the registry."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "name": response["name"],
+        "source_id": response["source_id"],
+        "worker_subject": input.worker_subject,
+        "created": response["created"],
+        "changed": response["changed"],
+    }
+
+
+__all__ = [
+    "handle_knowledge_source_worker_assign",
+    "holds_assigned_source",
+    "worker_assign_audit_subject",
+]

@@ -1,8 +1,9 @@
-"""`loom knowledge source list|add|update|worker-*`: a namespace's document sources over
-a running server's `knowledge.source.*` ops, as the token's principal. Items are
-given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
-is read from a file, never from the command line. The `worker-*` commands call the
-source worker setup ops; a selection and a preview's answer are read from JSON files."""
+"""`loom knowledge source list|add|update|assign|worker-*`: a namespace's document
+sources over a running server's `knowledge.source.*` ops, as the token's principal. Items
+are given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
+is read from a file, never from the command line. `assign` names the worker subject that
+syncs a source and takes no credential. The `worker-*` commands call the source worker
+setup ops; a selection and a preview's answer are read from JSON files."""
 
 from __future__ import annotations
 
@@ -60,6 +61,46 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
     p_update.set_defaults(func=_cmd_update)
+    p_assign = ssub.add_parser(
+        "assign",
+        help="Assign a source to a worker subject, or change that assignment; the namespace "
+        "is that subject's own, and every reader of it reads the copies "
+        "(knowledge.source.worker_assign, experimental).",
+    )
+    _common(p_assign, "The worker subject's own namespace")
+    p_assign.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_assign.add_argument(
+        "--worker-subject", required=True, help="The agent's subject, sa:<trust>:<agent>"
+    )
+    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
+    p_assign.add_argument(
+        "--generation", required=True, type=int, help="The connection's generation, from 1"
+    )
+    p_assign.add_argument(
+        "--profile-digest", required=True, help="The approved reader profile's SHA-256"
+    )
+    p_assign.add_argument(
+        "--selection",
+        required=True,
+        choices=("selected", "listed"),
+        help="selected: each --item is a document; listed: the one --item is a container",
+    )
+    p_assign.add_argument(
+        "--item", action="append", required=True, help="An id to read; repeatable"
+    )
+    p_assign.add_argument(
+        "--changed-since",
+        action="store_true",
+        help="listed: ask the container only for what changed since the last pass",
+    )
+    p_assign.add_argument(
+        "--max-documents", type=int, default=None, help="The documents kept, at most; 2000"
+    )
+    p_assign.add_argument(
+        "--paused", action="store_true", help="Keep the assignment and stop its sync"
+    )
+    p_assign.set_defaults(func=_cmd_assign)
     _register_worker_setup(ssub)
 
 
@@ -323,6 +364,24 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if args.include:
         body["include"] = args.include
     return _call(args, "knowledge.source.add", body)
+
+
+def _cmd_assign(args: argparse.Namespace) -> int:
+    body: dict[str, Any] = {
+        "name": args.name,
+        "worker_subject": args.worker_subject,
+        "reader": args.reader,
+        "ref": args.ref,
+        "generation": args.generation,
+        "profile_digest": args.profile_digest,
+        "selection": args.selection,
+        "changed_since": args.changed_since,
+        "items": [{"id": item} for item in args.item],
+        "paused": args.paused,
+    }
+    if args.max_documents is not None:
+        body["max_documents"] = args.max_documents
+    return _call(args, "knowledge.source.worker_assign", body)
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
