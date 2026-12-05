@@ -36,6 +36,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     RECEIPT_READER_UP_TO,
+    STEWARD_OR_ACTOR,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -428,6 +429,17 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # A namespace's guide: free text its writers wrote about the namespace.
     Substrate("loom.namespace_guides", "1", None, "namespace_guides.delete", None),
+    # Who answers for a shared memory and each review of it: keys, principals and
+    # content hashes. A namespace erasure deletes the namespace's rows; a user's blanks
+    # the user as steward and as the principal that assigned or reviewed, and the item
+    # stays, unassigned.
+    Substrate(
+        "loom.stewardship_events",
+        "1",
+        STEWARD_OR_ACTOR,
+        "stewardship.delete",
+        "stewardship.scrub",
+    ),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace, no user axis.
     Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),

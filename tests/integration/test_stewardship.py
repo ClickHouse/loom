@@ -1,0 +1,422 @@
+"""Stewardship against a running server: an admin names who answers for a shared
+memory, every viewer reads who maintains what, a lost grant shows as a problem, both
+erasure scopes cover the table, eight assignments at once leave one steward, and a list
+at the ceiling answers inside its budget."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+
+from server.memory.domain.stewardship import MAX_ITEMS
+from server.settings.catalog import OP_BUDGETS_P99_MS
+from tests.integration._resources import unique_org
+
+AGENT = "docs"
+
+
+def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    with httpx.Client(base_url=base, timeout=120.0) as c:
+        return c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+
+
+def _ok(base: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    r = _post(base, token, op, body)
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+    return dict(r.json())
+
+
+class _Team:
+    """A registered namespace with an admin, a shared memory per key asked for, and
+    people granted by name."""
+
+    def __init__(self, url: str, mint: Any, label: str) -> None:
+        self.url, self.mint = url, mint
+        self.org, self.ns = unique_org(label), f"team-{uuid.uuid4().hex[:8]}"
+        self.base = {"org": self.org, "namespace": self.ns}
+        self.admin = mint(org=self.org, namespaces=[self.ns], roles=["admin"], subject="lead")
+        self.call("namespace.register", owner_email="lead")
+
+    def call(self, op: str, token: str | None = None, **body: Any) -> dict[str, Any]:
+        return _ok(self.url, token or self.admin, op, {**self.base, **body})
+
+    def refused(self, op: str, token: str | None = None, **body: Any) -> httpx.Response:
+        return _post(self.url, token or self.admin, op, {**self.base, **body})
+
+    def remember(self, key: str, **fields: str) -> None:
+        """A row whose text no other row shares: a duplicate is not served, so it is no
+        target."""
+        value = f"{key} is defined by note {uuid.uuid4().hex}."
+        self.call("memory.set", agent=AGENT, memory_key=key, value=value, **fields)
+
+    def grant(self, subject: str, role: str = "writer") -> None:
+        self.call("grants.create", subject=subject, role=role)
+
+    def target(self, key: str) -> dict[str, str]:
+        return {"target_kind": "memory", "target_key": key, "agent": AGENT}
+
+    def assign(self, key: str, **fields: Any) -> dict[str, Any]:
+        return self.call("stewardship.assign", **self.target(key), **fields)
+
+
+_LETTERS = str.maketrans("0123456789", "ghijklmnop")
+
+
+def _wording() -> str:
+    """About 1 KiB of random letters in words: no two values read as duplicates, and
+    none holds a digit run the sensitivity check could take for a card or an id."""
+    return " ".join(uuid.uuid4().hex.translate(_LETTERS) for _ in range(31))
+
+
+def _rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:
+    return list(
+        ch_client.query(
+            "SELECT namespace, target_kind, target_key, event, steward, review_every_days, actor "
+            "FROM loom.stewardship_events WHERE org = {org:String} "
+            "ORDER BY namespace, target_kind, target_key, at",
+            parameters={"org": org},
+        ).result_rows
+    )
+
+
+def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_test_token) -> None:
+    """An admin assigns, a viewer reads it back through the list and the get, and
+    neither a viewer nor a writer can assign."""
+    team = _Team(control_plane_url, mint_test_token, "steward")
+    team.remember("glossary/sla")
+    team.grant("ana@example.com")
+    viewer = mint_test_token(org=team.org, namespaces=[team.ns], roles=["viewer"], subject="reader")
+    writer = mint_test_token(org=team.org, namespaces=[team.ns], roles=["writer"], subject="agent")
+
+    assert team.call("stewardship.list", viewer) == {
+        "items": [],
+        "truncated": False,
+        "counts": {"total": 0, "by_state": {}, "by_problem": {}},
+        "fallback_steward": "",
+        "fallback_problem": None,
+    }
+    assert team.call("stewardship.get", viewer, **team.target("glossary/sla")) == {
+        "found": False,
+        "item": None,
+        "reviews": [],
+    }
+    for token in (viewer, writer):
+        denied = team.refused(
+            "stewardship.assign",
+            token,
+            **team.target("glossary/sla"),
+            steward="ana@example.com",
+            review_every_days=90,
+        )
+        assert denied.status_code == 403
+
+    before = datetime.now(UTC)
+    out = team.assign("glossary/sla", steward="Ana@Example.com", review_every_days=90)
+    assert out["changed"] is True
+    item = out["item"]
+    assigned_at = datetime.fromisoformat(item.pop("assigned_at"))
+    assert abs((assigned_at - before).total_seconds()) < 60
+    assert item == {
+        "target_kind": "memory",
+        "target_key": "glossary/sla",
+        "agent": AGENT,
+        "steward": "ana@example.com",
+        "responsible": "ana@example.com",
+        "review_every_days": 90,
+        "assigned_by": "process:lead",
+        "state": "never_reviewed",
+        "problem": None,
+        "next_review_at": None,
+        "last_review": None,
+    }
+    again = team.assign("glossary/sla", steward="ana@example.com")
+    assert again["changed"] is False
+
+    fallback = team.call("stewardship.assign", target_kind="namespace", steward="ana@example.com")
+    assert (fallback["item"]["target_kind"], fallback["item"]["state"]) == ("namespace", None)
+
+    listed = team.call("stewardship.list", viewer)
+    assert listed["counts"] == {"total": 1, "by_state": {"never_reviewed": 1}, "by_problem": {}}
+    assert (listed["fallback_steward"], listed["fallback_problem"]) == ("ana@example.com", None)
+    (row,) = listed["items"]
+    assert datetime.fromisoformat(row.pop("assigned_at")) == assigned_at
+    assert row == item
+    got = team.call("stewardship.get", viewer, **team.target("glossary/sla"))
+    assert got["found"] is True and got["reviews"] == []
+    assert got["item"]["steward"] == "ana@example.com"
+    projected = team.call("stewardship.list", viewer, fields=["steward", "state"], state=["due"])
+    assert projected["items"] == [] and projected["counts"]["total"] == 1
+
+    # What is refused, with the answer each case gets.
+    team.remember("notes/private", user_id="u-1")
+    team.remember("secrets/key", sensitivity="high")
+    cases = [
+        ("notes/private", {"steward": "ana@example.com", "review_every_days": 90}, 404),
+        ("notes/absent", {"steward": "ana@example.com", "review_every_days": 90}, 404),
+        ("secrets/key", {"steward": "ana@example.com", "review_every_days": 90}, 422),
+        ("glossary/sla", {"steward": "nobody@example.com"}, 422),
+        ("glossary/sla", {"steward": "user:u-1"}, 422),
+        ("glossary/sla", {"review_every_days": 7}, 422),
+        ("glossary/sla", {}, 422),
+    ]
+    for key, fields, status in cases:
+        r = team.refused("stewardship.assign", **team.target(key), **fields)
+        assert r.status_code == status, f"{key} {fields}: {r.status_code} {r.text[:200]}"
+    assert (
+        "grants.create"
+        in team.refused(
+            "stewardship.assign", **team.target("glossary/sla"), steward="nobody@example.com"
+        ).text
+    )
+
+
+def test_a_revoked_grant_lists_the_steward_as_a_problem(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A steward whose grant is revoked reads as a problem on the next list, never as
+    able to act, and the item counts for the fallback steward; nothing else changes."""
+    team = _Team(control_plane_url, mint_test_token, "steward-revoke")
+    team.remember("glossary/sla")
+    for person in ("ana@example.com", "bo@example.com"):
+        team.grant(person)
+    team.assign("glossary/sla", steward="ana@example.com", review_every_days=90)
+    team.call("stewardship.assign", target_kind="namespace", steward="bo@example.com")
+    (before,) = team.call("stewardship.list")["items"]
+    assert (before["problem"], before["responsible"]) == (None, "ana@example.com")
+
+    team.call("grants.revoke", subject="ana@example.com")
+    listed = team.call("stewardship.list", problems_only=True)
+    (after,) = listed["items"]
+    assert (after["steward"], after["problem"]) == ("ana@example.com", "steward_no_grant")
+    assert after["responsible"] == "bo@example.com"
+    assert listed["counts"]["by_problem"] == {"steward_no_grant": 1}
+    assert {k: after[k] for k in ("state", "review_every_days", "assigned_at")} == {
+        k: before[k] for k in ("state", "review_every_days", "assigned_at")
+    }
+    # The interval of an item whose steward has a problem can still change.
+    assert (
+        team.assign("glossary/sla", review_every_days=60)["item"]["problem"] == "steward_no_grant"
+    )
+    # A viewer grant is not enough either.
+    team.grant("ana@example.com", "viewer")
+    assert team.call("stewardship.list")["items"][0]["problem"] == "steward_no_grant"
+
+
+@pytest.mark.slow
+def test_namespace_erasure_leaves_no_row(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A namespace erasure deletes its assignments and its fallback steward, and leaves
+    another namespace's."""
+    team = _Team(control_plane_url, mint_test_token, "steward-ns-erase")
+    kept_ns = f"kept-{uuid.uuid4().hex[:8]}"
+    org_admin = mint_test_token(
+        org=team.org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject="ops"
+    )
+    kept = {"org": team.org, "namespace": kept_ns}
+    _ok(control_plane_url, org_admin, "namespace.register", {**kept, "owner_email": "ops"})
+    _ok(
+        control_plane_url,
+        org_admin,
+        "memory.set",
+        {**kept, "agent": AGENT, "memory_key": "k", "value": "Kept."},
+    )
+    _ok(
+        control_plane_url,
+        org_admin,
+        "grants.create",
+        {**kept, "subject": "ana@example.com", "role": "writer"},
+    )
+    _ok(
+        control_plane_url,
+        org_admin,
+        "stewardship.assign",
+        {**kept, **team.target("k"), "steward": "ana@example.com", "review_every_days": 90},
+    )
+    team.remember("glossary/sla")
+    team.grant("ana@example.com")
+    team.assign("glossary/sla", steward="ana@example.com", review_every_days=90)
+    team.call("stewardship.assign", target_kind="namespace", steward="ana@example.com")
+    assert {r[0] for r in _rows(ch_client, team.org)} == {team.ns, kept_ns}
+
+    result = _ok(
+        control_plane_url,
+        org_admin,
+        "erasure.request",
+        {
+            "org": team.org,
+            "scope_type": "namespace",
+            "scope_value": team.ns,
+            "requester": "ops@example.com",
+        },
+    )
+    assert result["status"] == "completed", result
+    assert {r[0] for r in _rows(ch_client, team.org)} == {kept_ns}
+
+
+@pytest.mark.slow
+def test_user_erasure_leaves_the_item_unassigned(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A user erasure blanks the user as steward and as the principal that assigned: the
+    item stays under stewardship and reads unassigned, and another person's rows keep
+    their names."""
+    team = _Team(control_plane_url, mint_test_token, "steward-user-erase")
+    user = f"ana-{uuid.uuid4().hex[:8]}@example.com"
+    as_user = mint_test_token(org=team.org, namespaces=[team.ns], roles=["admin"], subject=user)
+    org_admin = mint_test_token(
+        org=team.org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject="ops"
+    )
+    for key in ("glossary/sla", "glossary/slo", "glossary/kept"):
+        team.remember(key)
+    team.grant(user, "admin")
+    team.grant("bo@example.com")
+    team.assign("glossary/sla", steward=user, review_every_days=90)
+    team.call(
+        "stewardship.assign",
+        as_user,
+        **team.target("glossary/slo"),
+        steward="bo@example.com",
+        review_every_days=90,
+    )
+    team.assign("glossary/kept", steward="bo@example.com", review_every_days=90)
+
+    result = _ok(
+        control_plane_url,
+        org_admin,
+        "erasure.request",
+        {
+            "org": team.org,
+            "scope_type": "user_id",
+            "scope_value": user,
+            "requester": "ops@example.com",
+        },
+    )
+    assert result["status"] == "completed", result
+    assert [(r[2], r[4], r[5], r[6]) for r in _rows(ch_client, team.org)] == [
+        ("glossary/kept", "bo@example.com", 90, "process:lead"),
+        ("glossary/sla", "", 90, "process:lead"),
+        ("glossary/slo", "bo@example.com", 90, "<erased>"),
+    ]
+    by_key = {i["target_key"]: i for i in team.call("stewardship.list")["items"]}
+    assert (by_key["glossary/sla"]["steward"], by_key["glossary/sla"]["problem"]) == (
+        "",
+        "unassigned",
+    )
+    assert by_key["glossary/slo"]["assigned_by"] == "<erased>"
+    assert by_key["glossary/kept"]["problem"] is None
+
+
+def test_two_assignments_of_one_item_at_once_leave_one_steward(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Eight assignments of one item sent together: every call is answered, the list
+    shows the item once with one steward, and that steward and interval are a pair one
+    of the calls sent, never a mix of two."""
+    team = _Team(control_plane_url, mint_test_token, "steward-race")
+    team.remember("glossary/sla")
+    people = [f"p{n}@example.com" for n in range(8)]
+    for person in people:
+        team.grant(person)
+    sent = {person: 30 + n for n, person in enumerate(people)}
+
+    def assign(person: str) -> int:
+        return team.refused(
+            "stewardship.assign",
+            **team.target("glossary/sla"),
+            steward=person,
+            review_every_days=sent[person],
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(assign, people))
+    assert statuses == [200] * 8
+    (item,) = team.call("stewardship.list")["items"]
+    assert sent[item["steward"]] == item["review_every_days"]
+    got = team.call("stewardship.get", **team.target("glossary/sla"))["item"]
+    assert (got["steward"], got["review_every_days"]) == (
+        item["steward"],
+        item["review_every_days"],
+    )
+
+
+@pytest.mark.slow
+def test_a_list_at_the_ceiling_stays_inside_its_budget(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A namespace at MAX_ITEMS: the list derives every item and answers inside the
+    op's budget, and the next item is refused. The rows are seeded in two inserts; the
+    list, the refusal and the read back go through the server."""
+    team = _Team(control_plane_url, mint_test_token, "steward-ceiling")
+    team.grant("ana@example.com")
+    keys = [f"glossary/term-{n:03d}" for n in range(MAX_ITEMS + 1)]
+    # Values of about 1 KiB, each its own text: the head read hashes every listed value.
+    for start in range(0, len(keys), 100):
+        team.call(
+            "memory.bulk_set",
+            agent=AGENT,
+            entries=[{"memory_key": key, "value": _wording()} for key in keys[start : start + 100]],
+        )
+    at = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.stewardship_events",
+        [
+            [
+                team.org,
+                team.ns,
+                "memory",
+                key,
+                AGENT,
+                at,
+                "assign",
+                "ana@example.com",
+                90,
+                "process:lead",
+            ]
+            for key in keys[:MAX_ITEMS]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "target_kind",
+            "target_key",
+            "agent",
+            "at",
+            "event",
+            "steward",
+            "review_every_days",
+            "actor",
+        ],
+    )
+
+    team.call("stewardship.list", limit=MAX_ITEMS)  # warm the grant and alias caches
+    timings = []
+    for _ in range(5):
+        started = time.perf_counter()
+        listed = team.call("stewardship.list", limit=MAX_ITEMS)
+        timings.append((time.perf_counter() - started) * 1000)
+    assert len(listed["items"]) == MAX_ITEMS and listed["truncated"] is False
+    assert listed["counts"] == {
+        "total": MAX_ITEMS,
+        "by_state": {"never_reviewed": MAX_ITEMS},
+        "by_problem": {},
+    }
+    budget = OP_BUDGETS_P99_MS["stewardship.list"]
+    assert sorted(timings)[len(timings) // 2] < budget, (timings, budget)
+
+    refused = team.refused(
+        "stewardship.assign",
+        **team.target(keys[MAX_ITEMS]),
+        steward="ana@example.com",
+        review_every_days=90,
+    )
+    assert refused.status_code == 422
+    assert f"{team.ns} has {MAX_ITEMS} items under stewardship; end one first" in refused.text
+    # An item already under stewardship still changes at the ceiling.
+    assert team.assign(keys[0], review_every_days=120)["changed"] is True

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 198 tables + 5 views + 19 materialized views.
+-- Counts: 199 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (198)
+-- Tables (199)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4278,6 +4278,27 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (email, org, namespace)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.stewardship_events
+CREATE TABLE IF NOT EXISTS loom.stewardship_events
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `target_kind` LowCardinality(String),
+    `target_key` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `at` DateTime64(3, 'UTC'),
+    `event` LowCardinality(String),
+    `steward` String DEFAULT '',
+    `review_every_days` UInt16 DEFAULT 0,
+    `result` Enum8('' = 0, 'confirmed' = 1, 'correction_requested' = 2, 'needs_evidence' = 3),
+    `sha256` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `actor` String
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, target_kind, target_key, agent, at)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.storage_authority

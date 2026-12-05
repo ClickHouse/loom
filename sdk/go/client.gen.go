@@ -2978,6 +2978,36 @@ type SourceRef = wire.SourceRef
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
 
+// StewardshipAssignInput is the request to stewardship.assign.
+type StewardshipAssignInput = wire.StewardshipAssignInput
+
+// StewardshipAssignOutput is the response from stewardship.assign.
+type StewardshipAssignOutput = wire.StewardshipAssignOutput
+
+// StewardshipCounts is a model used by Loom operations.
+type StewardshipCounts = wire.StewardshipCounts
+
+// StewardshipGetInput is the request to stewardship.get.
+type StewardshipGetInput = wire.StewardshipGetInput
+
+// StewardshipGetOutput is the response from stewardship.get.
+type StewardshipGetOutput = wire.StewardshipGetOutput
+
+// StewardshipItem is a model used by Loom operations.
+type StewardshipItem = wire.StewardshipItem
+
+// StewardshipListInput is the request to stewardship.list.
+type StewardshipListInput = wire.StewardshipListInput
+
+// StewardshipListOutput is the response from stewardship.list.
+type StewardshipListOutput = wire.StewardshipListOutput
+
+// StewardshipReview is a model used by Loom operations.
+type StewardshipReview = wire.StewardshipReview
+
+// StewardshipReviewRow is a model used by Loom operations.
+type StewardshipReviewRow = wire.StewardshipReviewRow
+
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
 
@@ -3434,6 +3464,7 @@ type Client struct {
 	ProfileSchema    ProfileSchemaService
 	Run              RunService
 	Session          SessionService
+	Stewardship      StewardshipService
 	Task             TaskService
 	Tracker          TrackerService
 	UI               UIService
@@ -3483,6 +3514,7 @@ func (c *Client) initServices() {
 	c.ProfileSchema = ProfileSchemaService{client: &c.clientTransport}
 	c.Run = RunService{client: &c.clientTransport}
 	c.Session = SessionService{client: &c.clientTransport}
+	c.Stewardship = StewardshipService{client: &c.clientTransport}
 	c.Task = TaskService{client: &c.clientTransport}
 	c.Tracker = TrackerService{client: &c.clientTransport}
 	c.UI = UIService{client: &c.clientTransport}
@@ -3606,6 +3638,9 @@ type RunService struct{ client *clientTransport }
 
 // SessionService provides the operations on Client.Session.
 type SessionService struct{ client *clientTransport }
+
+// StewardshipService provides the operations on Client.Stewardship.
+type StewardshipService struct{ client *clientTransport }
 
 // TaskService provides the operations on Client.Task.
 type TaskService struct{ client *clientTransport }
@@ -8371,6 +8406,53 @@ func (s SessionService) BriefSave(ctx context.Context, opts ...Option[SessionBri
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SessionBriefSaveOutput](s.client, ctx, "session.brief_save", in)
+}
+
+// Assign calls stewardship.assign.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Assign(ctx context.Context, targetKind string, opts ...Option[StewardshipAssignInput]) (*StewardshipAssignOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipAssignOutput](s.client, ctx, "stewardship.assign", in)
+}
+
+// Get calls stewardship.get.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Get(ctx context.Context, targetKind string, opts ...Option[StewardshipGetInput]) (*StewardshipGetOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipGetOutput](s.client, ctx, "stewardship.get", in)
+}
+
+// List calls stewardship.list.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) List(ctx context.Context, opts ...Option[StewardshipListInput]) (*StewardshipListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipListOutput](s.client, ctx, "stewardship.list", in)
 }
 
 // Accept calls task.accept.

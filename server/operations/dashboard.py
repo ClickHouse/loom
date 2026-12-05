@@ -276,5 +276,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
+        "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
 )

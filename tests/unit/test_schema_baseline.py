@@ -178,6 +178,7 @@ def test_the_journal_files() -> None:
         "120_usage_label_provenance.sql",
         "121_code_repo_base_namespace.sql",
         "122_read_receipts.sql",
+        "124_stewardship_events.sql",
     ]
 
 
