@@ -99,8 +99,14 @@ async def _run_once() -> None:
 
 
 def _blocks_retirement(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
-    # A queue entry can precede inactivation or outlive its registration.
-    return current is not None and current.source_id == item.source_id and current.active
+    # A queue entry can precede inactivation or outlive its registration. One queued for
+    # revoked access retires the copies of a row that stays active.
+    return (
+        item.reason == queue.REMOVED
+        and current is not None
+        and current.source_id == item.source_id
+        and current.active
+    )
 
 
 async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
@@ -142,30 +148,39 @@ async def retire_copies(item: queue.Retirement, spent: Callable[[], bool]) -> bo
         if not uris:
             return True
         pass_context.check_stop()
-        try:
-            await writes.handle_knowledge_bulk_delete(
-                KnowledgeBulkDeleteInput(org=item.org, namespace=item.namespace, source_uris=uris)
-            )
-        except PublicationPending:  # the tombstones are committed; the worker publishes them
-            pass
-        await audit.emit(
-            "knowledge.delete",
-            org=item.org,
-            namespace=item.namespace,
-            # The caller in a removal's own request, the sync worker in a pass.
-            actor=writer_actor(SYNC_WORKER_ACTOR),
-            subject={
-                "source_id": item.source_id,
-                "source_name": item.name,
-                "documents": len(uris),
-                "reason": item.reason,
-            },
-        )
+        await retire_listed(item, uris)
         if len(uris) < ASSIGNED_PAGE:
             return True
         if spent():
             return False
         after = uris[-1]
+
+
+async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
+    """Retire the copies at `uris`, each a live copy of the assigned source `item`
+    names, ASSIGNED_PAGE at most: one commit and one audit row, which names the source,
+    the count and `item.reason`, never a document. The caller holds the source's turn
+    lease."""
+    try:
+        await writes.handle_knowledge_bulk_delete(
+            KnowledgeBulkDeleteInput(org=item.org, namespace=item.namespace, source_uris=uris)
+        )
+    except PublicationPending:  # the tombstones are committed; the worker publishes them
+        pass
+    await audit.emit(
+        "knowledge.delete",
+        org=item.org,
+        namespace=item.namespace,
+        # The caller in a request of its own (a removal, a worker's commit), the sync
+        # worker in a pass.
+        actor=writer_actor(SYNC_WORKER_ACTOR),
+        subject={
+            "source_id": item.source_id,
+            "source_name": item.name,
+            "documents": len(uris),
+            "reason": item.reason,
+        },
+    )
 
 
 async def retire_removed(src: KnowledgeSource) -> int:

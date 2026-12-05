@@ -30,6 +30,7 @@ from typing import Any, Literal, NamedTuple
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
+from server.core.hashing import hash_text
 from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -1007,6 +1008,101 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def assigned_stored(
+    org: str,
+    namespace: str,
+    source_id: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """One page of what the assigned source `source_id` holds (`assigned_copies`), in
+    address order past `after`: each live copy's address, the host's document id and
+    revision its metadata names, its document hash, and whether its chunks are live
+    (`searchable`): a write cut between its document row and its chunks leaves a copy
+    nobody can search. No document text is read."""
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String}"
+    )
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        f"content_sha256, {has_live_chunks} AS searchable "
+        f"{_ASSIGNED_COPIES} AND source_uri > {{after:String}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "after": after,
+            "limit": limit,
+        },
+    )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "document_id": str(r.get("document_id") or ""),
+            "source_revision": str(r.get("source_revision") or ""),
+            "content_sha256": hash_text(r.get("content_sha256")),
+            "searchable": bool(r.get("searchable")),
+        }
+        for r in rows
+    ]
+
+
+async def document_at(
+    org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The live document at `uri`, whoever wrote it: its actor, the revision its
+    metadata names, its document hash and whether its chunks are live; None when no
+    live document is there."""
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+    )
+    row = await (ch or _default_client()).query_one(
+        "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        f"content_sha256, {has_live_chunks} AS searchable "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL LIMIT 1",
+        params={"org": org, "ns": namespace, "uri": uri},
+    )
+    if row is None:
+        return None
+    return {
+        "actor": str(row.get("actor") or ""),
+        "source_revision": str(row.get("source_revision") or ""),
+        "content_sha256": hash_text(row.get("content_sha256")),
+        "searchable": bool(row.get("searchable")),
+    }
+
+
+async def assigned_held(
+    org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """Which of `uris` are live copies the assigned source `source_id` owns
+    (`assigned_copies`), in address order."""
+    if not uris:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri {_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "uris": sorted(set(uris)),
+            "limit": len(set(uris)),
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 async def count_assigned_copies(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> int:
@@ -1031,10 +1127,13 @@ __all__ = [
     "active_count",
     "all_active_sources",
     "assigned_copies",
+    "assigned_held",
+    "assigned_stored",
     "copies_at",
     "count_assigned_copies",
     "count_documents",
     "directory_row",
+    "document_at",
     "every_copy",
     "get_source",
     "holds_assigned",

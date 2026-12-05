@@ -1,16 +1,24 @@
-"""knowledge.source.worker.claim and knowledge.source.worker.commit: a worker subject
-opens and closes one turn of one document source assigned to it.
+"""knowledge.source.worker.claim, .stored, .put and .commit: a worker subject opens one
+turn of one document source assigned to it, reads what the source holds, uploads its
+documents and closes the turn.
 
 A worker beside an account host has no listener, and the server holds no credential for
 it, so the worker asks for work. `claim` answers the caller's source that has been due
 longest and takes the source's turn lease, the one a native sync turn of the name would
 hold, for the turn's whole bound; `commit` records progress and, with `done`, the outcome
-that schedules the next turn (`domain.source_worker_schedule`). No document moves here.
+that schedules the next turn (`domain.source_worker_schedule`).
 
-Both ops require the assignment: the caller is a service account calling as itself whose
+Inside the turn `stored` lists the source's copies (ids, revisions and hashes, never
+text), `put` writes one document as the source's copy at the source's own address
+(`assigned_uri`), and a commit's `observations` retire the copies of documents the
+upstream no longer serves (`domain.source_worker_observations`). A copy is the sync's
+document: its actor is `SYNC_WORKER_ACTOR`, set here from the proved turn, and its
+metadata names the calling subject.
+
+Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
-not exist: `none` by claim, CLAIM_LOST by commit. A claim needs nothing more; a commit
-names its namespace, so the transport requires the writer role there first.
+not exist: `none` by claim, CLAIM_LOST by the others. A claim needs nothing more; the
+others name their namespace, so the transport requires the writer role there first.
 
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
@@ -21,10 +29,16 @@ registry row, which changes the version the claim names.
 from __future__ import annotations
 
 import base64
+import contextlib
+import functools
 import hashlib
+import json
 import logging
 import math
+import re
 import secrets
+import time
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -33,9 +47,18 @@ from server.auth.context import current_auth, current_caller
 from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.core.errors import ClaimLostError, ValidationError
+from server.core.errors import (
+    ClaimLostError,
+    ModelCallDeferred,
+    ModelCallRefused,
+    SourceAddressTakenError,
+    ValidationError,
+)
+from server.core.hashing import sha256_document_text
+from server.core.pg_lease import PublicationPending
 from server.core.ratelimit import admit_route
 from server.core.shielded import finish_cleanup, shielded
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerAttention,
     KnowledgeSourceWorkerClaimInput,
@@ -43,18 +66,32 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerCommitOutput,
     KnowledgeSourceWorkerItem,
+    KnowledgeSourceWorkerPutInput,
+    KnowledgeSourceWorkerPutOutput,
+    KnowledgeSourceWorkerStoredInput,
+    KnowledgeSourceWorkerStoredItem,
+    KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
 )
+from server.knowledge.app import source_retirements, writes
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.mcp_worker_live import display_link
+from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
+from server.knowledge.domain import convert
+from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
+    MAX_ITEM_ID_BYTES,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
+    assigned_prefix,
+    assigned_uri,
     decode_assigned_source,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
 from server.observability.traffic_class import current_traffic_class
 from server.settings import settings
@@ -64,6 +101,13 @@ log = logging.getLogger(__name__)
 _CLAIM_FORM = "w1"
 ATTENTION_MAX = 8  # not a setting: the claim op's wire contract
 MIN_RETRY_SECONDS = 15  # not a setting: the claim op's wire contract
+# What a commit that reports revoked access spends retiring copies before it answers;
+# the retirement worker finishes from the queued entry.
+REVOKED_RETIRE_SECONDS = 10.0  # not a setting: bounds the commit's answer
+# The end of a copy's address, which a page of `stored` names as its cursor.
+_ADDRESS_END = re.compile(r"[0-9a-f]{64}")
+# Why the audit row of a retirement a commit's observations asked for says it happened.
+_REPORTED = "reported"
 
 
 def _worker_subject(org: str) -> str:
@@ -203,7 +247,9 @@ async def handle_knowledge_source_worker_claim(
             state=schedule.turn_state(domain.json_object(stored.get("detail", "")))
         )
         if claimable(fresh):
-            return _claimed(fresh, claim, now)
+            with sequential_reads():  # a replica behind the last turn's uploads
+                copies = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+            return _claimed(fresh, claim, now, copies)
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
         await shielded(
@@ -236,7 +282,9 @@ async def _take(src: KnowledgeSource) -> str:
     return claim if lease is not None else ""
 
 
-def _claimed(found: _Due, claim: str, now: datetime) -> KnowledgeSourceWorkerClaimOutput:
+def _claimed(
+    found: _Due, claim: str, now: datetime, copies: int
+) -> KnowledgeSourceWorkerClaimOutput:
     src, config, items, state = found
     # A cursor is the registration's it was stored for: another row version starts over.
     same = state.turn.startswith(f"{src.version}.")
@@ -262,7 +310,7 @@ def _claimed(found: _Due, claim: str, now: datetime) -> KnowledgeSourceWorkerCla
                 now=now,
             ),
             checkpoint=state.checkpoint if same else "",
-            remaining_documents=config.max_documents,
+            remaining_documents=max(0, config.max_documents - copies),
         ),
     )
 
@@ -288,8 +336,9 @@ async def current(
     not lapsed. Any failure: CLAIM_LOST, and a row that is gone or has another version
     also releases the lease.
     `ended_ok`: a turn the state records as ended by this claim passes without its
-    lease, which its last commit released. The caller holds `sources_lease`, so no
-    rewrite of the row lands between this proof and the caller's write."""
+    lease, which its last commit released. A commit holds `sources_lease`, so no rewrite
+    of the row lands between this proof and its write of the state; an upload proves the
+    turn again around its storage writes (`_still_current`)."""
     subject = _worker_subject(org)
     version = _claimed_version(claim)
     if not subject or version is None:
@@ -346,6 +395,9 @@ async def handle_knowledge_source_worker_commit(
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
+    most = int(settings.knowledge_source_retire_documents_per_pass)
+    if len(input.observations) > most:
+        raise ValidationError(f"observations: at most {most} a commit")
     name = domain.normalize_name(input.name)
     async with source_ops.sources_lease(input.org, input.namespace):
         turn = await current(input.org, input.namespace, name, input.claim, ended_ok=True)
@@ -367,6 +419,29 @@ async def handle_knowledge_source_worker_commit(
             return answer  # a replay: an older commit moves nothing back
         if state.status == schedule.REVOKED and state.decided_version == src.version:
             raise _lost()  # no commit clears `revoked`: only a new row version does
+        full_interval = int(settings.knowledge_source_sync_full_interval_seconds)
+        if refusal := observations.absent_refusal(
+            [seen.kind for seen in input.observations],
+            full=schedule.claimed_full(
+                state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+            ),
+            selection=turn.config.selection,
+            listing=input.listing,
+            error=input.error,
+            listed=input.counts.listed,
+        ):
+            raise ValidationError(refusal)
+        # Before the checkpoint: a commit never moves the cursor past a removal it did
+        # not apply, so a retirement that fails fails the commit.
+        answer.retired = await _retire_observed(turn, input)
+        revoked = input.done and input.error == "access_revoked"
+        if revoked:
+            # Queued before the copies go, so whatever this request leaves, and an
+            # upload still in flight, is the retirement worker's. Proved again first: a
+            # lost claim queues nothing.
+            await _still_current(turn)
+            await source_ops._queue_retirement(src, reason=retirement_queue.REVOKED)
+            answer.retired += await _retire_revoked(turn)
         after = dict(detail)
         if input.done:
             after = schedule.ended(
@@ -375,7 +450,7 @@ async def handle_knowledge_source_worker_commit(
                 listing=input.listing,
                 error=input.error,
                 interval=interval,
-                full_interval=int(settings.knowledge_source_sync_full_interval_seconds),
+                full_interval=full_interval,
                 claimed_at=turn.claimed_at,
                 now=now,
             )
@@ -399,11 +474,216 @@ async def handle_knowledge_source_worker_commit(
     return answer
 
 
+def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retirement:
+    return retirement_queue.Retirement(
+        src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace, reason=reason
+    )
+
+
+async def _retire_observed(turn: Turn, input: KnowledgeSourceWorkerCommitInput) -> int:
+    """Retire the source's copies of the documents `input.observations` name, the rule
+    for `absent` already passed: one bulk delete under the turn's lease, proved again
+    first. A document the source holds no copy of is ignored. How many were retired."""
+    src = turn.src
+    uris = [assigned_uri(src.source_id, seen.document_id) for seen in input.observations]
+    if not uris:
+        return 0
+    with sequential_reads():  # a replica behind an upload would say not held
+        held = await store.assigned_held(src.org, src.namespace, src.source_id, uris)
+    if not held:
+        return 0
+    await _still_current(turn)
+    await source_retirements.retire_listed(_retirement(src, _REPORTED), held)
+    return len(held)
+
+
+async def _retire_revoked(turn: Turn) -> int:
+    """Retire the source's copies for at most REVOKED_RETIRE_SECONDS under the turn's
+    own lease, which the commit releases after its write. How many went. A page that
+    fails is no error: the entry is queued and the retirement worker finishes."""
+    src = turn.src
+    with sequential_reads():
+        before = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    deadline = time.monotonic() + REVOKED_RETIRE_SECONDS
+    try:
+        await source_retirements.retire_copies(
+            _retirement(src, retirement_queue.REVOKED), lambda: time.monotonic() >= deadline
+        )
+    except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest
+        log.warning(
+            "knowledge.source.worker: retiring revoked copies stopped: %s", type(e).__name__
+        )
+    with sequential_reads():
+        left = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    return max(0, before - left)
+
+
+async def _still_current(turn: Turn) -> None:
+    """CLAIM_LOST unless the turn's claim still holds the source's turn lease and the
+    registry row still has the version the claim names; a lease store that cannot answer
+    refuses (LeaseUnavailable). A row that is gone or rewritten also releases the lease,
+    as `current` does: whoever retired the source (a removal, an erasure) waits for it."""
+    src = turn.src
+    lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
+    if not await leases.held_by(lease_name, turn.holder):
+        raise _lost()
+    with sequential_reads():
+        row = await store.get_source(src.org, src.namespace, src.name)
+    if row is None or row.version != src.version:
+        await _release(lease_name, turn.holder)
+        raise _lost()
+
+
+@contextlib.asynccontextmanager
+async def _commit_guard(turn: Turn) -> AsyncIterator[None]:
+    """The upsert's guard: the turn proved again immediately before the storage writes
+    it wraps. A statement already sent can still land after the lease moves; the next
+    turn's `stored` lists that copy and a pending retirement retires it."""
+    await _still_current(turn)
+    yield
+
+
+async def handle_knowledge_source_worker_stored(
+    input: KnowledgeSourceWorkerStoredInput,
+) -> KnowledgeSourceWorkerStoredOutput:
+    if input.after and not _ADDRESS_END.fullmatch(input.after):
+        raise ValidationError("after: '' or the `next` of the page before")
+    turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
+    src = turn.src
+    prefix = assigned_prefix(src.source_id)
+    with sequential_reads():  # the turn's own uploads are listed
+        rows = await store.assigned_stored(
+            src.org,
+            src.namespace,
+            src.source_id,
+            prefix + input.after if input.after else "",
+            input.limit + 1,  # one more says whether a page follows
+        )
+    answer = KnowledgeSourceWorkerStoredOutput()
+    size = 0
+    for row in rows[: input.limit]:
+        item = KnowledgeSourceWorkerStoredItem(
+            document_id=row["document_id"],
+            revision=row["source_revision"],
+            content_sha256=row["content_sha256"],
+            searchable=row["searchable"],
+        )
+        size += len(json.dumps(item.model_dump()).encode("utf-8")) + 1
+        if answer.items and size > observations.MAX_STORED_PAGE_BYTES:
+            break
+        answer.items.append(item)
+        answer.next = str(row["source_uri"]).removeprefix(prefix)
+    if len(answer.items) == len(rows):
+        answer.next = ""  # this page ends the source
+    return answer
+
+
+def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str]:
+    """The stored link and the stored title of an upload, or invalid input. No message
+    echoes a field."""
+    for field in ("document_id", "revision"):
+        if len(getattr(input, field).encode("utf-8", "replace")) > MAX_ITEM_ID_BYTES:
+            raise ValidationError(f"{field}: at most {MAX_ITEM_ID_BYTES} bytes")
+    link = ""
+    if input.source_link:
+        link = display_link(input.source_link) or ""
+        if not link:
+            raise ValidationError("source_link: '' or an https link with a host and no user name")
+    if input.modified_at:
+        try:
+            aware = datetime.fromisoformat(input.modified_at).tzinfo is not None
+        except ValueError:
+            aware = False
+        if not aware:
+            raise ValidationError("modified_at: '' or an ISO 8601 time with an offset")
+    return link, observations.clean_title(input.title)
+
+
+async def handle_knowledge_source_worker_put(
+    input: KnowledgeSourceWorkerPutInput,
+) -> KnowledgeSourceWorkerPutOutput:
+    turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
+    src = turn.src
+    try:
+        text = observations.inflate(
+            input.payload, input.payload_encoding, limit=MAX_LIVE_TEXT_BYTES
+        )
+    except observations.PayloadTooLarge:
+        return KnowledgeSourceWorkerPutOutput(status="too_large")
+    except observations.PayloadRefused as e:
+        raise ValidationError(str(e)) from None
+    if observations.text_sha256(text) != input.text_sha256:
+        raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
+    link, title = _checked_upload(input)
+    uri = assigned_uri(src.source_id, input.document_id)
+    with sequential_reads():  # a replica behind a person's write would say free
+        held = await store.document_at(src.org, src.namespace, uri)
+        if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
+            raise SourceAddressTakenError(
+                "a document the source does not own is at this document's address"
+            )
+        # `unchanged` is the server's call: the revision, and the hash the row builder
+        # would write, equal those of a copy that can be searched.
+        if (
+            held is not None
+            and held["searchable"]
+            and held["source_revision"] == input.revision
+            and held["content_sha256"] == sha256_document_text(f"{title}\n{text}")
+        ):
+            return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
+        if held is None and (
+            await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+            >= turn.config.max_documents
+        ):
+            return KnowledgeSourceWorkerPutOutput(status="over_cap")
+    metadata = {
+        "source_kind": src.kind,
+        "source_reader": turn.config.reader,
+        "source_name": src.name,
+        "source_revision": input.revision,
+        "source_document_id": input.document_id,
+        "source_link": link,
+        "ingested_from": input.document_id,
+        "ingested_format": observations.MIME_TYPES[input.mime_type],
+    }
+    if input.modified_at:
+        metadata["source_modified_at"] = input.modified_at
+    request = KnowledgeUpsertInput(
+        org=src.org,
+        namespace=src.namespace,
+        source_uri=uri,
+        content=text,
+        title=title,
+        description=convert.description_of(text),
+        tags=[
+            "source-kind:design_doc",
+            domain.source_tag(src.name),
+            domain.source_id_tag(src.source_id),
+        ],
+        metadata=metadata,
+        source_class="imported",
+    )
+    try:
+        with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
+            await writes.handle_knowledge_upsert(
+                request,
+                author=src.worker_subject,
+                commit_guard=functools.partial(_commit_guard, turn),
+            )
+    except ModelCallDeferred:
+        raise  # the gateway asked for a wait: the worker retries the put
+    except ModelCallRefused:
+        # The gateway refused the embedding call for the namespace's identity (its
+        # budget is spent): nothing was written.
+        return KnowledgeSourceWorkerPutOutput(status="over_budget")
+    return KnowledgeSourceWorkerPutOutput(status="stored", source_uri=uri)
+
+
 def worker_commit_audit_subject(
     input: KnowledgeSourceWorkerCommitInput, response: Any
 ) -> dict[str, Any]:
-    """Which source's turn a worker subject committed and how it ended: never the claim
-    or the checkpoint."""
+    """Which source's turn a worker subject committed and how it ended: never the claim,
+    the checkpoint or a document's id."""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -414,6 +694,7 @@ def worker_commit_audit_subject(
         "listing": input.listing,
         "error": input.error,
         "counts": input.counts.model_dump(),
+        "retired": response.get("retired", 0),
     }
 
 
@@ -422,5 +703,7 @@ __all__ = [
     "current",
     "handle_knowledge_source_worker_claim",
     "handle_knowledge_source_worker_commit",
+    "handle_knowledge_source_worker_put",
+    "handle_knowledge_source_worker_stored",
     "worker_commit_audit_subject",
 ]

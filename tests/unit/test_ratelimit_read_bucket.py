@@ -196,6 +196,8 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
             "knowledge.citations.check",
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
+            "knowledge.source.worker.put",
+            "knowledge.source.worker.stored",
         ):
             continue
         read = (op.read_only or op.name in _ADMIN_FLOOR_READS) and op.name != "knowledge.inspect"

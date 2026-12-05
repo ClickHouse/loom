@@ -1068,7 +1068,15 @@
               "body",
               "options"
             ],
+            "source_worker_put": [
+              "body",
+              "options"
+            ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_stored": [
               "body",
               "options"
             ],

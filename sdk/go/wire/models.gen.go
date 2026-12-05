@@ -6275,16 +6275,17 @@ type KnowledgeSourceWorkerClaimOutput struct {
 
 // KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitInput struct {
-	Org        string                       `json:"org"`
-	Namespace  string                       `json:"namespace"`
-	Name       string                       `json:"name"`
-	Claim      string                       `json:"claim"`
-	Seq        int64                        `json:"seq"`
-	Checkpoint *string                      `json:"checkpoint,omitempty"`
-	Counts     *KnowledgeSourceWorkerCounts `json:"counts,omitempty"`
-	Done       *bool                        `json:"done,omitempty"`
-	Listing    *string                      `json:"listing,omitempty"`
-	Error      *string                      `json:"error,omitempty"`
+	Org          string                              `json:"org"`
+	Namespace    string                              `json:"namespace"`
+	Name         string                              `json:"name"`
+	Claim        string                              `json:"claim"`
+	Seq          int64                               `json:"seq"`
+	Checkpoint   *string                             `json:"checkpoint,omitempty"`
+	Counts       *KnowledgeSourceWorkerCounts        `json:"counts,omitempty"`
+	Done         *bool                               `json:"done,omitempty"`
+	Listing      *string                             `json:"listing,omitempty"`
+	Error        *string                             `json:"error,omitempty"`
+	Observations *[]KnowledgeSourceWorkerObservation `json:"observations,omitempty"`
 }
 
 // KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
@@ -6296,6 +6297,7 @@ type KnowledgeSourceWorkerCommitOutput struct {
 	Status      string             `json:"status"`
 	NextDueS    *int64             `json:"next_due_s,omitempty"`
 	SourceID    *string            `json:"source_id,omitempty"`
+	Retired     *int64             `json:"retired,omitempty"`
 }
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
@@ -6320,6 +6322,12 @@ type KnowledgeSourceWorkerItem struct {
 	ID string `json:"id"`
 }
 
+// KnowledgeSourceWorkerObservation is a model used by Loom operations.
+type KnowledgeSourceWorkerObservation struct {
+	DocumentID string `json:"document_id"`
+	Kind       string `json:"kind"`
+}
+
 // KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
 type KnowledgeSourceWorkerPreviewInput = WorkerPreviewInput
 
@@ -6332,11 +6340,66 @@ type KnowledgeSourceWorkerProfilesInput = WorkerProfilesInput
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = WorkerProfilesOutput
 
+// KnowledgeSourceWorkerPutInput is the request to knowledge.source.worker.put.
+type KnowledgeSourceWorkerPutInput struct {
+	Org             string  `json:"org"`
+	Namespace       string  `json:"namespace"`
+	Name            string  `json:"name"`
+	Claim           string  `json:"claim"`
+	DocumentID      string  `json:"document_id"`
+	Revision        string  `json:"revision"`
+	TextSHA256      string  `json:"text_sha256"`
+	Title           string  `json:"title"`
+	SourceLink      *string `json:"source_link,omitempty"`
+	MimeType        string  `json:"mime_type"`
+	ModifiedAt      *string `json:"modified_at,omitempty"`
+	Payload         string  `json:"payload"`
+	PayloadEncoding *string `json:"payload_encoding,omitempty"`
+}
+
+// KnowledgeSourceWorkerPutOutput is the response from knowledge.source.worker.put.
+type KnowledgeSourceWorkerPutOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Status      string             `json:"status"`
+	SourceURI   *string            `json:"source_uri,omitempty"`
+}
+
 // KnowledgeSourceWorkerRegisterInput is the request to knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterInput = WorkerRegisterInput
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = WorkerRegisterOutput
+
+// KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
+type KnowledgeSourceWorkerStoredInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Name      string  `json:"name"`
+	Claim     string  `json:"claim"`
+	After     *string `json:"after,omitempty"`
+	Limit     *int64  `json:"limit,omitempty"`
+}
+
+// KnowledgeSourceWorkerStoredItem is a model used by Loom operations.
+type KnowledgeSourceWorkerStoredItem struct {
+	DocumentID    string `json:"document_id"`
+	Revision      string `json:"revision"`
+	ContentSHA256 string `json:"content_sha256"`
+	Searchable    bool   `json:"searchable"`
+}
+
+// KnowledgeSourceWorkerStoredOutput is the response from knowledge.source.worker.stored.
+type KnowledgeSourceWorkerStoredOutput struct {
+	IgnoredArgs *[]string                          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string                 `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                              `json:"mirrored,omitempty"`
+	Degraded    *[]string                          `json:"degraded,omitempty"`
+	Items       *[]KnowledgeSourceWorkerStoredItem `json:"items,omitempty"`
+	Next        *string                            `json:"next,omitempty"`
+}
 
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn struct {

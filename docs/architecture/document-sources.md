@@ -139,8 +139,9 @@ one holding an assignment too.
 The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
 (experimental) answers the next due source assigned to the caller, and
 `knowledge.source.worker.commit` (experimental) records how far the turn got and how it
-ended. Loom runs no reader and holds no credential: the worker lists and fetches, and
-uploads each document through the document ops.
+ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document
+and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
+Loom runs no reader and holds no credential: the worker lists and fetches.
 
 **Who is answered.** A claim is answered by assignment alone, not by a namespace role; a
 commit needs the writer role on the source's namespace and then the assignment. The
@@ -155,8 +156,10 @@ namespace, so the transport first requires the writer role there and refuses a c
 without it as it refuses any namespace the caller cannot write; past that gate every
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
-commit, and nobody claims a source assigned to another subject. A token with a narrowed
-read scope is refused both ops.
+commit, and nobody claims a source assigned to another subject. `stored` and `put` are
+answered as a commit is: the writer role on the namespace they name, then the
+assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
+written. A token with a narrowed read scope is refused all four ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -177,12 +180,87 @@ record.
 
 **What a turn carries.** The claim answers the source's reader, connection id,
 generation, profile digest, selection, items, whether to list everything (`full`), the
-`checkpoint` the last turn on this row version left, and `remaining_documents`. Each
+`checkpoint` the last turn on this row version left, and `remaining_documents`: the
+source's `max_documents` less its live copies. Each
 commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
 and the turn's counts so far. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
 commit says `done` with `listing: complete` or `partial` and, when the turn failed, one
 error code.
+
+**What a turn uploads.** `put` carries one document: its `document_id` and `revision`
+on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
+`text/markdown`), the text as `payload` and the text's `text_sha256`. A payload is the
+text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream. Loom
+inflates at most one byte past the 4,000,000 byte bound and answers `status: too_large`
+for a text over it. A stream that is cut short or followed by more data, a text that is
+not UTF-8, a hash that is not the text's, and a link that is not an `https` address are
+refused with 422, and no refusal repeats the payload. The title loses its control
+characters and is cut at 512 characters.
+
+The copy is written at `source-doc:<source id>:<sha256 of the document id>` by one
+upsert on the knowledge write path, as `source_class` `imported`, with the tags
+`source:<name>` and `source-id:<source id>`, and with the host's id, revision and link
+in its metadata. The answer's `status` says what happened:
+
+| `status`      | Meaning                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| `stored`      | The copy is written; `source_uri` is its address.                                         |
+| `unchanged`   | A searchable copy of this revision and this text is already there; nothing is written.    |
+| `too_large`   | The text is over the bound; nothing is written.                                           |
+| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written. |
+| `over_budget` | The namespace's budget refused the embedding call; nothing is written.                    |
+
+Loom decides `unchanged` from the stored row: the same revision, the hash the row
+builder would write, and a copy that has live chunks. A copy whose chunks never landed
+is written again. A live document at the address that carries another actor is never
+replaced: `put` answers 409 `SOURCE_ADDRESS_TAKEN`. The write proves the turn three
+times: when the request arrives, before the embedding call, and again immediately before
+the storage writes, where it reads the lease's holder and the registry row's version. A
+turn that ended meanwhile answers `CLAIM_LOST` and writes nothing. A proof that finds
+the row gone or rewritten releases the turn's lease, so a removal or an erasure of the
+namespace does not wait for it to lapse. A `put` already past its last proof when the
+source is removed is retired by the queue, which waits out a turn's bound
+([removing an assigned source](#removing-an-assigned-source)).
+
+**What Loom holds.** `stored` answers a page of the source's own key range in address
+order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
+`searchable`, never its text, title or link. A page holds at most 500 items and
+1,000,000 bytes; `next` is the cursor of the following page, empty at the end. The
+worker compares the pages with its listing to find what to upload and what to report
+removed.
+
+**What a turn reports as removed.** A commit's `observations` name documents the host
+no longer serves to the worker's account, each with a `kind`: `gone` (the host says it
+was deleted), `denied` (the account can no longer read it) or `absent` (a listing did
+not contain it). `absent` is evidence only of a whole listing, so it is accepted only
+when the turn is `full`, the source's selection is listed, and the commit says
+`listing: complete` with no error and `counts.listed` above zero. Any other commit that
+carries one is refused whole with 422 and writes nothing, so a listing that failed or
+came back empty retires no copy. A commit carries at most
+`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations. A document the source
+holds no copy of is ignored. The copies are retired in one bulk delete under the turn's
+lease, with one `knowledge.delete` audit row that carries the source id, the count and
+the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
+removal that was not applied. The answer's `retired` is the number of copies retired.
+
+**Revoked access.** A last commit with `error: access_revoked` queues a retirement
+entry with `reason` `revoked`, retires the source's copies for at most 10 seconds under
+the turn's lease, writes the status `revoked` and releases the lease. The
+`knowledge_source_retire` worker retires what is left, as for a removal. The row stays
+active and keeps its name; `reconnect_required` retires nothing.
+
+**Who a copy names.** A copy carries the sync worker's actor,
+`worker:knowledge-source-sync`, not the actor of the token that uploaded it. This is
+the one exception to the rule that a row's `actor` is the caller's
+([invariants](memory-architecture.md#invariants)). The server sets it, never a request
+field, and only in the `put` handler after the turn is proved on an assigned source, so
+no other op writes as that actor. Ownership, counts and retirement find a source's
+copies by that actor inside the source's key range, and a document a member wrote at an
+address of that form keeps the member's actor, so one fixed actor is what keeps the two
+apart whichever worker subject the source is assigned to. The row still names who
+uploaded it: its metadata holds the worker subject as `source_worker_subject`. A copy
+is `imported`, so the mining workers, which read conversation content, never mine it.
 
 **When a source is due.** The schedule is pure
 (`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
@@ -216,13 +294,14 @@ when its listing completed or it failed, and leaves one made during the turn for
 next. A paused source is not claimed and answers `sync_now` as a source that does not
 exist.
 
-The two ops have their own rate classes, apart from the knowledge buckets a reader
-draws from: `source.worker.poll` (20 burst, 2 per second per namespace; 200 and 40 per
-org) and `source.worker.write` (40 burst, one per two seconds per namespace; 200 and 20
-per org), so a fleet of agents that each poll one namespace is bounded by the org and
-never by one agent's readers. A claim names no namespace, so its handler draws the
-poll's buckets on the caller's home namespace before it reads anything; a commit's are
-drawn by the transport, as for any op that names a namespace.
+The four ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per second per
+namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
+burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
+each poll one namespace is bounded by the org and never by one agent's readers. A claim
+names no namespace, so its handler draws the poll's buckets on the caller's home
+namespace before it reads anything; the other three are drawn by the transport, as for
+any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -1746,6 +1825,11 @@ The redirect URI to register with each store is
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set.
 - N-1 never operates on a source it cannot honour: such a source is stored with `kind`
   empty.
+- Only a proved turn on an assigned source writes as the sync worker's actor, and that
+  copy names the worker subject that uploaded it
+  ([a worker subject's turn](#a-worker-subjects-turn)).
+- No copy of an assigned source is retired on the evidence of a listing that was
+  partial, failed or empty.
 
 ## Source entry points
 
@@ -1753,9 +1837,11 @@ The redirect URI to register with each store is
 - `server/knowledge/domain/source_links.py`: the link parser.
 - `server/knowledge/app/sources.py`: the ops.
 - `server/knowledge/app/source_sync.py` and its kind modules: the sync.
-- `server/knowledge/app/source_worker_turns.py` and
-  `server/knowledge/domain/source_worker_schedule.py`: a worker subject's turn on an
-  assigned source, and when one is due.
+- `server/knowledge/app/source_worker_turns.py`,
+  `server/knowledge/domain/source_worker_schedule.py` and
+  `server/knowledge/domain/source_worker_observations.py`: a worker subject's turn on an
+  assigned source, when one is due, and the rules for an upload's payload and a
+  commit's observations.
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.

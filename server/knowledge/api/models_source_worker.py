@@ -1,6 +1,7 @@
-"""Wire models of `knowledge.source.worker.*`: the two ops a worker subject opens and
-closes one turn of one assigned document source with. No model carries a credential, and
-no validation error echoes an input: a claim is a bearer secret for one turn."""
+"""Wire models of `knowledge.source.worker.*`: the ops a worker subject opens and
+closes one turn of one assigned document source with, and reads and uploads the source's
+copies inside it. No model carries a credential, and no validation error echoes an
+input: a claim is a bearer secret for one turn, and a payload is a document's text."""
 
 from __future__ import annotations
 
@@ -8,9 +9,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
+from server.knowledge.domain.source_worker_observations import MAX_PAYLOAD_CHARS, MAX_TITLE_CHARS
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
+STORED_PAGE_MAX = 500  # not a setting: the stored op's wire contract
 
 
 class KnowledgeSourceWorkerClaimInput(BaseModel):
@@ -121,12 +125,35 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     )
 
 
+class KnowledgeSourceWorkerObservation(BaseModel):
+    """One document the upstream no longer serves to the source's connection."""
+
+    model_config = _PRIVATE
+
+    document_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_ITEM_ID_BYTES,
+        description="The host's id of the document, as it was uploaded.",
+    )
+    kind: Literal["gone", "absent", "denied"] = Field(
+        ...,
+        description="`gone`: the upstream said the id no longer exists; `denied`: it "
+        "refused the document to the connection; `absent`: a listing did not return it.",
+    )
+
+
 class KnowledgeSourceWorkerCommitInput(BaseModel):
     """Record a claimed turn's progress, and with `done` its outcome, which ends the
     turn. The claim must still be current: 409 CLAIM_LOST once the turn ran past its
     bound, the source's registration was rewritten, or for any caller but the source's
     worker subject, and nothing is written. A commit whose `seq` is not above the turn's
-    last one changes nothing and answers `ok`, so a retry is safe."""
+    last one changes nothing and answers `ok`, so a retry is safe. `observations` name
+    documents the upstream no longer serves: the source's copy of each is retired before
+    the checkpoint is stored. An `absent` one is accepted only in a `full` turn of a
+    `listed` source, with `listing: complete`, no `error` and `counts.listed` above 0;
+    anywhere else the whole commit is refused. `error: access_revoked` retires every
+    copy of the source."""
 
     model_config = _PRIVATE
 
@@ -156,6 +183,12 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, "
         "timeout, protocol, internal, access_revoked; '' when it did not.",
     )
+    observations: list[KnowledgeSourceWorkerObservation] = Field(
+        default_factory=list,
+        description="Documents the upstream no longer serves, at most the deployment's "
+        "`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit; one the source "
+        "holds no copy of is ignored.",
+    )
 
 
 class KnowledgeSourceWorkerCommitOutput(BaseModel):
@@ -165,3 +198,120 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     next_due_s: int = 0
     # The registration's id.
     source_id: str = ""
+    # Copies this commit retired: the accepted observations the source held a copy of,
+    # and with `access_revoked` the copies retired before the answer.
+    retired: int = 0
+
+
+class KnowledgeSourceWorkerStoredInput(BaseModel):
+    """Read one page of what a claimed source holds: for each copy the host's document
+    id, the revision it was uploaded at, its stored hash and whether it is searchable.
+    No document text is answered. The claim must be current: 409 CLAIM_LOST otherwise,
+    and for any caller but the source's worker subject."""
+
+    model_config = _PRIVATE
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The namespace of the claimed source.")
+    name: str = Field(..., max_length=64, description="The claimed source's name.")
+    claim: str = Field(..., max_length=256, description="The claim the turn was answered with.")
+    after: str = Field(
+        "", max_length=64, description="The `next` of the page before; '' for the first page."
+    )
+    limit: int = Field(
+        STORED_PAGE_MAX,
+        ge=1,
+        le=STORED_PAGE_MAX,
+        description=f"Copies a page holds at most, 1-{STORED_PAGE_MAX}; a page also stops "
+        "at 1,000,000 bytes.",
+    )
+
+
+class KnowledgeSourceWorkerStoredItem(BaseModel):
+    # The host's id of the document, as it was uploaded.
+    document_id: str
+    # The revision the copy was uploaded at.
+    revision: str
+    # The stored document's hash, computed by the server; opaque to the worker.
+    content_sha256: str
+    # Whether the copy's chunks are live: one that is not is uploaded again.
+    searchable: bool
+
+
+class KnowledgeSourceWorkerStoredOutput(BaseModel):
+    items: list[KnowledgeSourceWorkerStoredItem] = Field(default_factory=list)
+    # The `after` of the next page; '' when this page ends the source.
+    next: str = ""
+
+
+class KnowledgeSourceWorkerPutInput(BaseModel):
+    """Upload one document of a claimed source: its text becomes the source's copy of
+    `document_id`, an imported document every reader of the namespace can search. The
+    claim must be current: 409 CLAIM_LOST otherwise, and for any caller but the source's
+    worker subject. `status` says what happened: `stored`; `unchanged` (the stored copy
+    is searchable and has this revision and text); `too_large` (the text is over
+    4,000,000 bytes); `over_cap` (a new document, and the source is at its
+    `max_documents`); `over_budget` (the embedding call was refused for the namespace's
+    budget). Only `stored` writes. 409 SOURCE_ADDRESS_TAKEN when a document another
+    writer made is at the copy's address."""
+
+    model_config = _PRIVATE
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The namespace of the claimed source.")
+    name: str = Field(..., max_length=64, description="The claimed source's name.")
+    claim: str = Field(..., max_length=256, description="The claim the turn was answered with.")
+    document_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_ITEM_ID_BYTES,
+        description=f"The host's id of the document, at most {MAX_ITEM_ID_BYTES} bytes.",
+    )
+    revision: str = Field(
+        ...,
+        max_length=MAX_ITEM_ID_BYTES,
+        description=f"The host's revision of the document, at most {MAX_ITEM_ID_BYTES} bytes.",
+    )
+    text_sha256: str = Field(
+        ...,
+        pattern=r"^[0-9a-f]{64}$",
+        description="The SHA-256 of the document's text as UTF-8, lower-case hex.",
+    )
+    title: str = Field(
+        ...,
+        max_length=4096,
+        description=f"The document's title; stored without control characters, cut at "
+        f"{MAX_TITLE_CHARS} characters.",
+    )
+    source_link: str = Field(
+        "",
+        max_length=2048,
+        description="An https link to the document at the host, with no user name; '' for none.",
+    )
+    mime_type: str = Field(
+        ...,
+        pattern=r"^text/(plain|markdown)$",
+        description="What the text is: text/plain or text/markdown.",
+    )
+    modified_at: str = Field(
+        "",
+        max_length=40,
+        description="When the host last changed the document, ISO 8601 with an offset; "
+        "'' for unknown.",
+    )
+    payload: str = Field(
+        ...,
+        max_length=MAX_PAYLOAD_CHARS,
+        description="The document's text (`identity`), or base64 of one gzip member of it "
+        "(`gzip`).",
+    )
+    payload_encoding: Literal["identity", "gzip"] = Field(
+        "identity", description="How `payload` carries the text."
+    )
+
+
+class KnowledgeSourceWorkerPutOutput(BaseModel):
+    # `stored`, `unchanged`, `too_large`, `over_cap` or `over_budget`.
+    status: str
+    # With `stored` and `unchanged`: the copy's address in the namespace.
+    source_uri: str = ""

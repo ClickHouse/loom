@@ -183,6 +183,20 @@ def own_request(state: TurnState, claimed_at: datetime) -> bool:
     return asked is not None and asked <= claimed_at
 
 
+def claimed_full(
+    state: TurnState, *, version: int, full_interval: int, claimed_at: datetime
+) -> bool:
+    """Whether the turn claimed at `claimed_at` on row version `version` was answered
+    `full`: `full` on the state as that claim saw it, where a request set since is not
+    its own."""
+    claimed = (
+        state
+        if own_request(state, claimed_at)
+        else replace(state, requested_at="", request_full=False)
+    )
+    return full(claimed, version=version, full_interval=full_interval, now=claimed_at)
+
+
 def ended(
     detail: dict[str, Any],
     *,
@@ -198,9 +212,9 @@ def ended(
     turn was claimed at `claimed_at` on row version `version`."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
-    # The turn as its claim saw it: a request set since is not its own.
-    claimed = state if own else replace(state, requested_at="", request_full=False)
-    was_full = full(claimed, version=version, full_interval=full_interval, now=claimed_at)
+    was_full = claimed_full(
+        state, version=version, full_interval=full_interval, claimed_at=claimed_at
+    )
     status, reason = outcome(error, listing)
     stamp = now.replace(microsecond=0).isoformat()
     complete = listing == "complete" and not error
@@ -276,6 +290,7 @@ __all__ = [
     "REVOKED",
     "TurnState",
     "backoff_seconds",
+    "claimed_full",
     "due",
     "due_at",
     "ended",

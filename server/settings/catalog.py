@@ -6717,8 +6717,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a release when that read shows the source is no longer due.
     "knowledge.source.worker.claim": 800,
-    # Up to 5 s once for the namespace's lease, three reads, one insert and a release.
+    # Up to 5 s once for the namespace's lease, three reads, one insert and a release;
+    # with observations one read and one bulk delete of at most 40 documents more. A
+    # commit that reports revoked access also retires copies for up to 10 s.
     "knowledge.source.worker.commit": 1000,
+    # The turn's proof (three reads), the address read, a count for a new address, then
+    # one upsert: an embedding call for the document's chunks and two inserts.
+    "knowledge.source.worker.put": 3000,
+    # The turn's proof and one page of the source's key range, 500 rows at most.
+    "knowledge.source.worker.stored": 800,
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,

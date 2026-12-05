@@ -102,6 +102,7 @@ from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_source_lock
 from server.knowledge.store import sources as store
+from server.knowledge.store.source_retirements import REMOVED
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
@@ -1600,10 +1601,10 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
     )
 
 
-async def _queue_retirement(src: KnowledgeSource) -> bool:
+async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> bool:
     """Called under the sources lease, before inactivation; never creates a mirror. The
     entry is filed under the source's home: the namespace itself for an assigned source,
-    its mirror for any other."""
+    its mirror for any other. `reason`: why the copies go (`store.source_retirements`)."""
     from server.knowledge.app.mirrors import live_mirror
     from server.knowledge.store.source_retirements import Retirement, write
 
@@ -1611,7 +1612,14 @@ async def _queue_retirement(src: KnowledgeSource) -> bool:
     if not home:
         return False  # inactivation fences the first mirror's creation under this lease
     item = Retirement(
-        src.org, src.namespace, src.name, src.source_id, src.kind, home, queued_at=_now_iso()
+        src.org,
+        src.namespace,
+        src.name,
+        src.source_id,
+        src.kind,
+        home,
+        reason=reason,
+        queued_at=_now_iso(),
     )
     await write(item, pending=True)
     return True

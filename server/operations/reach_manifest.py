@@ -572,6 +572,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.worker.claim": ("sdk_method",),
     "knowledge.source.worker.commit": ("sdk_method",),
+    "knowledge.source.worker.put": ("sdk_method",),
+    "knowledge.source.worker.stored": ("sdk_method",),
     "knowledge.source.worker_accounts": ("sdk_method",),
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": ("sdk_method",),
