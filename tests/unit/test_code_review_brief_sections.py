@@ -2218,24 +2218,32 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
 ) -> None:
     """An open PR's brief built from the diff its caller sent reads no base: the caller's
     may be blank or a commit the mirror lacks. A changed file drifted when the blob its
-    `index` line names is not the file at the indexed head; one with no `index` line
-    cannot be placed and drifted too. An `ls-tree` that fails keeps the brief unstored."""
+    `index` line names is not the file at its old path at the indexed head; one with no
+    `index` line cannot be placed and drifted too, unless git named it (a mode change).
+    Files sent with no diff have no line to place. A failed `ls-tree` is a failed read."""
     from server.code.app.index import gitrepo
 
-    old, other = "abc1234", "f" * 40
+    old = "abc1234"
     blob_diff = _SHIFT_DIFF.replace(
         f"--- a/{_SHIFT}\n", f"index {old}..def5678 100644\n--- a/{_SHIFT}\n", 1
     )
+    renamed = blob_diff.replace(
+        f"diff --git a/{_SHIFT} b/{_SHIFT}\n",
+        f"diff --git a/src/Functions/was.cpp b/{_SHIFT}\nsimilarity index 90%\n"
+        f"rename from src/Functions/was.cpp\nrename to {_SHIFT}\n",
+        1,
+    ).replace(f"--- a/{_SHIFT}\n", "--- a/src/Functions/was.cpp\n", 1)
+    mode_only = f"diff --git a/{_SHIFT} b/{_SHIFT}\nold mode 100644\nnew mode 100755\n"
 
-    async def build(diff: str, at_head: str | None) -> tuple[Any, bool, list[Any]]:
+    async def verdict(diff: str, head: dict[str, str] | None) -> tuple[Any, list[Any]]:
         seen: list[tuple[str, ...]] = []
 
         async def run(git_dir: str, *args: str, **kw: Any) -> str:
             seen.append(args)
             if "ls-tree" in args:
-                if at_head is None:
+                if head is None:
                     raise gitrepo.GitError("fatal: not a tree object")
-                return f"100644 blob {at_head}\t{_SHIFT}\0"
+                return "".join(f"100644 blob {o}\t{p}\0" for p, o in head.items() if p in args)
             raise AssertionError(f"git read a diff: {args}")
 
         monkeypatch.setattr(gitrepo, "run", run)
@@ -2251,23 +2259,29 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
             base_sha="",
             changed_paths=[_SHIFT],
             call=_WiringCalls(covered=True, repo=repo),
+            store=False,
             diff=diff,
         )
         secs = {**payload["sections"], "rationale": {"verdict": "none"}}
-        return rb.brief_verdict(secs), payload.get("stored", True), seen
+        return rb.brief_verdict(secs), seen
 
-    verdict, stored, seen = await build(blob_diff, old + "9" * 33)
-    assert (verdict, stored) == (("covered_no_gaps", []), True)
+    same, other = {_SHIFT: old + "9" * 33}, {_SHIFT: "f" * 40}
+    got, seen = await verdict(blob_diff, same)
+    assert got == ("covered_no_gaps", [])
     assert [a for a in seen if "ls-tree" in a] and not [a for a in seen if "diff" in a]
-    verdict, stored, _ = await build(blob_diff, other)
-    assert (verdict, stored) == (("unsettled", ["symbols:drifted:1"]), True)
-    verdict, stored, _ = await build(_SHIFT_DIFF, old + "9" * 33)
-    assert (verdict, stored) == (("unsettled", ["symbols:drifted:1"]), True)
-    verdict, stored, _ = await build(blob_diff, None)
-    assert (verdict, stored) == (("unsettled", ["symbols:git_ls_tree:GitError"]), False)
+    assert (await verdict(blob_diff, other))[0] == ("unsettled", ["symbols:drifted:1"])
+    assert (await verdict(_SHIFT_DIFF, same))[0] == ("unsettled", ["symbols:drifted:1"])
+    # a rename reads its old path at the head
+    assert (await verdict(renamed, {"src/Functions/was.cpp": old + "9" * 33}))[0][1] == []
+    # a mode change and a post-image with no diff place no line
+    assert (await verdict(mode_only, other))[0] == ("covered_no_gaps", [])
+    got, seen = await verdict("", other)
+    assert not [c for c in got[1] if "drift" in c] and not [a for a in seen if "ls-tree" in a]
+    got, _ = await verdict(blob_diff, None)
+    assert got == ("unsettled", ["symbols:git_ls_tree:GitError"])
 
 
-def test_old_blobs_names_each_files_old_side_and_an_added_file_as_zeros() -> None:
+def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
     diff = (
         "diff --git a/src/a.cpp b/src/a.cpp\nindex 1111111..2222222 100644\n"
         "--- a/src/a.cpp\n+++ b/src/a.cpp\n@@ -1 +1 @@\n-index 9..9\n+x\n"
@@ -2275,12 +2289,21 @@ def test_old_blobs_names_each_files_old_side_and_an_added_file_as_zeros() -> Non
         "index 0000000..3333333\n--- /dev/null\n+++ b/src/new.cpp\n@@ -0,0 +1 @@\n+y\n"
         "diff --git a/src/gone.cpp b/src/gone.cpp\ndeleted file mode 100644\n"
         "index 4444444..0000000\n--- a/src/gone.cpp\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n"
-        "diff --git a/src/bare.cpp b/src/bare.cpp\n--- a/src/bare.cpp\n+++ b/src/bare.cpp\n"
+        "diff --git a/src/old.cpp b/src/moved.cpp\nsimilarity index 100%\n"
+        "rename from src/old.cpp\nrename to src/moved.cpp\n"
+        "diff --git a/src/run.sh b/src/run.sh\nold mode 100644\nnew mode 100755\n"
+        "diff --git a/img.png b/img.png\nindex 5555555..6666666 100644\n"
+        "Binary files a/img.png and b/img.png differ\n"
+        "--- a/src/bare.cpp\n+++ b/src/bare.cpp\n@@ -1 +1 @@\n-a\n+b\n"
     )
     assert rb.old_blobs(diff) == {
-        "src/a.cpp": "1111111",
-        "src/new.cpp": "0000000",
-        "src/gone.cpp": "4444444",
+        "src/a.cpp": ("src/a.cpp", "1111111"),
+        "src/new.cpp": ("", "0000000"),
+        "src/gone.cpp": ("src/gone.cpp", "4444444"),
+        "src/old.cpp": ("src/old.cpp", ""),
+        "src/moved.cpp": ("src/old.cpp", ""),
+        "src/run.sh": ("src/run.sh", ""),
+        "img.png": ("img.png", "5555555"),
     }
 
 

@@ -1339,21 +1339,25 @@ async def _drift_of_sent(
 ) -> tuple[tuple[str, ...], str]:
     """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
     holds: a changed source file drifted when the blob its `index` line names is not
-    the file at `rows_at` (one `git ls-tree`); one it adds, when `rows_at` has it. A file
-    the diff names no old blob of cannot be placed and counts as drifted."""
+    the file at its old path at `rows_at` (one `git ls-tree`); one the diff adds, when
+    `rows_at` has it. A file git names with no `index` line (a rename or a mode change)
+    has no line to place and did not drift, nor did any file of a post-image sent with
+    no diff. A file of a diff not made by git cannot be placed and drifted."""
     from server.code.app.index import gitrepo
 
     src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
     src = {p for p in src if not is_test_path(p)}
-    if not src:
+    if not src or not diff.strip():
         return (), ""
     if not rows_at:
         return (), "git_head:unread"
+    blobs = old_blobs(diff)
+    listed_paths = sorted(src | {blobs[p][0] for p in src if p in blobs and blobs[p][0]})
     try:
         listed = await gitrepo.run(
-            git_dir, "--literal-pathspecs", "ls-tree", "-z", rows_at, "--", *sorted(src)
+            git_dir, "--literal-pathspecs", "ls-tree", "-z", rows_at, "--", *listed_paths
         )
-    except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
+    except Exception as e:  # noqa: BLE001 — the symbols section names it
         degradations.partial("git_mirror", "drift_unread", e)
         logger.info("review_brief: sent drift read at %s failed: %s", rows_at[:12], e)
         return (), failure_cause("git_ls_tree", e)
@@ -1361,15 +1365,16 @@ async def _drift_of_sent(
     for entry in gitrepo.nul_fields(listed):
         meta, _, path = entry.partition("\t")
         at_rows[path] = meta.split(" ")[-1]
-    blobs = old_blobs(diff)
 
     def moved(path: str) -> bool:
-        blob = blobs.get(path)
-        if blob is None:
+        if path not in blobs:
             return True
+        old, blob = blobs[path]
+        if not blob:
+            return False
         if not blob.strip("0"):
             return path in at_rows
-        return not at_rows.get(path, "").startswith(blob)
+        return not at_rows.get(old, "").startswith(blob)
 
     return tuple(sorted(p for p in src if moved(p))), ""
 

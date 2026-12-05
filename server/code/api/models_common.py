@@ -108,8 +108,8 @@ class _PrPostImage(BaseModel):
     )
     # The PR's unified diff against its merge-base (at most 1,500,000 characters):
     # its hunks say which functions the PR modifies, its paths name the files it
-    # deletes, and the old blobs its `index` lines name tell `code.review_brief`
-    # which files changed at the indexed head since (a file without one drifted).
+    # deletes, and its `index` lines name each file's old blob, which
+    # `code.review_brief` checks for drift.
     pr_diff: str = Field(default="", max_length=PR_DIFF_MAX_CHARS, json_schema_extra=MCP_HIDDEN)
     # The PR's head and base commits as the caller knows them; they label the
     # answer (`overlay_head_sha`) and never reach git. '' = derived from the text.

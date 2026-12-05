@@ -289,24 +289,54 @@ def _side_path(header: str, prefix: str) -> str:
 _INDEX_LINE = re.compile(r"index ([0-9a-f]+)\.\.[0-9a-f]+(?: \d+)?$")
 
 
-def old_blobs(diff: str) -> dict[str, str]:
-    """{path: the blob id its old side had} from the `index <old>..<new>` line of each
-    file of a git diff, all zeros for a file the diff adds; a file whose header has no
-    `index` line (a diff not made by git) is absent."""
-    out: dict[str, str] = {}
-    blob = old_path = ""
+def _git_header_paths(line: str) -> tuple[str, str]:
+    """(old, new) from a `diff --git a/x b/y` line when the two halves can be told apart:
+    the same path twice (a mode change), else ('', '')."""
+    rest = line[len("diff --git a/") :]
+    half = (len(rest) - len(" b/")) // 2
+    if rest[half : half + 3] == " b/" and rest[:half] == rest[half + 3 :]:
+        return rest[:half], rest[:half]
+    return "", ""
+
+
+def old_blobs(diff: str) -> dict[str, tuple[str, str]]:
+    """{path: (its old path, the blob the old side had)} for each file of a git diff,
+    under its old and its new path: the blob from the `index <old>..<new>` line, all
+    zeros for a file the diff adds, and '' for a file git names with no `index` line and
+    no hunk (a rename or a mode change that leaves the text as it was). A file with
+    hunks and no `index` line, as a diff not made by git has, is absent."""
+    out: dict[str, tuple[str, str]] = {}
+    old = new = blob = ""
+    open_ = False
+
+    def close() -> None:
+        if open_ and (old or new):
+            for path in {old, new} - {""}:
+                out[path] = (old, blob)
+
     for line in diff.split("\n"):
         line = line.removesuffix("\r")
         if line.startswith("diff --git "):
-            blob = ""
-        elif blob == "" and (m := _INDEX_LINE.match(line)):
+            close()
+            old, new = _git_header_paths(line)
+            blob, open_ = "", True
+        elif not open_:
+            continue
+        elif line.startswith("@@") or line.startswith("Binary files "):
+            if blob:  # text to place needs the blob it is placed against
+                close()
+            open_ = False
+        elif line.startswith("rename from "):
+            old = line[len("rename from ") :]
+        elif line.startswith("rename to "):
+            new = line[len("rename to ") :]
+        elif m := _INDEX_LINE.match(line):
             blob = m.group(1)
-        elif line.startswith("--- ") and blob not in ("", "-"):
-            old_path = _side_path(line, "a/")
-        elif line.startswith("+++ ") and blob not in ("", "-"):
-            if path := _side_path(line, "b/") or old_path:
-                out[path] = blob
-            blob = "-"  # the file's hunks follow: no more header lines
+        elif line.startswith("--- "):
+            old = _side_path(line, "a/")
+        elif line.startswith("+++ "):
+            new = _side_path(line, "b/")
+    close()
     return out
 
 
