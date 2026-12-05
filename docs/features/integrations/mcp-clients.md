@@ -118,7 +118,7 @@ that only reads can use a `viewer` token; see
 | `cursor`         | `~/.cursor/mcp.json`                                                                                                                                 | `mcpServers`      | `url` + `headers`                                                       |
 | `vscode`         | `~/.config/Code/User/mcp.json` (default Stable profile; `settings.json` is left alone); [use with Copilot](vscode.md#editor-profile-entry)           | `servers`         | `url` + `headers` + `type: "http"`                                      |
 | `cline`          | `~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`                                                          | `mcpServers`      | `npx mcp-remote` bridge                                                 |
-| `windsurf`       | `~/.codeium/windsurf/mcp_config.json`                                                                                                                | `mcpServers`      | `url` + `headers`                                                       |
+| `windsurf`       | `~/.config/devin/mcp_config.json` (Windows: `%APPDATA%\devin\mcp_config.json`)                                                                       | `mcpServers`      | `url` + `headers`                                                       |
 | `zed`            | `~/.config/zed/settings.json`                                                                                                                        | `context_servers` | `url` + `headers`                                                       |
 | `gemini`         | `~/.gemini/settings.json`                                                                                                                            | `mcpServers`      | `httpUrl` + `headers` (Gemini CLI reads streamable HTTP from `httpUrl`) |
 | `opencode`       | `~/.config/opencode/opencode.json`, or `opencode.jsonc` when that is the file there (`$OPENCODE_CONFIG_DIR` or `$XDG_CONFIG_HOME/opencode` when set) | `mcp.servers`     | `type: "remote"` + `url` + `headers`                                    |
@@ -343,11 +343,14 @@ assuming a hand-written entry is accepted by every version. `enabled` in Muse's 
 means configured, not connected.
 
 Devin CLI's [native configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
-uses the dedicated user file in the table. The tested CLI also reads
-`~/.codeium/windsurf/mcp_config.json` through its default
-[Windsurf import](https://docs.devin.ai/cli/reference/configuration/read-config-from).
-`loom install --client windsurf` writes that imported file; disabling
-`read_config_from.windsurf` removes that route from Devin. The CLI check wrote a native
+and the Devin Desktop [MCP page](https://docs.devin.ai/desktop/cascade/mcp) both name the
+user file in the table, so `loom install --client windsurf` writes that file. Installs made
+before this change wrote `~/.codeium/windsurf/mcp_config.json`; the CLI still imports that file
+by default through its [Windsurf import](https://docs.devin.ai/cli/reference/configuration/read-config-from),
+so the old entry stays until it is removed or `read_config_from.windsurf` is set to `false`.
+Devin Desktop's [FAQ](https://docs.devin.ai/desktop/devin-desktop-faq) lists
+`~/.codeium/mcp_config.json` as the MCP config instead; Desktop itself was not run, so the
+Desktop path rests on the MCP page. The CLI check wrote a native
 entry and listed distinct disabled entries from both files; it did not connect to Loom.
 Current [Devin Local documentation](https://docs.devin.ai/desktop/devin-local/customizations)
 describes shared CLI configuration discovery; Desktop itself was not run.
