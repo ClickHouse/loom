@@ -6737,6 +6737,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::SkillGetOutput>, crate::CallFailure> {
         self.call("skill.get", &request, options)
     }
+    /// Call `skill.save`.
+    pub fn skill_save(
+        &self,
+        request: crate::SkillSaveInput,
+    ) -> Result<crate::SkillSaveOutput, crate::Error> {
+        self.skill_save_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.save` with per-request options and metadata.
+    pub fn skill_save_with_options(
+        &self,
+        request: crate::SkillSaveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillSaveOutput>, crate::CallFailure> {
+        self.call("skill.save", &request, options)
+    }
     /// Call `knowledge.suites.publish`.
     pub fn knowledge_suites_publish(
         &self,

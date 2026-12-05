@@ -941,7 +941,9 @@ serializes every insert into a table), so a read on one replica can still miss a
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
 attempt recounts, the single signing-key retire, `task.create`'s idempotency key (a
 retry finds the task the first call stored), the single `code.coverage.ready` event, the
-document bucket's walk and user erasure, a knowledge delete's read after a restore and,
+document bucket's walk and user erasure, a skill save's compare-and-set and
+per-namespace bounds ([skill packages](skills.md#a-save)), a knowledge delete's read
+after a restore and,
 under the Postgres authority, three more: the read that drops a knowledge head
 ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
 ([storage authority](storage-authority.md#knowledge-documents)) and the originals
@@ -950,7 +952,8 @@ sweep's ClickHouse read after its read of the unpublished commits
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads` or `loom.documents` has more than one.
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents` or `loom.skills` has more
+than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

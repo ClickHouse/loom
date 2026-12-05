@@ -21,9 +21,13 @@ on:
         type: number
         default: 10
       collections:
-        description: Collections the sources spread over, one owner each (1 to 64)
+        description: Collections in each org, one owner each (1 to 64)
         type: number
         default: 4
+      orgs:
+        description: Orgs the one worker serves, the sources round-robin over them (1 to 16)
+        type: number
+        default: 1
       setup_allowance:
         description: Seconds for setup and seeding (60 to 4410 less max_pass_seconds; see passes)
         type: number
@@ -76,6 +80,10 @@ on:
         description: LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY (1 to the per-org limit)
         type: number
         default: 2
+      turn_concurrency:
+        description: LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY (times the above, at most the per-org limit)
+        type: number
+        default: 1
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -99,6 +107,7 @@ jobs:
       SETUP_ALLOWANCE: ${{ inputs.setup_allowance }}
       RESOURCES: ${{ inputs.resources }}
       COLLECTIONS: ${{ inputs.collections }}
+      ORGS: ${{ inputs.orgs }}
       PASSES: ${{ inputs.passes }}
       PASS_INTERVAL: ${{ inputs.pass_interval }}
       REFRESH_INTERVAL: ${{ inputs.refresh_interval }}
@@ -135,6 +144,7 @@ jobs:
       LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS: ${{ inputs.acl_stale_seconds }}
       LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS: ${{ inputs.mirror_documents_per_pass }}
       LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY: ${{ inputs.copy_concurrency }}
+      LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY: ${{ inputs.turn_concurrency }}
       # Quotas sized past a run's sources, so a measurement never stops at a source count.
       # The driver refuses registrations that would put a collection past them.
       LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE: "2000"
@@ -189,7 +199,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/source-worker/bin/python" -I bench/source_worker_copies_fixture.py prepare \
             --dir "$FIXTURE" --org "capacity-${GITHUB_RUN_ID}" --collections "$COLLECTIONS" \
-            --concurrent "$WORKER_CONCURRENT" --concurrent-per-org "$WORKER_CONCURRENT_PER_ORG"
+            --orgs "$ORGS" --concurrent "$WORKER_CONCURRENT" --concurrent-per-org "$WORKER_CONCURRENT_PER_ORG"
       - name: Start the worker and its upstreams
         run: |
           nohup "$RUNNER_TEMP/source-worker/bin/python" -I bench/source_worker_copies_fixture.py serve \

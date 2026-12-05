@@ -430,10 +430,12 @@ its bot. To prevent that, delete the documents tagged `source-kind:assistant_tur
 `knowledge.delete` before rolling back; otherwise accept the wider serving.
 A namespace erasure the previous build runs once namespace guides exist leaves that
 namespace's guide; run the erasure again once the newer build serves
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A rollback to a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
+the previous build runs once skills exist leaves that namespace's skills; run the
+erasure again once the newer build serves alone (rule 84). A rollback to a
 build without regression suites leaves the suites stored and unserved, and a namespace
 erasure that build runs leaves the namespace's suites; run the erasure again once the
-newer build serves (rule 84). A namespace erasure
+newer build serves (rule 86). A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,

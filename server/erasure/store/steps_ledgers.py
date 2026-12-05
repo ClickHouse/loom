@@ -525,6 +525,16 @@ async def delete_namespace_guides_by_namespace(
     )
 
 
+async def delete_skills_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every act on every skill of the namespace: the text of each revision, and the
+    notes and names its writers and reviewers left."""
+    return await delete_scoped(
+        "loom.skills", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
 async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

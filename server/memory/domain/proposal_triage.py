@@ -20,6 +20,7 @@ CHANGED = "changed"
 AMBIGUOUS = "ambiguous"
 NOT_INDEPENDENT = "not_independent"
 PROPOSER_UNKNOWN = "proposer_unknown"
+VALUE_REFUSED = "value_refused"
 
 REASONS: dict[str, str] = {
     NOT_FOUND: "no memory holds this key",
@@ -30,6 +31,7 @@ REASONS: dict[str, str] = {
     PROPOSER_UNKNOWN: (
         "no proposer is recorded, so it cannot be accepted; reject it and propose it again"
     ),
+    VALUE_REFUSED: "the value is refused by an earlier deletion; delete the proposal",
 }
 
 Head = Mapping[str, Any]

@@ -153,7 +153,7 @@ live replica of every deployment on the store runs the migration that adds the t
 and while the fleet cannot be read. The reads are not held. A rollback leaves the rows
 stored and unserved; a namespace erasure the older build runs leaves them, and is run
 again once the newer build serves
-([rule 84](rolling-upgrades.md#the-rules), the
+([rule 86](rolling-upgrades.md#the-rules), the
 [rollback note](../operations/upgrades.md#rollback)).
 
 ## Limits

@@ -114,7 +114,7 @@ A publish that is refused writes nothing:
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 422    | Two cases share an id; a case lacks the field its kind needs, or has `withdrawn` on another kind; the first revision covers nothing; a suite that covers a key has no case; a new case id starts with `draft-`; an `origin` entry is added to a case already stored; the namespace is a personal collection. |
 | 409    | The selection overlaps another suite's, or the namespace already holds 200 suites.                                                                                                                                                                                                                           |
-| 503    | Another publish to the namespace's suites is being saved, or a rolling upgrade is not finished ([rule 84](../architecture/rolling-upgrades.md#the-rules)). Retry after `retry_after_s`.                                                                                                                      |
+| 503    | Another publish to the namespace's suites is being saved, or a rolling upgrade is not finished ([rule 86](../architecture/rolling-upgrades.md#the-rules)). Retry after `retry_after_s`.                                                                                                                      |
 
 `knowledge.suites.get` with `revision` set reads a past revision, and
 `knowledge.suites.list` lists every suite of the namespace with what it covers and its
