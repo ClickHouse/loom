@@ -431,6 +431,11 @@ its bot. To prevent that, delete the documents tagged `source-kind:assistant_tur
 A namespace erasure the previous build runs once namespace guides exist leaves that
 namespace's guide; run the erasure again once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
+the previous build runs once skills exist leaves that namespace's skills; run the
+erasure again once the newer build serves alone (rule 84). A rollback to a
+build without regression suites leaves the suites stored and unserved, and a namespace
+erasure that build runs leaves the namespace's suites; run the erasure again once the
+newer build serves (rule 86). A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
@@ -459,7 +464,7 @@ An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
 served, once the newer build serves alone
-([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 83).
+([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

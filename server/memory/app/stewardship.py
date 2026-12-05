@@ -51,7 +51,7 @@ from server.operations.read_projection import project_rows
 # The first build whose erasure has a step for loom.stewardship_events: the number of
 # the migration that makes the table (tests/unit/test_stewardship_assign.py ties it to
 # the file).
-STEWARDSHIP_MIGRATION = 125
+STEWARDSHIP_MIGRATION = 127
 # The list statement's bound: a concurrent overshoot of the soft ceiling is listed, and
 # a result that reaches the bound fails the call instead of serving a cut list as whole.
 _STATE_CAP = 2 * rules.MAX_ITEMS + 1

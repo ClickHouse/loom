@@ -13,7 +13,7 @@ export const ROLE_LOADING = "Your role on this namespace is still loading.";
 export const ACCESS_LOADING = "Your access is still loading.";
 
 /** The namespace-gated ops only in-page controls gate (a page's writes, and the reads of the
- *  Review queue's Duplicates and Definitions tabs), with the registry's role for each
+ *  Review queue's Duplicates, Definitions and Curator tabs), with the registry's role for each
  *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
  *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
@@ -23,6 +23,7 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.dedup_list": "admin",
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
+  "curator.status": "admin",
   "memory.set": "writer",
   "memory.delete": "writer",
   "memory.verify": "writer",
@@ -31,6 +32,7 @@ export const PAGE_OP_MIN_ROLE = {
   "policy.set": "admin",
   "policy.delete": "admin",
   "profile.set": "writer",
+  "memory.definitions.disputes": "viewer",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

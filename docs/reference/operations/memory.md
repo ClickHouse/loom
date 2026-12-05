@@ -574,6 +574,26 @@ Resolve one duplicate pair.
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
 
+## `memory.definitions.disputes`
+
+Names whose current definitions differ; none is preferred, so show both or ask which applies.
+
+`POST /v1/memory.definitions.disputes` · MCP `loom_memory_definitions_disputes` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `term` | `str \| None` | `None` | A definition's term or one of its aliases, compared as names are (case and spacing folded): only the dispute that holds it is returned. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
+| `compared` | `int` | Live namespace-wide definitions whose names were compared. |
+| `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
+
 ## `memory.definitions.list`
 
 The namespace's shared definitions and whether each is governed.
@@ -1535,7 +1555,7 @@ Promote a single source memory to the namespace's shared layer.
 
 ## `memory.proposal_decide`
 
-Accept (→ active, served by default) or reject a list of proposals.
+Accept (→ active, served by default) or reject one pending proposal per key.
 
 `POST /v1/memory.proposal_decide` · MCP `loom_memory_proposal_decide` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -1543,15 +1563,15 @@ Accept (→ active, served by default) or reject a list of proposals.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `memory_keys` | `list[str]` | required | Keys of the proposals to decide; a key that is not a proposal is left as is and reported. |
+| `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Acceptance binds the content the reviewer saw, one canonical hash per key. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds either decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject. |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `decided` | `int` | How many keys were decided. |
-| `results` | `list[MemoryProposalDecision]` | One entry per key: decided or not, its status after, and why not. |
+| `results` | `list[MemoryProposalDecision]` | One entry per key: decided or not, its status after, why not, and the row. |
 
 ## `memory.proposals`
 

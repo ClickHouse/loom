@@ -12,6 +12,7 @@ from __future__ import annotations
 import enum
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -23,6 +24,7 @@ from server.memory.domain.read_receipts import MEMORY
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Served
+from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id
 from server.tasks.store.rows import RunLedgerRow
 
 log = logging.getLogger(__name__)
@@ -91,21 +93,43 @@ def run_row(row: RunLedgerRow) -> dict[str, Any]:
     return out
 
 
-async def fetch_run(ch: Any, org: str, ns: str, run_id: str) -> RunLedgerRow | None:
+async def fetch_run(
+    ch: Any, org: str, ns: str, run_id: str, *, version: int | None = None
+) -> RunLedgerRow | None:
+    """The run's row; with `version`, only while that is still its newest version."""
+    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id}
+    unchanged = ""
+    if version is not None:
+        unchanged = "AND version = {version:UInt64}"
+        params["version"] = version
     row: RunLedgerRow | None = await ch.query_one(
         f"""
         SELECT {_RUN_SELECT}
         FROM loom.agent_runs FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{rid:String}}
+          {unchanged}
         LIMIT 1
         """,
-        params={"org": org, "ns": ns, "rid": run_id},
+        params=params,
     )
     return row
 
 
 async def insert_runs(ch: Any, rows: list[RunLedgerRow]) -> None:
     await ch.insert("loom.agent_runs", [run_row(r) for r in rows], settings=_SYNC_INSERT)
+
+
+async def existing_run_ids(ch: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The `(namespace, run_id)` pairs of `pairs` the ledger holds a row for. Any version
+    of a run's row shows the run exists, so the read takes no FINAL."""
+    if not pairs:
+        return set()
+    rows = await ch.query_all(
+        "SELECT DISTINCT namespace, run_id FROM loom.agent_runs WHERE org = {org:String} "
+        "AND (namespace, run_id) IN {pairs:Array(Tuple(String, String))}",
+        params={"org": org, "pairs": pairs},
+    )
+    return {(str(r["namespace"]), str(r["run_id"])) for r in rows}
 
 
 # ---------------------------------------------------------------- run id claims
@@ -234,6 +258,35 @@ RUN_TEXT_MATCH = (
 # Leaves out a curator pass's row, by the shape of its id (`is_pass_run_id`). The row is
 # the server's record of a pass: no agent's work, and owed no grade.
 NOT_A_PASS = "NOT match(run_id, '^cur-[0-9]{10}$')"
+
+
+async def pass_rows(
+    ch: Any, org: str, namespaces: Sequence[str], lower: int, limit: int
+) -> list[RunLedgerRow]:
+    """The curator pass rows of `namespaces` that started at `lower` (epoch seconds) or
+    later, newest first, at most `limit`: one range of the sort key a namespace. Every
+    read of a pass goes through this statement, so each applies the version floor: a
+    row a caller holds under a pass-shaped id is never read as a pass."""
+    rows: list[RunLedgerRow] = await ch.query_all(
+        f"""
+        SELECT {_RUN_SELECT}
+        FROM loom.agent_runs FINAL
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND run_id >= {{lower:String}} AND run_id < 'cur.'
+          AND version >= {{floor:UInt64}}
+        ORDER BY run_id DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            "org": org,
+            "nss": list(namespaces),
+            "lower": pass_run_id(max(lower, 0)),
+            "floor": PASS_VERSION_BASE,
+            "lim": limit,
+        },
+    )
+    return rows
+
 
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
 # FINAL), so an OFFSET page boundary never repeats or skips a run.
@@ -451,6 +504,52 @@ async def busy_lately(
     return bool((row or {}).get("busy"))
 
 
+async def idle_client_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[RunLedgerRow]:
+    """Up to `limit` active runs a client opened, in every org, begun and last written
+    more than `idle_seconds` ago, each with its `version`, in random order so runs
+    that fail to close cannot hold the front. A worker's own rows and the
+    transport's session runs are left out. Whether a request named a run since is not
+    read here: `last_request_at` answers it for one run."""
+    # No event-ledger CTE: a `run_id IN` set of more than a few dozen ids stops the
+    # ledger's bloom index from pruning, and the read would scan the month's partition.
+    rows: list[RunLedgerRow] = await ch.query_all(
+        """
+        WITH candidates AS (
+            SELECT org, namespace, run_id FROM loom.agent_runs
+            WHERE status = 'active' AND environment != 'worker'
+              AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')
+              AND started_at < now64(3) - INTERVAL {idle:UInt32} SECOND
+        )
+        SELECT org, namespace, run_id, version FROM loom.agent_runs FINAL
+        WHERE (org, namespace, run_id) IN candidates
+          AND status = 'active' AND environment != 'worker'
+          AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')
+          AND started_at < now64(3) - INTERVAL {idle:UInt32} SECOND
+          AND version < toUInt64(toUnixTimestamp64Nano(now64(9) - INTERVAL {idle:UInt32} SECOND))
+        ORDER BY rand()
+        LIMIT {lim:UInt32}
+        """,
+        params={"idle": idle_seconds, "lim": limit},
+    )
+    return rows
+
+
+async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> datetime | None:
+    """When the newest request the event ledger holds under `run_id` in `org` was made,
+    at `since` or later, whatever its token or namespace; None when it holds none."""
+    row = await ch.query_one(
+        (
+            """
+        SELECT maxOrNull(ts) AS last FROM {masked_events}
+        WHERE org = {org:String} AND run_id = {rid:String} AND ts >= {since:DateTime64(3)}
+        """
+        ).replace("{masked_events}", MASKED_EVENTS),
+        params={"org": org, "rid": run_id, "since": since},
+    )
+    last: datetime | None = (row or {}).get("last")
+    return last
+
+
 async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
     """Distinct keys memory.search returned under the run, from the trace log."""
     rows = await ch.query_all(
@@ -572,7 +671,9 @@ __all__ = [
     "RUN_TEXT_MATCH",
     "count_runs",
     "fetch_run",
+    "idle_client_runs",
     "insert_runs",
+    "last_request_at",
     "list_runs",
     "live_memories_by_key",
     "observation_count",

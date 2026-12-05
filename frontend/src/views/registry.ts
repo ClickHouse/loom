@@ -10,6 +10,7 @@ export const VIEW_LOADERS: Record<View, () => Promise<unknown>> = {
   recall: () => import("./RecallLab"),
   profile: () => import("./Profile"),
   knowledge: () => import("./Documents"),
+  skills: () => import("./Skills"),
   sharing: () => import("./Sharing"),
   sessions: () => import("./Conversations"),
   runs: () => import("./Runs"),

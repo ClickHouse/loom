@@ -15,7 +15,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | Field                              | Stored or derived | Source                                                                                                                                                  |
 | ---------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `goal`, `user_request`, `model`, … | stored            | `run.begin`                                                                                                                                             |
-| `status`, `final_response`         | stored            | `run.complete` (`active` until then)                                                                                                                    |
+| `status`, `final_response`         | stored            | `run.complete` (`active` until then, or until [the server closes the run](#a-run-its-client-never-completes))                                           |
 | `memories_used`                    | stored            | `run.complete`: the agent's own statement of what it relied on                                                                                          |
 | `grade`, `grade_source`, …         | stored            | `run.grade`, after the run closed                                                                                                                       |
 | `memories_written`                 | derived           | rows in `loom.memory` carrying the run's `run_id`                                                                                                       |
@@ -45,9 +45,10 @@ recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client
 is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
 does not prove that the server wrote it: a build that does not reserve the key stores a
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-The server also writes `role` (from `run.begin`) and `recalled_keys` (from
-`run.complete`), and on a session's own run `implicit`, `transport`, `subject` and
-`closed_by`, so a client's value under one of those names can be replaced.
+The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`)
+and `closed_by` (on a close the server makes itself; every close drops the stored one),
+and on a session's own run `implicit`, `transport` and `subject`, so a client's value
+under one of those names can be replaced.
 
 Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
 first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
@@ -400,6 +401,38 @@ of the reviewed content. See [writing memory](memory/writing.md).
 
 `run.list(grade="ungraded")` lists the closed runs still owed a verdict.
 
+## A run its client never completes
+
+A run opened with `run.begin` is closed by its client's `run.complete`. A client that
+stops without sending one (a closed terminal, a killed host, a crashed job) leaves the
+run `active`, with no duration, where `run.grade` skips it. The `mcp_session_run_sweep`
+worker closes such a run once no request has named it for
+`LOOM_RUN_IDLE_CLOSE_SECONDS` (4 hours by default; `0` never closes one).
+
+- **Which runs.** An `active` run begun, and last written, before the window, that is
+  neither an [MCP session's implicit run](#mcp-sessions) nor a row a worker wrote
+  (`environment = 'worker'`, such as a [curator pass](#curator-passes)). A request names
+  a run when its request ledger row carries the run's id, under any token and in any
+  namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
+  a read is labelled with the session's run, so there only a call that passes the
+  run's `run_id` names it.
+- **What the close records.** `status` is `completed` and `metadata.closed_by` is
+  `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
+  the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.
+  `completed_at` is the time of the close. `duration_ms` runs from the run's start to
+  the last request the request ledger still holds for it, and is 1 when it holds none.
+  The dashboard shows the run as "Idle-closed".
+- **A later `run.complete` replaces it.** The client's own close, sent after the sweep's,
+  stands as on any closed run: its status, outcome and `retain` apply, and `closed_by`
+  goes. A `run.complete` or `run.begin` that lands while the sweep is closing the run
+  wins too: the sweep's row is written one version above the row it read, below any
+  write made since.
+- **After the close.** `run.grade` lands on the run. A request that names the run again
+  does not re-open it; a `run.begin` sent again with its id does.
+
+One pass closes at most 500 such runs, so a backlog drains over several passes. A
+deployment that runs no background workers anywhere closes none.
+
 ## MCP sessions
 
 An MCP session gets an implicit run without asking: its first run-scoped tool
@@ -443,9 +476,11 @@ other is opened over HTTP while its agent reads over MCP: those reads are under
 the session's run, and nothing ties them to the run. The coding-agent plugins
 work this way: a hook calls `run.begin`, the model calls the MCP tools.
 
-The sweep closes an active run with
+The sweep's first leg closes an active run with
 `environment='mcp'` and `metadata.implicit` true whose id is `mcp-` plus 40 hex
-characters (the shape only the transport makes). It closes one once no call of
+characters (the shape only the transport makes); its second leg closes
+[a run its client never completes](#a-run-its-client-never-completes). The first
+leg closes a run once no call of
 its token (of anyone, for a run that records no token) reached it within
 `LOOM_MCP_SESSION_RUN_IDLE_SECONDS`. The run sits in the caller's default
 namespace, so what its readers see stays there: its goal is the label
@@ -496,6 +531,24 @@ A curator pass's id is refused whether or not a row holds it. `run.complete` and
 may read the namespace's runs. The row is no agent's work, so three reads leave it out:
 `run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
 manifest of a context pack.
+
+### Curator passes
+
+The curator's worker writes one row for each [scheduled pass](../architecture/curator.md#the-scheduled-pass)
+over a namespace, so the ledger shows when the curator looked and how the pass ended.
+`run.list(agent="loom-curator")` lists a namespace's passes, newest first by default.
+
+| Field                               | A pass's row                                                                                                     |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `run_id`                            | `cur-` and the pass's start in epoch seconds.                                                                    |
+| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                           |
+| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                            |
+| `status`                            | `active` while the pass runs, then `completed` or `failed`.                                                      |
+| `memories_used`, `memories_written` | Empty. `run.list(memory_activity="with")` therefore leaves a pass out.                                           |
+| `metadata`                          | `mode`, `outcome`, `counts` and `unavailable` by section, and `duration_ms`. It holds no key, value or question. |
+
+`agent` is a label any caller's `run.begin` can carry. A row is a pass when its
+`run_id` has the reserved shape.
 
 ## A link to a run
 
@@ -588,9 +641,11 @@ rather than merged.
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_MEMORY_RUN_COMPLETE_RETAIN`                             | The `retain` mode when a call does not name one (`keep`).                                                             |
 | `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`                        | How far out `retain=expire` sets the expiry (7 days).                                                                 |
+| `LOOM_RUN_IDLE_CLOSE_SECONDS`                                 | How long no request names an open run before the server closes it (4 hours; `0` = never).                             |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED`                               | Records every search under its `run_id`, which `recalled` is derived from. Off by default because it logs query text. |
 | `LOOM_USAGE_FOLD_ENABLED`                                     | The `usage_fold` worker that turns used / evidence / harm events into ranking.                                        |
 | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in search.                                                           |
+| `LOOM_CURATOR_ENABLED`, `LOOM_CURATOR_CADENCE_SECONDS`        | The worker that writes [curator pass](#curator-passes) rows (off), and the seconds between a namespace's passes.      |
 
 See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-expiry),
 [workers](../reference/configuration.md#workers) and
@@ -605,7 +660,8 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - `run.complete` is not idempotent. A retried completion double-counts usage events;
   complete once. `run.retract_credit` cancels all of the run's credit, not only the copy.
 - The SDK's `run.scope` writes the ledger best-effort: a failed `run.complete` never
-  masks the block's own exception, so a run whose completion failed stays `active`.
+  masks the block's own exception, so a run whose completion failed stays `active`
+  until [the server closes it](#a-run-its-client-never-completes).
 - `turns` and `cost_usd` are 0 when the run has no `session_id` or the client does not
   report turn usage. They count only the turns made while the run was open.
 

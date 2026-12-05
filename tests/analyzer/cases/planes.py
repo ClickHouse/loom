@@ -757,6 +757,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.curation import fetch_timeline
     from server.memory.store import conflict_candidates as conflict_candidates
     from server.memory.store import shared as SH
+    from server.memory.store.definition_claims import definition_claims
 
     f = c["filters"]
     await PF.list_projection_failures(
@@ -857,6 +858,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF.resolve_conflict_floor(ORG, NS, "preference")
     await SH.shared_definitions(ORG, NS, 10, ch=ch)
     await SH.definition_rows(ORG, NS, 10, ch=ch)
+    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, names_max=16384, ch=ch)
     await SH.fetch_shared(ORG, NS, "definition/arr", strong=True, ch=ch)
     await SH.newest_shared_vector_version(ORG, NS, "definition/arr", ch=ch)
     RD.clear_cache()
@@ -926,7 +928,7 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The session-run ledger reads: the run under an id, the idle sweep, a
+    """The session-run ledger reads: the run under an id, the idle sweep's two legs, a
     run's spend over its window, the items its receipts name, and the time a re-sent
     turn is recorded with."""
     from server.insights.store import cost
@@ -934,10 +936,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
     await runs.idle_session_runs(ch, idle_seconds=1800, limit=500)
+    # The client leg: its candidates, then one run's row at the picked version and the
+    # newest request under it.
+    await runs.idle_client_runs(ch, idle_seconds=14400, limit=500)
+    await runs.fetch_run(ch, ORG, NS, "r1", version=1)
+    await runs.last_request_at(ch, ORG, "r1", _DT)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
     # run.reliance's handler stops at a missing run row, so its read is driven here.
     await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
+    # The curator worker's read of pass rows: no op reaches it.
+    await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1042,6 +1051,16 @@ async def _namespace_in_use(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.store import namespace_census
 
     await namespace_census.in_use(ORG, NS, ["loom.memory"], ch=ch)
+
+
+async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `loom.skills`: the acts a listing or a save folds over its
+    namespaces, one skill's acts, and the text of one revision."""
+    from server.identity.store import skills as skills_repo
+
+    await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
+    await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
+    await skills_repo.body(ORG, NS, "deploy-notes", 1, 1, "0" * 64, ch=ch)
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1188,6 +1207,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
+    # The scheduled pass's selection and its read of one namespace's mode.
+    await store.opted_in(limit=20, ch=ch)
+    await store.pass_mode(ORG, NS, ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
@@ -1232,6 +1254,18 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.private_candidates_after(ORG, NS, "")
     await learnings.scrub_private_candidate(ORG, NS, _UUID)
     await learnings.delete_candidate_through(ORG, NS, _UUID, 1)
+
+
+async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a namespace's regression suites (every head, one head, one revision)
+    and the read that says which origin runs still exist."""
+    from server.knowledge.store import suites
+    from server.tasks.store import runs
+
+    await suites.heads(ORG, NS, ch=ch)
+    await suites.head(ORG, NS, "billing", ch=ch)
+    await suites.head(ORG, NS, "billing", 2, ch=ch)
+    await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
 
 
 def cases() -> list[Case]:
@@ -1305,6 +1339,7 @@ def cases() -> list[Case]:
     out.append(
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
+    out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case(
@@ -1435,6 +1470,7 @@ def cases() -> list[Case]:
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
+        Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

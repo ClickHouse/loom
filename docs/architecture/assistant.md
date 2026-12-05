@@ -113,7 +113,10 @@ worklist tool is offered on every question, so one the rule misses can still rea
 The op has no citation form: a row carries a key and a version and no value, so the
 instructions have the model name it by key and version in plain words, and a memory
 citation written from a row refuses completion. What an answer says from the op counts
-as uncited support, and an answer with no listed row is a miss.
+as uncited support, and an answer with no listed row is a miss. The worklist holds
+decisions that wait, not the curator's findings, so for an admin the instructions end the
+answer with one fixed sentence: "Facts reported as harmful or out of date are on the
+Review queue's Curator tab." The answer reads nothing for it.
 
 ## Loom's documentation
 

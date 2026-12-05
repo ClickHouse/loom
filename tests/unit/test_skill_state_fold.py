@@ -10,11 +10,15 @@ from __future__ import annotations
 from itertools import permutations
 from typing import Any
 
+import pytest
+
 from server.identity.domain.skill_state import (
+    ARCHIVED,
     DRAFT,
     PUBLISHED,
     REJECTED,
     SUPERSEDED,
+    UNPUBLISHED,
     WITHDRAWN,
     SkillState,
     fold,
@@ -204,6 +208,34 @@ def test_a_draft_saved_or_rejected_leaves_the_served_revision_served() -> None:
     assert _served(rejected) == (1, H1)
     assert (rejected.latest_revision, rejected.open_draft) == (2, 0)
     assert _states(rejected) == {1: PUBLISHED, 2: REJECTED}
+
+
+@pytest.mark.parametrize(
+    ("acts", "state"),
+    [
+        ([], UNPUBLISHED),
+        ([("save", 1, H1)], UNPUBLISHED),
+        # A reject and a delete decide nothing about what is served.
+        ([("save", 1, H1), ("reject", 1, H1)], UNPUBLISHED),
+        ([("save", 1, H1), ("save", 2, H2), ("delete", 1, H1)], UNPUBLISHED),
+        ([("save", 1, H1), ("publish", 1, H1)], PUBLISHED),
+        ([("save", 1, H1), ("publish", 1, H1), ("save", 2, H2)], PUBLISHED),
+        ([("save", 1, H1), ("publish", 1, H1), ("archive", 1, H1)], ARCHIVED),
+        ([("save", 1, H1), ("publish", 1, H1), ("archive", 1, H1), ("save", 2, H2)], ARCHIVED),
+        # An act that decides and serves nothing reads as an archive.
+        ([("save", 1, H1), ("retire", 1, H1)], ARCHIVED),
+        ([("save", 1, H1), ("save", 2, H2), ("publish", 1, H1), ("delete", 1, H1)], ARCHIVED),
+    ],
+)
+def test_the_state_of_a_skill_follows_what_is_served(
+    acts: list[tuple[str, int, str]], state: str
+) -> None:
+    """Fails when a skill reads as published with nothing served, as unpublished after
+    an act that stopped it, or as archived when only saves, rejects and deletes exist."""
+    rows = [_row(seq, act, revision, sha) for seq, (act, revision, sha) in enumerate(acts, 1)]
+    folded = fold(rows)
+    assert folded.state == state
+    assert (folded.served is not None) == (state == PUBLISHED)
 
 
 def test_each_revision_reads_its_state_from_the_last_decision_that_names_it() -> None:

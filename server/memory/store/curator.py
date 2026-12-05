@@ -1,10 +1,11 @@
 """The reads behind `curator.status`: a namespace's proposal queue in counts, its facts
 with a harm report, the keys its failed graded runs relied on, its facts under a tag,
 its pinned facts, the facts served on several days and the `used` labels of its pins.
-Every statement names one (org, namespace) and returns no value and no content hash. One
-reads the value column, of the pinned rows alone, and returns the length of the text the
-startup context prints for each. The handler reads the hash a finding cites with
-`finding_evidence.revisions_for`."""
+Every statement of a section names one (org, namespace) and returns no value and no
+content hash. One reads the value column, of the pinned rows alone, and returns the
+length of the text the startup context prints for each. The handler reads the hash a
+finding cites with `finding_evidence.revisions_for`. The last two statements are the
+scheduled pass's: the namespaces whose mode lets it read them, and one namespace's mode."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.memory.domain.curator import MODE_OFF
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000
@@ -359,3 +361,43 @@ async def used_since(
         "ids",
     )
     return {str(r["id"]): int(r["used"]) for r in rows}
+
+
+# ---- the scheduled pass ---------------------------------------------------------------
+
+# A namespace a scheduled pass may read: active, of kind `memory`, with a mode that is
+# set and not `off`.
+_OPTED_IN = "active AND kind = 'memory' AND curator_mode NOT IN ('', 'off')"
+
+_OPTED_IN_SQL = f"""
+    SELECT org, namespace, toString(curator_mode) AS mode
+    FROM loom.namespaces FINAL
+    WHERE {_OPTED_IN}
+    ORDER BY org, namespace
+    LIMIT {{lim:UInt32}}
+"""
+
+_PASS_MODE_SQL = f"""
+    SELECT toString(curator_mode) AS mode
+    FROM loom.namespaces FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_OPTED_IN}
+    LIMIT 1
+"""
+
+
+async def opted_in(*, limit: int, ch: _CHClient | None = None) -> list[dict[str, str]]:
+    """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
+    and name: each with its `org`, its `namespace` and the `mode` its registry row
+    holds. It is the worker's selection, the one statement here that names no org."""
+    rows = await (ch or _default_client()).query_all(_OPTED_IN_SQL, params={"lim": limit})
+    return [{k: str(r[k]) for k in ("org", "namespace", "mode")} for r in rows]
+
+
+async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) -> str:
+    """The mode a scheduled pass may read (org, namespace) under: the word its registry
+    row holds, or `off` for a namespace that set none, is not active or is not of kind
+    `memory`."""
+    row = await (ch or _default_client()).query_one(
+        _PASS_MODE_SQL, params={"org": org, "ns": namespace}
+    )
+    return str(row["mode"]) if row else MODE_OFF

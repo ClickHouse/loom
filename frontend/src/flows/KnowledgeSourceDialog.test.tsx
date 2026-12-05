@@ -17,7 +17,7 @@ import {
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import { sourceAddBody, type SourceForm } from "../lib/knowledgeSources";
+import { sourceAddBody, type AccessRule, type SourceForm } from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import {
   AddSourceDialog,
@@ -83,19 +83,34 @@ async function fill() {
   fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
 }
 
-const addResult = (dryRun: boolean) => ({
+/** A shared-credential source's rule, as the server states it on a dry run. */
+const SHARED_RULE: AccessRule = {
+  reader_policy: "collection_wide",
+  reason: "",
+  stores_copy: true,
+  later_matches: true,
+  limits: [],
+};
+
+/** An add answer; `stated` replaces the rule it carries, and `{}` is a server that sends none. */
+const addResult = (dryRun: boolean, stated: { access_rule?: AccessRule | null } = { access_rule: SHARED_RULE }) => ({
   name: "design-docs",
   kind: "gdrive",
   namespace: "code-x",
   config: {},
   probe: { documents: 12, more: false, sample: ["Storage design"] },
   dry_run: dryRun,
+  ...stated,
 });
 
 function renderAdd(onAdded = vi.fn()) {
-  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Acme/x" onAdded={onAdded} />);
+  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Acme/x" noun="repository" onAdded={onAdded} />);
   return onAdded;
 }
+
+const NO_RULE =
+  "This server did not say who can read the copies, so the source cannot be added yet. Check again in a moment.";
+const FORM_CHANGED = "The account or form changed since the check: check again.";
 
 describe("AddSourceDialog", () => {
   it("checks before it adds, and adds only the form that passed", async () => {
@@ -176,6 +191,103 @@ describe("AddSourceDialog", () => {
     expect(add).toBeEnabled();
     expect(screen.getByText(/lists 12 documents/)).toBeInTheDocument();
     expectKeyNowhere();
+  });
+
+  it("shows the rule the check answered", async () => {
+    const access_rule: AccessRule = {
+      reader_policy: "source_permission_checked",
+      reason: "",
+      stores_copy: true,
+      later_matches: false,
+      limits: ["groups_not_expanded", "link_shares_not_read"],
+    };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, { access_rule }));
+    renderAdd();
+    await fill();
+    // Before a check the dialog states no rule of its own for the answer to contradict.
+    expect(screen.queryByText(/Someone reads a copy only if/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    const probe = await screen.findByText(/lists 12 documents/);
+    const review = probe.closest('[role="status"]');
+    expect([...(review?.querySelectorAll("p") ?? [])].map((line) => line.textContent)).toEqual([
+      "The key reads the folders: design-docs lists 12 documents.",
+      "Someone reads a copy only if they can see this repository and the provider's permissions, as Loom last listed them, also admit them.",
+      "A file shared only with a group is shown to no one through that group.",
+      "A file shared only by link is shown to no one through the link.",
+      "Only the files selected are imported.",
+    ]);
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+    expect(screen.queryByText(NO_RULE)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("a rule that says nobody reads the copies for now still lets the source be added", async () => {
+    const access_rule: AccessRule = { reader_policy: "unavailable", reason: "auth_off", stores_copy: true, limits: [] };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, { access_rule }));
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(
+      await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs"));
+  });
+
+  it.each<[string, { access_rule?: AccessRule | null }]>([
+    // A server one release behind sends no such field.
+    ["no rule", {}],
+    ["a null rule", { access_rule: null }],
+    [
+      "a rule it does not state",
+      { access_rule: { reader_policy: "not_stated", reason: "", stores_copy: null, limits: [] } },
+    ],
+  ])("a server that states %s keeps Add off and says so", async (_name, stated) => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, stated));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    // The probe passed and is shown; only the rule is missing, and none is worded for it.
+    const probe = await screen.findByText(/lists 12 documents/);
+    expect(probe.closest('[role="status"]')?.querySelectorAll("p")).toHaveLength(1);
+    expect(screen.getByText(NO_RULE)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(FORM_CHANGED)).toBeNull();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(1);
+
+    // The same form checked again by a server that states the rule can be added.
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(add).toBeEnabled());
+    expect(screen.queryByText(NO_RULE)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("an unknown policy keeps Add off", async () => {
+    const access_rule: AccessRule = { reader_policy: "a_later_policy", reason: "", stores_copy: true, limits: [] };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, { access_rule }));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(NO_RULE)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(FORM_CHANGED)).toBeNull();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the form-changed line for a form that changed, not for a missing rule", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun, {}));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(NO_RULE);
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "design-notes" } });
+    expect(screen.getByText(FORM_CHANGED)).toBeInTheDocument();
+    expect(screen.queryByText(NO_RULE)).toBeNull();
   });
 });
 

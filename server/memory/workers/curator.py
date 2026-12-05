@@ -1,0 +1,266 @@
+"""The curator's scheduled pass: once a cadence, in each namespace whose mode is not
+`off`, count what `curator.status` reports and record the pass as one run ledger row.
+
+The row says when the pass ran, how it ended and what it counted. A pass calls no model
+and changes no fact. A tick does nothing until every live replica has the migration
+that adds the mode. It then takes the namespaces whose newest pass started more than
+the cadence ago, the longest without one first, and runs one pass after another, each
+under its namespace's lease. What is due is read from the ledger and the registry, so a
+restarted worker keeps no state of its own (docs/architecture/curator.md)."""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from itertools import groupby
+from typing import Any
+
+from server.auth.directory import ClassificationUnavailable
+from server.auth.machines import fleet_at
+from server.core.ch import get_client, sequential_reads, set_query_tag
+from server.core.leases import LeaseBusy, cluster_lease
+from server.identity.app import namespace_classification, restricted_access
+from server.knowledge.app import gaps
+from server.memory.app import curator_status
+from server.memory.domain import curator as codes
+from server.memory.store import curator as store
+from server.settings import settings
+from server.tasks.app import run
+from server.tasks.domain.session_runs import pass_started_s
+from server.workers import pass_context
+from server.workers.status import record_pass
+
+log = logging.getLogger(__name__)
+
+WORKER = "curator"
+# not a setting: bounds the selection read; a tick that reaches it notes a failure
+_OPTED_IN_CAP = 5000
+# Namespaces whose passes one statement reads, and the rows it asks for each of them: a
+# namespace has one pass a cadence, and one more for each pass that was abandoned.
+_NAMESPACES_A_READ = 200  # not a setting: a page; any size reads the same passes
+_ROWS_A_NAMESPACE = 4  # not a setting: a read it cuts is repeated a namespace at a time
+# The cadences of passes the dueness read looks back over. A namespace with no pass in
+# them sorts with those that never had one.
+_LOOKBACK_CADENCES = 2
+
+
+@dataclass(frozen=True, slots=True)
+class _Due:
+    """A namespace whose pass is due, as the selection read it."""
+
+    org: str
+    namespace: str
+    # The word its registry row holds.
+    mode: str
+    # The id and status of its newest pass since `lower`; both '' for none.
+    newest: tuple[str, str]
+    # The epoch second the passes were read back to.
+    lower: int
+
+    @property
+    def last_s(self) -> int:
+        """When its newest pass started, 0 for none."""
+        return pass_started_s(self.newest[0]) if self.newest[0] else 0
+
+
+async def run_pass() -> dict[str, int]:
+    """One tick: a pass in each namespace that is due, the longest without one first.
+    None starts later than `TICK_START_SECONDS` into the tick; the rest wait for the
+    next. A namespace whose pass fails is noted and the tick goes on."""
+    set_query_tag(f"worker.{WORKER}")
+    with record_pass(WORKER) as rec:
+        done = rec.outcome = await _tick()
+    return done
+
+
+async def _tick() -> dict[str, int]:
+    began = time.monotonic()
+    done = {"due": 0, "passes": 0, "skipped": 0, "busy": 0, "failed": 0}
+    if not await fleet_at(get_client(), codes.CURATOR_MODE_MIGRATION):
+        return done
+    opted = await store.opted_in(limit=_OPTED_IN_CAP + 1)
+    if len(opted) > _OPTED_IN_CAP:
+        over = RuntimeError(f"more than {_OPTED_IN_CAP} namespaces set a curator mode")
+        pass_context.note_failure(over, "selection")
+        opted = opted[:_OPTED_IN_CAP]
+    if not opted:
+        return done
+    due = await _due(opted, int(time.time()))
+    done["due"] = len(due)
+    for d in due:
+        pass_context.check_stop()
+        if time.monotonic() - began > codes.TICK_START_SECONDS:
+            break
+        try:
+            done["passes" if await _pass(d) else "skipped"] += 1
+        except LeaseBusy:
+            done["busy"] += 1  # another replica's tick is in the namespace
+        except Exception as e:  # noqa: BLE001 — one namespace's pass must not stop the others
+            done["failed"] += 1
+            log.warning("curator: pass failed in %s/%s: %s", d.org, d.namespace, e)
+            pass_context.note_failure(e, "pass")
+    return done
+
+
+def _is_due(newest: Any, now_s: int, cadence_s: int) -> bool:
+    """Whether a namespace whose newest pass row is `newest` (None for none) is due. A
+    pass still `active` is due once it is old enough to be closed as abandoned, since no
+    live pass is that old. One closed as abandoned is due whatever its age: the pass
+    that was to follow the close wrote no row."""
+    if newest is None:
+        return True
+    age = now_s - pass_started_s(str(newest["run_id"]))
+    if str(newest["status"]) == "active":
+        return age > codes.PASS_ABANDONED_SECONDS
+    if run.pass_metadata(newest).get("outcome") == codes.OUTCOME_ABANDONED:
+        return True
+    return age > cadence_s
+
+
+def _key(newest: Any) -> tuple[str, str]:
+    return (str(newest["run_id"]), str(newest["status"])) if newest is not None else ("", "")
+
+
+async def _newest_passes(org: str, namespaces: list[str], lower: int) -> dict[str, Any]:
+    """The newest pass row since `lower` of each of `namespaces` that has one."""
+    limit = _ROWS_A_NAMESPACE * len(namespaces)
+    rows = await run.pass_rows(org, namespaces, lower, limit)
+    newest: dict[str, Any] = {}
+    for row in rows:  # newest first
+        newest.setdefault(str(row["namespace"]), row)
+    if len(rows) == limit:
+        # The read was cut, so a namespace it does not show may still have a pass.
+        for name in [n for n in namespaces if n not in newest]:
+            for row in await run.pass_rows(org, [name], lower, 1):
+                newest[name] = row
+    return newest
+
+
+async def _due(opted: list[dict[str, str]], now_s: int) -> list[_Due]:
+    """The namespaces among `opted` (by org and name) whose pass is due, the longest
+    without one first: those with no pass in the lookback, then by the start of the
+    newest."""
+    cadence_s = int(settings.curator_cadence_seconds)
+    lower = now_s - _LOOKBACK_CADENCES * cadence_s
+    due: list[_Due] = []
+    for org, rows in groupby(opted, key=lambda r: r["org"]):
+        modes = {r["namespace"]: r["mode"] for r in rows}
+        names = sorted(modes)
+        for at in range(0, len(names), _NAMESPACES_A_READ):
+            page = names[at : at + _NAMESPACES_A_READ]
+            newest = await _newest_passes(org, page, lower)
+            due += [
+                _Due(org, name, modes[name], _key(newest.get(name)), lower)
+                for name in page
+                if _is_due(newest.get(name), now_s, cadence_s)
+            ]
+    return sorted(due, key=lambda d: (d.last_s, d.org, d.namespace))
+
+
+async def _restricted(org: str, namespace: str) -> bool | None:
+    """Whether the namespace is restricted; None when no pass may read it: its
+    classification cannot be read, or it is restricted while restricted namespaces are
+    not served."""
+    try:
+        restricted = await namespace_classification.is_restricted(org, namespace)
+    except ClassificationUnavailable:
+        return None
+    return None if restricted and not settings.restricted_serve else restricted
+
+
+async def _pass(due: _Due) -> bool:
+    """One namespace's pass, under its lease: False when it wrote no pass row, because
+    the namespace may not be read or is no longer as the selection read it. `LeaseBusy`
+    when another holder keeps the lease."""
+    org, namespace = due.org, due.namespace
+    restricted = await _restricted(org, namespace)
+    if restricted is None:
+        return False
+    async with cluster_lease(f"curator:{org}:{namespace}", ttl_s=codes.PASS_SECONDS):
+        # As of every write that landed: a pass another replica just closed is seen.
+        with sequential_reads():
+            mode = await store.pass_mode(org, namespace)
+            # The newest pass of any age: a dead pass's row can be older than the
+            # selection's lookback.
+            rows = await run.pass_rows(org, [namespace], 0, 1)
+        newest = rows[0] if rows else None
+        # To the selection, a pass that started before its lookback was no pass.
+        in_lookback = newest is not None and pass_started_s(str(newest["run_id"])) >= due.lower
+        if mode != due.mode or _key(newest if in_lookback else None) != due.newest:
+            return False
+        now_s = int(time.time())
+        if newest is not None and str(newest["status"]) == "active":
+            # Due and still active: older than any live pass. This tick holds the lease
+            # its writer would hold, so the row is closed and the pass runs again.
+            await run.close_pass(
+                newest, failed=True, metadata=_metadata(codes.OUTCOME_ABANDONED, {}, {}, None)
+            )
+        if restricted:
+            await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
+        # A second later than the newest row at the least: a pass never writes onto an id.
+        started_s = max(now_s, due.last_s + 1)
+        await _findings_pass(org, namespace, started_s)
+    return True
+
+
+async def _findings_pass(org: str, namespace: str, started_s: int) -> None:
+    """Open the pass row, count the sections and close the row with how the pass ended.
+    A pass stopped by the supervisor or by a lost lease writes nothing more: its row
+    stays `active` and a later tick closes it as abandoned."""
+    began = time.monotonic()
+    row = await run.open_pass(org, namespace, started_s, _metadata("", {}, {}, None))
+    counts: dict[str, int] = {}
+    unavailable: dict[str, str] = {}
+    try:
+        outcome = await _count(org, namespace, began, counts, unavailable)
+        # An erasure that reaches the namespace may have deleted what was counted.
+        if await gaps.erasure_since(org, namespace, started_s, set()):
+            outcome, counts, unavailable = codes.OUTCOME_ERASURE, {}, {}
+    except Exception:
+        await run.close_pass(
+            row, failed=True, metadata=_metadata(codes.OUTCOME_ERROR, {}, {}, began)
+        )
+        raise
+    await run.close_pass(row, failed=False, metadata=_metadata(outcome, counts, unavailable, began))
+
+
+async def _count(
+    org: str, namespace: str, began: float, counts: dict[str, int], unavailable: dict[str, str]
+) -> str:
+    """Count the sections step by step into `counts`, or into `unavailable` the code of
+    one that cannot be computed, and answer how the pass ended. Before each step the
+    pass checks its time bound and that the namespace's mode still lets it read."""
+    for sections in codes.PASS_STEPS:
+        pass_context.check_stop()
+        if time.monotonic() - began >= codes.PASS_SECONDS:
+            return codes.OUTCOME_TIME_BOUND
+        if await store.pass_mode(org, namespace) == codes.MODE_OFF:
+            return codes.OUTCOME_MODE_CHANGED
+        counted = await curator_status.count_sections(
+            org, namespace, sections, codes.PASS_SECTION_LIMIT
+        )
+        for section, (count, code) in counted.items():
+            if code:
+                unavailable[section] = code
+            else:
+                counts[section] = count
+    return codes.OUTCOME_OK
+
+
+def _metadata(
+    outcome: str, counts: dict[str, int], unavailable: dict[str, str], began: float | None
+) -> dict[str, Any]:
+    """What a pass row says of its pass: counts and codes, never a key, a value or a
+    question. `outcome` is '' while the pass runs. `began` is the monotonic start of a
+    pass this process ran; an abandoned pass has no measured time."""
+    return {
+        "mode": codes.MODE_FINDINGS,
+        "outcome": outcome,
+        "counts": counts,
+        "unavailable": unavailable,
+        "duration_ms": 0 if began is None else int((time.monotonic() - began) * 1000),
+    }
+
+
+__all__ = ["run_pass"]

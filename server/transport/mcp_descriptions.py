@@ -931,9 +931,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`count_only` only counts."
     ),
     "memory.proposal_decide": (
-        "Accept (→ active, served by default) or reject a list of proposals. "
-        "Only rows still `proposed` change; each decision is a new version "
-        "with an audit row."
+        "Accept (→ active, served by default) or reject one pending proposal "
+        "per key. `approved_sha256` maps each key to the `content_sha256` of "
+        "the text that was read (memory.get_by_id to accept; that or "
+        "memory.proposals to reject); a key without it stays undecided. Only "
+        "a human administrator who did not propose a row accepts it. Each "
+        "result has a `code` and the `memory_id` judged; each decision is a "
+        "new version with an audit row."
     ),
     "run.get": (
         "Replay one run: goal, status, final response, the memories it relied "
@@ -1586,9 +1590,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.review_brief": (
         "A merged PR's review brief, built once at merge and read as a "
         "point. `verdict` answers first: gaps (`verdict_causes` names each) "
-        "| no_source_change | nothing_to_check | covered_no_gaps, each only "
+        "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
+        "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
-        "(`verdict_causes` names each check that did not). "
+        "(`verdict_causes` names each check that did not, and "
+        "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
         "test_only | no_src | src), symbols (touched functions with hop-1 "
         "callers and fan-in; the registrations, factories, constructors and "

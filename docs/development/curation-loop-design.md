@@ -189,6 +189,13 @@ search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 - `memory.definitions.list` reads the definition rows once and returns at most twice the
   ceiling, with values for the ceiling's most recent only; it reads their sources in one
   bulk read and grades the value of each source nothing else lapses.
+- `memory.definitions.disputes` reads the namespace-wide definition rows once: the key
+  columns of every version under the `definition/` prefix, and the names of at most
+  `memory_shared_definitions_max` plus one live rows. It then reads the heads of the
+  definitions that share a name, at most 256 KiB of text a call, the bound the term leg
+  works within; a name past it is listed in `unread_names`
+  ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+  It writes nothing, and it reads rows N-1 knows.
 
 ## Rolling upgrades
 

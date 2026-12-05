@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 199 tables + 5 views + 19 materialized views.
+-- Counts: 201 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (199)
+-- Tables (201)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2334,6 +2334,25 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_suites
+CREATE TABLE IF NOT EXISTS loom.knowledge_suites
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `suite` String,
+    `revision` UInt32,
+    `memory_keys` Array(String),
+    `memory_key_prefixes` Array(String),
+    `case_ids` Array(String),
+    `case_kinds` Array(LowCardinality(String)),
+    `cases` String,
+    `written_by` String,
+    `written_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, suite, revision)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_uploads
 CREATE TABLE IF NOT EXISTS loom.knowledge_uploads
 (
@@ -4250,6 +4269,36 @@ CREATE TABLE IF NOT EXISTS loom.signing_keys
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY kid
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.skills
+CREATE TABLE IF NOT EXISTS loom.skills
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `name` String,
+    `seq` UInt32,
+    `act` LowCardinality(String),
+    `revision` UInt32,
+    `content_sha256` String,
+    `description` String,
+    `listed` UInt8 DEFAULT 1,
+    `content` String CODEC(ZSTD(3)),
+    `files` Map(String, String) CODEC(ZSTD(3)),
+    `op_names` Array(String),
+    `contributors` Array(String),
+    `note` String,
+    `origin` String CODEC(ZSTD(3)),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String,
+    `source_class` LowCardinality(String),
+    `build_commit` LowCardinality(String),
+    `at` DateTime
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, name, seq)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.sql_access
