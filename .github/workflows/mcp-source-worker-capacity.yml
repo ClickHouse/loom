@@ -114,6 +114,8 @@ jobs:
       LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED: "false"
       LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED: "true"
       LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED: "true"
+      # Its least value. The server's sync is off and --pass-interval paces the passes, but a
+      # turn reads this to decide when a copy that keeps answering unsupported is retired.
       LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS: "60"
       LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS: ${{ inputs.max_pass_seconds }}
       LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS: ${{ inputs.acl_stale_seconds }}

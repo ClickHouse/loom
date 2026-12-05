@@ -33,20 +33,21 @@ setup; a pass that runs past its interval extends the run. Per pass it records:
 - every worker request a turn makes, timed from its authority read to its last check
   (`copy` reads content, `check` confirms access), and its answer: confirmed, or the
   refusal reason (`overloaded` is the worker's 429 or this process's channel share);
-- each source's turn: its status, whether the pass bound cut it, its time, the copies it
-  wrote and retired, and the listing it recorded; a source with no turn in the pass is one
-  the pass did not reach, and a pass with such a source or a cut turn is cut;
+- each source's turn: its status (`raised:<ExceptionName>` for one that raised), whether
+  it reached a pass bound, its time, the copies it wrote and retired, and the listing it
+  recorded; a source with no turn in the pass is one the mirrored phase's time ran out
+  before, and a pass with such a source or a marked turn is cut;
 - listing lapses: a source is served while its recorded listing is younger than
   `knowledge_source_acl_stale_seconds` at the pass's end; a lapse is a source that was
   served and is not;
 - the worker's own request counts by route and HTTP status, and its request durations.
 
 It writes one JSON document of fixed shape (`SCHEMA`, checked by `validate_metrics`) to
-`--out` after every pass, replacing the last one whole, and once more at the end, so a run
-stopped by its time limit keeps the passes it finished. It exits 1 only on a harness error
-(a setup step that did not answer `ok`, an HTTP failure, a pass that raised, a fixture that
-could not be read) and records the error in the document; capacity figures never fail the
-run.
+`--out` before setup, after setup and after every pass, replacing the last one whole, and
+once more at the end, so a run stopped by its time limit keeps what it finished. It exits 1
+only on a harness error (a setup step that did not answer `ok`, an HTTP failure, a pass
+that raised, a fixture that could not be read, any other failure of the run) and records
+the error in the document; capacity figures never fail the run.
 
     PYTHONPATH=$PWD .venv/bin/python bench/source_worker_copies.py \\
         --base-url http://127.0.0.1:7777 --harness "$FIXTURE/harness.json" \\
@@ -64,7 +65,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -338,8 +339,9 @@ def _worker_429(counts: dict[str, dict[str, int]]) -> int:
 
 
 def not_reached(record: PassRecord) -> int:
-    """Sources the pass ended before: every source is mirrored, and the mirrored phase stops
-    starting turns once its budget is spent, which `PassResult.cut` does not record."""
+    """Sources the mirrored phase's time ran out before: every source is mirrored, and the
+    phase stops starting turns once its budget is spent, which `PassResult.cut` does not
+    record. A turn that raised was reached and recorded."""
     return max(0, record.sources - len({t.source for t in record.turns}))
 
 
@@ -720,6 +722,41 @@ class _Recorder:
         self.current: PassRecord | None = None
         self.listed: dict[str, str] = {}
 
+    def timed_turn(
+        self, turn: Callable[..., Awaitable[Any]], listed_key: str
+    ) -> Callable[..., Awaitable[Any]]:
+        """`turn`, recording each call in the current pass. A turn that raises (the sync
+        records it as the source's failed turn) is still a turn the pass reached."""
+        recorder = self
+
+        async def timed(src: Any, state: Any, run: Any) -> Any:
+            started = time.perf_counter()
+            result: Any = None
+            raised = ""
+            try:
+                result = await turn(src, state, run)
+                listed = str(result.kind_state.get(listed_key) or "")
+                if listed:
+                    recorder.listed[src.name] = listed
+                return result
+            except BaseException as error:
+                raised = f"raised:{type(error).__name__}"
+                raise
+            finally:
+                if recorder.current is not None:
+                    recorder.current.turns.append(
+                        TurnRecord(
+                            src.name,
+                            raised or result.status,
+                            not raised and result.cut,
+                            0 if raised else result.changed,
+                            0 if raised else result.removed,
+                            time.perf_counter() - started,
+                        )
+                    )
+
+        return timed
+
     def install(self) -> Callable[[], None]:
         from server.knowledge.app import source_sync_worker as worker
         from server.knowledge.app.mcp_worker_read import WorkerReadRefused
@@ -749,27 +786,8 @@ class _Recorder:
                         )
                     )
 
-        async def timed_turn(src: Any, state: Any, run: Any) -> Any:
-            started = time.perf_counter()
-            result = await turn(src, state, run)
-            listed = str(result.kind_state.get(worker._LISTED) or "")
-            if listed:
-                recorder.listed[src.name] = listed
-            if recorder.current is not None:
-                recorder.current.turns.append(
-                    TurnRecord(
-                        src.name,
-                        result.status,
-                        result.cut,
-                        result.changed,
-                        result.removed,
-                        time.perf_counter() - started,
-                    )
-                )
-            return result
-
         worker._Turn._exchange = timed_exchange
-        worker.turn = timed_turn
+        worker.turn = self.timed_turn(turn, worker._LISTED)
 
         def restore() -> None:
             worker._Turn._exchange = exchange
@@ -896,12 +914,14 @@ async def _run(config: Config) -> dict[str, Any]:
         if not environment["loom"]["knowledge_source_worker_copies_enabled"]:
             raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off")
         plans = plan_sources(config.sources, config.resources, int(harness["collections"]))
+        write_metrics(config.out, snapshot())  # a run stopped in setup still leaves a document
         async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:
             started = time.monotonic()
             setup = await run_setup(config, harness, plans, client)
             setup_report = setup.report(
                 time.monotonic() - started, len(plans), len(plans) * config.resources
             )
+            write_metrics(config.out, snapshot())  # a run stopped before a pass keeps setup
             Path(harness["faults_file"]).write_text(
                 json.dumps(plan_faults(plans, config.faults), indent=2)
             )
@@ -913,7 +933,7 @@ async def _run(config: Config) -> dict[str, Any]:
                 passes,
                 lambda: write_metrics(config.out, snapshot()),
             )
-    except (HarnessError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as error:
+    except Exception as error:  # noqa: BLE001 — any failure is recorded beside the passes kept
         errors.append(f"{type(error).__name__}: {error}")
     return snapshot()
 
@@ -941,7 +961,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         metrics = run_connected(lambda _ch: _run(config), orgs=(org,))
-    except Exception as error:  # noqa: BLE001 — a store that cannot be reached is recorded
+    except Exception as error:  # noqa: BLE001 — `_run` records its own; this is the connect
         failed = f"connection: {type(error).__name__}: {error}"
         metrics = build_metrics(config=config, environment={}, setup={}, passes=[], errors=[failed])
     return finish(config, metrics)

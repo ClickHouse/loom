@@ -8,6 +8,7 @@ import inspect
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -408,6 +409,93 @@ def test_the_document_is_written_after_every_pass(tmp_path, monkeypatch):
     assert len(metrics["passes"]) == 2
     assert metrics["harness_errors"] == ["HarnessError: stopped after two passes"]
     assert json.loads((tmp_path / "faults.json").read_text()) == {}
+
+
+def test_a_turn_that_raises_is_recorded_and_reached():
+    recorder = swc._Recorder()
+    recorder.current = record = PassRecord(index=0, started_s=0.0, seconds=0.0, sources=2)
+
+    async def failing(src, state, run):
+        raise RuntimeError("turn failed")
+
+    async def passing(src, state, run):
+        return SimpleNamespace(
+            kind_state={"listed": "2030-01-01T00:00:00+00:00"},
+            status="ok",
+            cut=True,
+            changed=2,
+            removed=1,
+        )
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(recorder.timed_turn(failing, "listed")(SimpleNamespace(name="a"), {}, None))
+    asyncio.run(recorder.timed_turn(passing, "listed")(SimpleNamespace(name="b"), {}, None))
+    failed, done = record.turns
+    assert (failed.source, failed.status, failed.cut, failed.changed) == (
+        "a",
+        "raised:RuntimeError",
+        False,
+        0,
+    )
+    assert (done.status, done.cut, done.changed, done.removed) == ("ok", True, 2, 1)
+    assert recorder.listed == {"b": "2030-01-01T00:00:00+00:00"}
+    assert not_reached(record) == 0
+    record.turns = [failed]
+    assert not_reached(record) == 1 and pass_cut(record)
+    record.turns = [failed, TurnRecord("b", "ok", False, 0, 0, 1.0)]
+    assert not pass_cut(record)  # a raised turn alone never cuts the pass
+
+
+def _document(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def _stub_setup(seen: list, out: Path):
+    class _Done:
+        def report(self, *_args):
+            return {"seconds": 0.0}
+
+    async def setup(*_args):
+        seen.append(("setup", _document(out)))
+        return _Done()
+
+    return setup
+
+
+def test_an_unexpected_error_keeps_the_finished_passes(tmp_path, monkeypatch):
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+
+    async def passes(_config, _harness, _plans, _client, records, on_pass):
+        records.append(PassRecord(index=0, started_s=0.0, seconds=1.0, sources=2))
+        on_pass()
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", _stub_setup([], config.out))
+    monkeypatch.setattr(swc, "run_passes", passes)
+    metrics = asyncio.run(swc._run(config))
+    assert len(metrics["passes"]) == 1
+    assert metrics["harness_errors"] == ["RuntimeError: unexpected"]
+    assert validate_metrics(metrics) == []
+
+
+def test_the_document_is_written_before_and_after_setup(tmp_path, monkeypatch):
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+    seen: list = []
+
+    async def passes(*_args):
+        seen.append(("passes", _document(config.out)))
+
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", _stub_setup(seen, config.out))
+    monkeypatch.setattr(swc, "run_passes", passes)
+    asyncio.run(swc._run(config))
+    (before_name, before), (after_name, after) = seen
+    assert (before_name, before["setup"], before["passes"]) == ("setup", {}, [])
+    assert (after_name, after["setup"]) == ("passes", {"seconds": 0.0})
+    assert validate_metrics(before) == [] and validate_metrics(after) == []
 
 
 def test_setup_ops_are_served():

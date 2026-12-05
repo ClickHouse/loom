@@ -366,37 +366,47 @@ preview and registration), with a test client that declares session protection, 
 fixed number of sync passes in its own process.
 
 Dispatch it from the Actions tab, or with
-`gh workflow run mcp-source-worker-capacity.yml -f sources=200 -f resources=20`. The inputs
-set the number of sources, resources per source, collections and passes, the time between
-passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
+`gh workflow run mcp-source-worker-capacity.yml -f sources=200 -f resources=20`. The
+inputs set the number of sources, resources per source, collections and passes, the time
+between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
-`LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the `selected_refresh` sources, the upstream and credential
-latencies, the worker's read limits and the faults (resources whose upstream denies the
-read, returns an empty document, stalls past the read deadline, answers 503 or answers
-slowly; each applies once setup is done). The defaults shorten the stale window and the
-pass bound so a run reaches both within its time limit. The measuring step has 75 minutes,
-15 of them kept for setup, so the driver refuses a run whose passes times the time between
-passes exceeds 3,600 seconds; a pass that runs past its interval extends the run.
+`LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the
+`selected_refresh` sources, the upstream and credential latencies, the worker's read
+limits and the faults (resources whose upstream denies the read, returns an empty
+document, stalls past the read deadline, answers 503 or answers slowly; each applies once
+setup is done). The defaults shorten the stale window and the pass bound so a run reaches
+both within its time limit. The measuring step has 75 minutes, 15 of them kept for setup,
+so the driver refuses a run whose passes times the time between passes exceeds 3,600
+seconds; a pass that runs past its interval extends the run. The workflow also sets
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the server's own sync
+is off, but a turn reads the setting to decide when a copy that keeps answering
+`unsupported` is retired.
 
 The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
-with the server and fixture logs. The driver rewrites the file whole after every pass, so
-a run stopped by the step's limit keeps the passes it finished. Per pass, and in total:
+with the server, fixture and ClickHouse logs. The driver writes the file before setup,
+after setup and after every pass, each time replacing it whole, so a run stopped by the
+step's limit keeps what it finished. Per pass, and in total:
 
 - `copies` and `checks`: the worker requests the sync made, each timed in Loom from its
   authority read to the check after the reply, with latency percentiles over the
-  confirmed ones and a count per outcome (`confirmed`, `denied_upstream`, `denied`,
-  `unsupported`, `timeout`, `overloaded`, `unavailable`, `reconnect`).
+  confirmed ones and a count per outcome: `confirmed`, `denied_upstream`, `denied`,
+  `unsupported`, `timeout`, `overloaded`, `unavailable`, `reconnect`, or
+  `raised:<ExceptionName>` for a request that raised.
 - `confirmed`: copies written or rechecked and checks that confirmed access.
 - `written` and `retired`: copies stored and removed.
-- `turn_seconds`: percentiles of the time each source's turn took.
-- `pass_bound_marks`: turns the pass bound stopped. `sources_not_reached`: sources with no
+- `turn_seconds`: percentiles of the time each source's turn took. A turn that raised
+  counts with the status `raised:<ExceptionName>` in `turn_statuses`.
+- `pass_bound_marks`: turns that reached a pass bound. A turn is marked when the pass's
+  time is spent, and stops there, or when the pass's document bound is spent while a copy
+  is due, and goes on checking its stored copies. `sources_not_reached`: sources with no
   turn in the pass, which the mirrored phase's time ran out before. `cut` (`passes_cut` in
-  total): a pass with a source not reached or a turn the bound stopped.
+  total): a pass with a source not reached or a marked turn.
 - `listing`: sources whose recorded listing is younger than the stale window at the end of
   the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
   sources served at the previous pass and not at this one.
 - `overloaded` and `worker.status_429`: refusals for lack of a slot, as Loom saw them and
-  as the worker answered them, with the worker's own request counts and durations by route.
+  as the worker answered them, with the worker's own request counts and durations by
+  route.
 
 The driver exits 1 only for a harness error, which `harness_errors` names; the figures
 never fail the run. Unit tests for the driver's configuration, layout, percentiles and
