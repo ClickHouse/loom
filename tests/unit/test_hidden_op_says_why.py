@@ -129,6 +129,25 @@ def test_unlock_says_only_the_owner_unlocks() -> None:
     assert body["code"] == "OP_NOT_ON_MCP" and "only the user" in body["instead"]
 
 
+def test_mcp_deletes_no_skill_and_names_no_other_route() -> None:
+    """A session must not remove a team's reviewed text: neither `loom_op` nor the tool
+    name runs `skill.delete`, the refusal sends the model to the user or an operator
+    and to no other op, and HTTP still serves it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME["skill.delete"]
+    res = _call(op.name, {"org": "acme", "namespace": "team", "name": "deploy-notes"})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    assert body["instead"] == mcp_op._NEEDS_AN_OPERATOR and op.name not in mcp_op._INSTEAD
+    direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
+    assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert op.name not in {row["op"] for row in mcp_op.catalog("skill delete", limit=500)["ops"]}
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
 @pytest.mark.parametrize("name", sorted(mcp_op._INSTEAD))
 def test_a_readonly_refusal_says_read_only_only_for_a_write_alternative(name: str) -> None:
     """On readonly, only bulk_set and delete_version (whose alternative is a write)

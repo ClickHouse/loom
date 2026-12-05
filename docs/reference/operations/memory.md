@@ -574,6 +574,26 @@ Resolve one duplicate pair.
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
 
+## `memory.definitions.disputes`
+
+Names whose current definitions differ; none is preferred, so show both or ask which applies.
+
+`POST /v1/memory.definitions.disputes` · MCP `loom_memory_definitions_disputes` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `term` | `str \| None` | `None` | A definition's term or one of its aliases, compared as names are (case and spacing folded): only the dispute that holds it is returned. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
+| `compared` | `int` | Live namespace-wide definitions whose names were compared. |
+| `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
+
 ## `memory.definitions.list`
 
 The namespace's shared definitions and whether each is governed.
@@ -1567,12 +1587,13 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
-| `limit` | `int` | `50` | At most this many proposals returned, newest first. |
+| `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written: `newest` (the default) or `oldest`, the proposals that waited longest. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `proposals` | `list[MemoryProposal]` | The proposals in scope, newest first, with graded counts and `ready`. |
+| `proposals` | `list[MemoryProposal]` | The proposals in scope, in the asked `order` (newest first by default), with graded counts and `ready`. |
 | `total` | `int` | Proposals in scope before `only` and `limit`, up to the scan cap; exact with `count_only`. |
 | `policy` | `ProposalPolicy` | The namespace's proposal policy: `mode` (manual / auto) and thresholds. |
 

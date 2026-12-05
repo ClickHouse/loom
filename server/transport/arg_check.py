@@ -62,11 +62,15 @@ def _alias_names(alias: Any) -> list[str]:
 
 
 @lru_cache(maxsize=2048)
-def known_fields(model: type[BaseModel]) -> frozenset[str] | None:
+def known_fields(
+    model: type[BaseModel], *, include_forbidden: bool = False
+) -> frozenset[str] | None:
     """Every key `model` reads at the top level — field names and their
     aliases — or None when the model keeps extras itself (``extra='allow'``)
-    or refuses them (``extra='forbid'``), where nothing is silently lost."""
-    if model.model_config.get("extra") in ("allow", "forbid"):
+    or refuses them (``extra='forbid'``, unless ``include_forbidden`` is set),
+    where nothing is silently lost."""
+    extra = model.model_config.get("extra")
+    if extra == "allow" or (extra == "forbid" and not include_forbidden):
         return None
     names: set[str] = set()
     for name, info in model.model_fields.items():

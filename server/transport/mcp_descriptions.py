@@ -559,12 +559,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.apply": (
         "WHAT: One change over many EXISTING memories, previewed first; it "
         "never creates one (save facts with memory.set, one per fact). target names "
-        "exactly one of keys | filter (tags_any/tags_all, memory_type, "
-        "key_prefix, created_before/after, confidence_lte, source_trace) | "
-        "search {query}; limit is required for filter/search; action is "
-        "delete | expire | lock | label | demote with its block (expire "
-        "{ttl_seconds|until, on_expire}, lock {mode}, label {tags, mode "
-        "add|replace|remove}, demote {confidence_factor | confidence_delta}); "
+        "exactly one of keys | filter | search; limit is required for filter/search; "
+        "action is delete | expire | lock | label | demote with its matching block; "
         "reason is required. dry_run defaults to TRUE and lists every row it "
         "would touch (would_apply / refused); call again with dry_run=false "
         "to write. A locked row comes back as status 'refused', never an "
@@ -928,6 +924,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
+        "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
     ),
     "memory.proposal_decide": (
@@ -944,7 +941,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
-        "before repeating its work."
+        "before repeating its work; run.reliance lists what the run read, by revision."
     ),
     "procedure.record_run": (
         "Report one execution of a procedure so loom can learn which path "
@@ -1590,9 +1587,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.review_brief": (
         "A merged PR's review brief, built once at merge and read as a "
         "point. `verdict` answers first: gaps (`verdict_causes` names each) "
-        "| no_source_change | nothing_to_check | covered_no_gaps, each only "
+        "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
+        "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
-        "(`verdict_causes` names each check that did not). "
+        "(`verdict_causes` names each check that did not, and "
+        "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
         "test_only | no_src | src), symbols (touched functions with hop-1 "
         "callers and fan-in; the registrations, factories, constructors and "

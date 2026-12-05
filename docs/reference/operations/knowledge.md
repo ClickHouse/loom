@@ -717,6 +717,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
+| `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 
 ## `knowledge.source.list`
@@ -940,6 +941,52 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
 
+## `knowledge.source.worker.claim`
+
+Ask for one turn of one document source assigned to the calling worker subject.
+
+`POST /v1/knowledge.source.worker.claim` · MCP `loom_knowledge_source_worker_claim` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `readers` | `list[str]` | required | The readers this worker runs, 1-16 names; a source of another reader is not offered. |
+| `profile_digests` | `list[str]` | required | The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `claimed`: a turn is the caller's; `none`: nothing to do now. |
+| `retry_after_s` | `int` | With `none`: seconds until the caller's next source is due, 15 at least and the deployment's sync interval at most. |
+| `claim` | `str` | With `claimed`: the turn's proof, sent with every commit. |
+| `turn_ends_in_s` | `int` | With `claimed`: seconds until the turn ends by its age. |
+| `source` | `KnowledgeSourceWorkerTurn \| None` | With `claimed`: the source to sync. |
+| `attention` | `list[KnowledgeSourceWorkerAttention]` | With `none`: up to 8 of the caller's sources that wait for a person. |
+
+## `knowledge.source.worker.commit`
+
+Record a claimed turn's progress, and with `done` its outcome, which ends the turn.
+
+`POST /v1/knowledge.source.worker.commit` · MCP `loom_knowledge_source_worker_commit` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `seq` | `int` | required | This commit's number in the turn, from 1, rising. |
+| `checkpoint` | `str` | `''` | The worker's cursor, at most 4096 bytes; the next claim of this registration returns it. |
+| `counts` | `KnowledgeSourceWorkerCounts` | *(computed)* | What the turn did so far, in documents. |
+| `done` | `bool` | `False` | End the turn with this commit. |
+| `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
+| `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `ok`: recorded, or already recorded by an earlier commit of the turn. |
+| `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
+| `source_id` | `str` | The registration's id. |
+
 ## `knowledge.source.worker_accounts`
 
 List the worker profiles the collection approves, with the caller's own account.
@@ -1105,6 +1152,66 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
 | `source_id` | `UUID \| None` | The new source's ID on `ok`. |
 | `name` | `str \| None` | The new source's name on `ok`. |
+
+## `knowledge.suites.get`
+
+One revision of a suite with its cases; the current one by default.
+
+`POST /v1/knowledge.suites.get` · MCP `loom_knowledge_suites_get` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite to read, by name. |
+| `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current one. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when the suite or the revision does not exist. |
+| `revision` | `int` | The revision read; 0 when it does not exist. |
+| `memory_keys` | `list[str]` | The exact memory keys the revision covers. |
+| `memory_key_prefixes` | `list[str]` | The prefixes of memory keys the revision covers. |
+| `cases` | `list[SuiteCase]` | The revision's cases, sorted by id. |
+| `written_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that published the revision. |
+| `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
+
+## `knowledge.suites.list`
+
+The current revision of every suite of the namespace, with no case text or id.
+
+`POST /v1/knowledge.suites.list` · MCP `loom_knowledge_suites_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `suites` | `list[_SuiteHead]` | The current revision of every suite of the namespace, by name; no case text or id. |
+
+## `knowledge.suites.publish`
+
+Publish one frozen revision of a namespace's regression suite: the memory keys and key prefixes it covers, and the cases a change to those keys must not break.
+
+`POST /v1/knowledge.suites.publish` · MCP `loom_knowledge_suites_publish` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite's name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters. |
+| `expected_revision` | `int` | required | The revision this document was made from; 0 creates the suite. |
+| `memory_keys` | `list[str]` | required | Exact memory keys the suite covers, at most 200. |
+| `memory_key_prefixes` | `list[str]` | required | Prefixes of memory keys the suite covers, at most 50. |
+| `cases` | `list[SuiteCase]` | required | The whole set of cases of the new revision, at most 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `written` | `bool` | True when this call wrote a new revision. |
+| `conflict` | `bool` | True when the suite moved past `expected_revision` and this document differs from its current one: nothing was written. |
+| `revision` | `int` | The suite's current revision after the call, which the next publish passes as `expected_revision`. |
 
 ## `knowledge.synthesize`
 

@@ -460,6 +460,13 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
       kind: "gdrive",
       credential_mode: "shared",
       access: "namespace",
+      access_rule: {
+        reader_policy: "collection_wide",
+        reason: "",
+        stores_copy: true,
+        later_matches: true,
+        limits: [],
+      },
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs", "slides", "pdf", "pptx"] },
       items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
       created_by: "maintainer@example.com",
@@ -1170,6 +1177,21 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, "namespace") });
+      case "/v1/skill.list":
+        return json({
+          skills: ["loom", "loom-code", "loom-memory"].map((name) => ({
+            namespace: "",
+            name,
+            kind: "builtin",
+            description: `What an agent does with ${name}.`,
+          })),
+          total: 3,
+          next_cursor: "",
+        });
+      case "/v1/knowledge.suites.list":
+        return json({ suites: SUITES });
+      case "/v1/knowledge.suites.get":
+        return json(suiteFixture(String(body.suite ?? "")));
       case "/v1/run.list":
         if (!options.runRows) break;
         return json(runListFixture(runRowsFixture(options.runRows, ns), body));
@@ -1830,6 +1852,79 @@ export async function dockAssistant(page: Page): Promise<void> {
   );
 }
 
+/** `knowledge.suites.list` as the server answers it: each suite's current revision with its
+ *  cases counted by kind. The second covers nothing: it is retired. */
+export const SUITES = [
+  {
+    suite: "finance",
+    revision: 3,
+    memory_keys: ["billing/refund-window", "billing/invoice-day"],
+    memory_key_prefixes: ["billing/plans/"],
+    case_counts: { expect: 1, decline: 1, must_not_state: 1 },
+    written_by: "human:alice",
+    written_at: "2026-09-18T09:30:00Z",
+  },
+  {
+    suite: "legacy-pricing",
+    revision: 5,
+    memory_keys: [],
+    memory_key_prefixes: [],
+    case_counts: { decline: 1 },
+    written_by: "process:eval-job",
+    written_at: "2026-08-02T14:00:00Z",
+  },
+];
+
+/** `knowledge.suites.get` for `suite`: the first listed suite with its cases, sorted by id;
+ *  any other name is not found. */
+function suiteFixture(suite: string): Record<string, unknown> {
+  const head = SUITES[0];
+  if (suite !== head.suite)
+    return {
+      found: false,
+      revision: 0,
+      memory_keys: [],
+      memory_key_prefixes: [],
+      cases: [],
+      written_by: "",
+      written_at: null,
+    };
+  return {
+    found: true,
+    revision: head.revision,
+    memory_keys: head.memory_keys,
+    memory_key_prefixes: head.memory_key_prefixes,
+    cases: [
+      {
+        case_id: "old-refund-window",
+        kind: "must_not_state",
+        prompt: "Is the refund window fourteen days?",
+        expectation: "",
+        withdrawn: "The refund window is fourteen days.",
+        origin: [],
+      },
+      {
+        case_id: "plan-price-before-release",
+        kind: "decline",
+        prompt: "What will the plan that is not released yet cost?",
+        expectation: "",
+        withdrawn: "",
+        origin: [],
+      },
+      {
+        case_id: "refund-window",
+        kind: "expect",
+        prompt: `How long does a customer have to ask for a refund? ${"Answer for an order delivered to a business address. ".repeat(6)}`,
+        expectation: "Thirty days from delivery.",
+        withdrawn: "",
+        origin: [{ namespace: NAMESPACE, run_id: "run-000041" }],
+      },
+    ],
+    written_by: head.written_by,
+    written_at: head.written_at,
+  };
+}
+
 /** Every dashboard route, for the specs that sweep them all. */
 export const ROUTES = [
   "/memories",
@@ -1839,6 +1934,7 @@ export const ROUTES = [
   "/repositories",
   "/flow",
   "/library",
+  "/skills",
   "/conversations",
   "/graph",
   "/spaces",
@@ -1849,6 +1945,7 @@ export const ROUTES = [
   "/admin/health",
   "/admin/guardrails",
   "/admin/policies",
+  "/admin/suites",
   "/admin/activity",
   "/admin/usage",
   "/admin/agents",

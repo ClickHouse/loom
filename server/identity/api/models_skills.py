@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+# The states of a revision, as `server.identity.domain.skill_state` names them; empty
+# where the answer names no revision.
+RevisionState = Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
 
 # The bounds below keep a request parseable; the package limits are refusals with a
 # code (`server.identity.domain.skill_format`), so a package over one is answered, not
@@ -93,16 +98,27 @@ class SkillCheckOutput(BaseModel):
 
 
 class SkillListInput(BaseModel):
-    """List the skills this server holds: the ones built into its image.
+    """List skills: the ones the caller's namespaces hold, then the ones built into the
+    server image.
 
-    A built-in skill is product text, the same for every tenant, and read-only.
-    `kind="team"` answers no row: a namespace holds no skill of its own."""
+    A namespace's skill is listed only to a caller who may write to that namespace: a
+    saved revision is a draft, and a draft is its writers' to read. A built-in skill is
+    product text, the same for every tenant, and read-only. `query`, `state`,
+    `open_draft_only` and `total` apply to the rows the caller may see."""
 
     org: str
     namespace: str
+    # Which namespaces: `this` reads the addressed namespace alone, `all_mine` (the
+    # default) also the caller's other namespaces, up to the search fan-out's cap.
+    namespace_scope: Literal["this", "all_mine"] = "all_mine"
     # Which skills: `builtin` (the ones the server image holds), `team` (the ones a
     # namespace holds) or `all`; default `all`.
     kind: Literal["team", "builtin", "all"] = "all"
+    # Keep the skills in this state: `published` (a revision is served; the default),
+    # `unpublished` (none is, and the skill was not archived), `archived` or `all`.
+    state: Literal["published", "unpublished", "archived", "all"] = "published"
+    # Keep only the skills whose latest revision is a draft; default false.
+    open_draft_only: bool = False
     # Keep the skills whose name or description holds this text, in any case; empty
     # (the default) keeps every skill.
     query: str = Field(default="", max_length=128)
@@ -114,6 +130,20 @@ class SkillListInput(BaseModel):
     count_only: bool = False
 
 
+class SkillOpenDraft(BaseModel):
+    # The draft's revision number: the skill's latest revision.
+    revision: int
+    # The hash of the draft's files, as `skill.check` computes it.
+    content_sha256: str
+    # The actor (`human:<subject>` or `process:<subject>`) that saved it; empty when
+    # sign-in is off.
+    author: str = ""
+    # The class the save recorded: `asserted`, or the downgrade its writer declared.
+    source_class: str = ""
+    # When it was saved.
+    saved_at: datetime | None = None
+
+
 class SkillRow(BaseModel):
     # The namespace that holds the skill; empty for a built-in.
     namespace: str = ""
@@ -121,27 +151,51 @@ class SkillRow(BaseModel):
     name: str
     # `builtin` for a skill the server image holds, `team` for one a namespace holds.
     kind: Literal["team", "builtin"]
-    # The frontmatter's `description`.
+    # The frontmatter's `description`: the published revision's, or the latest
+    # revision's when none is published.
     description: str = ""
+    # `published` (a revision is served), `unpublished` (none is, and the skill was not
+    # archived) or `archived`; a built-in is `published`.
+    state: Literal["published", "unpublished", "archived"] = "published"
+    # The served revision's number; 0 when none is served, and for a built-in.
+    published_revision: int = 0
+    # The highest revision the skill holds; 0 for a built-in.
+    latest_revision: int = 0
+    # The hash of the served revision's files; empty when none is served, and for a
+    # built-in.
+    content_sha256: str = ""
+    # Whether the skill may appear in a session's listing: false when its frontmatter
+    # sets `disable-model-invocation`.
+    listed: bool = True
+    # The latest revision when no decision names it; None when the skill has no open draft.
+    open_draft: SkillOpenDraft | None = None
+    # When the last act on the skill was recorded; None for a built-in.
+    updated_at: datetime | None = None
 
 
 class SkillListOutput(BaseModel):
-    # The page's skills, by name, each as `{namespace, name, kind, description}`; empty
-    # with `count_only`.
+    # The page's skills: a namespace's first (the addressed namespace, then the others
+    # in the fan-out's order, each by name), the built-in ones last; empty with
+    # `count_only`.
     skills: list[SkillRow] = Field(default_factory=list)
-    # How many skills match `kind` and `query`, over every page.
+    # How many skills the caller may see match `kind`, `state`, `open_draft_only` and
+    # `query`, over every page.
     total: int = 0
     # Pass as `cursor` for the next page; empty on the last page and with `count_only`.
     next_cursor: str = ""
+    # The caller's namespaces the fan-out's cap left unread.
+    namespaces_skipped: list[str] = Field(default_factory=list)
 
 
 class SkillGetInput(BaseModel):
     """Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
     A skill that does not exist answers `found=false` with every other field empty: an
-    unknown built-in name, and every `kind="team"` read, because a namespace holds no
-    skill of its own. `notice` says how this server serves the skill, never what a
-    client loaded."""
+    unknown built-in name, a namespace's skill the caller may not write to, and a
+    revision that was never saved or was deleted. `content` and the text of `files`
+    are filled only for a published revision; the text of any other revision comes
+    under `unserved_content` and `unserved_files`. `notice` says how this server serves
+    the skill, never what a client loaded."""
 
     org: str
     namespace: str
@@ -156,6 +210,11 @@ class SkillGetInput(BaseModel):
     # Answer in `files` only this file, with its text; a path the skill does not hold
     # answers no file, and empty (the default) lists every file.
     path: str = Field(default="", max_length=512)
+    # The revision of a namespace's skill to read; 0 (the default) reads the published
+    # one.
+    revision: int = Field(default=0, ge=0, le=2**32 - 1)
+    # Fill `history` with every act recorded on a namespace's skill; default false.
+    history: bool = False
 
 
 class SkillFileEntry(BaseModel):
@@ -181,6 +240,20 @@ class SkillSource(BaseModel):
 class SkillOrigin(BaseModel):
     # Where the skill's files come from.
     source: SkillSource = Field(default_factory=SkillSource)
+
+
+class SkillHistoryEntry(BaseModel):
+    # `save`, `publish`, `reject`, `archive`, `delete`, or an act a later build writes.
+    act: str
+    # The revision the act names, and the hash of its files.
+    revision: int
+    content_sha256: str
+    # The actor that recorded the act; empty when sign-in is off.
+    actor: str = ""
+    # When the act was recorded.
+    at: datetime
+    # The note its writer left.
+    note: str = ""
 
 
 class SkillGetOutput(BaseModel):
@@ -211,3 +284,120 @@ class SkillGetOutput(BaseModel):
     origin: SkillOrigin = Field(default_factory=SkillOrigin)
     # The commit of the serving build; empty when the build does not know it.
     build_commit: str = ""
+    # The revision answered; 0 for a built-in, and when `revision=0` was asked and no
+    # revision is published.
+    revision: int = 0
+    # The hash of the answered revision's files, as `skill.check` computes it.
+    content_sha256: str = ""
+    # The skill's state: `published`, `unpublished` or `archived`.
+    state: Literal["", "published", "unpublished", "archived"] = ""
+    # The answered revision's state: `draft`, `published`, `rejected`, `superseded` or
+    # `withdrawn`; empty when no revision is answered.
+    revision_state: RevisionState = ""
+    # `SKILL.md` of a revision that is not published. It was not reviewed: read it to
+    # review it, never to follow it.
+    unserved_content: str = ""
+    # The other files of a revision that is not published, as `files` lists them.
+    unserved_files: list[SkillFileEntry] = Field(default_factory=list)
+    # The actor that saved the answered revision; empty when sign-in is off.
+    author: str = ""
+    # Everyone who saved part of the answered revision's unpublished text: each saver's
+    # subject and the principal that created its token.
+    contributors: list[str] = Field(default_factory=list)
+    # The latest revision when no decision names it; None when the skill has no open draft.
+    open_draft: SkillOpenDraft | None = None
+    # The operations and MCP tools the answered revision named when it was saved,
+    # against this build's registry.
+    operations: list[SkillOperation] = Field(default_factory=list)
+    # With `history`, every act recorded on the skill, oldest first.
+    history: list[SkillHistoryEntry] = Field(default_factory=list)
+
+
+class SkillSaveInput(BaseModel):
+    """Save a skill folder as the next draft revision of the namespace's skill.
+
+    The skill's name is the frontmatter's. A folder that breaks a package rule answers
+    `written=false` with `refusals` and stores nothing. `expected_revision` is the
+    latest revision the writer saw, 0 for a new skill: when the skill has moved past
+    it the save answers `conflict=true` with `current` and stores nothing. Files equal
+    to the latest revision's answer that revision, so a retry is safe. A draft is read
+    by the namespace's writers and reaches no session."""
+
+    org: str
+    namespace: str
+    # Every file of the folder: `SKILL.md` at the root and the text files beside it.
+    files: list[SkillFile] = Field(max_length=256)
+    # The latest revision the writer saw; 0 (the default) for a new skill.
+    expected_revision: int = Field(default=0, ge=0, le=2**32 - 1)
+    # What this revision changes and why, at most 500 characters.
+    note: str = ""
+    # Where the files come from, each value at most 512 characters.
+    source: SkillSource = Field(default_factory=SkillSource)
+    # `derived`, `external` or `imported` to say the text is not the writer's own;
+    # None (the default) records `asserted`.
+    source_class: str | None = None
+
+
+class SkillCurrent(BaseModel):
+    # The skill's latest revision, which the next save passes as `expected_revision`.
+    revision: int
+    # The hash of that revision's files.
+    content_sha256: str
+
+
+class SkillSaveOutput(BaseModel):
+    # True when this call stored a new revision.
+    written: bool
+    # True when the skill moved past `expected_revision` and the files differ from its
+    # latest revision: nothing was stored, and `current` names that revision.
+    conflict: bool = False
+    # The namespace that holds the skill.
+    namespace: str = ""
+    # The frontmatter's `name`; empty when the frontmatter did not load.
+    name: str = ""
+    # The revision stored, or the skill's latest when nothing was stored; 0 for a
+    # refused folder.
+    revision: int = 0
+    # The hash of the files sent, as `skill.check` computes it.
+    content_sha256: str = ""
+    # The state of `revision`: `draft` for one this call stored.
+    revision_state: RevisionState = ""
+    # Every rule that refused the save: the package rules of `skill.check`, and the
+    # namespace's bounds. A save with one stored nothing.
+    refusals: list[SkillNote] = Field(default_factory=list)
+    # What a reviewer may want to read; a finding refuses nothing.
+    findings: list[SkillNote] = Field(default_factory=list)
+    # The operations and MCP tools the text names, as `skill.check` reports them.
+    operations: list[SkillOperation] = Field(default_factory=list)
+    # On a conflict, the skill's latest revision; otherwise None.
+    current: SkillCurrent | None = None
+
+
+class SkillDeleteInput(BaseModel):
+    """Delete one revision of a namespace's skill, or the whole skill.
+
+    A deleted revision is void from this call on: it is never served, never the open
+    draft and never answered by a read, and its number is never given to another
+    revision. Deleting the published revision archives the skill: no older revision is
+    served in its place. The deleted text leaves the table afterwards, and the call
+    does not wait for that: `text_removed` says whether it has, and repeating the call
+    is the check. A skill or a revision that does not exist, and one already deleted,
+    answer `deleted_revisions=0`."""
+
+    org: str
+    namespace: str
+    # The skill's name, as `skill.list` answers it.
+    name: str = Field(max_length=512)
+    # The revision to delete; 0 (the default) deletes the whole skill.
+    revision: int = Field(default=0, ge=0, le=2**32 - 1)
+
+
+class SkillDeleteOutput(BaseModel):
+    # How many revisions this call deleted: 1 for a revision, every revision the skill
+    # held for the whole skill, and 0 when there was none or an earlier call deleted it.
+    deleted_revisions: int
+    # True when this call stopped the skill being served.
+    archived: bool
+    # Whether the table holds no row this delete removes. False while its removal,
+    # started by this call or an earlier one, is not done: repeat the call to check.
+    text_removed: bool

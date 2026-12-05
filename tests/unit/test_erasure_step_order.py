@@ -152,6 +152,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),  # revoked rows of the user, deleted
+    ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
     ("collections.forget_owner", (("OTHER", "INSERT"), ("OTHER", "INSERT"))),
@@ -286,6 +287,9 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
+    ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    ("skills.delete", ((D, "loom.skills"),)),
+    ("knowledge_suites.delete", ((D, "loom.knowledge_suites"),)),
     (
         "tasks.delete",
         (
@@ -413,6 +417,9 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
+    ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    ("skills.delete", ((D, "loom.skills"),)),
+    ("knowledge_suites.delete", ((D, "loom.knowledge_suites"),)),
     (
         "tasks.delete",
         (
@@ -563,6 +570,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
+    ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
     (

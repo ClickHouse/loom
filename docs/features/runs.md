@@ -15,7 +15,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | Field                              | Stored or derived | Source                                                                                                                                                  |
 | ---------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `goal`, `user_request`, `model`, … | stored            | `run.begin`                                                                                                                                             |
-| `status`, `final_response`         | stored            | `run.complete` (`active` until then)                                                                                                                    |
+| `status`, `final_response`         | stored            | `run.complete` (`active` until then, or until [the server closes the run](#a-run-its-client-never-completes))                                           |
 | `memories_used`                    | stored            | `run.complete`: the agent's own statement of what it relied on                                                                                          |
 | `grade`, `grade_source`, …         | stored            | `run.grade`, after the run closed                                                                                                                       |
 | `memories_written`                 | derived           | rows in `loom.memory` carrying the run's `run_id`                                                                                                       |
@@ -37,7 +37,8 @@ is answered with SQL
 ([reading the table](../architecture/read-receipts.md#reading-the-table)). For a run
 opened over MCP, its session's reads made while it was open are there under the run's
 own id and under its session's run, except those filed under `-` or under another run
-the read names ([MCP sessions](#mcp-sessions)).
+the read names ([MCP sessions](#mcp-sessions)); `run.reliance` lists both
+([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)).
 
 `metadata` holds the client's key/values beside keys the server writes. One key has a
 fixed meaning and is the server's alone: `session_run`, the id of the MCP session's run,
@@ -45,9 +46,10 @@ recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client
 is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
 does not prove that the server wrote it: a build that does not reserve the key stores a
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-The server also writes `role` (from `run.begin`) and `recalled_keys` (from
-`run.complete`), and on a session's own run `implicit`, `transport`, `subject` and
-`closed_by`, so a client's value under one of those names can be replaced.
+The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`)
+and `closed_by` (on a close the server makes itself; every close drops the stored one),
+and on a session's own run `implicit`, `transport` and `subject`, so a client's value
+under one of those names can be replaced.
 
 Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
 first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
@@ -179,10 +181,21 @@ the namespace keeps and with the receipts that carry the run's id. An id that on
 long-lived client sends on every read is the costly case: it is one list of every read
 labelled with it. The read runs under the caller-shaped caps
 (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers); one that needs
-more answers 422, and a run id of its own for each run avoids it. A read past the read
-deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op. Neither answers a
-partial list. [The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run)
-gives the measured cost.
+more answers 422, and a run id of its own for each run avoids it.
+
+For [a run opened in an MCP session](#a-run-opened-in-an-mcp-session) the cost also grows
+with the receipts of the session's run, and a run id of its own does not avoid the 422:
+such a run has one. The run's window decides which of the session's receipts are grouped
+into the list, not which are read. The read takes every granule of the namespace that
+holds a receipt of the session's run, in the window or not, so a run of five seconds
+opened in a session that has read the namespace for weeks reads the granules that hold
+those weeks' receipts. Closing the run bounds what is grouped. A new MCP session bounds
+what is read: its run starts with no receipt, and a run opened in it names that run.
+
+A read past the read deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op.
+Neither a 422 nor a failed read answers a partial list.
+[The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run) gives
+the measured cost.
 
 ```bash
 loom call run.reliance run_id=<id> --namespace <namespace>
@@ -199,14 +212,14 @@ for item in answer["items"]:
 A read is listed when its receipt names the run. Which reads carry the run depends on the
 caller:
 
-| Caller               | Its reads are listed when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Any HTTP client      | The request's body names the run (`run_id`), or the request carries the `X-Loom-Run-Id` header. On a recall read a body `run_id` also filters to the run's own rows, so label such a read with the header.                                                                                                                                                                                                                                                                                                                                                              |
-| The Python SDK       | In a run scope, every call carries the header. With `auto_run` and no scope open, the first `memory.*`, `working_memory.*`, `observe.*` or `context.*` call opens the run, and from that call on every call carries the header.                                                                                                                                                                                                                                                                                                                                         |
-| The Rust SDK         | The client is bound to a run: it sends the header on every call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| The TypeScript SDK   | A call given a `runId` carries the header: in the scope of an `Agent` verb, in a session's options or the tools' scope, or as the call's own `runId` option, which labels a read without filtering it.                                                                                                                                                                                                                                                                                                                                                                  |
-| The Go and Ruby SDKs | The call's input names the run. These SDKs send no run header.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| An MCP session       | The read is one the session's run labels ([reading the table](../architecture/read-receipts.md#reading-the-table) names them). It is listed under the session's run, not under a run the agent opened with `run.begin`: that run lists the reads that name it, and its row names the session's run in `metadata.session_run`, which `run.get` returns ([MCP sessions](#mcp-sessions)). `run.reliance` reads the one id it is given and does not follow that key, so over MCP an agent calls it through `loom_op` once for each id, in the namespace that holds the run. |
+| Caller               | Its reads are listed when                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any HTTP client      | The request's body names the run (`run_id`), or the request carries the `X-Loom-Run-Id` header. On a recall read a body `run_id` also filters to the run's own rows, so label such a read with the header.                                                                                                                                                                                                                                         |
+| The Python SDK       | In a run scope, every call carries the header. With `auto_run` and no scope open, the first `memory.*`, `working_memory.*`, `observe.*` or `context.*` call opens the run, and from that call on every call carries the header.                                                                                                                                                                                                                    |
+| The Rust SDK         | The client is bound to a run: it sends the header on every call.                                                                                                                                                                                                                                                                                                                                                                                   |
+| The TypeScript SDK   | A call given a `runId` carries the header: in the scope of an `Agent` verb, in a session's options or the tools' scope, or as the call's own `runId` option, which labels a read without filtering it.                                                                                                                                                                                                                                             |
+| The Go and Ruby SDKs | The call's input names the run. These SDKs send no run header.                                                                                                                                                                                                                                                                                                                                                                                     |
+| An MCP session       | The read is one the session's run labels ([reading the table](../architecture/read-receipts.md#reading-the-table) names them). It is listed under the session's run, and under a run the agent opened in the session with `run.begin` when it was made while that run was open ([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)). Over MCP an agent calls `run.reliance` through `loom_op`, in the namespace that holds the run. |
 
 A document read with the header:
 
@@ -215,6 +228,35 @@ curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LO
   -H 'Content-Type: application/json' -H 'X-Loom-Run-Id: <id>' \
   -d '{"org":"acme","namespace":"support","query":"refund policy for annual plans"}'
 ```
+
+### A run opened in an MCP session
+
+A run opened with `run.begin` in an MCP session names the session's run in
+`metadata.session_run` ([MCP sessions](#mcp-sessions)). The session's reads carry that
+run and not the id `run.begin` answered, so `run.reliance` reads both labels for such a
+run:
+
+- **The run's own id**, with no time bound, as for every run.
+- **The session's run**, from the second the run opened in through its close, or to now
+  while it is open. A receipt's time is a whole second, so a session read made in the
+  second the run opened in, before it opened, is listed, and so is one made in the
+  second it closed in, after it closed. A session read made before that window or after
+  it is not the run's and is not listed.
+
+Both are read in the namespace the call names. A session's reads of another namespace's
+items are never listed, and the stored id never widens what the caller may read: it is
+read by its form (`mcp-` and 40 hexadecimal digits), and a value of another form adds
+nothing. A key the agent reports in `memories_used` that the session read while the run
+was open therefore reads `reported`, with the revisions served, where the run's own id
+alone would read `not_recorded`. The dashboard says under the list that it also holds
+the session's reads.
+
+The list is the session's reads of that time, which is not always what the run read:
+two runs open at once in one session each list the other's reads, and
+[MCP sessions](#mcp-sessions) names the other cases. An item does not say which of the
+two labels its receipts carry. A replica on a build that reads the run's own id alone
+answers without the session's reads while a rolling upgrade lasts
+([rolling upgrades](../architecture/read-receipts.md#rolling-upgrades)).
 
 ### What is not listed
 
@@ -229,11 +271,13 @@ curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LO
 - **Who read.** A run id on a read is client input: any caller that can read the
   namespace can label a read with a run's id, so the list can hold another caller's
   reads of the namespace's items, and it never names a reader.
-- **The agent's own reads over MCP, for a run a plugin's hook opens.** The hook's run
-  lists the items of the context packs the hooks requested. The reads the agent makes
+- **The agent's own reads over MCP, for a run a plugin's hook opens.** The hook opens
+  its run over HTTP, so the run's row names no session's run, and the run lists the
+  items of the context packs the hooks requested under its id. The reads the agent makes
   over MCP are filed under the session's run, a second row of the Runs list, which the
   list shows with "Show runs with no memory activity" while that run saved and reported
-  nothing.
+  nothing. A run the agent opens itself with `run.begin` over MCP lists them
+  ([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)).
 
 ## Taking back a run's credit
 
@@ -400,6 +444,38 @@ of the reviewed content. See [writing memory](memory/writing.md).
 
 `run.list(grade="ungraded")` lists the closed runs still owed a verdict.
 
+## A run its client never completes
+
+A run opened with `run.begin` is closed by its client's `run.complete`. A client that
+stops without sending one (a closed terminal, a killed host, a crashed job) leaves the
+run `active`, with no duration, where `run.grade` skips it. The `mcp_session_run_sweep`
+worker closes such a run once no request has named it for
+`LOOM_RUN_IDLE_CLOSE_SECONDS` (4 hours by default; `0` never closes one).
+
+- **Which runs.** An `active` run begun, and last written, before the window, that is
+  neither an [MCP session's implicit run](#mcp-sessions) nor a row a worker wrote
+  (`environment = 'worker'`, such as a [curator pass](#curator-passes)). A request names
+  a run when its request ledger row carries the run's id, under any token and in any
+  namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
+  a read is labelled with the session's run, so there only a call that passes the
+  run's `run_id` names it.
+- **What the close records.** `status` is `completed` and `metadata.closed_by` is
+  `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
+  the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.
+  `completed_at` is the time of the close. `duration_ms` runs from the run's start to
+  the last request the request ledger still holds for it, and is 1 when it holds none.
+  The dashboard shows the run as "Idle-closed".
+- **A later `run.complete` replaces it.** The client's own close, sent after the sweep's,
+  stands as on any closed run: its status, outcome and `retain` apply, and `closed_by`
+  goes. A `run.complete` or `run.begin` that lands while the sweep is closing the run
+  wins too: the sweep's row is written one version above the row it read, below any
+  write made since.
+- **After the close.** `run.grade` lands on the run. A request that names the run again
+  does not re-open it; a `run.begin` sent again with its id does.
+
+One pass closes at most 500 such runs, so a backlog drains over several passes. A
+deployment that runs no background workers anywhere closes none.
+
 ## MCP sessions
 
 An MCP session gets an implicit run without asking: its first run-scoped tool
@@ -421,7 +497,9 @@ of the run that was opened names that run in `metadata.session_run`. The
 receipts under the run's own id and under its session's run, made while the run
 was open, are therefore the session's reads of that time filed under either id;
 a session read filed under `-` or under another run it names is not among them
-([reading the table](../architecture/read-receipts.md#reading-the-table)). A
+([reading the table](../architecture/read-receipts.md#reading-the-table)).
+`run.reliance` lists them for the namespace that holds the run
+([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)). A
 `run.begin` sent again with the same `run_id` keeps the session it was first
 opened in, unless it is sent from another MCP session, which it then names.
 
@@ -443,9 +521,11 @@ other is opened over HTTP while its agent reads over MCP: those reads are under
 the session's run, and nothing ties them to the run. The coding-agent plugins
 work this way: a hook calls `run.begin`, the model calls the MCP tools.
 
-The sweep closes an active run with
+The sweep's first leg closes an active run with
 `environment='mcp'` and `metadata.implicit` true whose id is `mcp-` plus 40 hex
-characters (the shape only the transport makes). It closes one once no call of
+characters (the shape only the transport makes); its second leg closes
+[a run its client never completes](#a-run-its-client-never-completes). The first
+leg closes a run once no call of
 its token (of anyone, for a run that records no token) reached it within
 `LOOM_MCP_SESSION_RUN_IDLE_SECONDS`. The run sits in the caller's default
 namespace, so what its readers see stays there: its goal is the label
@@ -515,6 +595,12 @@ over a namespace, so the ledger shows when the curator looked and how the pass e
 `agent` is a label any caller's `run.begin` can carry. A row is a pass when its
 `run_id` has the reserved shape.
 
+In the dashboard, `/runs?namespace=<namespace>&agent=loom-curator` lists a namespace's
+passes: the Runs page starts its agent filter from `agent`, and then shows runs with no
+memory activity as well, since a pass has none. The page's default list hides such runs,
+so it leaves passes out. A pass is drawn with its run id where another run with no memory
+activity says so, and its replay has no note about memory activity and no grade.
+
 ## A link to a run
 
 In the dashboard, `/runs?namespace=<namespace>&run=<run_id>` opens that run's replay. The
@@ -523,6 +609,11 @@ address holds the namespace and the run id, and nothing the run recorded.
 The Runs page keeps the open run in its address: opening a run writes `run`, closing it
 removes it, and neither adds a history entry. A reload reopens the run, and so does Back
 from a document or the recall history opened from it. Switching namespace removes `run`.
+
+An address that names an agent opens the page on that agent's runs, with the runs that
+have no memory activity shown. The page does not write its agent filter to the address:
+picking an agent, **Every agent** and **Clear filters** remove `agent`, and so does
+switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read
@@ -606,6 +697,7 @@ rather than merged.
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_MEMORY_RUN_COMPLETE_RETAIN`                             | The `retain` mode when a call does not name one (`keep`).                                                             |
 | `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`                        | How far out `retain=expire` sets the expiry (7 days).                                                                 |
+| `LOOM_RUN_IDLE_CLOSE_SECONDS`                                 | How long no request names an open run before the server closes it (4 hours; `0` = never).                             |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED`                               | Records every search under its `run_id`, which `recalled` is derived from. Off by default because it logs query text. |
 | `LOOM_USAGE_FOLD_ENABLED`                                     | The `usage_fold` worker that turns used / evidence / harm events into ranking.                                        |
 | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in search.                                                           |
@@ -624,7 +716,8 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - `run.complete` is not idempotent. A retried completion double-counts usage events;
   complete once. `run.retract_credit` cancels all of the run's credit, not only the copy.
 - The SDK's `run.scope` writes the ledger best-effort: a failed `run.complete` never
-  masks the block's own exception, so a run whose completion failed stays `active`.
+  masks the block's own exception, so a run whose completion failed stays `active`
+  until [the server closes it](#a-run-its-client-never-completes).
 - `turns` and `cost_usd` are 0 when the run has no `session_id` or the client does not
   report turn usage. They count only the turns made while the run was open.
 

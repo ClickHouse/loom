@@ -1,8 +1,8 @@
 # Skill packages
 
-A skill is a folder: a `SKILL.md` whose YAML frontmatter names and describes it, and text files beside it. This page describes the package rules Loom holds such a folder to, the content hash that names a package, the report of the operations a package names, and the catalog of built-in skills that `skill.list` and `skill.get` answer. After it you can read every refusal `skill.check` answers, say why the rule has its number, and say which files a catalog answer is read from.
+A skill is a folder: a `SKILL.md` whose YAML frontmatter names and describes it, and text files beside it. This page describes the package rules Loom holds such a folder to, the content hash that names a package, the report of the operations a package names, the catalog of built-in skills that `skill.list` and `skill.get` answer, and how a namespace stores skills of its own as numbered revisions. After it you can read every refusal `skill.check` answers, say why the rule has its number, say which files a catalog answer is read from, and say what a `skill.save` reads and writes.
 
-`skill.check` is the one place the rules run. It stores nothing: no table, no setting, no migration. The [operations reference](../reference/operations/skill.md) lists its fields and the [status page](../reference/status.md) its maturity.
+The rules have one implementation. `skill.check` runs them and stores nothing. `skill.save` runs them on the same input and stores a folder that passes ([skills a namespace holds](#skills-a-namespace-holds)). The [operations reference](../reference/operations/skill.md) lists its fields and the [status page](../reference/status.md) its maturity.
 
 ## What a check answers
 
@@ -167,12 +167,12 @@ A job that runs the command needs a token scoped to a namespace at `viewer` or a
 
 ## The catalog of built-in skills
 
-`skill.list` and `skill.get` catalog the skills the server image holds. [Skills](../features/skills.md) describes them from the caller's side. They store nothing and read no row.
+`skill.list` and `skill.get` catalog the skills the server image holds, beside the skills a namespace holds. [Skills](../features/skills.md) describes them from the caller's side. A built-in row is read from the image's files and never from a table.
 
 - **Three skills, two readers.** The agent guide is the two files of `skills/loom`, read through `AGENT_GUIDE_DIR`. The other two are the skills the MCP transport serves: `server.core.served_skills.shipped` reads their manifest and files, for the transport and for the catalog, so both answer the same entries. Each read happens once per process, and no request changes the files.
 - **A file's size and digest.** For a served skill they are the manifest's `size` and `digest`. For the guide they are computed from the file's bytes.
 - **The frontmatter has one loader.** `frontmatter` is the mapping the package rules' loader builds for `SKILL.md`, so a check and a read never load one text two ways.
-- **One missing body.** A read that finds nothing answers `found=false` with every other field empty and echoes no argument. An unknown built-in name and every `kind="team"` read answer it.
+- **One missing body.** A read that finds nothing answers `found=false` with every other field empty and echoes no argument. An unknown name answers it, and so does a team skill the caller may not read.
 - **The notice follows the setting.** A built-in's `notice` names the route this server serves it through, read from `mcp_skills_enabled` on every call. It never says what a client loaded.
 - **Fail closed.** A manifest or a file that cannot be read fails the op. The catalog is never answered short or empty in its place.
 - **Tenant isolation.** Built-in text is the same for every tenant and holds no tenant data. Both ops still need `viewer` on the namespace the call names, and a token bounded below its namespace is refused at admission.
@@ -180,7 +180,127 @@ A job that runs the command needs a token scoped to a namespace at `viewer` or a
 
 `query` is a substring match in any case on the name and the description, applied after the rows are assembled, so `total` is exact. The cursor is the key of the last row a page answered (`server/identity/domain/skill_catalog.py`).
 
+## Skills a namespace holds
+
+A memory namespace holds skills of its own beside the built-in ones. `skill.save` stores a folder that passes the package rules as the next numbered revision of the skill its frontmatter names. A saved revision is a draft: no session is served it, and only the writers of its namespace read it. [Skills](../features/skills.md#save-a-draft) describes this from the caller's side.
+
+### Storage
+
+`loom.skills` holds one row per act on a skill (`schemas/migrations/128_skills.sql`). It is a MergeTree sorted by `(org, namespace, name, seq)`: a row is never replaced, so no read needs `FINAL`, and the rows of one skill are one range of the key.
+
+| Column                           | Holds                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------ |
+| `seq`                            | The act's place among the acts of its name, from 1                                   |
+| `act`                            | `save`, `publish`, `reject`, `archive` or `delete`                                   |
+| `revision`, `content_sha256`     | The revision the act names, and the [content hash](#the-content-hash) of its files   |
+| `description`, `listed`          | The frontmatter `description`; `listed` is 0 when `disable-model-invocation` is true |
+| `content`, `files`               | The text of `SKILL.md`, and the other files by path                                  |
+| `op_names`                       | The names of the [operations report](#the-operations-report), in its order           |
+| `contributors`                   | The subjects behind the revision's unpublished text, the saver last                  |
+| `note`, `origin`                 | The saver's note, and the `source` the save declared, as JSON                        |
+| `agent`, `user_id`, `session_id` | `-`: a skill belongs to its namespace                                                |
+| `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared       |
+| `build_commit`, `at`             | The build that wrote the row, and when                                               |
+
+`skill.save` writes `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away or deletes the whole of an archived skill, an `archive` row above it. No operation writes a `publish` or a `reject`. The fold reads all five, so an operation that writes one changes no reader.
+
+Every statement on the table is in `server/identity/store/skills.py`. None filters, counts or orders by a rule of the fold: the removal of a delete takes the acts it removes from its caller. Only the read of one revision's text selects `content` or `files`: a listing, a save and a delete read the acts without their text.
+
+### The fold
+
+The rows record acts, never a state. `server.identity.domain.skill_state.fold` is the one reader of an act, and every answer about a skill is one of its results:
+
+- **The served revision.** Among the rows that are not a `save`, a `reject` or a `delete`, the highest `seq` decides. It serves only when every row of that `seq` is a `publish` of one revision and one hash, and that revision is not void.
+- **Each revision's state.** `draft` (no decision names it), `published` (it is served), `rejected`, `superseded` (it was published and another revision is served) or `withdrawn` (it was published and nothing is served). A decision names a revision by number and hash, so text never reads as decided under a hash it does not have.
+- **The skill's state.** `published` when a revision is served, `archived` when a row that decides serves nothing, and `unpublished` otherwise.
+- **The open draft.** The latest revision, when its state is `draft`.
+- **The next numbers.** One above the highest `revision` and the highest `seq` of any row, the rows of void revisions included, so a number is never given twice.
+
+The fold fails closed: an `archive`, an act the build does not know, and rows that share the deciding `seq` and disagree all serve nothing. It is pure, and it reads the rows in one order whatever order they came in, so two replicas that read the same rows answer the same state.
+
+### A save
+
+`skill.save` takes the folder as `files`, the `expected_revision` its author built on (0 for a skill the namespace does not hold), and an optional `note`, `source` and `source_class`. Like a check it answers HTTP 200 with a report, and `written` says whether a row was stored. The steps, in order:
+
+1. **Refusals that read no skill row.** A `note` over 500 characters or a `source` value over 512, and either one that holds hidden text or reads as a secret, is a validation error that names the field and never quotes it. The handler checks the two bounds, because a wire model's error echoes the value. A collection, and a namespace of any kind but memory, holds no skill: a validation error. A token bound to one end user is refused at admission, and again by the handler.
+2. **The fleet gate.** Until every live replica has applied the table's migration, the op answers 503 `OVERLOADED` with `retry_after_s: 30` (`machines.fleet_at`): a build without the table has no erasure step for it.
+3. **The package rules.** A folder that breaks one answers `written=false` with its `refusals`, as `skill.check` answers them, and no row is read.
+4. **The claim.** The handler takes the lease named `skills:` followed by the JSON of `[org, namespace]` for 60 seconds, waiting up to 5, and holds it over the reads and the insert: a namespace has one save at a time, on every replica. A save that cannot take it answers 503 `OVERLOADED`. The claim is kept until an insert the server has not answered can no longer land, and the reads under it are sequentially consistent ([what that covers](clickhouse.md#read-your-writes)), so each holder reads every row the one before it wrote.
+5. **The same files.** When the latest revision has the folder's `content_sha256`, the answer is `written=false` and `conflict=false` with that revision. A retry of a save that landed therefore writes nothing, whatever `expected_revision` it carries.
+6. **Compare-and-set.** `expected_revision` must be the latest revision. When it is not, the answer is `conflict=true` with `current: {revision, content_sha256}`.
+7. **The bounds** of the table below, answered as `refusals` with `written=false`.
+8. **One `save` row**, inserted synchronously, with the fold's next `revision` and `seq`. The answer is `written=true` and `revision_state: "draft"`.
+
+| Refusal              | The namespace or the skill already holds                                        |
+| -------------------- | ------------------------------------------------------------------------------- |
+| `skills_max`         | 200 skills, and the save names another                                          |
+| `revisions_max`      | 500 revisions under the name, a deleted one not counted                         |
+| `person_draft_open`  | An open draft a person saved, while a service account's token saves             |
+| `service_drafts_max` | 20 open drafts saved by service accounts, while a service account's token saves |
+
+A service account is a token with the service-account claim, and a row it saved has an `actor` that starts with `process:`. The two service-account rules keep an automated writer from displacing a person's draft nobody reviewed, and from filling the list of drafts.
+
+`contributors` names the subjects a reviewer of the revision may not be: the saver (the token's subject, and the principal that made the token), after the contributors of the revision it replaces when that revision is a draft or was rejected. A published revision was reviewed, so a draft saved over it carries its own saver alone.
+
+**Cost.** A save and a listing read every act of the namespaces they cover, without text: at most 200 skills of 500 saves each in a namespace, their decisions, and the rows of deleted revisions a removal has not taken yet. The text of one revision is read as one row by its key.
+
+**The audit row** holds `name`, `revision`, `content_sha256`, `bytes`, `file_count`, `written` and `conflict`. The audit log outlives an erasure, so no file text and no note reaches it.
+
+### A delete
+
+`skill.delete` takes a `namespace`, a `name` and a `revision`, where 0 names the whole skill. It needs `admin` on the namespace, MCP does not offer it, and it has a rate class of its own. [Skills](../features/skills.md#delete-a-revision-or-a-skill) describes it from the caller's side. The steps, in order, under the claim a save takes:
+
+1. **The fold.** The handler reads the skill's acts without their text. A name the namespace does not hold, a revision it never held and a revision that is already void change nothing: no row and no audit row is written, and the call goes to step 4.
+2. **The record.** One audit row, `skill.delete`, is written strictly and before any other write. When it cannot be written the op answers 503 `BACKEND_UNAVAILABLE` and nothing is deleted. The op is declared without the transport's audit row, which is written after the handler and is fail-open.
+3. **The rows.** One insert holds a `delete` row and, when the call takes the served revision away, an `archive` row above it that names that revision. A delete of one revision names its number and hash. A delete of the whole skill names the highest number a row of the skill holds and no hash, which voids every revision up to that number. When the skill is archived and serves nothing, a delete of the whole skill also writes an `archive` row, with the `delete` row's number and no hash: the removal takes the rows that archived the skill, and this row keeps the name archived.
+4. **The removal.** One `ALTER TABLE loom.skills DELETE` removes the rows the `delete` row made void: the `save`, `publish` and `reject` rows of the revision below the `delete` row, or every row of the skill below it. It is issued with `mutations_sync = 0` and is not waited on. It is issued only when the read of step 1 holds a row to remove and `system.mutations` holds no unfinished mutation of the same command, so a repeat of the call never queues a second one. A call that names the whole skill and writes no row runs the same step for each revision a `delete` row above the last delete of the whole skill names: the rows of a revision deleted by number are text of the skill.
+
+The answer holds `deleted_revisions`, `archived` and `text_removed`. `text_removed` is true when the read of step 1 held no row that step 4 removes. A repeat of the call is the check: it writes no row, and it issues the removal again when rows are left and the earlier mutation is no longer unfinished.
+
+**When the text is gone.** No read answers a deleted revision from the insert of step 3: the fold reads it as void, and the `archive` row keeps an older published revision from being served in its place. The rows leave the table when the mutation finishes. The parts it replaced stay on disk until ClickHouse removes inactive parts, a few minutes by default. A delete does not reach a backup taken before it, a folder a client already pulled, or a session that already loaded the text.
+
+**What a delete leaves.** The `delete` row, the `archive` row and the audit row. They hold the name, the number, the hash, the actor and the time, and no text. The fold's next numbers are above every row, so the number of a deleted revision is never given to another save. A save of a deleted name starts a draft above the `delete` row. A skill that was served or archived when it was deleted reads `archived` until a revision is published, before the removal finishes and after it.
+
+**Cost.** A mutation rewrites each part that holds a row it removes, and a part holds the skills of every org, so the cost follows the table's size and not the skill's. Mutations queued while one runs are applied together in the next rewrite. Measured on one node with 200,000 revisions in one part of 260 MB (1,000 namespaces of 20 skills with 5 revisions each, and one namespace of 200 skills with 500 each), one delete rewrote the part in 11 seconds, and 50 deletes issued in a row finished in two rewrites and 22 seconds.
+
+**The rate class** `skill.delete` allows a namespace a burst of 10 and one a minute after it, so a loop cannot queue a rewrite of the table per call.
+
+**The audit row** holds `name`, `revision` and `deleted_revisions`, and `published_revision` and `published_content_sha256` when the delete took the served revision away.
+
+### Reading team skills
+
+`skill.list` folds the acts of the namespaces `namespace_scope` covers and answers one row for each skill that has a revision: its `state`, `published_revision`, `latest_revision`, the served revision's `content_sha256`, `listed`, `open_draft` and `updated_at`. The `state`, `open_draft_only` and `query` filters apply after the fold, so `total` is exact. `state` defaults to `published`, which no draft is. Team rows come first, the addressed namespace before the others, and built-in rows last. `namespaces_skipped` names the caller's namespaces the fan-out's cap left unread.
+
+`skill.get` with a `revision` answers that revision. With 0 it answers the served revision, or the skill without text when none is served. `history=true` adds the acts on the skill.
+
+- **A draft is read by writers.** A team row is answered only from a namespace where the caller holds `writer`. Below it the caller gets no row and no count from `skill.list`, and from `skill.get` the one missing body, as for a name that does not exist. A deployment with sign-in off has no roles and answers every row.
+- **Text that is not published is never in `content`.** The text of a draft or a rejected revision is answered in `unserved_content` and `unserved_files`, with a `notice` that says it was not reviewed, and `frontmatter` stays empty. A client that loads `content` as instructions cannot load a draft by naming the wrong revision.
+- **The operations report is rebuilt.** `operations` is the stored `op_names` judged against the serving build, so `known` follows the build that answers and not the one that saved.
+
+### Erasure and retention
+
+`loom.skills` holds memory content. A namespace erasure deletes the namespace's rows in the step `skills.delete`, and its census counts what is left (`server/erasure/store/census.py`). A user erasure has no step for the table: every row's `user_id` is `-`, and a skill names no end user. The table has no TTL, so a revision is kept until an administrator deletes it or its namespace is erased.
+
+### Invariants of a delete
+
+- **Loom deletes only what its writer asked to delete.** The removal names the org, the namespace and the name, and removes only rows below the `delete` row that the row makes void.
+- **Identity tuple.** `agent`, `user_id` and `session_id` are `-` on the `delete` and `archive` rows. `actor` comes from the token and `source_class` is `asserted`.
+- **Tenant isolation.** The transport admits a delete at `admin` on the addressed namespace, and every statement scopes by `org` and `namespace`. A caller below `admin` gets one refusal, for a name the namespace holds and for one it does not.
+- **Belief revision.** Contract.
+- **Fail closed.** A delete whose audit row cannot be written deletes nothing.
+- **Rolling upgrade.** The op adds no table and no column, and a build without it reads `delete` and `archive` rows through the same fold. That build answers an unknown operation, and the command asks `ops.capabilities` first.
+
+### Invariants of a save
+
+- **Identity tuple.** `agent`, `user_id` and `session_id` are `-`. `actor` comes from the token, and `source_class` from the op and the downgrade the request declared (`server.knowledge.app.writes.authorship_of`).
+- **Tenant isolation.** Every statement scopes by `org` and `namespace`. The transport admits a save at `writer`, and the reads answer a team row only where the caller holds `writer`.
+- **Belief revision.** A save of a name the namespace does not hold is Expand. A save over a revision is Revise, guarded by the compare-and-set.
+- **Fail closed.** A namespace kind that cannot be read refuses the save, and so does a fleet view that is empty or cannot be read.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 84.
+
 ## Invariants
+
+These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-save).
 
 - **Tenant isolation.** The op is addressed by namespace and the transport admits it at `viewer`. The handler reads no stored row, so nothing of another tenant can be answered. A token bounded below its namespace (to one user or session) is refused at admission.
 - **No row is written.** The request ledger keeps the argument digest, the answered `name` and `content_sha256`; it keeps no file. A `name` the name rule refuses is answered empty, so the ledger keeps a name and never a line of text.
@@ -192,11 +312,15 @@ A job that runs the command needs a token scoped to a namespace at `viewer` or a
 
 - `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, and every limit as a constant.
 - `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`; `handle_skill_list`, `handle_skill_get`.
+- `server/identity/app/skill_save.py`: `handle_skill_save`, `lease_name`, `save_audit_subject`. `server/identity/domain/skill_state.py`: `fold`. `server/identity/domain/skill_drafts.py`: `bound_refusal`, `contributors`, and every bound as a constant. `server/identity/store/skills.py`: every statement on `loom.skills`.
+- `server/identity/app/skill_delete.py`: `handle_skill_delete`. `server/identity/domain/skill_delete.py`: `planned`, `recorded_seq`, `left`.
 - `server/identity/domain/skill_catalog.py`: `matches`, `page`. `server/core/served_skills.py`: `shipped`.
 - `server/identity/api/models_skills.py`, `server/identity/api/ops_skills.py`: the wire models and the declarations.
 - `sdk/python/loom/skills.py`: `read_folder`. `sdk/python/loom/cli_skill.py`: the commands.
 - Tests: `tests/unit/test_skill_format_rules.py`, `tests/unit/test_skill_format_frontmatter.py`, `tests/unit/test_skill_format_hash.py`, `tests/unit/test_skill_format_repository_folders.py` (the rules over every skill folder in this repository), `tests/unit/test_skill_check_operations.py`, `tests/unit/test_sdk_skill_folder.py`, `tests/integration/test_skill_check.py`.
 - Tests of the catalog: `tests/unit/test_skill_catalog_lists_builtins.py`, `tests/unit/test_skill_catalog_get_builtin.py`, `tests/unit/test_skill_catalog_missing.py`, `tests/unit/test_skill_catalog_notice.py`, `tests/unit/test_skill_catalog_fails_closed.py`, `tests/unit/test_served_skills_reader_moved.py`, `tests/unit/test_sdk_skill_commands.py`, `tests/integration/test_skill_catalog.py`.
+- Tests of a save and the draft reads: `tests/unit/test_skill_state_fold.py`, `tests/unit/test_skill_save_compare_and_set.py`, `tests/unit/test_skill_save_contributors.py`, `tests/unit/test_skill_save_bounds_and_service_accounts.py`, `tests/unit/test_skill_save_refusals.py`, `tests/unit/test_skill_reads_hide_drafts.py`, `tests/unit/test_skill_team_reads.py`, `tests/unit/test_sdk_skill_save_command.py`, `tests/integration/test_skill_drafts.py`, and the draft case of `tests/integration/test_cross_principal_leakage.py`.
+- Tests of a delete: `tests/unit/test_skill_delete.py`, `tests/unit/test_skill_delete_statement.py`, `tests/unit/test_hidden_op_says_why.py`, and the delete cases of `tests/unit/test_sdk_skill_save_command.py`, `tests/integration/test_skill_drafts.py` and `tests/integration/test_cross_principal_leakage.py`.
 
 ## Related
 

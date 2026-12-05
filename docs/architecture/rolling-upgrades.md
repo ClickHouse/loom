@@ -1266,6 +1266,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     plain namespace: the entry waits for a retirement pass of N, and the name it holds
     answers `SOURCE_RETIRING` until then. No assigned row exists before the gate above
     opens, so no such entry is written while a process below the migration serves.
+    N serves `knowledge.source.worker.claim` and `knowledge.source.worker.commit`
+    ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)) and writes
+    the turn's keys into the source's sync state, a state row N-1 already stores as
+    JSON and never reads for a worker row. N-1 answers both ops as unknown, so a worker
+    routed to it retries; it refuses `sync_now` on the row with `SOURCE_WORKER_OWNED`.
+    Only these handlers write the statuses `importing`, `needs_reconnect`, `blocked`
+    and `revoked`, and N-1 shows no worker row's `sync`. A rewrite of the row by N-1
+    changes its version, which ends the turn in progress: its next commit answers
+    `CLAIM_LOST`.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
@@ -1295,6 +1304,90 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     once it runs N with the switch set. A rollback leaves the pass rows, which N-1
     serves as it serves any run; they hold counts and codes and follow the ledger's
     retention. `tests/unit/test_curator_worker.py` checks N's side, and the
+    mixed-version gate does not check this rule.
+
+84. **A namespace's skills** (`loom.skills`, migration `128_skills.sql`): N-1 serves no
+    `skill.save`, lists and reads no team skill, ignores the `namespace_scope`, `state`,
+    `open_draft_only`, `revision` and `history` fields of `skill.list` and `skill.get`
+    (rule 12), and a namespace erasure it runs has no step for `loom.skills`. So
+    `skill.save` answers 503 `OVERLOADED` with `retry_after_s: 30` until a fresh,
+    nonempty fleet view shows every live replica at migration 128 or later, processes
+    outside the deployment on the same ClickHouse included (`machines.fleet_at`): no
+    skill is written while an N-1 replica could erase its namespace. `loom skill save`
+    asks `ops.capabilities` first and exits 2 on a replica without the op. A rollback to
+    N-1 after skills exist leaves them in place and unread, and a namespace erasure N-1
+    runs then leaves them too; run that erasure again once N serves alone.
+    `tests/unit/test_skill_save_refusals.py` checks the refusal and
+    `tests/unit/test_skills_migration_constant.py` the number; the mixed-version gate
+    does not check this rule.
+
+85. **The dashboard adds a document source only after a stated access rule** (no
+    migration): N's dashboard words who reads a source's copies from the `access_rule`
+    of `knowledge.source.list`, `inspect` and `add`
+    ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)),
+    and its **Add source** needs a Check whose answer carries a policy it words. N-1
+    answers no `access_rule`. While both builds serve, a Check that a replica of N-1
+    answers states no rule: the add dialog says the server did not say who can read the
+    copies and keeps Add off until a Check is answered by N, and a source's details say
+    the server does not say. No answer reads as a rule the server did not state. N-1's
+    dashboard bundle ignores the field, and `knowledge.source.add` outside the dashboard
+    needs no rule. No gate holds the rollout, and a rollback leaves nothing behind.
+    `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
+    mixed-version gate does not check this rule.
+
+86. **Regression suites** (`loom.knowledge_suites`, migration
+    `130_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
+    namespace erasure it runs has no step for the table. So `knowledge.suites.publish`
+    answers 503 `OVERLOADED` while any live replica of any deployment on the store is
+    below schema version 130, or no heartbeat has been read (`machines.fleet_at`): no
+    suite is written until every replica can erase one. `knowledge.suites.get` and
+    `knowledge.suites.list` are not held. A rollback after suites exist leaves the rows
+    in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that
+    erasure again once N serves
+    ([regression suites](regression-suites.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)). The three case kinds ship
+    together: a later kind is a value N-1 would refuse to read back, so it takes two
+    releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
+    mixed-version gate does not.
+
+87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
+    N-1's erasure saga has no step for the table. So while any live replica's schema
+    version is below 132, or no heartbeat has been read, N refuses `stewardship.assign`
+    with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are
+    served, and N-1 serves none of the three. No row exists before the fleet is on N,
+    so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
+    erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
+    them; request it again once N serves alone
+    ([stewardship](stewardship.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
+    not.
+
+88. **An unknown key inside `memory.apply`'s `target` or an action block** (no
+    migration): N refuses it at validation with 422 `VALIDATION_FAILED` naming the
+    key's path, and the call does not run
+    ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
+    N-1 drops the key and runs the call on what is left: a filter that lost a predicate
+    selects more rows than the caller wrote, and a block that lost a key acts on its
+    defaults. While both builds serve, the same call is refused by one replica and run
+    by another, so a client sends only the documented keys of `target`,
+    `target.filter`, `target.search`, `expire`, `lock`, `label` and `demote`. Rule 12
+    does not hold inside these objects: a field a later build adds to one of them is
+    refused by the build before, not ignored. A field removed from one of them is
+    refused from then on, not served and named in `ignored_args`. No gate holds the
+    rollout, and a rollback leaves nothing behind. `tests/unit/test_memory_apply.py`
+    checks N's side, and the mixed-version gate does not check this rule.
+
+89. **The session's reads in `run.reliance`** (no migration): for a run whose row names
+    a session's run in `metadata.session_run` (rule 76), N also lists the receipts under
+    that run stamped while the run was open, in the namespace the call names. N-1 reads
+    the run's own id alone. So an answer N-1 serves lacks the session's reads, a
+    reported key the session read reads `not_recorded` there, and a client that repeats
+    the call sees the items come and go until every replica runs N. N's dashboard words
+    the session's reads from the run's row, so its line shows whichever build answers.
+    The read writes nothing and both builds read the same rows, so a rollback leaves
+    nothing behind ([read receipts](read-receipts.md#rolling-upgrades)). No gate holds
+    the rollout. `tests/unit/test_run_reliance.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
 ## What checks them
@@ -1426,4 +1519,7 @@ behind does not check:
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
   serve, decide a key that several pending proposals hold only once every server is on N;
-  the dashboard offers no decision for such a key.
+  the dashboard offers no decision for a key that several of the proposals it lists hold.
+  A page listed oldest first (`order="oldest"`, the dashboard's **Oldest first**) can hold
+  a key's older proposal while the key's newest lies past the page, and nothing on that
+  page shows the key is shared. While both builds serve, reject from the newest order.

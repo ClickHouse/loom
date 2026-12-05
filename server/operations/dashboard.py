@@ -222,8 +222,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's keep-alive on memories it relies on; the memory drawer changes an "
             "expiry with memory.set, which audits the change"
         ),
-        "memory.update": "the memory drawer saves an edit with memory.set",
-        "memory.update_by_id": "the memory drawer saves an edit with memory.set",
+        "memory.update": (
+            "the memory drawer saves an edit with memory.set and brings an earlier version "
+            "back with memory.update_by_id, by the id it holds"
+        ),
         "namespace.list": (
             "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
         ),
@@ -242,10 +244,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "each page searches its own plane: Memories memory.search, the Library "
             "knowledge.search, Conversations conversation.search"
         ),
-        "curator.status": (
-            "read from the command line with `loom curator status`; the Review queue lists "
-            "proposals with memory.proposals and conflicts with conflicts.list"
-        ),
         "assistant.ask": (
             "the assistant for agents and scripts, one whole answer; the Assistant page's "
             "chat will stream from /v1/assistant/chat/completions instead"
@@ -260,6 +258,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
+        ),
+        "knowledge.source.worker.claim": (
+            "a worker subject's protocol with the server: no person opens a turn; the "
+            "Sources page shows each assigned source's sync state"
+        ),
+        "knowledge.source.worker.commit": (
+            "a worker subject's protocol with the server: no person ends a turn; the "
+            "Sources page shows each assigned source's sync state"
         ),
         "knowledge.source.worker_accounts": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
@@ -283,8 +289,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
-        "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
-        "skill.get": "Experimental skills library; the dashboard has no Skills page yet",
-        "skill.list": "Experimental skills library; the dashboard has no Skills page yet",
+        "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
+        "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
+        "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
 )

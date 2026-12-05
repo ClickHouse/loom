@@ -857,6 +857,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorLastPass is a model used by Loom operations.
+type CuratorLastPass = wire.CuratorLastPass
+
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer
 
@@ -922,6 +925,12 @@ type DedupCollapsePair = wire.DedupCollapsePair
 
 // DedupDuplicate is a model used by Loom operations.
 type DedupDuplicate = wire.DedupDuplicate
+
+// DefinitionClaim is a model used by Loom operations.
+type DefinitionClaim = wire.DefinitionClaim
+
+// DefinitionDispute is a model used by Loom operations.
+type DefinitionDispute = wire.DefinitionDispute
 
 // DefinitionEntry is a model used by Loom operations.
 type DefinitionEntry = wire.DefinitionEntry
@@ -1550,11 +1559,32 @@ type KnowledgeSourceWorkerAssignInput = wire.KnowledgeSourceWorkerAssignInput
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignOutput = wire.KnowledgeSourceWorkerAssignOutput
 
+// KnowledgeSourceWorkerAttention is a model used by Loom operations.
+type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
+
+// KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimInput = wire.KnowledgeSourceWorkerClaimInput
+
+// KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimOutput = wire.KnowledgeSourceWorkerClaimOutput
+
+// KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitInput = wire.KnowledgeSourceWorkerCommitInput
+
+// KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitOutput = wire.KnowledgeSourceWorkerCommitOutput
+
+// KnowledgeSourceWorkerCounts is a model used by Loom operations.
+type KnowledgeSourceWorkerCounts = wire.KnowledgeSourceWorkerCounts
+
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
+
+// KnowledgeSourceWorkerItem is a model used by Loom operations.
+type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
 // KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
 type KnowledgeSourceWorkerPreviewInput = wire.KnowledgeSourceWorkerPreviewInput
@@ -1573,6 +1603,27 @@ type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInpu
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSourceWorkerTurn is a model used by Loom operations.
+type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
+
+// KnowledgeSuitesGetInput is the request to knowledge.suites.get.
+type KnowledgeSuitesGetInput = wire.KnowledgeSuitesGetInput
+
+// KnowledgeSuitesGetOutput is the response from knowledge.suites.get.
+type KnowledgeSuitesGetOutput = wire.KnowledgeSuitesGetOutput
+
+// KnowledgeSuitesListInput is the request to knowledge.suites.list.
+type KnowledgeSuitesListInput = wire.KnowledgeSuitesListInput
+
+// KnowledgeSuitesListOutput is the response from knowledge.suites.list.
+type KnowledgeSuitesListOutput = wire.KnowledgeSuitesListOutput
+
+// KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
+type KnowledgeSuitesPublishInput = wire.KnowledgeSuitesPublishInput
+
+// KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
+type KnowledgeSuitesPublishOutput = wire.KnowledgeSuitesPublishOutput
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
@@ -1747,6 +1798,12 @@ type MemoryDedupResolveInput = wire.MemoryDedupResolveInput
 
 // MemoryDedupResolveOutput is the response from memory.dedup_resolve.
 type MemoryDedupResolveOutput = wire.MemoryDedupResolveOutput
+
+// MemoryDefinitionsDisputesInput is the request to memory.definitions.disputes.
+type MemoryDefinitionsDisputesInput = wire.MemoryDefinitionsDisputesInput
+
+// MemoryDefinitionsDisputesOutput is the response from memory.definitions.disputes.
+type MemoryDefinitionsDisputesOutput = wire.MemoryDefinitionsDisputesOutput
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.
 type MemoryDefinitionsListInput = wire.MemoryDefinitionsListInput
@@ -2987,6 +3044,15 @@ type SkillCheckInput = wire.SkillCheckInput
 // SkillCheckOutput is the response from skill.check.
 type SkillCheckOutput = wire.SkillCheckOutput
 
+// SkillCurrent is a model used by Loom operations.
+type SkillCurrent = wire.SkillCurrent
+
+// SkillDeleteInput is the request to skill.delete.
+type SkillDeleteInput = wire.SkillDeleteInput
+
+// SkillDeleteOutput is the response from skill.delete.
+type SkillDeleteOutput = wire.SkillDeleteOutput
+
 // SkillFile is a model used by Loom operations.
 type SkillFile = wire.SkillFile
 
@@ -2999,6 +3065,9 @@ type SkillGetInput = wire.SkillGetInput
 // SkillGetOutput is the response from skill.get.
 type SkillGetOutput = wire.SkillGetOutput
 
+// SkillHistoryEntry is a model used by Loom operations.
+type SkillHistoryEntry = wire.SkillHistoryEntry
+
 // SkillListInput is the request to skill.list.
 type SkillListInput = wire.SkillListInput
 
@@ -3008,6 +3077,9 @@ type SkillListOutput = wire.SkillListOutput
 // SkillNote is a model used by Loom operations.
 type SkillNote = wire.SkillNote
 
+// SkillOpenDraft is a model used by Loom operations.
+type SkillOpenDraft = wire.SkillOpenDraft
+
 // SkillOperation is a model used by Loom operations.
 type SkillOperation = wire.SkillOperation
 
@@ -3016,6 +3088,12 @@ type SkillOrigin = wire.SkillOrigin
 
 // SkillRow is a model used by Loom operations.
 type SkillRow = wire.SkillRow
+
+// SkillSaveInput is the request to skill.save.
+type SkillSaveInput = wire.SkillSaveInput
+
+// SkillSaveOutput is the response from skill.save.
+type SkillSaveOutput = wire.SkillSaveOutput
 
 // SkillSource is a model used by Loom operations.
 type SkillSource = wire.SkillSource
@@ -3040,6 +3118,45 @@ type SourceRef = wire.SourceRef
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
+
+// StewardshipAssignInput is the request to stewardship.assign.
+type StewardshipAssignInput = wire.StewardshipAssignInput
+
+// StewardshipAssignOutput is the response from stewardship.assign.
+type StewardshipAssignOutput = wire.StewardshipAssignOutput
+
+// StewardshipCounts is a model used by Loom operations.
+type StewardshipCounts = wire.StewardshipCounts
+
+// StewardshipGetInput is the request to stewardship.get.
+type StewardshipGetInput = wire.StewardshipGetInput
+
+// StewardshipGetOutput is the response from stewardship.get.
+type StewardshipGetOutput = wire.StewardshipGetOutput
+
+// StewardshipItem is a model used by Loom operations.
+type StewardshipItem = wire.StewardshipItem
+
+// StewardshipListInput is the request to stewardship.list.
+type StewardshipListInput = wire.StewardshipListInput
+
+// StewardshipListOutput is the response from stewardship.list.
+type StewardshipListOutput = wire.StewardshipListOutput
+
+// StewardshipReview is a model used by Loom operations.
+type StewardshipReview = wire.StewardshipReview
+
+// StewardshipReviewRow is a model used by Loom operations.
+type StewardshipReviewRow = wire.StewardshipReviewRow
+
+// SuiteCase is a model used by Loom operations.
+type SuiteCase = wire.SuiteCase
+
+// SuiteHead is a model used by Loom operations.
+type SuiteHead = wire.SuiteHead
+
+// SuiteOrigin is a model used by Loom operations.
+type SuiteOrigin = wire.SuiteOrigin
 
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
@@ -3507,6 +3624,7 @@ type Client struct {
 	Run              RunService
 	Session          SessionService
 	Skill            SkillService
+	Stewardship      StewardshipService
 	Task             TaskService
 	Tracker          TrackerService
 	UI               UIService
@@ -3557,6 +3675,7 @@ func (c *Client) initServices() {
 	c.Run = RunService{client: &c.clientTransport}
 	c.Session = SessionService{client: &c.clientTransport}
 	c.Skill = SkillService{client: &c.clientTransport}
+	c.Stewardship = StewardshipService{client: &c.clientTransport}
 	c.Task = TaskService{client: &c.clientTransport}
 	c.Tracker = TrackerService{client: &c.clientTransport}
 	c.UI = UIService{client: &c.clientTransport}
@@ -3683,6 +3802,9 @@ type SessionService struct{ client *clientTransport }
 
 // SkillService provides the operations on Client.Skill.
 type SkillService struct{ client *clientTransport }
+
+// StewardshipService provides the operations on Client.Stewardship.
+type StewardshipService struct{ client *clientTransport }
 
 // TaskService provides the operations on Client.Task.
 type TaskService struct{ client *clientTransport }
@@ -6115,6 +6237,25 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
 }
 
+// SourceWorkerClaim calls knowledge.source.worker.claim.
+func (s KnowledgeService) SourceWorkerClaim(ctx context.Context, in KnowledgeSourceWorkerClaimInput) (*KnowledgeSourceWorkerClaimOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerClaimOutput](s.client, ctx, "knowledge.source.worker.claim", in)
+}
+
+// SourceWorkerCommit calls knowledge.source.worker.commit.
+func (s KnowledgeService) SourceWorkerCommit(ctx context.Context, in KnowledgeSourceWorkerCommitInput) (*KnowledgeSourceWorkerCommitOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerCommitOutput](s.client, ctx, "knowledge.source.worker.commit", in)
+}
+
 // SourceWorkerAccounts calls knowledge.source.worker_accounts.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceWorkerAccounts(ctx context.Context, opts ...Option[KnowledgeSourceWorkerAccountsInput]) (*KnowledgeSourceWorkerAccountsOutput, error) {
@@ -6194,6 +6335,44 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
+}
+
+// SuitesGet calls knowledge.suites.get.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesGet(ctx context.Context, suite string, opts ...Option[KnowledgeSuitesGetInput]) (*KnowledgeSuitesGetOutput, error) {
+	in := applyOptions(opts)
+	in.Suite = suite
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesGetOutput](s.client, ctx, "knowledge.suites.get", in)
+}
+
+// SuitesList calls knowledge.suites.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesList(ctx context.Context, opts ...Option[KnowledgeSuitesListInput]) (*KnowledgeSuitesListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesListOutput](s.client, ctx, "knowledge.suites.list", in)
+}
+
+// SuitesPublish calls knowledge.suites.publish.
+func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesPublishInput) (*KnowledgeSuitesPublishOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesPublishOutput](s.client, ctx, "knowledge.suites.publish", in)
 }
 
 // Synthesize calls knowledge.synthesize.
@@ -6513,6 +6692,19 @@ func (s MemoryService) DedupResolve(ctx context.Context, in MemoryDedupResolveIn
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryDedupResolveOutput](s.client, ctx, "memory.dedup_resolve", in)
+}
+
+// DefinitionsDisputes calls memory.definitions.disputes.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) DefinitionsDisputes(ctx context.Context, opts ...Option[MemoryDefinitionsDisputesInput]) (*MemoryDefinitionsDisputesOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryDefinitionsDisputesOutput](s.client, ctx, "memory.definitions.disputes", in)
 }
 
 // DefinitionsList calls memory.definitions.list.
@@ -8485,6 +8677,20 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
 }
 
+// Delete calls skill.delete.
+// Use WithInput to supply additional request fields.
+func (s SkillService) Delete(ctx context.Context, name string, opts ...Option[SkillDeleteInput]) (*SkillDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillDeleteOutput](s.client, ctx, "skill.delete", in)
+}
+
 // Get calls skill.get.
 // Use WithInput to supply additional request fields.
 func (s SkillService) Get(ctx context.Context, name string, opts ...Option[SkillGetInput]) (*SkillGetOutput, error) {
@@ -8510,6 +8716,64 @@ func (s SkillService) List(ctx context.Context, opts ...Option[SkillListInput]) 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillListOutput](s.client, ctx, "skill.list", in)
+}
+
+// Save calls skill.save.
+func (s SkillService) Save(ctx context.Context, in SkillSaveInput) (*SkillSaveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillSaveOutput](s.client, ctx, "skill.save", in)
+}
+
+// Assign calls stewardship.assign.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Assign(ctx context.Context, targetKind string, opts ...Option[StewardshipAssignInput]) (*StewardshipAssignOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipAssignOutput](s.client, ctx, "stewardship.assign", in)
+}
+
+// Get calls stewardship.get.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) Get(ctx context.Context, targetKind string, opts ...Option[StewardshipGetInput]) (*StewardshipGetOutput, error) {
+	in := applyOptions(opts)
+	in.TargetKind = targetKind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipGetOutput](s.client, ctx, "stewardship.get", in)
+}
+
+// List calls stewardship.list.
+// Use WithInput to supply additional request fields.
+func (s StewardshipService) List(ctx context.Context, opts ...Option[StewardshipListInput]) (*StewardshipListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipListOutput](s.client, ctx, "stewardship.list", in)
 }
 
 // Accept calls task.accept.

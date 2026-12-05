@@ -1,6 +1,6 @@
 # Curator status
 
-`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with, [the namespace's mode](#the-namespaces-mode), which records whether a scheduled pass may read a namespace, and [the scheduled pass](#the-scheduled-pass), which counts the same findings on a schedule and records that it looked.
+`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with, [the namespace's mode](#the-namespaces-mode), which records whether a scheduled pass may read a namespace, [the scheduled pass](#the-scheduled-pass), which counts the same findings on a schedule and records that it looked, and [the state](#whether-the-pass-runs) every answer carries: whether that pass runs in the namespace and how the newest one ended.
 
 The answer is computed on every call from rows Loom already holds. The operation stores nothing, calls no model and changes no fact: each finding names the write that applies it, for a person to run under their own name.
 
@@ -14,8 +14,7 @@ The operation needs the admin role on the namespace it addresses. A caller below
 | MCP          | the tool `loom_curator_status`, called by name; it is on no toolset                                                                              |
 | SDKs         | the generated `curator.status` method of each SDK                                                                                                |
 | Command line | `loom curator status --namespace <namespace>` ([without the dashboard](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person)) |
-
-The dashboard has no view of the report. Its **Review queue** lists the proposals and the conflicts themselves.
+| Dashboard    | the **Curator** tab of the **Review queue** ([the dashboard tab](#the-dashboard-tab))                                                            |
 
 ## Input
 
@@ -130,6 +129,33 @@ The hash is the `content_sha256` that `memory.get` serves for the fact, which is
 That read cites no hash for a high-sensitivity fact, for a value larger than `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` (0 cites none), or for a fact revised while it ran. Such a fact is listed with `apply: null` under a `flagged`, `stale` or `pin` finding: an empty `if_match_sha256` is no precondition, so the write it would name could overwrite a change made since the report. An `unpin` finding compares no hash and always names its write.
 
 A fact that is no longer live when its revision is read is left out, so a list can hold fewer than `limit` findings while a fact is being deleted. Under the [Postgres memory authority](storage-authority.md) a fact is listed only while the ClickHouse row the report read is the live head of its key there.
+
+## The dashboard tab
+
+The **Review queue**'s **Curator** tab calls the operation once each time it opens, with no `sections` and a `limit` of 20. It draws the **Scheduled pass** card when the answer holds a `state`, then one card per section the answer holds, in this order:
+
+| Section     | Card                    | What the card shows                                                                                             |
+| ----------- | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `proposals` | **Proposals**           | `pending`, `oldest_days`, `filed_7d` and `decided_7d`, and a link to the queue's **Proposals** tab.             |
+| `flagged`   | **Needs a second look** | Its findings.                                                                                                   |
+| `stale`     | **Out of date**         | Its findings.                                                                                                   |
+| `primer`    | **Startup budget**      | The guide's tokens and the pinned facts' tokens, each as a meter against its budget, and whether `over` is set. |
+| `pin`       | **Worth pinning**       | Its findings.                                                                                                   |
+| `unpin`     | **Pins to remove**      | Its findings.                                                                                                   |
+
+A finding is one row: the fact's `memory_key`, the `title` the server sent with its `ref`, and its `count`. The key opens the fact in the memory drawer, where a person edits, pins or unpins it. The tab performs no write and shows no `apply`: the write a finding names stays on the API and the command line.
+
+A key can be held by more than one agent, user or session, and the drawer reads and writes the row of one of them. The tab therefore reads the fact by the finding's `memory_id` (`memory.get_by_id` with `omit_high_value`, so no high-sensitivity value is read) and opens the drawer on the agent, user and session that hold it. The read by id answers no row for a deleted fact, and also for a live one whose id the caller can read in more than one namespace: a namespace restored from a snapshot keeps the memory ids ([storage authority](storage-authority.md)). The tab cannot tell the two apart, so when the id reads no row, or a row of another namespace, the finding's row says "This fact can't be opened from here. It may have been deleted; if not, open it by its key in Memories." and no drawer opens. A read that fails says why on the same row, with the request id and whether to try again.
+
+The **Scheduled pass** card says [whether the pass runs](#whether-the-pass-runs): a badge and one sentence for the `state`, with the time `next_due_at` names where a pass is due, then the newest pass, when it started and how it ended in words for its `outcome`. A due time that is not ahead reads **now**: the first pass of a `waiting` namespace is due at the time of the call, and only `overdue` says how long ago a pass was due. One link, **Pass history**, opens the Runs page on the curator's runs (`/runs?agent=loom-curator`), where the newest pass is the first row. A `state` or an `outcome` the tab has no words for draws no sentence of another state's: the card keeps the last pass and the link, and shows the outcome's code.
+
+- A list that holds 20 findings says "The first 20 are listed." under it. The answer carries no total, so the tab cannot say how many more the section has.
+- A section with `unavailable` shows the reason in words: `too_large` reads "Too many rows to list here" and `no_usage_labels` reads "No usage labels in this namespace yet". For `primer` the guide's meter stays and "Too many pinned facts to measure" takes the place of the pinned facts' meter, which lists no row.
+- A section with no finding says "Nothing to do".
+- A section the answer does not hold draws no card, so the tab works against a server on a build without that section ([rolling upgrades](rolling-upgrades.md#the-rules), rule 82).
+- An answer without `state` draws no **Scheduled pass** card, so the tab works against a server on a build without it.
+- A caller below admin sees the tab and the role the report needs, and the tab does not call the operation. The role check is the server's; the tab's own check only avoids a refused call. Above the role line the tab shows the namespace's newest pass, when it started and how it ended, from one `run.list` call for the newest run of the agent `loom-curator`: a pass's row is a run every viewer of the namespace may list. A row whose id is not a pass's is not shown, and a read that fails leaves the role line alone.
+- Against a server that does not serve the operation the tab shows one line, "The curator's findings are not available on this deployment yet.", with no retry. Any other failure shows the queue's error state with a retry.
 
 ## Bounds
 
@@ -286,6 +312,50 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 - Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand.
 - Pass rows follow the run ledger's retention.
 
+## Whether the pass runs
+
+Every answer of `curator.status` holds four fields besides its sections, whatever `sections` asks for: `mode`, `state`, `next_due_at` and `last_pass`. They say whether the scheduled pass runs in the namespace, when the next pass is due and how the newest one ended. They are computed on the call and stored nowhere.
+
+`mode` is the word the namespace's registry row holds, as a pass reads it: `off` for a namespace that set none, is not active or is not of kind `memory`.
+
+`state` is the first row of this table that holds:
+
+| `state`          | When                                                                                                           | What the surfaces say                                                                          |
+| ---------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `off`            | The mode is `off`.                                                                                             | No scheduled pass reads the namespace. The findings are computed on every call in either mode. |
+| `deployment_off` | The mode is on, and `LOOM_CURATOR_ENABLED` is off or a live replica is below the migration that adds the mode. | An operator has not turned the curator on for this deployment.                                 |
+| `waiting`        | The namespace has no pass.                                                                                     | The first pass is due at `next_due_at`.                                                        |
+| `overdue`        | `next_due_at` is more than 600 s in the past.                                                                  | The worker is behind or stopped.                                                               |
+| `failed`         | The newest pass's `status` is `failed`.                                                                        | The last pass failed, with its `outcome`.                                                      |
+| `ok`             | None of the above.                                                                                             | When the next pass is due, and how the last one ended.                                         |
+
+- A mode this build does not know, which a later build stored, is on: the pass runs it as `findings`.
+- 600 s is two ticks of the worker, so one slow tick is not reported.
+- A fleet that cannot be read counts as below the migration: the state is `deployment_off`, never `ok`.
+- `overdue` is decided before `failed`: once a pass is late, that none followed says more than how the last one ended.
+- A pass that is still running is the namespace's pass: the state is `ok` until the pass after it is late.
+- The state does not read the namespace's classification. A restricted namespace whose passes are skipped while `LOOM_RESTRICTED_SERVE` is false reads `waiting`, or `overdue` once its newest pass is a cadence old.
+
+`next_due_at` is the newest pass's start plus `LOOM_CURATOR_CADENCE_SECONDS`, or the time of the call for a namespace with no pass. It is `null` when the state is `off` or `deployment_off`, where no pass will run. The next tick runs [an abandoned pass](#an-abandoned-pass) again, before the time this field names.
+
+`last_pass` is the namespace's newest pass, whatever the mode is now, or `null` for a namespace with none:
+
+| Field                                           | From                                                                                                                                                      |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`, `started_at`, `status`, `duration_ms` | The pass row's own columns, as `run.list` serves them. `duration_ms` is the time from the pass's start to the write that closed its row, 0 while it runs. |
+| `outcome`, `mode`, `counts`                     | The row's `metadata`: how the pass ended, the mode it ran in and what it counted by section.                                                              |
+
+A row whose metadata is not a JSON object answers with the row's columns, an empty `outcome` and `mode` and no count, and so does a value of another type for its field. Neither fails the call.
+
+The state costs two reads, and a third for a namespace whose mode is on while the switch is set: the registry row, the namespace's newest pass row, and the schema versions of the live replicas. The pass row is read through [the statement every read of a pass uses](#the-pass-row), so a caller's row under a pass-shaped id is never the last pass.
+
+| Surface      | What it shows                                                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------------------------------- |
+| Command line | `loom curator status` prints the state line first, then the last pass, then the findings.                         |
+| Dashboard    | The **Scheduled pass** card of the **Curator** tab, above the findings ([the dashboard tab](#the-dashboard-tab)). |
+
+A server on a build without these fields sends none of them. The command line and the tab then show the findings alone.
+
 ## Source entry points
 
 - `server/memory/api/ops_curator.py` (`curator_status`), `server/memory/api/models_curator.py`: the operation and its wire models.
@@ -298,11 +368,13 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.
 - `sdk/python/loom/cli_curator.py`: the commands.
+- `frontend/src/views/admin/Curator.tsx`, `frontend/src/api/curator.ts`: the dashboard tab and its client. `frontend/src/views/Runs.tsx`: the Runs page the tab's **Pass history** opens.
 - `server/identity/app/namespace.py` (`registry_row`, `refuse_curator_mode`): the mode on the registry row and its refusals.
 - `server/knowledge/app/sources.py` (`is_personal_namespace`): the rule for a person's own namespace.
 - `server/memory/domain/curator.py` (`Mode`, `stored_mode`, `CURATOR_MODE_MIGRATION`): the modes, the read of a stored one, and the number of the migration that adds the column.
 - `server/memory/workers/curator.py` (`run_pass`): the tick and the pass.
 - `server/memory/app/curator_status.py` (`count_sections`): what a pass stores of each section.
+- `server/memory/domain/curator.py` (`run_state`, `pass_facts`, `OVERDUE_SECONDS`) and `server/memory/app/curator_status.py` (`_running`): the state, the time the next pass is due and the last pass.
 - `server/memory/store/curator.py` (`opted_in`, `pass_mode`): the namespaces a pass may read, and one namespace's mode.
 - `server/tasks/app/run.py` (`open_pass`, `close_pass`, `pass_rows`) and `server/tasks/store/runs.py` (`pass_rows`): the pass row and the one statement that reads it.
 - `server/tasks/domain/session_runs.py` (`PASS_VERSION_BASE`, `pass_run_id`): the version floor and the id.
@@ -321,6 +393,7 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 - A pass reads one namespace, and its row carries the identity `(org, namespace, loom-curator, -, -)`.
 - A pass does not run when the fleet is not at the mode's migration, the classification cannot be read or the lease is held, and it keeps no count when the erasure ledger cannot be read.
 - What is due and who runs it live in ClickHouse: the run ledger and the lease.
+- The state is computed on read and stored nowhere, and it reads `ok` only when the switch is set and the fleet was read at the mode's migration.
 
 ## Related
 
