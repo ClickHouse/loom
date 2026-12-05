@@ -700,8 +700,9 @@ class Transport:
         if self.before_post is not None:
             with automatic_for(automatic), observation_scope(roots):
                 extra = await self.before_post(op_path, payload)
-            if extra:
-                headers.update(extra)
+            # A header the caller passed for this call wins over the hook's.
+            for _k, _v in (extra or {}).items():
+                headers.setdefault(_k, _v)
         # A RunScope labels every call with its run through the header, and
         # takes the run_id it injects off a recall read's body, where it would
         # be a filter that empties the result (works with or without an

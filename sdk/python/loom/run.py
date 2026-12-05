@@ -8,7 +8,7 @@
                              final_response="Pinned the runner image.")
 
 `agent.run_scope(...)` does the same as an `async with` block, and also labels
-the block's reads with the run (see `RunScope`).
+the block's calls with the run (see `RunScope`).
 
 `memories_used` is the credit-assignment signal: each key gets a `used`
 usage event (search-side reinforcement), and on a completed run a positive

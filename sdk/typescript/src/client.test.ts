@@ -150,9 +150,14 @@ describe("run label", () => {
     expect(calls[1].headers[RUN_HEADER]).toBe("r1");
     // A session and the model's tools carry their scope's run on every call they make.
     await agent.session("t", { runId: "r2", flushEvery: 0 }).resume();
-    const tools = agent.tools({ runId: "r2", userId: "u1" }, { only: ["loom_update"] });
+    const tools = agent.tools(
+      { runId: "r2", userId: "u1" },
+      { only: ["loom_update", "loom_code_lookup"], codeNamespace: "code-repo" },
+    );
     await tools.execute("loom_update", { memory_key: "k", value: "v" });
-    expect(calls.slice(2).map((call) => call.op)).toContain("memory.update");
+    // A code op declares no run_id either: the header alone names the run of a code lookup.
+    await tools.execute("loom_code_lookup", { kind: "symbol", target: "pkg.fn" });
+    expect(calls.slice(2).map((call) => call.op)).toEqual(expect.arrayContaining(["memory.update", "code.symbol"]));
     for (const call of calls.slice(2)) expect(call.headers[RUN_HEADER]).toBe("r2");
   });
 

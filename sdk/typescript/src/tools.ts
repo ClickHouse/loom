@@ -345,7 +345,8 @@ export class AgentTools {
         ...(depth !== undefined ? { depth } : {}),
       });
       const input = { ...this.agent.identity(this.scope), ...body, namespace: this.codeNamespace } as OpInput<CodeOp>;
-      const response = await this.agent.client.callWithResponse(op, input);
+      // A code op's input declares no run_id: the header is what names the scope's run.
+      const response = await this.agent.client.callWithResponse(op, input, { runId: this.scope.runId });
       return fitCodeResult(
         {
           op,

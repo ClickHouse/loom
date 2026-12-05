@@ -102,6 +102,20 @@ async def test_first_memory_call_begins_the_run_writes_stamped_reads_labelled(ag
     assert agent.ambient_run is not None and agent.ambient_run.completed is not None
 
 
+async def test_a_label_the_caller_passes_wins_over_the_ambient_run(agent: Agent) -> None:
+    rec: Any = agent._rec  # type: ignore[attr-defined]
+    async with agent:
+        await agent.memory.search("q")
+        assert agent.ambient_run_id == "amb-1"
+        # The caller named the run this call belongs to: the open ambient run does not
+        # replace it, on a plane that opens the run or on any other.
+        for path in ("/v1/grants.list", "/v1/memory.search"):
+            await agent.transport.post_with_meta(
+                path, {"org": "o"}, extra_headers={AMBIENT_RUN_HEADER: "mine"}
+            )
+            assert rec.by_path(path)[-1][2][AMBIENT_RUN_HEADER] == "mine"
+
+
 async def test_an_exception_completes_it_failed_and_close_is_idempotent(agent: Agent) -> None:
     rec: Any = agent._rec  # type: ignore[attr-defined]
     with pytest.raises(ValueError):

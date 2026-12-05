@@ -106,7 +106,7 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `outcome`, `contextPack`, `canCall`, `mentor`, `guide`, `session(sessionId)` and
   `tools(scope)`. An agent named `""`, `"-"` or `"*"` becomes
   `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
-  session's or the tools' options) carries it in the body and in the
+  session's options or the tools' scope) carries it in the body and in the
   `X-Loom-Run-Id` header, so the server records the call under the run also when
   the op's input has no `run_id`.
 - **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
