@@ -4104,9 +4104,8 @@
         },
         "mail_from": {
           "default": "",
-          "pattern": "^(?:[^<>\\r\\n]*<[^<>@\\s]+@[^<>@\\s]+>|[^<>@\\s]+@[^<>@\\s]+)?$",
           "type": "string",
-          "description": "The From address of an invitation email, e.g. `Loom <loom@example.com>`, refused at load without an address. Empty sends none, as does an empty smtp_url or public_base_url (the link needs it)."
+          "description": "The From address of an invitation email, e.g. `Loom <loom@example.com>`, refused at load unless it names one address (quote a display name that holds `,` or `;`). Empty sends none, as does an empty smtp_url or public_base_url (the link needs it)."
         },
         "max_request_bytes": {
           "default": 33554432,

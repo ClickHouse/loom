@@ -21,6 +21,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from email.message import EmailMessage
+from email.utils import getaddresses
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -145,6 +147,21 @@ class EndUserIssuer:
     def signs_for(self, org: str) -> bool:
         """Whether this issuer's tokens may name `org`: listed, or under a `prefix*`."""
         return any(org_patterns.matches(o, org) for o in self.orgs)
+
+
+def _one_mailbox(raw: str) -> str:
+    """`raw` when an email's From header and its SMTP envelope both read it as the same
+    one address with a domain: an unquoted `,` or `;` in a display name makes two."""
+    if raw:
+        header = EmailMessage()
+        header["From"] = raw  # refuses a line break
+        boxes = [a.addr_spec for a in header["From"].addresses]
+        if len(boxes) != 1 or "@" not in boxes[0] or [a for _, a in getaddresses([raw])] != boxes:
+            raise ValueError(
+                "name one address, as `Loom <loom@example.com>`; quote a display name that "
+                "holds `,` or `;`"
+            )
+    return raw
 
 
 class AuthSettings(BaseModel):
@@ -468,11 +485,9 @@ class AuthSettings(BaseModel):
     # on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on.
     smtp_url: Annotated[str, Field(pattern=r"^(?:smtps?://.+)?$")] = ""
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`, refused at
-    # load without an address. Empty sends none, as does an empty smtp_url or
-    # public_base_url (the link needs it).
-    mail_from: Annotated[
-        str, Field(pattern=r"^(?:[^<>\r\n]*<[^<>@\s]+@[^<>@\s]+>|[^<>@\s]+@[^<>@\s]+)?$")
-    ] = ""
+    # load unless it names one address (quote a display name that holds `,` or `;`). Empty
+    # sends none, as does an empty smtp_url or public_base_url (the link needs it).
+    mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
     # Seconds an invitation email's whole send may take; past it the email is reported
     # not sent and the link is shown to pass on, inside the dashboard's 60 s request.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)

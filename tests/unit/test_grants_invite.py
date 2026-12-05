@@ -999,14 +999,24 @@ def test_a_mail_server_url_of_another_scheme_is_refused_at_load() -> None:
             Settings(_env_file=None, smtp_url=url)  # type: ignore[call-arg]
 
 
-def test_a_from_value_that_holds_no_address_is_refused_at_load() -> None:
+def test_a_from_value_that_names_no_single_address_is_refused_at_load() -> None:
     from pydantic import ValidationError
 
     from server.settings import Settings
 
-    for sender in ("", "loom@example.com", "Loom <loom@example.com>"):
+    for sender in ("", "loom@example.com", "Loom <loom@example.com>", '"Acme, Inc." <l@x.example>'):
         assert Settings(_env_file=None, mail_from=sender).mail_from == sender  # type: ignore[call-arg]
-    for sender in ("Loom", "Loom <loom>", "loom@", "loom@example.com\r\nBcc: x@example.com"):
+    # Each of the last four reads as two mailboxes, or as another one, when it is sent.
+    for sender in (
+        "Loom",
+        "Loom <loom>",
+        "loom@",
+        "loom@example.com\r\nBcc: x@example.com",
+        "Acme, Inc. <loom@example.com>",
+        "Acme; Inc <loom@example.com>",
+        "a@b <loom@example.com>",
+        "a,b@example.com",
+    ):
         with pytest.raises(ValidationError, match="mail_from"):
             Settings(_env_file=None, mail_from=sender)  # type: ignore[call-arg]
 
