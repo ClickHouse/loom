@@ -101,35 +101,47 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                     return None
                 # Real opt-in work activates the same durable protection as mirrored sources.
                 await session_admission.require(auth)
-                contributions = []
-                remaining = min(top_k, settings.knowledge_live_search_max_hits)
-                for source in selected:
-                    authority = await connected_accounts.resolve(
-                        org,
-                        source.namespace,
-                        source.name,
-                        deadline=deadline,
-                        expected_source_id=source.source_id,
-                    )
-                    if authority.source != source:
-                        continue  # a changed registration cannot widen the discovered corpus
-
-                    async def native(
-                        access: CheckedAccess,
-                        authority: connected_accounts.SourceAuthority = authority,
-                        remaining: int = remaining,
-                    ) -> list[live_provider_search.LiveProviderHit]:
-                        return await live_provider_search.search(
-                            authority.source, access, query, top_k=remaining, deadline=deadline
+            # Leave half the remaining request budget for account and membership revalidation.
+            search_deadline = (time.monotonic() + deadline) / 2
+            contributions: list[Contribution] = []
+            remaining = min(top_k, settings.knowledge_live_search_max_hits)
+            for i, source in enumerate(selected):
+                if remaining <= 0 or time.monotonic() >= search_deadline:
+                    break
+                sources_left = len(selected) - i
+                quota = (remaining + sources_left - 1) // sources_left
+                try:
+                    async with asyncio.timeout_at(search_deadline):
+                        authority = await connected_accounts.resolve(
+                            org,
+                            source.namespace,
+                            source.name,
+                            deadline=search_deadline,
+                            expected_source_id=source.source_id,
                         )
+                        if authority.source != source:
+                            continue  # a changed registration cannot widen the discovered corpus
 
-                    hits = tuple(await authority.run(native))[:remaining]
-                    if hits:
-                        contributions.append(Contribution(authority, hits))
-                        remaining -= len(hits)
-                    if not remaining:
-                        break
-                return LiveResult(tuple(contributions), deadline) if contributions else None
+                        async def native(
+                            access: CheckedAccess,
+                            authority: connected_accounts.SourceAuthority = authority,
+                            quota: int = quota,
+                        ) -> list[live_provider_search.LiveProviderHit]:
+                            return await live_provider_search.search(
+                                authority.source,
+                                access,
+                                query,
+                                top_k=quota,
+                                deadline=search_deadline,
+                            )
+
+                        hits = tuple(await authority.run(native))[:quota]
+                        if hits:
+                            contributions.append(Contribution(authority, hits))
+                            remaining -= len(hits)
+                except Exception:  # noqa: BLE001 - a failed provider cannot discard earlier contributions
+                    continue
+            return LiveResult(tuple(contributions), deadline) if contributions else None
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
             degradations.partial("knowledge", "live_results_dropped")
             return None
