@@ -1266,6 +1266,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     plain namespace: the entry waits for a retirement pass of N, and the name it holds
     answers `SOURCE_RETIRING` until then. No assigned row exists before the gate above
     opens, so no such entry is written while a process below the migration serves.
+    N serves `knowledge.source.worker.claim` and `knowledge.source.worker.commit`
+    ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)) and writes
+    the turn's keys into the source's sync state, a state row N-1 already stores as
+    JSON and never reads for a worker row. N-1 answers both ops as unknown, so a worker
+    routed to it retries; it refuses `sync_now` on the row with `SOURCE_WORKER_OWNED`.
+    Only these handlers write the statuses `importing`, `needs_reconnect`, `blocked`
+    and `revoked`, and N-1 shows no worker row's `sync`. A rewrite of the row by N-1
+    changes its version, which ends the turn in progress: its next commit answers
+    `CLAIM_LOST`.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
