@@ -1101,6 +1101,15 @@ async def _run(config: Config) -> dict[str, Any]:
     return final
 
 
+async def _connected(ch: Any, config: Config) -> dict[str, Any]:
+    """Load the signing keyring, which minting the setup tokens needs, then run. Outside
+    the server nothing else loads it; an unreadable one signs as kid `default`."""
+    from server.auth import keyring
+
+    await keyring.load_for_connected_mint(ch=ch)
+    return await _run(config)
+
+
 def finish(config: Config, metrics: dict[str, Any]) -> int:
     """Write the final document, with any shape problem as a harness error; 1 on an error."""
     problems = validate_metrics(metrics)
@@ -1141,7 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
         build_metrics(config=config, environment={}, setup={}, passes=[], errors=[]),
     )
     try:
-        metrics = run_connected(lambda _ch: _run(config), orgs=(org,))
+        metrics = run_connected(lambda ch: _connected(ch, config), orgs=(org,))
     except Exception as error:  # noqa: BLE001 — `_run` records its own; this is the connection
         metrics = _after_failure(config, f"connection: {type(error).__name__}: {error}")
     return finish(config, metrics)

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import yaml
 
 import bench.source_worker_copies as swc
 from bench.source_worker_copies import (
@@ -793,11 +794,31 @@ def test_a_routes_file_other_than_the_fixtures_is_a_harness_error(tmp_path, monk
 
 
 def test_the_step_budget_is_the_workflows_measure_step() -> None:
-    # The driver stops in time only if its budget is the step's own limit.
-    import re
-    from pathlib import Path
+    # The driver stops in time only if its budget is the Measure step's own limit.
+    workflow = yaml.safe_load(
+        (Path(__file__).parents[2] / ".github/workflows/mcp-source-worker-capacity.yml").read_text()
+    )
+    [job] = workflow["jobs"].values()
+    [measure] = [step for step in job["steps"] if step.get("name") == "Measure"]
+    assert measure["timeout-minutes"] * 60 == swc.STEP_BUDGET_SECONDS
+    assert job["timeout-minutes"] > measure["timeout-minutes"]  # the job outlasts the step
 
-    workflow = Path(__file__).parents[2] / ".github/workflows/mcp-source-worker-capacity.yml"
-    limits = [int(m) for m in re.findall(r"timeout-minutes: (\d+)", workflow.read_text())]
-    assert swc.STEP_BUDGET_SECONDS // 60 in limits
-    assert max(limits) > swc.STEP_BUDGET_SECONDS // 60  # the job outlasts the step
+
+def test_the_connected_run_loads_the_signing_keyring_first(monkeypatch) -> None:
+    # Setup mints tokens; outside the server only this loads the keyring they sign with.
+    from server.auth import keyring
+
+    order: list[str] = []
+
+    async def load(*, ch):
+        order.append(f"keyring:{ch}")
+        return True
+
+    async def run(_config):
+        order.append("run")
+        return {}
+
+    monkeypatch.setattr(keyring, "load_for_connected_mint", load)
+    monkeypatch.setattr(swc, "_run", run)
+    asyncio.run(swc._connected("ch", None))
+    assert order == ["keyring:ch", "run"]
