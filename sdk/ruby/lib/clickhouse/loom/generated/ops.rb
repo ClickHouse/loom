@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 388
+      OP_COUNT = 389
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -349,6 +349,7 @@ module ClickHouse
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full].freeze, %w[org namespace agent].freeze),
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
         "session.brief_save" => OpSpec.new("session.brief_save", "session", "brief_save", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key project repo branch head_sha checkout trigger events sections event_cursor if_revision use_llm].freeze, %w[org namespace agent].freeze),
+        "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files].freeze, %w[org namespace files].freeze),
         "task.accept" => OpSpec.new("task.accept", "task", "accept", false, false, "writer", "experimental", %w[org namespace agent task_id priority constraints note].freeze, %w[org namespace task_id].freeze),
         "task.block" => OpSpec.new("task.block", "task", "block", false, false, "writer", "experimental", %w[org namespace agent task_id fence reason blocked_on].freeze, %w[org namespace task_id fence reason].freeze),
         "task.cancel" => OpSpec.new("task.cancel", "task", "cancel", false, false, "writer", "experimental", %w[org namespace agent task_id reason fence].freeze, %w[org namespace task_id reason].freeze),
@@ -2700,6 +2701,16 @@ module ClickHouse
         end
       end
 
+      # The `skill.*` operations.
+      class SkillOps < OpGroup
+        # `skill.check` (viewer, read-only, experimental).
+        # Report whether a skill folder passes the package rules (not whether its text is
+        # Required: org, namespace, files.
+        def check(body = nil, request_options: nil, **fields)
+          call_op("skill.check", body, fields, request_options)
+        end
+      end
+
       # The `task.*` operations.
       class TaskOps < OpGroup
         # `task.accept` (writer, writes, experimental).
@@ -3094,6 +3105,7 @@ module ClickHouse
         "run" => RunOps,
         "search" => SearchOps,
         "session" => SessionOps,
+        "skill" => SkillOps,
         "task" => TaskOps,
         "tracker" => TrackerOps,
         "ui" => UiOps,
@@ -3253,6 +3265,10 @@ module ClickHouse
 
         def session
           op_group("session")
+        end
+
+        def skill
+          op_group("skill")
         end
 
         def task
