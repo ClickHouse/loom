@@ -61,8 +61,8 @@ lists that and a [platform-admin group](#platform-admins) is set. It needs:
   either: its sessions end when the access token does.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
-names ([platform admins](#platform-admins)). Namespace access comes from
-Loom's own grants.
+names ([platform admins](#platform-admins)). Loom maps no group to a
+namespace grant.
 
 Loom checks an ID token's signature with the algorithms the discovery document
 lists in `id_token_signing_alg_values_supported`, among RS256, RS384, RS512,
@@ -189,8 +189,8 @@ list the group. A refresh that brings no ID token Loom can verify for the same
 email refreshes without the role; while discovery or the provider's keys
 cannot be fetched, the refresh answers 503 and is retried with the role kept.
 A refresh never adds the role: a person added to the group signs in again to
-get it. The group confers no other role: `viewer`, `writer` and `admin` on a
-namespace come from Loom's own grants. Taking someone out of the group leaves the `--platform-admin` bots
+get it. The group confers `platform_admin` alone and maps to no namespace
+grant. Taking someone out of the group leaves the `--platform-admin` bots
 they registered working: disable those with `loom bot disable`.
 
 ## Bots and CI
