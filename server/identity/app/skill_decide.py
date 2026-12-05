@@ -196,7 +196,7 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
         except skill_decide.Missing:
             raise NotFoundError("no such skill or revision") from None
         except skill_decide.Conflict as e:
-            raise PreconditionFailedError(str(e)) from None
+            raise PreconditionFailedError(e.message) from None
         # A repeat of a publish that landed names the served revision by its hash and
         # writes nothing; any other publish passes the rule.
         if (

@@ -43,7 +43,13 @@ class Missing(Exception):
 
 
 class Conflict(Exception):
-    """The state of the skill refuses the decision. The message names what to do."""
+    """The state of the skill refuses the decision. `message` names what to do. Only
+    this module raises it, so the message holds revision numbers and states of the
+    fold and no text of another exception."""
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
