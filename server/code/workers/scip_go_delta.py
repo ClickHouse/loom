@@ -60,6 +60,7 @@ from server.code.app.index.compiler_tier import (
     TierDegraded,
     checkout_fetch_args,
     compiler_target,
+    fetch_timeout_s,
     git,
     harness_failure,
     open_tier_delta,
@@ -315,18 +316,19 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
         return False
+    fetch_s = fetch_timeout_s()  # one read for both steps
     await git(
         checkout,
         *checkout_fetch_args(bare, target),
         local_remote=bare,
-        timeout_s=settings.code_git_fetch_timeout_s,
+        timeout_s=fetch_s,
     )
     await git(
         checkout,
         "checkout",
         "--force",
         target,
-        timeout_s=settings.code_git_fetch_timeout_s,
+        timeout_s=fetch_s,
     )
     retry = await _known_retry(repo, cfg, checkout, retry)
 

@@ -201,6 +201,30 @@ async def test_a_checkout_move_keeps_the_timeout_its_pass_was_admitted_with(
     genai.set_identity()
 
 
+async def test_the_fetch_timeout_is_the_admitted_one_inside_a_pass_and_live_outside(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index.compiler_tier import fetch_timeout_s
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 7.0)
+    assert fetch_timeout_s() == 7.0
+    seen: list[float] = []
+    calls = {"n": 0}
+
+    async def _pass() -> None:
+        calls["n"] += 1
+        monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 9.0)
+        seen.append(fetch_timeout_s())
+
+    spec = WorkerSpec("fetch_probe", 1.0, _pass, max_pass_seconds=5.0, git_fetch_budgets=1)
+    genai.set_identity()
+    await asyncio.wait_for(_supervisor(1, calls)._supervise(spec), timeout=5)
+    assert seen == [7.0]
+    assert fetch_timeout_s() == 9.0
+    genai.set_identity()
+
+
 async def test_a_pass_past_its_deadline_is_a_counted_failure(emitter: _Emitter) -> None:
     calls = {"n": 0}
 

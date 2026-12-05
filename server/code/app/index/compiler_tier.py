@@ -652,6 +652,17 @@ def checkout_fetch_args(bare: Path | str, target: str) -> list[str]:
     ]
 
 
+def fetch_timeout_s() -> float:
+    """`code_git_fetch_timeout_s` as the supervisor read it when it admitted this pass
+    (the value the pass deadline is priced at), the live setting outside a supervised
+    pass. A checkout reads it once and gives it to every git step, so a runtime update
+    during the checkout cannot outlast the deadline."""
+    ctx = pass_context.current()
+    if ctx is not None and ctx.git_fetch_timeout_s is not None:
+        return ctx.git_fetch_timeout_s
+    return float(settings.code_git_fetch_timeout_s)
+
+
 class GitBudget(TypedDict, total=False):
     """`git`'s time budget, forwarded by a helper that runs several git jobs."""
 

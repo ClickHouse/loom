@@ -26,7 +26,6 @@ from server.code.app.index.tier_health import ToolOutputError, error_text
 from server.code.app.index.untrusted_files import changed_while_read, open_regular
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
-from server.workers import pass_context
 
 if TYPE_CHECKING:
     from server.code.domain.index.repos import RepoConfig
@@ -83,12 +82,7 @@ async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig
     the whole move rather than a hand-counted part of it. The timeout is the one
     the pass was admitted with (`pass_context.git_fetch_timeout_s`), read once for
     every step: a runtime update during the move cannot outlast the pass deadline."""
-    ctx = pass_context.current()
-    timeout_s = (
-        ctx.git_fetch_timeout_s
-        if ctx is not None and ctx.git_fetch_timeout_s is not None
-        else settings.code_git_fetch_timeout_s
-    )
+    timeout_s = compiler_tier.fetch_timeout_s()
     await compiler_tier.run_checkout_steps(
         checkout,
         compiler_tier.checkout_lead_steps(bare, target),
