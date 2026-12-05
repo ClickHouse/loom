@@ -91,13 +91,15 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.list`                                                     | org admin          | Every namespace in the org.                                                                                                                                                                                                                                                                                                                                                |
 
 A password account's email is never verified, so a grant by email reaches such an
-account only through an invitation. The link is `/spaces#invite=…` on the dashboard, works
-once, within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role to
-whoever opens it signed in, under their own login handle, as granted by the admin who made
-it, while that admin still administers the namespace. To have the server email it, set
-`LOOM_SMTP_URL` (`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS),
-`LOOM_MAIL_FROM` and `LOOM_PUBLIC_BASE_URL`; without them, or when a send fails, the
-dashboard shows the link to copy. The design is in [sharing](../architecture/sharing.md#invitations).
+account only through an invitation. The link is `/spaces#invite=…` on the dashboard,
+works once, within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role
+to whoever opens it signed in, under their own login handle, as granted by the admin who
+made it, while that admin's grant there still makes them admin. An admin only by token
+(a platform admin, or an operator's token) makes no link: `grants.invite` refuses them
+an email no account has verified. To have the server email it, set `LOOM_SMTP_URL`
+(`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS), `LOOM_MAIL_FROM`
+and `LOOM_PUBLIC_BASE_URL`; without them, or when a send fails, the dashboard shows the
+link to copy. The design is in [sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).

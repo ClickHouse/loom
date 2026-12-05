@@ -962,6 +962,24 @@ async def test_only_a_person_of_the_org_accepts(
     assert world.invites[domain.invite_id(secret)].state == "open"
 
 
+@pytest.mark.parametrize(("org", "role"), [("*", Role.WRITER), ("other", Role.PLATFORM_ADMIN)])
+@pytest.mark.asyncio
+async def test_a_token_that_reaches_every_org_accepts_only_in_its_own(
+    world: World, org: str, role: Role
+) -> None:
+    """An org-wildcard token and a platform admin's pass the transport's org check: the
+    invitation still asks for a sign-in to its own org."""
+    secret = secret_of((await invite("robin@example.com")).link_path)
+    set_current_auth(
+        AuthInfo(
+            subject="robin", org=org, namespaces=("*",), roles=(role,), is_service_account=False
+        )
+    )
+    with pytest.raises(ValidationError, match="sign in to o"):
+        await accept(secret)
+    assert world.invites[domain.invite_id(secret)].state == "open"
+
+
 @pytest.mark.asyncio
 async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[Any] = []
