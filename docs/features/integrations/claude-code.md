@@ -1778,7 +1778,10 @@ session's private state, by the file:
   and `;` or a line's end stands before the run's own command, not `&&`, `||`, `&`, a
   pipe or a parenthesis. A line's end after `&&`, `||`, `&` or a pipe joins the run to
   that command too, with or without a comment between them (`git diff --stat &&` on the
-  line above the run). A list that ended before the run decides nothing:
+  line above the run), and so does one at the end of a line that holds `<<`:
+  `git apply <<'P' &&` joins the run after the patch to `git apply`. Where a heredoc ends
+  is not read, so a line of an inline script's text that holds `<<` and ends in one of
+  them counts too. A list that ended before the run decides nothing:
   `git stash pop || true; pytest tests/test_big.py` counts. The run and what follows it
   close no parenthesis and no quote opened before them: a run in a group that waits on an
   earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
@@ -1787,19 +1790,18 @@ session's private state, by the file:
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the
-seconds within a second, or a twentieth of them), the file's first case is in the test
-file the command names, and the run that wrote the file began after the session's
-previous shell call returned.
-The seconds alone do not tell two short runs apart: a run that wrote no file, such as
-one that sets its own `PYTEST_ADDOPTS`, is read with the file an earlier run left. Nor
-does the summary line where a command before the run printed it:
-`tail -5 out.txt; pytest tests/test_big.py` shows the summary of the run that wrote
-`out.txt`, and where its own run outlives the call, the result file read with it is that
-earlier run's. That run began before the previous shell call returned, and the
-command's own run after it. The time is noted after every shell call of a session that
-has the test report, one that names no test runner too: a recipe or a script may start
-pytest. It is kept in a state file of its own, which goes with the result file when the
-session ends.
+seconds within a second, or a twentieth of them), and the file's first case is in the
+test file the command names. The seconds alone do not tell two short runs apart: a run
+that wrote no file, such as one that sets its own `PYTEST_ADDOPTS`, is read with the
+file an earlier run left. Nor does the summary line where a command before the run
+printed it: `tail -5 out.txt; pytest tests/test_big.py` shows the summary of the run
+that wrote `out.txt`, and where its own run outlives the call, the result file read with
+it is that earlier run's. That file was written before the command's own run began,
+and a run that ended in its call writes the file as the call returns. So where other
+commands than `cd`, `export`, `source` and `.` stand before the run, the result file is
+the command's only when it was written no more than 10 s before the hook read it. A
+command that is the run alone prints no summary line but its own, and its result file
+has no such bound.
 
 A case that a data-driven suite reads from a data file names that file in the result
 file, not the test file that collected it. Such a case is in the command's test file
@@ -1901,15 +1903,16 @@ What it does not do:
   noted;
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not;
-- the time of the previous shell call is the session's, whichever of its agents made the
-  call: a run is not counted where a shell call of another agent of the session, such as
-  a subagent's, returns while the run is in its call;
+- a run that other commands stand before is not counted where its result file was
+  written more than 10 s before the hook read it, as by a pytest whose process ends that
+  long after it wrote the file;
 - a command before the run that starts pytest under no runner's name, such as a script
-  of the repository, is not told apart from an edit: where the run after it outlives its
-  call, the script's result file and summary line are counted as the run's. Nor is the
-  result file of a run put in the background at once, of two paths or another selection
-  of the test file, told apart from the run of a later command that prints its saved
-  summary and whose own run outlives the call;
+  of the repository, is not told apart from an edit. Its result file and summary line
+  are counted as the run's where the script ended within 10 s of the call's return and
+  the run after it shows no summary line of its own: it outlives the call, or ends
+  before pytest prints one. The same holds of the result file an earlier run left
+  unread, where a command prints that run's saved summary and its call returns within
+  10 s of the time the file was written;
 - a run that never starts because the shell ends in a way the command's text does not
   name, such as an `exec` before it, is kept as one that outlives its call;
 - the session keeps one run that outlives its call. A later one of another test file

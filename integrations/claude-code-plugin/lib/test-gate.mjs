@@ -1357,7 +1357,11 @@ const onlySetsUp = (head) =>
 // command, and the command before that ends in no `&&`, `||`, `&` or pipe,
 // on the run's line or at the end of an earlier one. A comment between the
 // two is read past, as the shell reads past it: a line that is one, and one
-// after the operator (`edit &&  # then`). A list that ended before the run
+// after the operator (`edit &&  # then`). So is a heredoc's text: an operator
+// at the end of the line that opens one joins the run to that line's command
+// (`git apply <<'P' &&`, the patch, `P`, then the run). Where a heredoc ends
+// is not read, so no line that holds `<<` ends in one of those operators, a
+// line of an inline script's text included. A list that ended before the run
 // decides nothing, whatever joins it (`git stash pop || true; pytest
 // <file>`). The text names nothing that ends the shell where a command
 // fails: `exit`, `errexit`, or a `set` with `-e` in any of its flag words
@@ -1370,9 +1374,12 @@ const onlySetsUp = (head) =>
 // since an inline script holds quotes and parentheses of its own. A script
 // that starts pytest under another name is not told apart, nor is a shell
 // that ends another way (`exec`). The text is read once from the run
-// backwards, so a long one (an inline script of blank lines) costs time in
-// proportion to its length.
+// backwards and once line by line, so a long one (an inline script of blank
+// lines) costs time in proportion to its length.
 const ENDS_SHELL = /\bset[ \t](?:[^;&|\n]{0,64}?[ \t])?-\w*e|errexit|\bexit\b/;
+// A line that ends in `&&`, `||`, `&` or a pipe, with or without a comment
+// after it: the command it holds goes on with the next one.
+const JOINS = /[&|][ \t]*(?:#[^\n]*)?$/;
 const startsNoRun = (head, tail) => {
   // Where the run's simple command starts, and the last line before it that
   // is no comment, up to the end of its last command.
@@ -1383,7 +1390,8 @@ const startsNoRun = (head, tail) => {
   while (end > 0 && /[;\s]/.test(before[end - 1])) end -= 1;
   const line = before.slice(before.lastIndexOf("\n", end - 1) + 1, end);
   return (
-    !/[&|][ \t]*(?:#[^\n]*)?$/.test(line) &&
+    !JOINS.test(line) &&
+    !before.split("\n").some((opens) => opens.includes("<<") && JOINS.test(opens)) &&
     !/py\.?test/.test(head) &&
     !ENDS_SHELL.test(head) &&
     !startsRunner(head) &&
@@ -1446,10 +1454,12 @@ const counted = (line, kinds) =>
 /**
  * The pytest run of `command` when it is the command's one pytest run,
  * started in this checkout (`ranHere`), and names one test file and nothing
- * else to run: `{ path, dir, whole, seconds, cases, failed, skipped, values }`,
- * else null. `path` is the file as the command spells it and `dir` the folder
- * of the one `cd` before the run, "" for none. `whole` is false for a run
- * filtered with `-k`. `seconds` is what pytest's last line in the visible
+ * else to run: `{ path, dir, whole, seconds, cases, failed, skipped, values,
+ * first }`, else null. `path` is the file as the command spells it and `dir`
+ * the folder of the one `cd` before the run, "" for none. `whole` is false for
+ * a run filtered with `-k`. `first` is false where a command that is no set-up
+ * stands before the run (`startsNoRun`): it may have printed a line the output
+ * shows. `seconds` is what pytest's last line in the visible
  * `output` shows (`LAST_LINE`), read without its colours. `cases` is the
  * cases that line counts, all but the deselected: the result file's `tests`,
  * but for a case whose teardown raised an error, which the line counts twice
@@ -1502,7 +1512,8 @@ export function fileRun(command, output = "") {
   if (runs.length !== 1) return null;
   const head = text.slice(0, runs[0].index);
   const tail = text.slice(runs[0].index);
-  if (!ranHere(head) || !(onlySetsUp(head) || startsNoRun(head, tail))) return null;
+  const first = onlySetsUp(head);
+  if (!ranHere(head) || !(first || startsNoRun(head, tail))) return null;
   // Only what reads the run's output may follow it. A redirect to a file is
   // the run's own, and is left out of that reading.
   if (!onlyRuns(tail.replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
@@ -1544,6 +1555,7 @@ export function fileRun(command, output = "") {
     failed: summary ? counted(summary, "failed|errors?") : null,
     skipped: summary ? counted(summary, "skipped") : null,
     values,
+    first,
   };
 }
 

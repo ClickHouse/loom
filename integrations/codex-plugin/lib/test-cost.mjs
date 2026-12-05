@@ -10,19 +10,16 @@
 // state, for a session whose end may store them: for each file, the costliest
 // whole run that passed and its latest runs filtered with -k. Other commands
 // may stand before the run in its shell call, and may print the last line of
-// a run that ended earlier: a report is the command's only when its run began
-// after the session's previous shell call returned. A command that names no
-// test runner may start pytest too, and the report is not read for it: the
-// launcher notes the time of such a call (`noteReturn`, lib/test-report.mjs).
-// The time is one for the session: a run is not counted as its command's
-// where a shell call of another agent of the session returned while the run
-// was in its call. A run that outlives its shell call writes the file after
-// that call's hook ran: a report read later is its when pytest began the run
-// that wrote it before that call returned, and the launcher reads the file
-// once more before it removes it at the session's end (`settleRun`). The file
-// is one a session: a pytest run that ends before a hook read it replaces it,
-// and the session's start after a compaction empties it (`startReport`). The
-// run that outlived its call is then not counted.
+// a run that ended earlier: the report is then the command's only when it was
+// written moments before the hook read it (`OWN_REPORT_MS`), as a run that
+// ended in the call writes it. A run that
+// outlives its shell call writes the file after that call's hook ran: a
+// report read later is its when pytest began the run that wrote it before
+// that call returned, and the launcher reads the file once more before it
+// removes it at the session's end (`settleRun`). The file is one a session: a
+// pytest run that ends before a hook read it replaces it, and the session's
+// start after a compaction empties it (`startReport`). The run that outlived
+// its call is then not counted.
 //
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
@@ -42,7 +39,7 @@
 import path from "node:path";
 import { git, gitToplevel, hookClient, isDirectory, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
 import { fileRun, isFile } from "./test-gate.mjs";
-import { newReport, noteReturn, runCost, seenReport, testReportOn } from "./test-report.mjs";
+import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
 // A whole run shorter than this is not worth a line in a prompt.
@@ -55,6 +52,10 @@ const CALL_TIMEOUT_SECONDS = 120;
 // The report counts an expected failure (xfail) as skipped, the summary line
 // does not: a run that outlived its call has the report's count only.
 const MAX_SKIPPED_SHARE = 0.1;
+// How long before its shell call's hook a run that ended in the call wrote
+// its report: pytest writes it as its last step, and the hook starts when
+// the call returns.
+const OWN_REPORT_MS = 10_000;
 const MAX_PATH = 160;
 // The files whose runs a session's state holds, and the filtered runs of each.
 const MAX_FILES = 8;
@@ -142,26 +143,22 @@ function add(state, run, cost) {
   state.files = Object.fromEntries(held.filter((entry) => entry !== dropped));
 }
 
-/** When pytest began the run that wrote `report` (`newReport`), whose head
- *  gives `cost`: the time the file was written less the suite's seconds. */
-const beganAt = (report, cost) => report.mtimeMs - cost.time * 1000;
-
 /** Count `report` (`newReport`) for the session's pending run, and say
  *  whether it was that run's: its first case is in the run's file (`ofFile`)
  *  and the run that wrote it began before the pending run's command
- *  returned (`beganAt`). A command that came later, whatever it is and
- *  whether or not a hook saw it, began its run after that. A run of the file
- *  that something else started while the pending run was in its call began
- *  before it too: its report, read with a command that is not that run, is
- *  taken for the pending run's. A run that began by the time an earlier
- *  pending run had (`dropped`) may be that run, whose report is no later
- *  run's. The pending run is then settled; any other report leaves it
- *  pending. */
+ *  returned. pytest began it at the time the file was written less the
+ *  suite's seconds. A command that came later, whatever it is and whether or
+ *  not a hook saw it, began its run after that. A run of the file that
+ *  something else started while the pending run was in its call began before
+ *  it too: its report, read with a command that is not that run, is taken
+ *  for the pending run's. A run that began by the time an earlier pending
+ *  run had (`dropped`) may be that run, whose report is no later run's. The
+ *  pending run is then settled; any other report leaves it pending. */
 function settle(state, report) {
   const cost = report ? runCost(report.head) : null;
   const pending = state.pending;
   if (!cost || !pending || !ofFile(pending, cost)) return false;
-  const began = beganAt(report, cost);
+  const began = report.mtimeMs - cost.time * 1000;
   if (began > pending.at || began <= (state.dropped ?? 0)) return false;
   add(state, pending, cost);
   state.pending = undefined;
@@ -178,20 +175,19 @@ function settle(state, report) {
  * failures and the seconds the report holds: a run the option did not reach
  * writes no report, and the one read after it is an earlier run's. The
  * seconds alone do not tell two short runs apart. Nor does the summary where
- * a command before the run printed it: one that reads the output an earlier
- * run saved (`tail -5 out.txt; pytest <file>`) shows that run's last line,
- * and where its own run outlives the call, the report read is that run's
- * too. So the report's run began after the session's previous shell call
- * returned (`noteReturn`), as the command did: a run that began before that
- * was started by an earlier command. Every shell call notes its time: one
- * the report is read for here, a command with no file run too, and any
- * other in the launcher. The call may be another agent's of the session:
- * one that returned while this command's run was in its call leaves the run
- * uncounted. A run put in the background at once begins after its own call
- * returned, and is not told apart from a later command's. Any other report
- * is the pending run's when it is of that run's file and its run began by
- * the time the run's command returned (`settle`), and no run's otherwise. So
- * a run that was put in the background before pytest began is not counted.
+ * a command before the run printed it (`run.first` is false): one that reads
+ * the output an earlier run saved (`tail -5 out.txt; pytest <file>`) shows
+ * that run's last line, and where its own run outlives the call, the report
+ * read is that run's too. That report was written before the command's own
+ * run began, and a run that ended in the call writes its report as the call
+ * returns: the report of such a command is its own only when it was written
+ * no more than `OWN_REPORT_MS` before this read. A report that a command
+ * before the run wrote within that time is not told apart from the run's,
+ * nor is one an earlier run wrote that shortly before the call returned. Any
+ * other report is the pending run's when it is of that run's file and its
+ * run began by the time the run's command returned (`settle`), and no run's
+ * otherwise. So a run that was put in the background before pytest began is
+ * not counted.
  *
  * A run whose output shows no summary may not have ended: it is kept as the
  * session's pending run, with the time its command returned. It is taken
@@ -210,7 +206,6 @@ function settle(state, report) {
  */
 export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
-    const returned = noteReturn(sessionId);
     const run = located(fileRun(command, output), cwd);
     const state = readSessionState(RUNS, sessionId);
     if (!run && !state.pending) return;
@@ -221,7 +216,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       run &&
       !open &&
       cost &&
-      beganAt(report, cost) > returned &&
+      (run.first || Date.now() - report.mtimeMs <= OWN_REPORT_MS) &&
       run.cases === cost.tests &&
       run.failed === cost.failed &&
       Math.abs(run.seconds - cost.time) <= Math.max(1, run.seconds / 20);

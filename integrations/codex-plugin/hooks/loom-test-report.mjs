@@ -35,6 +35,7 @@
 
 import {
   commandText,
+  envSwitch,
   gitToplevel,
   planeEnabled,
   readStdinJson,
@@ -52,14 +53,13 @@ import {
   reportPath,
   seenReport,
   shownAlready,
-  testCostOn,
   testReportOn,
   visibleOutput,
 } from "../lib/test-report.mjs";
 
 const ENABLED = planeEnabled("ledger") && testReportOn();
 // What a run cost is memory's: noted only where the session's end may store it.
-const COST = planeEnabled("memory") && testCostOn();
+const COST = planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true);
 // True of a command the option did not reach too (one run in the sandbox).
 const REFUSED =
   "Loom: this command's pytest does not accept the report option Loom added (`--junitxml`), and a run that got it ended with `unrecognized arguments`. The option is removed for the rest of this session: run the command again if it ended that way.";
