@@ -136,6 +136,81 @@ halfway leaves the source intact and the target without the row. The learnings q
 (`learnings.*`), which proposes rows worth promoting, is covered in
 [procedures and learnings](memory/procedures-and-learnings.md).
 
+### Copy rules
+
+A copy rule is a namespace's saved criteria for copying memories into it from another
+namespace of the same org. It is stored in the namespace it writes into, so that
+namespace's viewers see what feeds it and its administrators can delete it. A stored rule
+copies nothing: it records a source, conditions and an owner.
+
+| Operation                 | Role   | Does                                                                                  |
+| ------------------------- | ------ | ------------------------------------------------------------------------------------- |
+| `memory.copy_rule.set`    | writer | Save a rule, or replace your own. The whole rule is sent each time.                   |
+| `memory.copy_rule.list`   | viewer | List the namespace's rules, or the one named by `rule_id`.                            |
+| `memory.copy_rule.delete` | writer | Delete a rule: its owner, or an administrator of the namespace. No memory is deleted. |
+
+A rule stores:
+
+- `rule_id`: lowercase letters, digits, `_` and `-`, at most 64 characters.
+- `from_namespace`: the source, which the person saving the rule must be able to read. A
+  rule keeps its source; to read another namespace, delete the rule and save a new one.
+- `conditions`: `memory_type`, `key_prefix`, `tags_all`, `tags_any`, `pinned` and
+  `verified` select memories, and `updated_within_days` and `agent` narrow the selection.
+  All of them must hold, a rule needs at least one of the first six, and an unknown
+  condition is refused.
+- `enabled`: false unless the save says true, so a new rule is paused.
+- `revision`: counted from 1, raised each time the conditions change.
+- `owner`: the subject of the person who saved it.
+
+Only a signed-in person saves a rule. A service account is refused, and so is every
+caller on a deployment with sign-in off. A service account that administers the
+namespace can list and delete rules. Another writer cannot replace or delete a rule they
+do not own, and a namespace holds at most 100 rules.
+
+`memory.copy_rule.list` shows each rule's source name, conditions and owner to every
+viewer of the destination namespace, including viewers who cannot read the source.
+Choose a source name and conditions you are willing to show them.
+
+```console
+$ loom call memory.copy_rule.set --namespace team-support rule_id=runbooks \
+    from_namespace=alice-notes conditions:='{"tags_all": ["runbook"], "verified": true}'
+$ loom call memory.copy_rule.list --namespace team-support
+$ loom call memory.copy_rule.delete --namespace team-support rule_id=runbooks
+```
+
+The typed calls take the same fields. In Python:
+
+```python
+from loom import Agent
+
+async with Agent(org="acme", namespace="team-support", agent="alice") as agent:
+    saved = await agent.client.memory.copy_rule_set(
+        {
+            "rule_id": "runbooks",
+            "from_namespace": "alice-notes",
+            "conditions": {"tags_all": ["runbook"], "verified": True},
+        }
+    )
+    print(saved["rule"]["revision"], saved["rule"]["enabled"])  # 1 False
+```
+
+In TypeScript:
+
+```ts
+const saved = await client.memory.copyRuleSet({
+  org: "acme",
+  namespace: "team-support",
+  rule_id: "runbooks",
+  from_namespace: "alice-notes",
+  conditions: { tags_all: ["runbook"], verified: true },
+});
+console.log(saved.rule.revision, saved.rule.enabled); // 1 false
+```
+
+Agents read the rules with `memory.copy_rule.list` through `loom_op`. `set` and `delete`
+are not on MCP, and the dashboard has no page for copy rules.
+[Copy rules](../architecture/copy-rules.md) describes the checks, the table and erasure.
+
 ## A namespace a team shares
 
 A team that keeps its conventions, decisions and runbooks in one namespace registers it
@@ -287,7 +362,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory) | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, then proposals), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                       |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, proposals, then stale verifications), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                  |
 | `namespace.summary`                                                              | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                             | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
 | `namespace.audit`                                                                | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
@@ -370,14 +445,27 @@ Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 ### The worklist
 
 `namespace.worklist` (viewer) lists the live memories of one namespace that wait for a
-person's decision, in sections called kinds: `conflict` (rows marked `conflicted`) and
-`proposal` (rows written with `proposed`). These are the two counts of the Review queue
+person's decision, in sections called kinds: `conflict` (rows marked `conflicted`),
+`proposal` (rows written with `proposed`) and `stale_verification` (active or conflicted
+rows someone verified, whose content changed after the verification or whose stored
+content hash cannot confirm it). The first two are the two counts of the Review queue
 badge. A kind carries its whole count (`total`), `truncated` when it holds more rows than
 `limit` lists (10 per kind by default, at most 100), why its rows wait (`reason`), and
 the operation and role that settle one (`settle_op`, `settle_role`). An item names one
 row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
-`updated_at`, and never carries its value. A key with several live copies lists each
-copy.
+`updated_at`, and never carries its value. Under every kind it also carries who verified
+the row and when (`verified_by`, `verified_at`): empty and null when nobody did. A key
+with several live copies lists each copy.
+
+An admin settles a conflict or a proposal. A writer settles a stale verification with
+[`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying
+again stands behind the content as it is, `revoke=true` withdraws the verification, and
+either way the row leaves the kind. One row stays listed after it is verified again: a
+row whose stored content hash is unset while the verified hash still matches its value
+answers `changed=false` to the actor who verified it; a revoke, or another actor's
+verification, settles it. A conflicted row with a stale verification is one item under
+each of the two kinds. A proposal is never listed as a stale verification, and neither
+is a row whose verification was revoked.
 
 Inside a kind the order is `served_count`, most first, then the oldest write.
 `served_count` is the number of retrieval reads that returned any live copy of the row's
@@ -436,7 +524,7 @@ are refused. It changes nothing it reads and gives no recall credit. Like
   `projection`).
 - **`activity`**: the calls the ledger files under the subject per operation in
   `window_seconds` (default 7 days), attempted and succeeded, without worker rows or the
-  dashboard's and the assistant's calls. The ledger files a call under the `agent`,
+  calls of the dashboard, the assistant and the command line's inspection commands. The ledger files a call under the `agent`,
   `user_id` and `session_id` its arguments name, or the user and session a narrowed token
   is pinned to, so a call made by anyone that names the subject is counted, and a served
   `memory.inspect`, which names none, is not. A call shows that a tool ran, not that its

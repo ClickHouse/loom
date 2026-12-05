@@ -125,6 +125,13 @@ def _now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
+def _request_stamp() -> str:
+    """A sync request's `requested_at`, to the microsecond with the fraction always
+    written: a turn's end clears only the request it read at its start, by equality,
+    so two requests of one second must not share a stamp."""
+    return utc_now().isoformat(timespec="microseconds")
+
+
 def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
     """The source's credential, '' when it no longer opens."""
     if src.credential_mode != "shared":
@@ -1132,11 +1139,9 @@ async def handle_knowledge_source_update(
             await retire(fresh)
             # Sealed again: the change may move the credential to the other column.
             await store.insert_source(_with_credential(updated, _stored_credential(fresh)))
-            # A fresh full request, so the next turn lists the added items' older files;
-            # to the microsecond, so it never equals one a running turn read and clears.
-            asked = datetime.now(UTC).isoformat()
+            # A fresh full request, so the next turn lists the added items' older files.
             state = await _read_state(updated)
-            await _update_state(updated, state, {"requested_at": asked, "full": True})
+            await _update_state(updated, state, {"requested_at": _request_stamp(), "full": True})
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=updated.items,
@@ -1459,7 +1464,7 @@ async def handle_knowledge_source_sync_now(
         # leaves it as it is, neither narrowed nor started over.
         if input.full or not _full_request_waiting(state):
             await _update_state(
-                fresh, state, {"requested_at": _now_iso(), "full": bool(input.full)}
+                fresh, state, {"requested_at": _request_stamp(), "full": bool(input.full)}
             )
     return KnowledgeSourceSyncNowOutput(
         name=src.name, enabled=bool(settings.knowledge_source_sync_enabled)
@@ -1496,8 +1501,8 @@ async def _request_assigned_sync(
             await _update_state(
                 fresh,
                 state,
-                # To the microsecond: a turn compares it with when its lease was taken.
-                {"requested_at": utc_now().isoformat(), "full": bool(input.full)},
+                # A turn compares the stamp with when its lease was taken.
+                {"requested_at": _request_stamp(), "full": bool(input.full)},
             )
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True)
 
@@ -1523,7 +1528,7 @@ async def request_full_sync(src: KnowledgeSource) -> None:
         state = await _read_state(fresh)
         if _full_request_waiting(state):
             return
-        await _update_state(fresh, state, {"requested_at": _now_iso(), "full": True})
+        await _update_state(fresh, state, {"requested_at": _request_stamp(), "full": True})
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:

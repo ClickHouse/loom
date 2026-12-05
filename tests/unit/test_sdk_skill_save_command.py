@@ -162,7 +162,10 @@ def test_apply_sends_zero_when_no_revision_is_given_and_prints_the_conflict(
     assert _save(folder, "--apply") == 0
     first = capsys.readouterr().out
     sha = server.store.rows[0]["content_sha256"]
-    assert first == f"saved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n"
+    assert first == (
+        f"saved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n"
+        "Waits for an administrator other than its author, signed in as a person.\n"
+    )
     (folder / "SKILL.md").write_text(SKILL_MD.format(body="A second cut."))
     server.calls.clear()
     # The skill holds revision 1. No read fills the number in: the save conflicts.

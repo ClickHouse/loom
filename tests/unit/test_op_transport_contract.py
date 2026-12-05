@@ -70,6 +70,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A content hash is 64 lower-case hex characters.
     "knowledge.suites.submit_results": {"content_sha256": "a" * 64},
     "knowledge.suites.results": {"content_sha256": "a" * 64},
+    # A rule's conditions state at least one selecting predicate.
+    "memory.copy_rule.set": {"conditions": {"pinned": True}},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
     # A worker profile is named by its opaque id and digest; a generation is decimal text.
