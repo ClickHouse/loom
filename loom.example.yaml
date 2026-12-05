@@ -4761,10 +4761,10 @@ settings:
   # Carries no user content. [live]
   # memory_exposure_ledger_enabled: true
 
-  # Read receipts in loom.read_receipts: one row per memory row or document chunk a
-  # read's answer carried, with the revision the read held (version and hash, never
-  # content or query text). Off stops new rows; stored ones expire by the table's TTL.
-  # [live]
+  # Read receipts in loom.read_receipts: one row per memory row, document chunk or
+  # namespace's skill a read's answer carried, with the revision the read held (version
+  # and hash, never content or query text). Off stops new rows; stored ones expire by
+  # the table's TTL. [live]
   # read_receipts_enabled: true
 
   # Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The

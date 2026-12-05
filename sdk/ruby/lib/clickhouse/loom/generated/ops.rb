@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 409
+      OP_COUNT = 413
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -216,6 +216,9 @@ module ClickHouse
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id entries contextualize detect_updates].freeze, %w[org namespace agent entries].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run].freeze, %w[org namespace agent].freeze),
+        "memory.copy_rule.delete" => OpSpec.new("memory.copy_rule.delete", "memory", "copy_rule_delete", true, false, "writer", "experimental", %w[org namespace rule_id].freeze, %w[org namespace rule_id].freeze),
+        "memory.copy_rule.list" => OpSpec.new("memory.copy_rule.list", "memory", "copy_rule_list", true, true, "viewer", "experimental", %w[org namespace rule_id].freeze, %w[org namespace].freeze),
+        "memory.copy_rule.set" => OpSpec.new("memory.copy_rule.set", "memory", "copy_rule_set", true, false, "writer", "experimental", %w[org namespace rule_id from_namespace conditions enabled].freeze, %w[org namespace rule_id from_namespace conditions].freeze),
         "memory.copy_to" => OpSpec.new("memory.copy_to", "memory", "copy_to", false, false, "writer", "experimental", %w[from_org from_namespace memory_key from_agent from_user_id from_session_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace memory_key to_namespace].freeze),
         "memory.cross_promote" => OpSpec.new("memory.cross_promote", "memory", "cross_promote", false, false, "viewer", "experimental", %w[from_org from_namespace from_memory_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace from_memory_id to_namespace].freeze),
         "memory.dedup_collapse" => OpSpec.new("memory.dedup_collapse", "memory", "dedup_collapse", true, false, "writer", "experimental", %w[org namespace prefix dry_run limit sample].freeze, %w[org namespace].freeze),
@@ -363,6 +366,7 @@ module ClickHouse
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
         "session.brief_save" => OpSpec.new("session.brief_save", "session", "brief_save", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key project repo branch head_sha checkout trigger events sections event_cursor if_revision use_llm].freeze, %w[org namespace agent].freeze),
         "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files].freeze, %w[org namespace files].freeze),
+        "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[org namespace name decision revision approved_sha256 note].freeze, %w[org namespace name decision].freeze),
         "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
         "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[org namespace namespace_scope kind state open_draft_only query limit cursor count_only].freeze, %w[org namespace].freeze),
@@ -1824,6 +1828,27 @@ module ClickHouse
           call_op("memory.consolidate", body, fields, request_options)
         end
 
+        # `memory.copy_rule.delete` (writer, writes, Idempotency-Key, experimental).
+        # Delete a copy rule. No memory is deleted.
+        # Required: org, namespace, rule_id.
+        def copy_rule_delete(body = nil, request_options: nil, **fields)
+          call_op("memory.copy_rule.delete", body, fields, request_options)
+        end
+
+        # `memory.copy_rule.list` (viewer, read-only, experimental).
+        # List the namespace's copy rules by id, or the one named.
+        # Required: org, namespace.
+        def copy_rule_list(body = nil, request_options: nil, **fields)
+          call_op("memory.copy_rule.list", body, fields, request_options)
+        end
+
+        # `memory.copy_rule.set` (writer, writes, Idempotency-Key, experimental).
+        # Save a copy rule in the namespace it writes into; a field left out stores its default.
+        # Required: org, namespace, rule_id, from_namespace, conditions.
+        def copy_rule_set(body = nil, request_options: nil, **fields)
+          call_op("memory.copy_rule.set", body, fields, request_options)
+        end
+
         # `memory.copy_to` (writer, writes, experimental).
         # Self-service copy of a memory into another namespace.
         # Required: from_org, from_namespace, memory_key, to_namespace.
@@ -2819,6 +2844,13 @@ module ClickHouse
         # Required: org, namespace, files.
         def check(body = nil, request_options: nil, **fields)
           call_op("skill.check", body, fields, request_options)
+        end
+
+        # `skill.decide` (admin, writes, Idempotency-Key, experimental).
+        # Publish or reject a revision of a namespace's skill, or archive the skill.
+        # Required: org, namespace, name, decision.
+        def decide(body = nil, request_options: nil, **fields)
+          call_op("skill.decide", body, fields, request_options)
         end
 
         # `skill.delete` (admin, writes, Idempotency-Key, experimental).

@@ -41,6 +41,8 @@ MISSING = {
     "unserved_content": "",
     "unserved_files": [],
     "author": "",
+    "approved_by": "",
+    "published_at": None,
     "contributors": [],
     "open_draft": None,
     "operations": [],

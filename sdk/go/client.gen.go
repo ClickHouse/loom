@@ -821,6 +821,12 @@ type ConversationUpdateInput = wire.ConversationUpdateInput
 // ConversationUpdateOutput is the response from conversation.update.
 type ConversationUpdateOutput = wire.ConversationUpdateOutput
 
+// CopyRule is a model used by Loom operations.
+type CopyRule = wire.CopyRule
+
+// CopyRuleConditions is a model used by Loom operations.
+type CopyRuleConditions = wire.CopyRuleConditions
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
 
@@ -1789,6 +1795,24 @@ type MemoryConsolidateOutput = wire.MemoryConsolidateOutput
 
 // MemoryConsolidateResult is a model used by Loom operations.
 type MemoryConsolidateResult = wire.MemoryConsolidateResult
+
+// MemoryCopyRuleDeleteInput is the request to memory.copy_rule.delete.
+type MemoryCopyRuleDeleteInput = wire.MemoryCopyRuleDeleteInput
+
+// MemoryCopyRuleDeleteOutput is the response from memory.copy_rule.delete.
+type MemoryCopyRuleDeleteOutput = wire.MemoryCopyRuleDeleteOutput
+
+// MemoryCopyRuleListInput is the request to memory.copy_rule.list.
+type MemoryCopyRuleListInput = wire.MemoryCopyRuleListInput
+
+// MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
+type MemoryCopyRuleListOutput = wire.MemoryCopyRuleListOutput
+
+// MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
+type MemoryCopyRuleSetInput = wire.MemoryCopyRuleSetInput
+
+// MemoryCopyRuleSetOutput is the response from memory.copy_rule.set.
+type MemoryCopyRuleSetOutput = wire.MemoryCopyRuleSetOutput
 
 // MemoryCopyToInput is the request to memory.copy_to.
 type MemoryCopyToInput = wire.MemoryCopyToInput
@@ -3067,6 +3091,12 @@ type SkillCheckOutput = wire.SkillCheckOutput
 
 // SkillCurrent is a model used by Loom operations.
 type SkillCurrent = wire.SkillCurrent
+
+// SkillDecideInput is the request to skill.decide.
+type SkillDecideInput = wire.SkillDecideInput
+
+// SkillDecideOutput is the response from skill.decide.
+type SkillDecideOutput = wire.SkillDecideOutput
 
 // SkillDeleteInput is the request to skill.delete.
 type SkillDeleteInput = wire.SkillDeleteInput
@@ -6696,6 +6726,44 @@ func (s MemoryService) Consolidate(ctx context.Context, opts ...Option[MemoryCon
 	return callOperation[MemoryConsolidateOutput](s.client, ctx, "memory.consolidate", in)
 }
 
+// CopyRuleDelete calls memory.copy_rule.delete.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) CopyRuleDelete(ctx context.Context, ruleID string, opts ...Option[MemoryCopyRuleDeleteInput]) (*MemoryCopyRuleDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.RuleID = ruleID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleDeleteOutput](s.client, ctx, "memory.copy_rule.delete", in)
+}
+
+// CopyRuleList calls memory.copy_rule.list.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) CopyRuleList(ctx context.Context, opts ...Option[MemoryCopyRuleListInput]) (*MemoryCopyRuleListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleListOutput](s.client, ctx, "memory.copy_rule.list", in)
+}
+
+// CopyRuleSet calls memory.copy_rule.set.
+func (s MemoryService) CopyRuleSet(ctx context.Context, in MemoryCopyRuleSetInput) (*MemoryCopyRuleSetOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleSetOutput](s.client, ctx, "memory.copy_rule.set", in)
+}
+
 // CopyTo calls memory.copy_to.
 func (s MemoryService) CopyTo(ctx context.Context, in MemoryCopyToInput) (*MemoryCopyToOutput, error) {
 	return callOperation[MemoryCopyToOutput](s.client, ctx, "memory.copy_to", in)
@@ -8724,6 +8792,17 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
+}
+
+// Decide calls skill.decide.
+func (s SkillService) Decide(ctx context.Context, in SkillDecideInput) (*SkillDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillDecideOutput](s.client, ctx, "skill.decide", in)
 }
 
 // Delete calls skill.delete.
