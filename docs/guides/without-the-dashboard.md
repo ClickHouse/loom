@@ -105,13 +105,15 @@ that namespace. The admin views need an org or platform admin.
 
 ## What a namespace needs from a person
 
-`loom curator status` reports, for a namespace you administer, its proposal queue, the
-facts that need a second look, the startup budget its guide and pinned facts spend, and
-the facts to pin or unpin. The dashboard shows the same report on the **Review queue**'s
-**Curator** tab.
+`loom curator status` reports, for a namespace you administer, whether the curator's
+scheduled pass runs there, its proposal queue, the facts that need a second look, the
+startup budget its guide and pinned facts spend, and the facts to pin or unpin. The
+dashboard shows the same report on the **Review queue**'s **Curator** tab.
 
 ```console
 $ loom curator status --namespace support
+curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 0, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
 flagged: 1
   Reported harmful (4): refund-window  fix with memory.update_by_id
@@ -124,7 +126,14 @@ unpin: 1
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
-It prints one line per section and one per finding: why the fact is listed, its key and
+The first line is the [state](../architecture/curator.md#whether-the-pass-runs): `off`,
+`deployment_off` (an operator has not turned the curator on for the deployment),
+`waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass
+is due. The second is the namespace's newest pass, when it has one: its run id, its
+start, how it ended and what it counted. A server on a build without the state prints
+neither.
+
+Then it prints one line per section and one per finding: why the fact is listed, its key and
 the operation that fixes it. No fact's value is printed. `--json` prints the
 `curator.status` answer, where each finding's `apply.args` holds the arguments of its
 write. For a `flagged` or `stale` fact they are its `memory_id` and the content hash the

@@ -3,10 +3,12 @@
   loom curator status --namespace support
   loom curator status --namespace support --json
 
-Prints one line per section and one per finding: why the fact is listed, its key and
-the operation that fixes it. The primer line gives the tokens the guide and the pinned
-facts spend of their startup budgets. No fact's value is printed. `--json` prints the
-operation's answer, which holds each write's arguments. The caller is a namespace admin.
+Prints whether the curator's scheduled pass runs in the namespace and how its newest
+pass ended, then one line per section and one per finding: why the fact is listed, its
+key and the operation that fixes it. The primer line gives the tokens the guide and the
+pinned facts spend of their startup budgets. No fact's value is printed. `--json` prints
+the operation's answer, which holds each write's arguments. The caller is a namespace
+admin.
 
 `loom curator mode`: whether the curator's scheduled pass reads a namespace.
 
@@ -137,6 +139,44 @@ def _line(text: object) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
+# What the state line says after each `state` of the answer. `{due}` is the answer's
+# `next_due_at`; a state this build has no words for is printed as its code alone.
+_STATES = {
+    "off": "no scheduled pass reads this namespace, and the findings are computed on every call",
+    "deployment_off": "an operator has not turned the curator on for this deployment",
+    "waiting": "the first pass is due {due}",
+    "overdue": "a pass was due {due} (the worker is behind or stopped)",
+    "failed": "the last pass failed, and the next is due {due}",
+    "ok": "the next pass is due {due}",
+}
+
+
+def _state(answer: Mapping[str, Any]) -> list[str]:
+    """The state line, then the newest pass's when the namespace has one. A server on a
+    build without the state sends none, and neither line is printed."""
+    state = answer.get("state")
+    if not state:
+        return []
+    mode = "" if state == "off" else f", mode {_line(answer.get('mode') or 'unknown')}"
+    words = _STATES.get(str(state), "").format(due=_line(answer.get("next_due_at")))
+    out = [f"curator: {_line(state)}{mode}" + (f"; {words}" if words else "")]
+    last = answer.get("last_pass")
+    if isinstance(last, Mapping):
+        outcome = f" ({_line(last['outcome'])})" if last.get("outcome") else ""
+        took = f", {_line(last['duration_ms'])} ms" if last.get("duration_ms") else ""
+        counts = last.get("counts")
+        counted = (
+            "; counted " + ", ".join(f"{_line(k)} {_line(v)}" for k, v in counts.items())
+            if isinstance(counts, Mapping) and counts
+            else ""
+        )
+        out.append(
+            f"last pass: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
+            f"{_line(last.get('status'))}{outcome}{took}{counted}"
+        )
+    return out
+
+
 def _proposals(section: Mapping[str, Any]) -> list[str]:
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
@@ -175,8 +215,9 @@ def _primer(section: Mapping[str, Any]) -> list[str]:
 
 
 def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
-    """The report as lines: each section the answer holds, then its findings."""
-    out: list[str] = []
+    """The report as lines: the state and the newest pass, then each section the
+    answer holds with its findings."""
+    out = _state(answer)
     listed = 0
     for name in _SECTIONS:
         section = answer.get(name)

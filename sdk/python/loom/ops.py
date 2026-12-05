@@ -9979,14 +9979,32 @@ class CuratorStatusBody(TypedDict, total=False):
 
 
 class CuratorStatusOutput(TypedDict, total=False):
-    "Each section asked for; a section not asked for is null."
+    "Whether the curator's scheduled pass runs in the namespace, with its newest pass,"
 
+    mode: NotRequired[str]
+    state: NotRequired[
+        Optional[Literal["off", "deployment_off", "waiting", "ok", "failed", "overdue"]]
+    ]
+    next_due_at: NotRequired[Optional[str]]
+    last_pass: NotRequired[Optional["CuratorLastPass"]]
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFindings"]]
     stale: NotRequired[Optional["CuratorFindings"]]
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
     unpin: NotRequired[Optional["CuratorFindings"]]
+
+
+class CuratorLastPass(TypedDict, total=False):
+    "The namespace's newest scheduled pass, from its row of the run ledger."
+
+    run_id: Required[str]
+    started_at: Required[str]
+    status: Required[str]
+    outcome: Required[str]
+    duration_ms: Required[int]
+    mode: Required[str]
+    counts: NotRequired[dict[str, int]]
 
 
 class CuratorProposals(TypedDict, total=False):

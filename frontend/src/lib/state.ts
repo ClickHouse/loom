@@ -107,7 +107,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Library also carries the place it shows (`?collection=`, or `?place=all`).
   knowledge: ["doc", "collection", "place"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
-  runs: ["run"],
+  // The Runs page also carries its agent filter, so a link opens on one agent's runs.
+  runs: ["run", "agent"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -263,8 +264,9 @@ function linkedAgent(key: string): string {
   return "*";
 }
 
-// The URL keys that name an object of one namespace: a switch drops them.
-const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", ...HANDOFF_QUERY_KEYS];
+// The URL keys that name an object of one namespace: a switch drops them. The Runs page's
+// agent filter goes with them: another namespace's list starts on every agent.
+const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "agent", ...HANDOFF_QUERY_KEYS];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];

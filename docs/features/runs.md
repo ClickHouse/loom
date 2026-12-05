@@ -515,6 +515,12 @@ over a namespace, so the ledger shows when the curator looked and how the pass e
 `agent` is a label any caller's `run.begin` can carry. A row is a pass when its
 `run_id` has the reserved shape.
 
+In the dashboard, `/runs?namespace=<namespace>&agent=loom-curator` lists a namespace's
+passes: the Runs page starts its agent filter from `agent`, and then shows runs with no
+memory activity as well, since a pass has none. The page's default list hides such runs,
+so it leaves passes out. A pass is drawn with its run id where another run with no memory
+activity says so, and its replay has no note about memory activity and no grade.
+
 ## A link to a run
 
 In the dashboard, `/runs?namespace=<namespace>&run=<run_id>` opens that run's replay. The
@@ -523,6 +529,11 @@ address holds the namespace and the run id, and nothing the run recorded.
 The Runs page keeps the open run in its address: opening a run writes `run`, closing it
 removes it, and neither adds a history entry. A reload reopens the run, and so does Back
 from a document or the recall history opened from it. Switching namespace removes `run`.
+
+The page keeps its agent filter in the address too: picking an agent writes `agent`,
+**Every agent** and **Clear filters** remove it, and so does switching namespace. An
+address that names an agent opens the page on that agent's runs, with the runs that have
+no memory activity shown.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read
