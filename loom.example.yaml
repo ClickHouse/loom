@@ -889,8 +889,7 @@ settings:
   # self_signup_org: "dev"
 
   # The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII
-  # address (an international domain in its xn-- form; quote a display name with `,` or
-  # `;`), else refused at load. Empty, or with no smtp_url or public_base_url, sends
+  # address (quote a display name with `,` or `;`), else refused at load. Empty sends
   # none. [restart]
   # mail_from: ""
 

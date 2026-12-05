@@ -1171,6 +1171,10 @@ async def test_a_link_its_maker_was_erased_from_during_a_failed_grant_stays_clos
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     secret = secret_of((await invite("robin@example.com")).link_path)
+    # A lower role robin holds already, which the link's retry must not answer.
+    world.grants.append(
+        (GrantsCreateInput(org="o", namespace="ns", subject="robin", role="viewer"), None)
+    )
 
     async def erased_meanwhile(*_a: Any, **_k: Any) -> None:
         await mod.forget_maker("o", "admin-ann")
@@ -1181,7 +1185,9 @@ async def test_a_link_its_maker_was_erased_from_during_a_failed_grant_stays_clos
     with pytest.raises(BackendUnavailableError):
         await accept(secret)
     stored = world.invites[domain.invite_id(secret)]
-    assert (stored.state, stored.created_by) == ("accepted", "")
+    assert (stored.state, stored.created_by, stored.accepted_by) == ("accepted", "", "")
+    with pytest.raises(NotFoundError, match="used, cancelled or expired"):
+        await accept(secret)
 
 
 @pytest.mark.asyncio

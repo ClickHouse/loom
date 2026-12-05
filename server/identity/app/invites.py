@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -419,7 +418,7 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
         else:
             # Closed meanwhile (a cancel, or an erasure that took the maker off): it stays
             # closed, and names no accepter, since no grant landed.
-            await invites_repo.put(replace(current, accepted_by="", changed_at=datetime.now(UTC)))
+            await invites_repo.put(current.unclaimed(datetime.now(UTC)))
 
 
 def invite_audit_subject(input: GrantsInviteInput, response: dict[str, Any]) -> dict[str, Any]:

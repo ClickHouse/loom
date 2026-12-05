@@ -54,6 +54,10 @@ class Invite:
     def cancelled(self, at: datetime) -> Invite:
         return replace(self, state="cancelled", changed_at=at)
 
+    def unclaimed(self, at: datetime) -> Invite:
+        """Naming no accepter: one whose grant never landed, on a link closed meanwhile."""
+        return replace(self, accepted_by="", changed_at=at)
+
     def forgotten(self, at: datetime) -> Invite:
         """Its maker's name taken off, and closed if it was open."""
         state = "cancelled" if self.state == "open" else self.state
