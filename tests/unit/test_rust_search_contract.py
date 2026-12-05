@@ -45,7 +45,7 @@ def test_selected_contracts_and_default_fixtures_are_generated_without_a_toolcha
 
 
 def test_mod_rs_declares_each_wire_model_file_and_none_nears_the_scan_limit() -> None:
-    """Half the 2 MiB per file the code-scanning job extracts: a group past it splits."""
+    """Half the 2 MiB per file the code-scanning job extracts: a group past it must be split."""
     files = sorted((ROOT / "sdk/rust/src/wire_models").glob("*.rs"))
     head = (ROOT / "sdk/rust/src/wire_models/mod.rs").read_text()
     declared = re.findall(r"^mod (\w+);$", head, flags=re.M)

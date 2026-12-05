@@ -826,7 +826,7 @@ def build_modules() -> dict[Path, str]:
     for name, declaration in em.declarations.items():
         parts.setdefault(groups[name], []).append(declaration)
     for group in parts:
-        if not re.fullmatch(r"[a-z][a-z0-9_]*", group) or group in KEYWORDS | {"tests"}:
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", group) or group in KEYWORDS:
             raise ValueError(f"op group {group!r} is no Rust module name")
     mods = "".join(f"mod {group};\npub use {group}::*;\n" for group in sorted(parts))
     files = {TARGET / "mod.rs": rustfmt(head + mods + "\n".join(em.defaults) + "\n")}
@@ -946,16 +946,10 @@ def main(argv: list[str] | None = None) -> int:
             build_fixture(), check=args.check
         )
     selected = tuple(args.ops) if args.ops is not None else None
+    modules = build_modules() if args.out is None else {}
     if args.out is not None:
         artifacts = [(args.out, build(selected))]
     else:
-        modules = build_modules()
-        # A group no op names any more leaves a file nothing declares.
-        for path in sorted(set(TARGET.glob("*.rs")) - set(modules)):
-            if args.check:
-                print(f"{path.relative_to(ROOT)} is stale: run {COMMAND}", file=sys.stderr)
-                return 1
-            path.unlink()
         artifacts = [*modules.items()]
         artifacts += [
             (ROOT / "sdk/rust/src/operations.rs", build_client(selected=selected)),
@@ -965,9 +959,19 @@ def main(argv: list[str] | None = None) -> int:
             ),
             (ROOT / "sdk/rust/tests/registry_contracts.rs", build_contract_tests(selected)),
         ]
-    return max(
+    status = max(
         GeneratedFile(path, COMMAND).sync(text, check=args.check) for path, text in artifacts
     )
+    # A group no op names any more leaves a file nothing declares. Removed after the
+    # writes, which refuse a foreign checkout first.
+    for path in sorted(set(TARGET.glob("*.rs")) - set(modules)) if modules else []:
+        if args.check:
+            print(f"{path.relative_to(ROOT)} is stale: run {COMMAND}", file=sys.stderr)
+            status = 1
+        else:
+            path.unlink()
+            print(f"removed {path.relative_to(ROOT)}")
+    return status
 
 
 if __name__ == "__main__":

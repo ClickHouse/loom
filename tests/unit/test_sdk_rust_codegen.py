@@ -1,5 +1,6 @@
 """Rust selection and schema errors must be detected before replacing an artifact."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -469,3 +470,35 @@ def test_registered_factory_defaults_match_server_values() -> None:
     assert set(gen.factory_defaults()) <= checked | {
         ("InspectSettings", "extraction_instructions_refs")
     }
+
+
+def test_a_group_file_no_op_names_is_reported_by_check_and_removed_by_a_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    every = gen.selected_operations
+    monkeypatch.setattr(gen, "selected_operations", lambda selected=None: every(CONVENIENCE_OPS))
+    monkeypatch.setattr(gen, "build_client", lambda **_: "")
+    monkeypatch.setattr(gen, "build_contract_tests", lambda *_: "")
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    monkeypatch.setattr(gen, "ROOT", tmp_path)
+    monkeypatch.setattr(gen, "TARGET", tmp_path / "wire_models")
+    gone = tmp_path / "wire_models" / "gone.rs"
+    gone.parent.mkdir()
+    gone.write_text("// a group no op names\n")
+    assert gen.main([]) == 0 and not gone.exists()
+    head = (tmp_path / "wire_models" / "mod.rs").read_text()
+    declared = re.findall(r"^mod (\w+);$", head, flags=re.M)
+    assert declared == sorted(p.stem for p in gone.parent.glob("*.rs") if p.stem != "mod")
+    assert gen.main(["--check"]) == 0
+    gone.write_text("// a group no op names\n")
+    assert gen.main(["--check"]) == 1 and gone.exists()
+
+
+def test_an_op_group_that_is_no_rust_module_name_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    em = gen.Emitter()
+    em.declarations["Thing"] = "pub struct Thing;"
+    monkeypatch.setattr(gen, "emit", lambda selected=None: ("", em, {"Thing": "type"}))
+    with pytest.raises(ValueError, match="no Rust module name"):
+        gen.build_modules()
