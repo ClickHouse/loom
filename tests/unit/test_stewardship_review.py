@@ -37,7 +37,7 @@ from server.memory.store import stewardship as store
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_memory_verify import _row
-from tests.unit.test_stewardship_assign import ANA, BO, NS, ORG, _get, _World
+from tests.unit.test_stewardship_assign import ANA, BO, NS, ORG, Postgres, _get, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
 
 KEY = "glossary/sla"
@@ -489,6 +489,24 @@ async def test_a_review_needs_an_item_under_stewardship_with_a_reviewable_head(
         await _review(sha)
     assert message in refused.value.message
     assert memory.log == written and _reviews(world) == []
+
+
+@pytest.mark.usefixtures("as_ana")
+async def test_a_review_of_a_head_clickhouse_trails_asks_for_a_retry(
+    world: _World, memory: _Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority another review's attestation commits after this
+    call's wait for ClickHouse began, so ClickHouse serves no row for the live memory.
+    The call answers a retryable 503, never the 422 of a memory that is gone, and writes
+    nothing."""
+    await _assign()
+    postgres = Postgres(monkeypatch, KEY)
+    postgres.published = 7
+    with pytest.raises(OverloadedError, match="changed while its state was read") as retry:
+        await _review(memory.sha)
+    assert retry.value.status_code == 503 and retry.value.extra["retry_after_s"] == 1
+    assert memory.log == ["assign"] and _reviews(world) == []
+    assert memory.verification == "none"
 
 
 @pytest.mark.usefixtures("as_ana")

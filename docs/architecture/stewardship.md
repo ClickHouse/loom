@@ -65,6 +65,10 @@ with the whole namespace as its scope (`stewardship_heads` in
 `server/memory/app/stewardship.py`). A head is reviewable when the row is live, shared,
 served by the namespace, not of high sensitivity and at most 16,384 bytes. Under the
 Postgres memory authority the read waits until ClickHouse holds what was committed.
+ClickHouse can still trail the authority's head of a key: a write committed after the
+wait began, or one whose delivery is parked. Such a memory is live: its head is read
+once more, and while ClickHouse still trails, the call answers 503 with a one-second
+retry, never `missing`.
 
 The first rule that holds is the state:
 
@@ -203,6 +207,7 @@ an admin ends it. Loom deletes only what its writer asked to delete.
 | The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                       |
 | A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing. |
 | ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                     |
+| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. A parked delivery answers it until it lands.     |
 | The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                             |
 
 ## Rolling upgrades

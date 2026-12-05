@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from server.core import pg
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -24,8 +25,11 @@ from server.memory.api.models_stewardship import (
 )
 from server.memory.app import stewardship as app
 from server.memory.domain import stewardship as rules
+from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
+from server.memory.store.reads import live_revisions
 from server.operations.base import Role
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
 
@@ -639,6 +643,78 @@ async def test_a_row_revised_between_the_two_reads_is_read_again(world: _World) 
     finally:
         app.live_revisions = world.live_revisions  # type: ignore[assignment]
     assert reads == 2
+
+
+class Postgres:
+    """The Postgres authority over the real `live_revisions`: `heads` holds the
+    authority's live head of the item's key, `published` is the version of that row
+    ClickHouse holds, and nothing is behind when a read waits for ClickHouse."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, key: str = "glossary/sla") -> None:
+        self.key = key
+        self.heads: dict[tuple[str, ...], dict[str, Any]] = {
+            (ORG, NS, "-", "-", "-", key): {
+                "version": 8,
+                "value": "A promise.",
+                "redacted_at": None,
+            }
+        }
+        self.published = 8
+        self.ch = RecordingCH().on("FROM loom.memory FINAL", lambda _sql, _params: [self._row()])
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
+        monkeypatch.setattr(pg_memory, "unsearchable_through", self._nothing_behind)
+        monkeypatch.setattr(app, "live_revisions", self._live_revisions)
+
+    def _row(self) -> dict[str, Any]:
+        return {
+            "memory_key": self.key,
+            "id": "00000000-0000-0000-0000-0000000000a1",
+            "version": self.published,
+            "sensitivity": "low",
+            "value_len": 10,
+            "redacted": 0,
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_type": "fact",
+            "source_class": "asserted",
+            "updated_at": datetime(2026, 1, 1),
+            "status": "active",
+        }
+
+    async def _heads_by_keys(
+        self, keys: Sequence[tuple[str, ...]], **_: Any
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {k: self.heads[k] for k in keys if k in self.heads}
+
+    async def _nothing_behind(self, *_: Any, **__: Any) -> dict[str, int]:
+        return {}
+
+    async def _live_revisions(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
+        return await live_revisions(org, ns, ch=self.ch, **kw)  # type: ignore[arg-type]
+
+
+async def test_a_head_clickhouse_trails_is_read_again_and_never_reads_missing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a write that commits after the wait for ClickHouse
+    began leaves ClickHouse one version behind, and `live_revisions` serves no row for a
+    key whose ClickHouse row is not the authority's head. The memory is live: the item
+    is read once more, asks for a retry while ClickHouse trails, and reads its state
+    once ClickHouse holds the head. Only a key the authority holds no live head of reads
+    `missing`."""
+    await _assign(steward=ANA, review_every_days=90)
+    postgres = Postgres(monkeypatch)
+    postgres.published = 7
+    with pytest.raises(OverloadedError, match="changed while its state was read") as retry:
+        await _list()
+    assert retry.value.extra["retry_after_s"] == 1
+    assert len(postgres.ch.calls) == 2
+    postgres.published = 8
+    assert [i.state for i in (await _list()).items] == ["never_reviewed"]
+    postgres.heads.clear()
+    assert [i.state for i in (await _list()).items] == ["missing"]
 
 
 def _event(key: str, event: str, at: str, **cols: Any) -> str:

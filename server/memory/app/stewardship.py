@@ -30,6 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import aliases, context, revocation, sharing
+from server.core import pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -65,6 +66,7 @@ from server.memory.app.search import pg_validation
 from server.memory.app.verify import current_content_sha256, handle_memory_verify
 from server.memory.domain import stewardship as rules
 from server.memory.domain import trust
+from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
 from server.memory.store.reads import live_revisions
 from server.operations.base import Role
@@ -110,8 +112,10 @@ async def stewardship_heads(
     refusal of an assign and the `missing` of a list cannot disagree. Only a row the
     namespace shares is a target. Under the Postgres authority the read waits for
     ClickHouse to hold what was committed and fails with that 503 past the wait, never
-    with a wrong state. A row revised between the two reads of `live_revisions` is read
-    once more; still without a hash, the call asks for a retry."""
+    with a wrong state. A target is unsettled when its row was revised between the two
+    reads of `live_revisions`, or when ClickHouse trails the authority's live head of
+    its key (`_trailing`). It is read once more; still unsettled, the call asks for a
+    retry."""
     if not targets:
         return {}
     async with pg_validation.published_reads(org, [namespace]):
@@ -137,7 +141,24 @@ async def _heads_once(
         hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
     )
     by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
-    return {t: rules.head_of(by_target.get(t)) for t in targets}
+    heads = {t: rules.head_of(by_target.get(t)) for t in targets}
+    for t in await _trailing(org, namespace, [t for t in targets if t not in by_target]):
+        heads[t] = None
+    return heads
+
+
+async def _trailing(org: str, namespace: str, unread: Sequence[HeadKey]) -> list[HeadKey]:
+    """The targets among `unread`, which `live_revisions` served no row for, whose key
+    the Postgres authority holds a live head of. A write that commits after the wait
+    for ClickHouse began, or one whose delivery is parked, leaves ClickHouse an older
+    version of the key or none, and `live_revisions` drops a row that is not the
+    authority's head: the memory is live, so its head is unsettled, not absent. Empty
+    on the ClickHouse authority."""
+    if not unread or not pg.enabled():
+        return []
+    keys = {(org, namespace, agent, "-", "-", key): (agent, key) for agent, key in unread}
+    held = await pg_memory.heads_by_keys(list(keys))
+    return [target for key, target in keys.items() if key in held]
 
 
 @dataclass(frozen=True)
