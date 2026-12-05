@@ -1604,6 +1604,24 @@ type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOut
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
 
+// KnowledgeSuitesGetInput is the request to knowledge.suites.get.
+type KnowledgeSuitesGetInput = wire.KnowledgeSuitesGetInput
+
+// KnowledgeSuitesGetOutput is the response from knowledge.suites.get.
+type KnowledgeSuitesGetOutput = wire.KnowledgeSuitesGetOutput
+
+// KnowledgeSuitesListInput is the request to knowledge.suites.list.
+type KnowledgeSuitesListInput = wire.KnowledgeSuitesListInput
+
+// KnowledgeSuitesListOutput is the response from knowledge.suites.list.
+type KnowledgeSuitesListOutput = wire.KnowledgeSuitesListOutput
+
+// KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
+type KnowledgeSuitesPublishInput = wire.KnowledgeSuitesPublishInput
+
+// KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
+type KnowledgeSuitesPublishOutput = wire.KnowledgeSuitesPublishOutput
+
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
 
@@ -3091,6 +3109,15 @@ type SourceRef = wire.SourceRef
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
+
+// SuiteCase is a model used by Loom operations.
+type SuiteCase = wire.SuiteCase
+
+// SuiteHead is a model used by Loom operations.
+type SuiteHead = wire.SuiteHead
+
+// SuiteOrigin is a model used by Loom operations.
+type SuiteOrigin = wire.SuiteOrigin
 
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
@@ -6264,6 +6291,44 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
+}
+
+// SuitesGet calls knowledge.suites.get.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesGet(ctx context.Context, suite string, opts ...Option[KnowledgeSuitesGetInput]) (*KnowledgeSuitesGetOutput, error) {
+	in := applyOptions(opts)
+	in.Suite = suite
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesGetOutput](s.client, ctx, "knowledge.suites.get", in)
+}
+
+// SuitesList calls knowledge.suites.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesList(ctx context.Context, opts ...Option[KnowledgeSuitesListInput]) (*KnowledgeSuitesListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesListOutput](s.client, ctx, "knowledge.suites.list", in)
+}
+
+// SuitesPublish calls knowledge.suites.publish.
+func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesPublishInput) (*KnowledgeSuitesPublishOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesPublishOutput](s.client, ctx, "knowledge.suites.publish", in)
 }
 
 // Synthesize calls knowledge.synthesize.

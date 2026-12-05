@@ -47,6 +47,7 @@ async def handle_gap_draft(input: KnowledgeGapsDraftInput) -> KnowledgeGapsDraft
         kind="knowledge_gap",
         resource_id=input.gap_id,
         evidence={"queries": queries},
+        rests_on={"gap_id": input.gap_id},
         supporters=minimum,
         still_valid=valid,
     )

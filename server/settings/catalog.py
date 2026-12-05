@@ -6679,6 +6679,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query_history.list": 250,
     "knowledge.query_history.remove": 1000,
     "knowledge.gaps.list": 300,
+    # A publish takes the claim on the namespace's suites, reads every suite's current
+    # selection and this suite's cases, and inserts one row; a read is one aggregate over
+    # the namespace's rows, and a get also checks its cases' origin runs in one read.
+    "knowledge.suites.publish": 800,
+    "knowledge.suites.get": 400,
+    "knowledge.suites.list": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,

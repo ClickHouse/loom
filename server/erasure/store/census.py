@@ -431,6 +431,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", "1", None, "skills.delete", None),
+    # A namespace's regression suites: cases its administrators wrote, which quote the
+    # expected answers. No user axis: a user's erasure does not reach a case.
+    Substrate("loom.knowledge_suites", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace, no user axis.
     Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),

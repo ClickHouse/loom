@@ -53,6 +53,10 @@ A definition's value is a JSON object, which `memory.set` stores whole in `value
 | `body`     | The definition's text.                                                      |
 | `rests_on` | What it is based on: for query history, the SQL and its tables and columns. |
 
+The tables and columns of a query-history `rests_on` are the ones the source's query
+log recorded for the SQL, marked `lists_from: "query_log"` and flagged when a list is
+cut ([what a draft rests on](../architecture/definition-drafts.md#what-a-draft-rests-on)).
+
 The admin who promotes a definition answers for it (`promoted_by`, stamped from the
 token); the value names no owner, so it holds no person's name for an erasure to miss.
 

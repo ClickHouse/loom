@@ -1072,6 +1072,18 @@
               "body",
               "options"
             ],
+            "suites_get": [
+              "body",
+              "options"
+            ],
+            "suites_list": [
+              "body",
+              "options"
+            ],
+            "suites_publish": [
+              "body",
+              "options"
+            ],
             "synthesize": [
               "body",
               "options"

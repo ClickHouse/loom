@@ -1153,6 +1153,66 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `source_id` | `UUID \| None` | The new source's ID on `ok`. |
 | `name` | `str \| None` | The new source's name on `ok`. |
 
+## `knowledge.suites.get`
+
+One revision of a suite with its cases; the current one by default.
+
+`POST /v1/knowledge.suites.get` · MCP `loom_knowledge_suites_get` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite to read, by name. |
+| `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current one. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when the suite or the revision does not exist. |
+| `revision` | `int` | The revision read; 0 when it does not exist. |
+| `memory_keys` | `list[str]` | The exact memory keys the revision covers. |
+| `memory_key_prefixes` | `list[str]` | The prefixes of memory keys the revision covers. |
+| `cases` | `list[SuiteCase]` | The revision's cases, sorted by id. |
+| `written_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that published the revision. |
+| `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
+
+## `knowledge.suites.list`
+
+The current revision of every suite of the namespace, with no case text or id.
+
+`POST /v1/knowledge.suites.list` · MCP `loom_knowledge_suites_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `suites` | `list[_SuiteHead]` | The current revision of every suite of the namespace, by name; no case text or id. |
+
+## `knowledge.suites.publish`
+
+Publish one frozen revision of a namespace's regression suite: the memory keys and key prefixes it covers, and the cases a change to those keys must not break.
+
+`POST /v1/knowledge.suites.publish` · MCP `loom_knowledge_suites_publish` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite's name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters. |
+| `expected_revision` | `int` | required | The revision this document was made from; 0 creates the suite. |
+| `memory_keys` | `list[str]` | required | Exact memory keys the suite covers, at most 200. |
+| `memory_key_prefixes` | `list[str]` | required | Prefixes of memory keys the suite covers, at most 50. |
+| `cases` | `list[SuiteCase]` | required | The whole set of cases of the new revision, at most 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `written` | `bool` | True when this call wrote a new revision. |
+| `conflict` | `bool` | True when the suite moved past `expected_revision` and this document differs from its current one: nothing was written. |
+| `revision` | `int` | The suite's current revision after the call, which the next publish passes as `expected_revision`. |
+
 ## `knowledge.synthesize`
 
 Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the…

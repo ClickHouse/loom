@@ -70,6 +70,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
     "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
     "items": {list: [{"id": "doc:canary"}]},
+    # knowledge.suites.publish: the gate refuses it before any rule on the document.
+    "memory_key_prefixes": {list: []},
+    "cases": {list: []},
 }
 
 

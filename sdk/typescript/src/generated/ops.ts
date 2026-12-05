@@ -5364,6 +5364,72 @@ export interface KnowledgeSourceWorkerRegisterOutput {
   name?: string | null;
 }
 
+export interface KnowledgeSuitesGetInput {
+  org: string;
+  namespace: string;
+  suite: string;
+  revision?: number;
+}
+
+export interface SuiteCase {
+  case_id: string;
+  kind: "expect" | "decline" | "must_not_state";
+  prompt: string;
+  expectation?: string;
+  withdrawn?: string;
+  origin?: SuiteOrigin[];
+}
+
+export interface SuiteOrigin {
+  namespace: string;
+  run_id: string;
+}
+
+export interface KnowledgeSuitesGetOutput {
+  found: boolean;
+  revision?: number;
+  memory_keys?: string[];
+  memory_key_prefixes?: string[];
+  cases?: SuiteCase[];
+  written_by?: string;
+  written_at?: string | null;
+}
+
+export interface KnowledgeSuitesListInput {
+  org: string;
+  namespace: string;
+}
+
+export interface SuiteHead {
+  suite: string;
+  revision: number;
+  memory_keys: string[];
+  memory_key_prefixes: string[];
+  case_counts: Record<string, number>;
+  written_by: string;
+  written_at: string; // date-time
+}
+
+export interface KnowledgeSuitesListOutput {
+  suites?: SuiteHead[];
+}
+
+export interface KnowledgeSuitesPublishInput {
+  org: string;
+  namespace: string;
+  suite: string;
+  expected_revision: number;
+  memory_keys: string[];
+  memory_key_prefixes: string[];
+  cases: SuiteCase[];
+}
+
+export interface KnowledgeSuitesPublishOutput {
+  written: boolean;
+  conflict?: boolean;
+  revision: number;
+}
+
 export interface KnowledgeSynthesizeInput {
   org: string;
   namespace: string;
@@ -11837,6 +11903,9 @@ export type OpName =
   | "knowledge.source.worker_preview"
   | "knowledge.source.worker_profiles"
   | "knowledge.source.worker_register"
+  | "knowledge.suites.get"
+  | "knowledge.suites.list"
+  | "knowledge.suites.publish"
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
@@ -12240,6 +12309,9 @@ export interface OpMap {
   "knowledge.source.worker_preview": { input: KnowledgeSourceWorkerPreviewInput; output: KnowledgeSourceWorkerPreviewOutput };
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
   "knowledge.source.worker_register": { input: KnowledgeSourceWorkerRegisterInput; output: KnowledgeSourceWorkerRegisterOutput };
+  "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
+  "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
+  "knowledge.suites.publish": { input: KnowledgeSuitesPublishInput; output: KnowledgeSuitesPublishOutput };
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
@@ -12643,6 +12715,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_preview", group: "knowledge", method: "sourceWorkerPreview", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.source.worker_register", group: "knowledge", method: "sourceWorkerRegister", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -12869,4 +12944,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 400;
+export const GENERATED_OP_COUNT = 403;
