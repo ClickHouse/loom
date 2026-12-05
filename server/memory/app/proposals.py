@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
+from server.core.repo_base import query_all_sliced
 from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.app import webhooks
@@ -114,14 +115,15 @@ async def graded_counts(
     ch: Any, org: str, namespace: str, keys: list[str], scope: ReadFilters
 ) -> dict[str, GradedCounts]:
     """Graded runs inside `scope` that relied on each key: `memories_used` of every
-    such run with a pass / fail grade. One statement; a run counts once per key."""
+    such run with a pass / fail grade. A run counts once per key. The keys are bound a
+    slice at a time, so a full listing of long keys stays under the field limit; a key
+    is in one slice, which answers its whole count."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return {}
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": wanted}
-    rows = await ch.query_all(
-        f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key", params=params
-    )
+    sql = f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key"
+    rows = await query_all_sliced(ch, sql, params, "keys")
     return {
         str(r["key"]): GradedCounts(
             passes=int(r.get("passes") or 0),

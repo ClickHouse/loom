@@ -536,9 +536,12 @@ async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
     from server.memory.app import proposals_ops
 
     class CH:
-        async def query_all(self, sql, **kwargs):
-            if "substring(value" in sql:
-                return [{"memory_key": "p", "mid": "m", "content_sha256": _HASH.encode()}]
+        async def query_all(self, sql, params=None, **kwargs):
+            # The locate answers the stored hash; the reads beside it answer nothing.
+            if "content_sha256" in sql:
+                return [
+                    {"memory_key": "p", "mid": "m", "version": 1, "content_sha256": _HASH.encode()}
+                ]
             return []
 
     async def policy(*args, **kwargs):
