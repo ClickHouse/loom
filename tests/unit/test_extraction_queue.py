@@ -973,6 +973,65 @@ async def test_a_replay_that_made_no_model_call_writes_no_ledger_row(
     assert (res.skipped, emitted) == (1, [])
 
 
+# ---------------------------------------------------------------- prompt cache lifetime
+
+
+class _Messages:
+    """Stands in for the shared HTTP client: records each Messages API request body."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def post(self, url: str, *, json: dict[str, Any], **_kw: Any) -> httpx.Response:
+        self.sent.append(json)
+        reply = {
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
+
+
+async def _replayed_and_inline_cache_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[dict[str, str]]:
+    """The cache breakpoint of a model call one replay makes, then of the same call made
+    outside the worker."""
+    from server.llm import anthropic as anthropic_mod
+    from server.llm import traits
+    from server.memory.app.extract import handler as extract_handler_mod
+
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    http = _Messages()
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: http)
+    _ledger(monkeypatch)
+    ch = StubCH()
+    ch.query_all_returns = [[_session_row("org-a", "one", "s1")]]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    client = anthropic_mod.AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    async def _extracts(inp: Any, **_kw: Any) -> Any:
+        await client.complete("extraction instructions", "one session")
+        return SimpleNamespace(written=[1])
+
+    monkeypatch.setattr(extract_handler_mod, "handle_memory_set_from_messages", _extracts)
+    assert (await worker.run_pass(worker.ExtractionQueueConfig())).done_count == 1
+    await client.complete("extraction instructions", "an inline call")
+    return [body["system"][0]["cache_control"] for body in http.sent]
+
+
+@pytest.mark.asyncio
+async def test_a_replays_model_call_asks_for_the_one_hour_cache_and_a_call_outside_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replays of different sessions share the prompt prefix and start minutes apart, past
+    the provider's five-minute default; every other caller keeps that default."""
+    assert await _replayed_and_inline_cache_controls(monkeypatch) == [
+        {"type": "ephemeral", "ttl": "1h"},
+        {"type": "ephemeral"},
+    ]
+
+
 # ---------------------------------------------------------------- held, backoff, TTL
 
 
