@@ -16464,6 +16464,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    order: NotRequired[Literal["newest", "oldest"]]
     count_only: NotRequired[bool]
 
 
@@ -16475,6 +16476,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    order: NotRequired[Literal["newest", "oldest"]]
     count_only: NotRequired[bool]
 
 

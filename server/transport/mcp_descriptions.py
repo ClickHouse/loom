@@ -924,6 +924,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
+        "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
     ),
     "memory.proposal_decide": (

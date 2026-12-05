@@ -128,6 +128,23 @@ function showLinkedHeld(key: string, rows: MemoryProposal[]): (late: Listed | Er
     });
 }
 
+/** A list read that stays out until `settle` answers it; `settle` resolves once the panel
+ *  has taken the answer. */
+function held(): { answer: Promise<Listed>; settle: (late: Listed) => Promise<void> } {
+  let resolve: (late: Listed) => void = () => {};
+  const answer = new Promise<Listed>((r) => {
+    resolve = r;
+  });
+  return {
+    answer,
+    settle: (late) =>
+      act(async () => {
+        resolve(late);
+        await answer;
+      }),
+  };
+}
+
 /** The notice that says `words`, by its live region. */
 async function notice(words: string): Promise<HTMLElement> {
   const region = (await screen.findByText(words)).closest<HTMLElement>("[role='status']");
@@ -274,6 +291,64 @@ describe("ProposalsPanel", () => {
     cleanup();
     await show([P, { ...P, memory_id: "m2", memory_key: "standup_time" }]);
     expect(screen.getByText("2 proposals")).toBeInTheDocument();
+  });
+
+  it("the toggle lists the oldest first", async () => {
+    // Fails when the toggle asks for no order, when the rows stay the newest, or when the
+    // count names another end of the queue than the one the rows on screen came from.
+    const waited = { ...P, memory_id: "m9", memory_key: "backup_window", value_preview: "Backups run nightly" };
+    const oldestRead = held();
+    vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+      opts?.order === "oldest" ? oldestRead.answer : Promise.resolve({ proposals: [P], total: 140 }),
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    const [newest, oldest] = ["Newest first", "Oldest first"].map((name) =>
+      within(within(bar).getByRole("group", { name: "Proposal order" })).getByRole("button", { name }),
+    );
+    expect(newest).toHaveAttribute("aria-pressed", "true");
+    expect(oldest).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(oldest);
+    expect(oldest).toHaveAttribute("aria-pressed", "true");
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "oldest" });
+    // Until that read answers the rows on screen are the newest, and the count says so.
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    await oldestRead.settle({ proposals: [waited], total: 140 });
+    expect(within(bar).getByText("the oldest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "backup_window" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "deploy_window" })).toBeNull();
+    expect(screen.queryByText(/not available on this deployment/)).toBeNull();
+
+    await userEvent.click(newest);
+    expect(await within(bar).findByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(newest).toHaveAttribute("aria-pressed", "true");
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "newest" });
+  });
+
+  it("a server that ignores order says the list is newest first", async () => {
+    // Fails when the toggle or the count names the oldest end over rows a server a release
+    // behind listed newest first, or when nothing says why the choice did not hold.
+    vi.mocked(api.listProposals).mockImplementation(async (_id, opts) => ({
+      proposals: [P],
+      total: 140,
+      // That server lists the newest whatever it is asked, and names the input it ignored.
+      ...(opts?.order === "oldest" ? { ignored_args: ["order"] } : {}),
+    }));
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    await userEvent.click(within(bar).getByRole("button", { name: "Oldest first" }));
+    expect(await within(bar).findByText("Oldest first is not available on this deployment yet.")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Newest first" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "deploy_window" })).toBeInTheDocument();
+    // The list is read once more as that server lists it, with no order asked.
+    await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "newest" });
+    expect(await axeViolations(bar)).toEqual([]);
   });
 
   it("shows the advice badge and reason chips", async () => {
@@ -1077,8 +1152,8 @@ describe("a batch of proposals", () => {
       },
     ],
   ])("%s empties the selection and puts the focus on the panel", async (_how, empty) => {
-    // Fails when the focus falls to the page as the selection bar leaves: the count that
-    // takes its place holds no control.
+    // Fails when the focus falls to the page as the selection bar leaves, or lands on the
+    // order toggle the bar brings back.
     await show([P, SECOND]);
     await pick("deploy_window", "standup_time");
     await empty();
@@ -1237,6 +1312,27 @@ describe("a batch of proposals", () => {
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Select deploy_window" })).not.toBeChecked());
     expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
     await act(async () => answer({ proposals: [SECOND], total: 1 }));
+  });
+
+  it("a selected row the other order does not list leaves the selection", async () => {
+    // Fails when a row ticked while the other end of the queue is read stays selected once
+    // that end's rows replace it, so a batch could name a row that is not on screen.
+    const oldestRead = held();
+    await show([P, SECOND], 140);
+    vi.mocked(api.listProposals).mockImplementationOnce(() => oldestRead.answer);
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    await userEvent.click(within(bar).getByRole("button", { name: "Oldest first" }));
+    await pick("deploy_window", "standup_time");
+    expect(within(bar).getAllByText("2 selected").length).toBeGreaterThan(0);
+    await oldestRead.settle({ proposals: [SECOND, THIRD], total: 140 });
+    // The row both ends list stays selected, among the rows now on screen.
+    expect(within(bar).getAllByText("1 selected").length).toBeGreaterThan(0);
+    expect(screen.getByRole("checkbox", { name: "Select standup_time" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select rollback_rule" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select all 2 on this page" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(await within(bar).findByText("the oldest 2 of 140 proposals")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("the open plan has no accessibility violation", async () => {

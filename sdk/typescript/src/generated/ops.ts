@@ -7469,6 +7469,7 @@ export interface MemoryProposalsInput {
   memory_keys?: string[];
   only?: "" | "ready";
   limit?: number;
+  order?: "newest" | "oldest";
   count_only?: boolean;
 }
 
