@@ -66,8 +66,16 @@ class NamespaceDirectory(Protocol):
     async def is_repository(self, org: str, namespace: str) -> bool:
         """Whether (org, namespace) is a repository: a configured code-plane entry, or an
         active registry row that is not a maintainer's access row, read at the call (one
-        this process's snapshot may not hold yet). Raises `ClassificationUnavailable`
-        when the registry cannot be read."""
+        this process's snapshot may not hold yet). A rollup that read the org's set first
+        (`context.preload_repository_namespaces`) answers from it instead. Raises
+        `ClassificationUnavailable` when the registry cannot be read."""
+        ...
+
+    async def repository_namespaces(self, org: str) -> set[str]:
+        """The org's active registry repository namespaces, read at the call in one
+        statement: the set `context.preload_repository_namespaces` hands a rollup so each
+        of its write-level checks answers `is_repository` from the set, not one read per
+        namespace. Raises `ClassificationUnavailable` when the registry cannot be read."""
         ...
 
     def restricted_code_namespaces(self, org: str) -> set[str]:

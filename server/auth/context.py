@@ -53,6 +53,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     current_auth_var.set(auth)
     fanout_memo.set(None)
     creator_grant_memo.set({} if getattr(auth, "creator", "") else None)
+    repository_namespaces_memo.set(None)
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 
@@ -67,6 +68,39 @@ fanout_memo: ContextVar[Fanout | None] = ContextVar("loom_fanout", default=None)
 creator_grant_memo: ContextVar[dict[tuple[str, str, str], Role | None] | None] = ContextVar(
     "loom_creator_grants", default=None
 )
+
+# The org's active registry repository namespaces, read once per request by a rollup
+# that asks the gate per namespace (`preload_repository_namespaces`): the gate's
+# platform authority answers each write-level check from this set instead of one
+# registry read per namespace. Binding a principal resets it.
+repository_namespaces_memo: ContextVar[dict[str, frozenset[str]] | None] = ContextVar(
+    "loom_repository_namespaces", default=None
+)
+
+
+async def preload_repository_namespaces(org: str) -> None:
+    """Read `org`'s active registry repository namespaces once, so the gate's platform
+    authority (`authz._platform_covers` → `directory().is_repository`) answers each of
+    this request's write-level checks from the set. A caller platform authority does not
+    reach reads nothing; a failed read leaves the set unread, so each check falls back to
+    its own read, which answers the retry or the grant as it would have."""
+    from server.auth.authz import is_own_platform_admin
+
+    auth = current_auth()
+    if auth is None or not is_own_platform_admin(auth):
+        return
+    memo = repository_namespaces_memo.get()
+    if memo is None:
+        memo = {}
+        repository_namespaces_memo.set(memo)
+    if org in memo:
+        return
+    from server.auth.directory import directory
+
+    try:
+        memo[org] = frozenset(await directory().repository_namespaces(org))
+    except Exception:  # noqa: BLE001 — a check's own read answers the retry, or the grant
+        return
 
 
 async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[str]:

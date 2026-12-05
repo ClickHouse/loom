@@ -82,3 +82,54 @@ async def test_an_org_admin_whose_claim_lists_namespaces_gets_the_member_rollup(
     await handle_learnings_quality(LearningsQualityInput(org="acme"))
     [(sql, params)] = ch.calls
     assert "namespace IN {ns_list:Array(String)}" in sql and params["ns_list"] == ["own-ns"]
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admins_rollup_reads_the_registry_once(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import repo_registry
+    from server.identity.app import namespace_classification
+    from server.memory.app import learnings
+
+    platform = AuthInfo(
+        subject="ops",
+        org="acme",
+        namespaces=("personal",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    names = ["ns-a", "ns-b", "ns-c"]
+    reads: list[str] = []
+    checked: list[str] = []
+
+    async def registered_namespaces(org: str) -> set[str]:
+        reads.append(org)
+        return set()
+
+    async def private_names(where: str, params: dict[str, Any]) -> list[str]:
+        return list(names)
+
+    async def point_read(org: str, namespace: str) -> bool:
+        raise AssertionError("the rollup reads the registry once, not per namespace")
+
+    async def no_restricted(org: str) -> frozenset[str]:
+        return frozenset()
+
+    real_visible = learnings.private_candidates_visible
+
+    async def counted_visible(org: str, namespace: str) -> bool:
+        checked.append(namespace)
+        return await real_visible(org, namespace)
+
+    monkeypatch.setattr(context, "current_auth", lambda: platform)
+    monkeypatch.setattr(repo_registry, "registered_namespaces", registered_namespaces)
+    monkeypatch.setattr(repo_registry, "registered", point_read)
+    monkeypatch.setattr(namespace_classification, "restricted_set", no_restricted)
+    monkeypatch.setattr(learnings.learnings_repo, "private_candidate_namespaces", private_names)
+    monkeypatch.setattr(learnings, "private_candidates_visible", counted_visible)
+
+    await learnings.handle_learnings_quality(LearningsQualityInput(org="acme", source_kind=None))
+
+    assert checked == names
+    assert reads == ["acme"]

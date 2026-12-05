@@ -72,6 +72,18 @@ class CodeReposMixin(CodeRepoBase):
         )
         return bool(row and row.get("active") and row.get("row_kind") != "access")
 
+    async def active_repository_namespaces(self, org: str) -> set[str]:
+        """The org's active repository namespaces in one statement, for a rollup that
+        answers each namespace's write-level platform check from the set. An access row
+        refines an operator entry and names no repository of its own, so it is left out
+        as `is_registered_repository` leaves it for one namespace."""
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            "SELECT DISTINCT namespace FROM loom.code_repos FINAL"
+            " WHERE org = {org:String} AND active AND row_kind != 'access'",
+            params={"org": org},
+        )
+        return {str(r["namespace"]) for r in rows}
+
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         await self._ch.insert("loom.code_repos", [row])
 
