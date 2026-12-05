@@ -8,6 +8,15 @@ const LINKS = [
   "https://drive.google.com/file/d/1ExampleSelectedPdf/view",
   "https://docs.google.com/document/d/1ExampleSelectedDoc/edit",
 ];
+/** Who reads a connected source of two single files, as the server states it on the
+ *  add answer and on the listed source: Add waits for it. */
+const ACCESS_RULE = {
+  reader_policy: "source_permission_checked",
+  reason: "",
+  stores_copy: true,
+  later_matches: false,
+  limits: ["groups_not_expanded", "link_shares_not_read"],
+};
 
 // These fixtures exercise browser wiring and ordinary-user permissions. They do not
 // qualify provider consent, ingestion, extraction or provider-permission mirroring.
@@ -117,6 +126,7 @@ async function installConnectedSource(page: Page) {
           config: {},
           dry_run: raw.dry_run,
           probe: { documents: 0, more: false, sample: [], checked: 2, sampled: false },
+          access_rule: ACCESS_RULE,
         },
       });
     }
@@ -131,6 +141,7 @@ function sourceRow(complete: boolean) {
     kind: "gdrive",
     credential_mode: "connected",
     access: "mirrored",
+    access_rule: ACCESS_RULE,
     owner_subject: SUBJECT,
     owned_by_caller: true,
     config: {},
@@ -284,6 +295,12 @@ for (const width of [1400, 375]) {
       await expect(dialog.getByText(`Using ${SUBJECT}.`, { exact: true })).toBeVisible();
       await expect(dialog.getByRole("radio", { name: "Shared credential", exact: true })).toHaveCount(0);
       await expect(dialog.locator('input[type="password"]')).toHaveCount(0);
+      // Before a check the dialog states no rule of its own: the check's answer does.
+      const rule = dialog.getByText(/^Someone reads a copy only if they can see this collection/);
+      await expect(
+        dialog.getByText("Who can read the copies depends on the provider and on this account. Check states it."),
+      ).toBeVisible();
+      await expect(rule).toHaveCount(0);
       await name.fill("selected-reading");
       await links.fill(LINKS.join("\n"));
       await expect(add).toBeDisabled();
@@ -294,6 +311,8 @@ for (const width of [1400, 375]) {
       await expect(add).toBeDisabled();
       await check.click();
       await expect(dialog.getByText("Access checked for 2 items. This check does not import documents.")).toBeVisible();
+      await expect(rule).toBeVisible();
+      await expect(dialog.getByText("Only the files selected are imported.")).toBeVisible();
       await expect(add).toBeEnabled();
 
       state.connected = false;

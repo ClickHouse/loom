@@ -3,11 +3,12 @@
  * Loaded on first use, behind `lazy()`, by the Sources list (a repository card's, or the
  * Library's).
  *
- * Check probes the selected links or IDs before Add stores a source. Own connected
- * accounts use the server's caller binding. Shared credentials remain in dialog
+ * Check probes the selected links or IDs before Add stores a source, and its answer
+ * states who would read the copies: Add waits for a rule this dashboard words. Own
+ * connected accounts use the server's caller binding. Shared credentials remain in dialog
  * memory, clear when their provider or account mode changes, and are never displayed.
  */
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -29,6 +30,7 @@ import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import {
+  accessRuleWords,
   actorScope,
   credentialLabel,
   emptySourceForm,
@@ -40,9 +42,11 @@ import {
   sourceFormProblems,
   sourceFormTouched,
   sourceLinks,
+  type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
+  type PlaceNoun,
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { toast } from "../components/Toast";
@@ -57,15 +61,18 @@ interface DialogProps {
   namespace: string;
 }
 
-/** What a probe found: the count and up to five titles. */
+/** What a probe found: the count and up to five titles, then what the caller adds to
+ *  the same announcement. */
 function ProbeResult({
   probe,
   lead,
   connected = false,
+  children,
 }: {
   probe: KnowledgeSourceProbe;
   lead: string;
   connected?: boolean;
+  children?: ReactNode;
 }) {
   return (
     <div className="text-sm space-y-1" role="status">
@@ -87,11 +94,18 @@ function ProbeResult({
           ))}
         </ul>
       )}
+      {children}
     </div>
   );
 }
 
-type AddSourceProps = DialogProps & { label: string; onAdded: (name: string) => void; allowShared?: boolean };
+type AddSourceProps = DialogProps & {
+  label: string;
+  /** What the copy calls the place the source is added to. */
+  noun: PlaceNoun;
+  onAdded: (name: string) => void;
+  allowShared?: boolean;
+};
 
 export function AddSourceDialog(props: AddSourceProps) {
   const scope = useStore(actorScope);
@@ -104,6 +118,7 @@ function SourceRegistration({
   org,
   namespace,
   label,
+  noun,
   onAdded,
   allowShared = true,
 }: AddSourceProps) {
@@ -122,7 +137,12 @@ function SourceRegistration({
   });
   const connected = form.credentialMode === "connected";
   const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected);
-  const [checked, setChecked] = useState<{ fingerprint: string; probe: KnowledgeSourceProbe } | null>(null);
+  // The rule is kept with the check that answered it: null when the server stated none.
+  const [checked, setChecked] = useState<{
+    fingerprint: string;
+    probe: KnowledgeSourceProbe;
+    rule: AccessRule | null;
+  } | null>(null);
   // A Check whose form or account changed before it answered is dropped, and says so.
   const [dropped, setDropped] = useState(false);
   const [preview, setPreview] = useState<{
@@ -151,7 +171,11 @@ function SourceRegistration({
   currentFingerprint.current = fingerprint;
   const usesLinks = form.inputMode === "links" && form.kind !== "recording";
   const previewReady = !usesLinks || (preview?.fingerprint === fingerprint && preview.valid);
-  const passed = checked !== null && checked.fingerprint === fingerprint && accountReady && previewReady;
+  // The check answered for the form and account as they are now.
+  const answered = checked !== null && checked.fingerprint === fingerprint && accountReady && previewReady;
+  const rule = accessRuleWords(checked?.rule, noun);
+  // Add also needs the answer to state who reads the copies, in a policy this dashboard words.
+  const passed = answered && rule.stated;
 
   const run = async (dryRun: boolean) => {
     if (!current() || running.current || problems.length || !accountReady || (!dryRun && !passed)) return;
@@ -187,7 +211,7 @@ function SourceRegistration({
         setDropped(true);
         return;
       }
-      if (dryRun) setChecked({ fingerprint, probe: out.probe });
+      if (dryRun) setChecked({ fingerprint, probe: out.probe, rule: out.access_rule ?? null });
       else {
         onAdded(out.name);
         onOpenChange(false);
@@ -248,6 +272,7 @@ function SourceRegistration({
         form={form}
         set={set}
         label={label}
+        noun={noun}
         account={account}
         busy={busy !== null}
         allowShared={allowShared}
@@ -259,14 +284,23 @@ function SourceRegistration({
           ))}
         </ul>
       )}
-      {checked && passed && (
+      {checked && answered && (
         <ProbeResult
           connected={connected}
           probe={checked.probe}
           lead={`${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`}
-        />
+        >
+          {/* Who would read the copies, as this check's answer states it. */}
+          {rule.stated &&
+            [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
+        </ProbeResult>
       )}
-      {((checked && !passed) || (dropped && !checked)) && (
+      {answered && !rule.stated && (
+        <p className="text-xs text-text-muted" role="status">
+          This server did not say who can read the copies, so the source cannot be added yet. Check again in a moment.
+        </p>
+      )}
+      {((checked && !answered) || (dropped && !checked)) && (
         <p className="text-xs text-text-muted">
           {accountReady
             ? "The account or form changed since the check: check again."

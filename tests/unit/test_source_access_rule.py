@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -325,3 +327,25 @@ async def test_no_rule_names_a_reader_the_permission_check_refuses(
         # Without a current complete listing the check admits nobody, the owner included.
         plan.listing_starts = {}
         assert plan.current_evidence(evidence) is False, reader.name
+
+
+def test_the_dashboard_words_every_code_a_rule_carries() -> None:
+    # A code the dashboard has no sentence for reads there as one it does not know, and
+    # such a policy offers no Add: a code added to the rule needs its sentence with it.
+    lib = (Path(__file__).resolve().parents[2] / "frontend/src/lib/knowledgeSources.ts").read_text()
+    table = lib[
+        lib.index("const POLICY_WORDS") : lib.index("\n}\n", lib.index("function accessRuleWords"))
+    ]
+    worded = set(re.findall(r'"([a-z_]+)"', table))
+    codes = {
+        value
+        for name, value in vars(domain).items()
+        if name.startswith(("POLICY_", "REASON_", "LIMIT_"))
+    }
+    # The prefixes still collect one code of each kind.
+    assert {
+        domain.POLICY_OWNER_ONLY,
+        domain.REASON_AUTH_OFF,
+        domain.LIMIT_LINK_SHARES_NOT_READ,
+    } <= codes
+    assert codes - worded == set()

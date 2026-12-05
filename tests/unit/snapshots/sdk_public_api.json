@@ -1170,6 +1170,10 @@
               "body",
               "options"
             ],
+            "definitions_disputes": [
+              "body",
+              "options"
+            ],
             "definitions_list": [
               "body",
               "options"

@@ -12,6 +12,9 @@ import pytest
 
 from server.memory.app import digest_chain as dc
 
+# The writer's read of the session's stored digest, which is not a chain read.
+_STORED_DIGEST_READ = "SELECT derived_from, key_facts"
+
 
 class _CH:
     """query_all answers come from a queue (prev, next, ...); inserts are kept."""
@@ -23,7 +26,8 @@ class _CH:
         self.fail = fail
 
     async def query_all(self, sql, params=None):
-        if "FROM loom.memory_refusals" in sql:
+        # No refusal is recorded, and the session the writer projects has no stored digest.
+        if "FROM loom.memory_refusals" in sql or _STORED_DIGEST_READ in sql:
             return []
         if self.fail:
             raise RuntimeError("boom")
@@ -197,7 +201,7 @@ async def test_chain_failure_leaves_the_digest(monkeypatch, no_blacklisted_value
 
     class _ChainUnavailable:
         async def query_all(self, sql, params=None):
-            if "FROM loom.memory_refusals" in sql:
+            if "FROM loom.memory_refusals" in sql or _STORED_DIGEST_READ in sql:
                 return []
             raise RuntimeError("chain unavailable")
 

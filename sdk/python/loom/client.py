@@ -1976,6 +1976,15 @@ class MemoryOps:
             await self._agent.call("memory.dedup_resolve", body, **options),
         )
 
+    async def definitions_disputes(
+        self, body: _ops.MemoryDefinitionsDisputesBody | None = None, /, **options: Any
+    ) -> _ops.MemoryDefinitionsDisputesOutput:
+        """`memory.definitions.disputes`."""
+        return cast(
+            "_ops.MemoryDefinitionsDisputesOutput",
+            await self._agent.call("memory.definitions.disputes", body, **options),
+        )
+
     async def definitions_list(
         self, body: _ops.MemoryDefinitionsListBody | None = None, /, **options: Any
     ) -> _ops.MemoryDefinitionsListOutput:
