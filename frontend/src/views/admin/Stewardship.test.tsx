@@ -228,11 +228,54 @@ describe("the Stewardship tab", () => {
     // The list is read again after the write.
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
     await pick("End stewardship");
-    await waitFor(() => expect(assignStewardship).toHaveBeenLastCalledWith(SCOPE, target, { review_every_days: 0 }));
+    // The steward goes with the interval, as the confirmation says.
+    await waitFor(() =>
+      expect(assignStewardship).toHaveBeenLastCalledWith(SCOPE, target, { steward: "", review_every_days: 0 }),
+    );
     // An item with nobody named has no steward to remove.
     await userEvent.click(screen.getByRole("button", { name: "Actions for sla-hours" }));
     expect(await screen.findByRole("menuitem", { name: "End stewardship" })).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: "Remove steward" })).toBeNull();
+  });
+
+  // Fails when the fallback steward's form asks for an interval, which the server refuses
+  // for the namespace, or addresses a memory.
+  it("an admin names the fallback steward, with no interval", async () => {
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: { target_kind: "namespace", target_key: "", steward: "lead@example.com", review_every_days: 0 },
+    });
+    seed("admin");
+    render(<StewardshipPanel />);
+    await screen.findByRole("table", { name: "Stewardship" });
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    const box = await screen.findByRole("dialog", { name: "Fallback steward" });
+    const steward = await within(box).findByRole("combobox", { name: "Steward" });
+    expect(steward).toHaveValue("lead@example.com");
+    expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, { kind: "namespace" }]);
+    expect(within(box).queryByRole("spinbutton")).toBeNull();
+    await userEvent.clear(steward);
+    await userEvent.type(steward, "ana@example.com");
+    await userEvent.click(within(box).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(assignStewardship).toHaveBeenCalledWith(SCOPE, { kind: "namespace" }, { steward: "ana@example.com" }),
+    );
+    // The register is read again after the write.
+    await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Fallback steward" })).toBeNull());
+  });
+
+  // Fails when a write made from the memory drawer over the tab leaves the register as it
+  // was read before the write.
+  it("reads again after a write from the memory drawer", async () => {
+    vi.mocked(listStewardship).mockResolvedValueOnce({ items: [], counts: { total: 0 }, fallback_steward: "" });
+    seed("admin");
+    render(<StewardshipPanel />);
+    expect(await screen.findByText("No stewards yet")).toBeVisible();
+    // The app's drawer reports each of its writes through the store.
+    act(() => useStore.getState().bumpMemoriesVersion());
+    expect(await screen.findByRole("table", { name: "Stewardship" })).toBeVisible();
+    expect(listStewardship).toHaveBeenCalledTimes(2);
   });
 
   // Fails when an empty namespace reads as an error, or tells a reader to do an admin's step.
@@ -296,22 +339,30 @@ describe("the stewardship item dialog", () => {
     user_id: "-",
     session_id: "-",
   };
-  const drawer = async (detail: MemoryDetail) => {
-    vi.mocked(getMemory).mockResolvedValue(detail);
-    render(<MemoryInspector identity={identity} memoryKey="refund-window" onClose={() => {}} onChanged={() => {}} />);
+  const inspector = (memoryKey: string, onChanged = () => {}) => (
+    <MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={onChanged} />
+  );
+  /** The Stewardship entry of the More menu, once the drawer shows its memory. */
+  const entry = async () => {
     await screen.findByText("Refunds within 30 days");
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     return within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", {
       name: "Stewardship…",
     });
   };
+  const drawer = async (detail: MemoryDetail, onChanged?: () => void) => {
+    vi.mocked(getMemory).mockResolvedValue(detail);
+    render(inspector("refund-window", onChanged));
+    return entry();
+  };
 
-  // Fails when the drawer's entry addresses another row than the one on screen, or sends a
-  // field the admin did not set.
+  // Fails when the drawer's entry addresses another row than the one on screen, sends a
+  // field the admin did not set, or saves without telling the page under the drawer.
   it("an admin assigns from the drawer", async () => {
     vi.mocked(getStewardship).mockResolvedValue({ found: false });
     seed("admin");
-    await userEvent.click(await drawer(SHARED));
+    const changed = vi.fn();
+    await userEvent.click(await drawer(SHARED, changed));
     const box = await screen.findByRole("dialog", { name: "Stewardship · refund-window" });
     expect(await within(box).findByText("No steward is assigned. A namespace admin can assign one.")).toBeVisible();
     const target = { kind: "memory", key: "refund-window", agent: "support" };
@@ -327,6 +378,24 @@ describe("the stewardship item dialog", () => {
       }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Stewardship · refund-window" })).toBeNull());
+    // The drawer's own report of a write: the lists under it read again.
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the dialog of the memory left opens again on the one the drawer moved to.
+  it("the drawer closes the dialog when it moves to another memory", async () => {
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    vi.mocked(getMemory).mockImplementation(async (_id, key) =>
+      key === "refund-window" ? SHARED : { ...SHARED, memory_id: "m-2", value: "Paid within 14 days" },
+    );
+    seed("admin");
+    const view = render(inspector("refund-window"));
+    await userEvent.click(await entry());
+    expect(await screen.findByRole("dialog", { name: "Stewardship · refund-window" })).toBeVisible();
+    view.rerender(inspector("payout-window"));
+    await screen.findByText("Paid within 14 days");
+    expect(screen.queryByRole("dialog", { name: /^Stewardship · / })).toBeNull();
+    expect(getStewardship).toHaveBeenCalledTimes(1);
   });
 
   // Fails when the entry opens for a row the server answers as not found, or refuses.
@@ -380,6 +449,26 @@ describe("the stewardship item dialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(days).toHaveAccessibleDescription(/^Enter a whole number from 30 to 730\./);
     expect(assignStewardship).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when a refusal about neither field is dropped, put beside a field, or closes the
+  // form it answers.
+  it("a memory that is no longer live is said over the form", async () => {
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    vi.mocked(assignStewardship).mockRejectedValueOnce(
+      refused("no live memory refund-window in team", 404, "RESOURCE_NOT_FOUND"),
+    );
+    seed("admin");
+    dialog();
+    const steward = await screen.findByRole("combobox", { name: "Steward" });
+    await userEvent.type(steward, "ana@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
+    );
+    expect(steward).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByRole("spinbutton", { name: "Review every (days)" })).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByRole("dialog", { name: "Stewardship · refund-window" })).toBeVisible();
   });
 
   // Fails when a refusal the server can answer reaches the reader as a raw code, names an

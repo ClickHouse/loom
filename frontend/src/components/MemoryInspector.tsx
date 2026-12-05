@@ -32,6 +32,7 @@ import {
   type MemoryBacklinkEdge,
   type MemoryEvidenceItem,
 } from "../api/memoryLifecycle";
+import type { StewardTarget } from "../api/stewardship";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
@@ -211,8 +212,11 @@ export function MemoryInspector({
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
-  // Who answers for the memory, read and assigned in a dialog over the drawer.
-  const [stewardOpen, setStewardOpen] = useState(false);
+  // Who answers for the memory, read and assigned in a dialog over the drawer. It holds the
+  // row it was opened on, not a flag: the first render after a move to another key still
+  // holds the row left, and a dialog addressed by the drawer's key would read the new key
+  // under that row's agent.
+  const [stewardOf, setStewardOf] = useState<StewardTarget | null>(null);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -273,7 +277,7 @@ export function MemoryInspector({
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
   const dialogOver =
     copyOpen ||
-    stewardOpen ||
+    stewardOf !== null ||
     sourceThread !== null ||
     reasonDialog !== null ||
     redacting !== null ||
@@ -345,6 +349,7 @@ export function MemoryInspector({
     setReasonDialog(null);
     setRedacting(null);
     setBringingBack(null);
+    setStewardOf(null);
     setRestoring(false);
     setDetail(null);
     setHistory(null);
@@ -1024,7 +1029,7 @@ export function MemoryInspector({
           label: "Stewardship…",
           icon: "user",
           reason: stewardReason,
-          onSelect: handOff(() => setStewardOpen(true)),
+          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
         },
         { label: "Copy to…", icon: "folder-open", reason: copyReason, onSelect: handOff(() => setCopyOpen(true)) },
         detail.lock_mode
@@ -1698,13 +1703,14 @@ export function MemoryInspector({
             </footer>
           )}
           <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
-          {stewardOpen && detail && (
+          {stewardOf && (
             <Suspense fallback={null}>
               <StewardshipDialog
                 org={identity.org}
                 namespace={identity.namespace}
-                target={{ kind: "memory", key: memoryKey, agent: detail.agent || "-" }}
-                onClose={() => setStewardOpen(false)}
+                target={stewardOf}
+                onClose={() => setStewardOf(null)}
+                onChanged={onChanged}
               />
             </Suspense>
           )}

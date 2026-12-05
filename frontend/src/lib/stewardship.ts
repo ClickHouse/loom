@@ -31,7 +31,7 @@ export const problemLabel = (problem: string) => PROBLEM_LABEL[problem] ?? probl
 
 /** Why an item reads as unavailable: the server names no single cause. */
 export const UNAVAILABLE_WHY =
-  "The memory was deleted, renamed, replaced by another, marked sensitive, or grew past 16 KiB.";
+  "The memory was deleted, renamed, replaced by another, marked as wrong or sensitive, or grew past 16 KiB.";
 
 export const ABSENT = "Stewardship is not available on this deployment yet.";
 

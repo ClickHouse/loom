@@ -57,7 +57,7 @@ function address(id: Scope, target: StewardTarget) {
 }
 
 /** The item fields the register draws; the target is always returned. */
-const LISTED_FIELDS = ["steward", "responsible", "review_every_days", "state", "problem"];
+const LISTED_FIELDS = ["steward", "responsible", "state", "problem"];
 
 /** POST /v1/stewardship.list (viewer): the namespace's items under stewardship, those with a
  *  problem first. The filters run on the server; the counts cover every item. */

@@ -76,12 +76,15 @@ function countsLine(list: StewardshipList): string {
  * other role sees the rows, and each control says the role it needs.
  *
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
- * changes: both filters run on the server. A deployment that does not serve stewardship
- * says so in one line.
+ * changes (both filters run on the server) or the memory drawer over it writes. A deployment
+ * that does not serve stewardship says so in one line.
  */
 export function StewardshipPanel() {
   const identity = useIdentity();
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
+  // Bumped by every write the memory drawer makes, an assignment among them: the register
+  // is read again.
+  const memoriesVersion = useStore((s) => s.memoriesVersion);
   const listReason = useOpReason("stewardship.list", identity.namespace);
   const assignReason = useOpReason("stewardship.assign", identity.namespace);
   const [mine, setMine] = useState(false);
@@ -90,7 +93,7 @@ export function StewardshipPanel() {
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   // The read asked for and the one the rows answer: a filter change keeps the rows, busy.
-  const asked = `${mine}/${problemsOnly}/${reload}`;
+  const asked = `${mine}/${problemsOnly}/${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const [editing, setEditing] = useState<StewardTarget | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
@@ -108,7 +111,7 @@ export function StewardshipPanel() {
         .catch((e: unknown) => live() && setError(e))
         .finally(() => live() && setAnswered(asked));
     },
-    [identity.org, identity.namespace, mine, problemsOnly, reload, listReason],
+    [identity.org, identity.namespace, mine, problemsOnly, reload, memoriesVersion, listReason],
   );
 
   const items = list?.items ?? NONE;
@@ -146,7 +149,8 @@ export function StewardshipPanel() {
       confirmLabel: "End stewardship",
       danger: true,
     });
-    if (sure) await change(item, { review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
+    // Both fields: an interval of 0 alone keeps the stored steward on the ended item.
+    if (sure) await change(item, { steward: "", review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
   };
   const filtered = mine || problemsOnly;
   const fallback = list.fallback_steward ?? "";
