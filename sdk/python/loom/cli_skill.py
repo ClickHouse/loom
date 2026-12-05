@@ -50,6 +50,7 @@ import argparse
 import asyncio
 import difflib
 import json
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -863,20 +864,30 @@ def _texts(answer: dict[str, Any]) -> dict[str, str]:
     return {"SKILL.md": str(content), **texts} if content else texts
 
 
+# What a diff says of a file that differs with no line to show, in the place of its
+# lines: the hash of a revision covers every file and every byte of its text.
+_SAME_LINES = "\\ The files differ only in line endings or the final newline."
+_EMPTY_FILE = "\\ The file is empty."
+
+
 def diff_lines(base: dict[str, str], review: dict[str, str], labels: tuple[str, str]) -> list[str]:
-    """A unified diff of each file that differs, by path; empty when none does."""
+    """A unified diff of each file whose text differs or that one side lacks, by path;
+    empty when none does. A file with no line to show keeps its two header lines, over
+    a remark."""
     lines: list[str] = []
     for path in sorted({*base, *review}):
+        both = path in base and path in review
         before, after = base.get(path, ""), review.get(path, "")
-        if before == after:
+        if both and before == after:
             continue
-        lines += difflib.unified_diff(
-            before.splitlines(),
-            after.splitlines(),
-            f"{labels[0]}/{path}" if path in base else "/dev/null",
-            f"{labels[1]}/{path}" if path in review else "/dev/null",
-            lineterm="",
+        old = f"{labels[0]}/{path}" if path in base else "/dev/null"
+        new = f"{labels[1]}/{path}" if path in review else "/dev/null"
+        changed = list(
+            difflib.unified_diff(before.splitlines(), after.splitlines(), old, new, lineterm="")
         )
+        # Texts equal line by line differ in what ends their lines; a file one side
+        # lacks has no line only when it is empty.
+        lines += changed or [f"--- {old}", f"+++ {new}", _SAME_LINES if both else _EMPTY_FILE]
     return lines
 
 
@@ -964,6 +975,19 @@ _AFTER = {
 }
 
 
+def _misplaced(decision: str, answer: dict[str, Any], now: str) -> bool:
+    """Whether the server refuses the decision for where the revision read stands among
+    the skill's, whatever its state: only the latest revision is published, and of the
+    drafts only the open one is rejected. A publish is planned from a read with
+    `history`, which holds a `save` act for each revision that was not deleted."""
+    revision = int(answer.get("revision") or 0)
+    if decision == "publish":
+        saves = [h for h in answer.get("history") or [] if h.get("act") == "save"]
+        return revision < max((int(h.get("revision") or 0) for h in saves), default=0)
+    open_draft = int((answer.get("open_draft") or {}).get("revision") or 0)
+    return decision == "reject" and now == "draft" and revision != open_draft
+
+
 def decision_plan(decision: str, answer: dict[str, Any], sha256: str = "") -> dict[str, Any] | None:
     """What a decision would do, from a read of the skill: the revision, its hash and
     author, and the state now and after. `state_after` is empty when the server would
@@ -972,7 +996,7 @@ def decision_plan(decision: str, answer: dict[str, Any], sha256: str = "") -> di
     if not answer.get("found"):
         return None
     now = str(answer.get("state") if decision == "archive" else answer.get("revision_state"))
-    after = _AFTER[decision].get(now, "")
+    after = "" if _misplaced(decision, answer, now) else _AFTER[decision].get(now, "")
     # A hash that names other files than the revision holds now is refused.
     approved = decision != "publish" or sha256 == answer.get("content_sha256")
     return {
@@ -1037,14 +1061,19 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
         command += f" --sha256 {args.sha256}"
     elif args.note:
         sent["note"] = args.note
-        command += f" --note {json.dumps(args.note)}"
+        # Quoted for a shell: the printed command sends the note as it was given.
+        command += f" --note {shlex.quote(args.note)}"
     if args.apply:
         answer, _ = _ask(args, server, DECIDE_OP, sent, namespace)
         if answer is None:
             return 2
         print(json.dumps(answer, indent=2) if args.json else render_decided(args.skill, answer))
         return 0
-    read = _read(args, server, {"name": name, "revision": sent.get("revision", 0)}, namespace)
+    asked: dict[str, Any] = {"name": name, "revision": sent.get("revision", 0)}
+    if decision == "publish":
+        # The plan of a publish needs the number of the latest revision.
+        asked["history"] = True
+    read = _read(args, server, asked, namespace)
     if read is None:
         return 2
     plan = decision_plan(decision, read, sent.get("approved_sha256", ""))

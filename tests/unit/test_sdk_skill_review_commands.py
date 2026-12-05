@@ -3,13 +3,16 @@
 Without `--apply` a decision only reads. With it, the fields a publish sends are the
 flags given. These tests fail when a run without `--apply` decides, when `--apply`
 reads the skill or fills the hash from a read, when a plan the server would refuse
-exits 0, when a diff ends with a command for another revision or hash than the one it
-showed, or when a read these commands make is not marked as an inspection.
+exits 0, when the command a plan prints reads back as another note, when a diff ends
+with a command for another revision or hash than the one it showed or says no file
+differs of files whose text differs, or when a read these commands make is not marked
+as an inspection.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -207,6 +210,31 @@ def test_a_plan_the_server_would_refuse_exits_1(
     assert _acts(server) == [("save", 1)] and "skill.decide" not in server.ops()
     # Not named <namespace>/<name>.
     assert cli.main(["skill", "archive", "deploy-notes"]) == 2
+    # A revision that is not the latest: the server publishes only the latest revision
+    # and rejects only the open draft, whatever state the older one is in.
+    first = ["--revision", "1", "--note", "Names the wrong tag."]
+    assert cli.main(["skill", "reject", SKILL, *first, "--apply"]) == 0
+    second = _saved(server, folder, "Second.", 1)
+    _saved(server, folder, "Third.", 2)
+    capsys.readouterr()
+    refused = [
+        ("rejected", ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]),
+        ("draft", ["skill", "publish", SKILL, "--revision", "2", "--sha256", second]),
+        ("draft", ["skill", "reject", SKILL, "--revision", "2", "--note", "Replaced."]),
+    ]
+    for state, decide in refused:
+        assert cli.main(decide) == 1, decide
+        out = capsys.readouterr().out
+        assert f"state now       {state}\n" in out, decide
+        assert f"`{decide[1]}` would be refused" in out and "--apply" not in out, decide
+        # The server refuses what the plan said it would.
+        assert cli.main([*decide, "--apply"]), decide
+        assert "[PRECONDITION_FAILED]" in capsys.readouterr().err, decide
+    # A reject of the older rejected revision changes nothing, and the server agrees.
+    assert cli.main(["skill", "reject", SKILL, *first]) == 0
+    assert "nothing would change" in capsys.readouterr().out
+    assert cli.main(["skill", "reject", SKILL, *first, "--apply"]) == 0
+    assert _acts(server) == [("save", 1), ("reject", 1), ("save", 2), ("save", 3)]
 
 
 def test_reject_and_archive_plan_then_decide(
@@ -219,7 +247,7 @@ def test_reject_and_archive_plan_then_decide(
     out = capsys.readouterr().out
     assert "state now       draft\n  state after     rejected\n" in out
     assert out.endswith(
-        f'  loom skill reject {SKILL} --revision 1 --note "Names the wrong tag." --apply\n'
+        f"  loom skill reject {SKILL} --revision 1 --note 'Names the wrong tag.' --apply\n"
     )
     assert _acts(server) == [("save", 1)]
     assert cli.main([*reject, "--apply"]) == 0
@@ -246,6 +274,27 @@ def test_reject_and_archive_plan_then_decide(
     # Archived already: the plan says nothing would change, and exits 0.
     assert cli.main(["skill", "archive", SKILL]) == 0
     assert "nothing would change" in capsys.readouterr().out
+
+
+def test_the_command_a_plan_prints_reads_back_as_the_note_given(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a shell reads the printed command as another note than the one given:
+    a `$` or a backtick it expands, or a character printed as an escape it keeps."""
+    _saved(server, folder, "First.", 0)
+    capsys.readouterr()
+    note = 'Costs $5 more: `tag` isn\'t "v2", née v1.'
+    assert cli.main(["skill", "reject", SKILL, "--revision", "1", "--note", note]) == 0
+    printed = capsys.readouterr().out.splitlines()[-1].strip()
+    assert printed.startswith("loom skill reject ")
+    # The words a POSIX shell makes of the line, in place of running `loom`.
+    shell = subprocess.run(
+        ["sh", "-c", "printf '%s\\0' " + printed.removeprefix("loom ")],
+        capture_output=True,
+        check=True,
+    )
+    words = shell.stdout.decode().split("\0")[:-1]
+    assert words == ["skill", "reject", SKILL, "--revision", "1", "--note", note, "--apply"]
 
 
 def test_diff_compares_the_published_revision_with_the_open_draft(
@@ -304,6 +353,31 @@ def test_diff_compares_a_folder_with_the_revision_under_review(
     assert f"--- {folder}/SKILL.md\n+++ {SKILL}@1/SKILL.md\n" in out
     assert "-Edited here.\n+Roll back with the last tag.\n" in out
     assert f"--- {folder}/extra.md\n+++ /dev/null\n" in out
+
+
+def test_diff_names_a_file_whose_text_differs_with_no_line_to_show(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the diff says no file differs above a publish command whose hash is
+    not the folder's: files equal line by line (other line endings, no final newline)
+    and an empty file one side lacks."""
+    sha = _saved(server, folder, "Roll back with the last tag.", 0)
+    capsys.readouterr()
+    crlf = (folder / "SKILL.md").read_bytes().replace(b"\n", b"\r\n")
+    (folder / "SKILL.md").write_bytes(crlf)
+    (folder / "reference.md").write_bytes(b"# Reference")
+    (folder / "empty.md").write_bytes(b"")
+    assert cli.main(["skill", "diff", SKILL, str(folder)]) == 0
+    endings = "\\ The files differ only in line endings or the final newline.\n"
+    assert capsys.readouterr().out == (
+        f"--- {folder}/SKILL.md\n+++ {SKILL}@1/SKILL.md\n{endings}"
+        f"--- {folder}/empty.md\n+++ /dev/null\n\\ The file is empty.\n"
+        f"--- {folder}/reference.md\n+++ {SKILL}@1/reference.md\n{endings}"
+        "\n"
+        f"revision 1 (draft)  content_sha256 {sha}\n"
+        "To publish the revision this diff showed:\n"
+        f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
+    )
 
 
 def test_diff_exits_without_a_diff_when_a_side_is_missing(
