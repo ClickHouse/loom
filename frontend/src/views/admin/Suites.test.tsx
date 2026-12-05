@@ -5,6 +5,7 @@ import { ApiError, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import { getSuite, listSuites, retireSuite, type SuiteDetail, type SuiteHead } from "../../api/suites";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import { readPlace, restorePlace } from "../../lib/place";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Suites } from "./Suites";
@@ -183,7 +184,8 @@ describe("Suites", () => {
     expect(within(covering).getByText("billing/plans/")).toBeInTheDocument();
     expect(within(covering).getByText("2 Expected answer · 1 Must not state")).toBeInTheDocument();
     expect(within(covering).getByText("3")).toBeInTheDocument();
-    expect(within(covering).getByText("human:olga")).toBeInTheDocument();
+    // The author is the server's value whole, in the badge that caps a long name.
+    expect(within(covering).getByText("human:olga").closest(".agent-badge")).not.toBeNull();
     // The list holds no case: nothing reads one before a suite is opened.
     expect(vi.mocked(getSuite)).not.toHaveBeenCalled();
     expect(await axeViolations(container)).toEqual([]);
@@ -231,6 +233,20 @@ describe("Suites", () => {
     window.history.back();
     expect(await table()).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("suite")).toBeNull();
+  });
+
+  // Fails if the entry a row is opened from remembers no focus for it: Back would put the
+  // focus on the page heading, and a keyboard user would start again from the first row.
+  it("Back puts the focus on the row that was opened", async () => {
+    const user = userEvent.setup();
+    page();
+    await user.click(within(await rowOf("legacy-pricing")).getByRole("button", { name: "legacy-pricing" }));
+    expect(await screen.findByRole("button", { name: "Back to Regression suites" })).toBeInTheDocument();
+    window.history.back();
+    const row = await rowOf("legacy-pricing");
+    // What the shell does on Back: it restores the place the entry remembers.
+    act(() => restorePlace(readPlace(window.history.state), false));
+    await waitFor(() => expect(within(row).getByRole("button", { name: "legacy-pricing" })).toHaveFocus());
   });
 
   // Fails if an address that names no suite of the namespace draws an empty suite, an

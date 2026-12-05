@@ -56,9 +56,11 @@ for (const width of [1400, 375]) {
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
 
-    // Back restores the list, and Retire asks before it publishes.
+    // Back restores the list with the focus on the row that was opened, and Retire asks
+    // before it publishes.
     await page.getByRole("button", { name: "Back to Regression suites", exact: true }).click();
     await expect(table.locator("tbody tr")).toHaveCount(SUITES.length);
+    await expect(table.getByRole("button", { name: "finance", exact: true })).toBeFocused();
     await page.getByRole("button", { name: "Actions for finance", exact: true }).click();
     await page.getByRole("menuitem", { name: "Retire…", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Retire finance?", exact: true });

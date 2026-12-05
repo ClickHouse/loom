@@ -1,11 +1,12 @@
 // The Regression suites page: a namespace's suites, one suite's selection and cases at its
 // address (`?suite=<name>`), and Retire. Every name, count and revision shown is the
 // server's; a suite is created and changed from a file.
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { getSuite, listSuites, retireSuite, type SuiteCase, type SuiteDetail, type SuiteHead } from "../../api/suites";
+import { NameBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
@@ -20,9 +21,10 @@ import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { readBackLabel } from "../../lib/place";
-import { urlParam, useIdentity, useStore } from "../../lib/state";
+import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
+import { useUrlParam } from "../../lib/useUrlParam";
 
 const PAGE = "Regression suites";
 /** The keys, or the prefixes, a list row names before it counts the rest. */
@@ -64,16 +66,9 @@ function NotServed() {
 export function Suites() {
   // A namespace switch drops `?suite=` and draws the page again.
   const identity = useIdentity();
-  // The open suite is the address's (`?suite=`), read on every render: a row opened here,
-  // Back and Forward, a reload and a copied link all show the same page.
-  const [, setMoves] = useState(0);
-  useStore((s) => s.navSeq); // a navigation renders the page again
-  useEffect(() => {
-    const onPop = () => setMoves((n) => n + 1);
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
-  const name = urlParam("suite");
+  // The open suite is the address's (`?suite=`): a row opened here, Back and Forward, a
+  // reload and a copied link all show the same page.
+  const name = useUrlParam("suite");
   // Keyed by the namespace: nothing read for one namespace is drawn under another.
   const scope = `${identity.org}/${identity.namespace}`;
   return name === null ? <SuiteList key={scope} /> : <SuitePage key={`${scope}/${name}`} name={name} />;
@@ -231,6 +226,8 @@ function SuiteList() {
                           component="button"
                           type="button"
                           data-row-open=""
+                          // Back from the suite puts the focus on this row again.
+                          data-focus-key={`suite:${row.suite}`}
                           size="sm"
                           weight="mono"
                           className="min-w-0 max-w-full break-all text-left"
@@ -260,7 +257,12 @@ function SuiteList() {
                     label: (
                       <div className="min-w-0">
                         <ListTime time={row.written_at} quiet />
-                        <div className="break-all text-xs text-text-muted">{row.written_by}</div>
+                        {/* A flex box, so a long name is cut at the cell's width. */}
+                        {row.written_by && (
+                          <div className="flex min-w-0">
+                            <NameBadge name={row.written_by} quiet />
+                          </div>
+                        )}
                       </div>
                     ),
                     overflowMode: "wrap",
