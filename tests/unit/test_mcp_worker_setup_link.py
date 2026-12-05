@@ -362,6 +362,14 @@ async def test_a_member_links_only_their_own_account(team) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_owner_does_not_link_to_their_own_source(team) -> None:
+    # Alice reads her source as its owner; a reader link of hers would be a second path.
+    team.subject, team.auth = "alice", _auth("alice")
+    assert (await team.link(connection_id=str(_OWNER_CONNECTION))).status == "denied"
+    assert team.links.rows == {}
+
+
+@pytest.mark.asyncio
 async def test_a_refused_caller_learns_nothing_and_nothing_is_read(team, monkeypatch) -> None:
     team.subject = None
     team.routes = None
@@ -419,6 +427,26 @@ async def test_a_busy_row_or_a_lost_race_answers_overloaded(team, monkeypatch) -
 
     monkeypatch.setattr(link_module.readers, "current_on", stale)
     assert (await team.link()).status == "overloaded"
+
+
+@pytest.mark.asyncio
+async def test_an_unlink_that_loses_a_race_answers_overloaded(team, monkeypatch) -> None:
+    await team.link()
+    original = team.links.current_on
+
+    async def stale(conn, key, *, lock=False):
+        # Bob links again between the unlink's read and its write.
+        current = await original(conn, key, lock=lock)
+        row, rest = team.links.rows[key.parameters()]
+        team.links.rows[key.parameters()] = (
+            replace(row, link_generation=row.link_generation + 1),
+            rest,
+        )
+        return current
+
+    monkeypatch.setattr(link_module.readers, "current_on", stale)
+    assert (await team.unlink()).status == "overloaded"
+    assert team.link_of().active
 
 
 @pytest.mark.asyncio
