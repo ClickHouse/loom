@@ -1362,9 +1362,11 @@ const JOINS = /[&|][ \t]*(?:#[^\n]*)?$/;
 // A `#` that starts a word of a shell command, and with it a comment to the
 // line's end.
 const SHELL_COMMENT = /(?:^|[\s;&|()])#/;
-// A build tool with a word that starts with `test`, whatever stands before
-// the word: `RUNNER` reads a test target after a target of a verb's name as a
-// package's, and the tool runs it (`make install test`).
+// A build tool with `test` after no letter further on in its simple command,
+// inside a word too and whatever stands before it: `RUNNER` reads a test
+// target after a target of a verb's name as a package's, and the tool runs it
+// (`make install test`), and it reads no `test` before a lower-case letter
+// but at a word's start (`make run-testsuite`).
 const BUILDS_TEST = new RegExp(String.raw`(?<![\w.-])${BUILDS}(?<![A-Za-z])test`);
 // True where the commands of `head` that are no set-up cannot pass for the
 // run `tail` starts with, as a session writes them that edits and then checks

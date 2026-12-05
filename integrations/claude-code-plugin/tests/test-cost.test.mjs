@@ -382,7 +382,7 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `make install test; pytest ${FILE}`,
     `make install testall; pytest ${FILE}`,
     `gradle install test; pytest ${FILE}`,
-    // So is `test` after no letter inside a word, which no other rule reads as a run.
+    // So is `test` after no letter inside a word and before a lower-case letter, which `RUNNER` does not read.
     `make run-testsuite; pytest ${FILE}`,
     `go build ./internal/testutil/...; pytest ${FILE}`,
     `npm run build:testdata; pytest ${FILE}`,

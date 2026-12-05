@@ -1778,9 +1778,14 @@ session's private state, by the file:
   `pytest.ini` hold it) and nothing that ends the shell where a command fails
   (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and `set -u -e`),
   and `;` or a line's end stands before the run's own command, not `&&`, `||`, `&`, a
-  pipe or a parenthesis. A build tool with a word that starts with `test` after it
-  counts as a test runner there whatever stands before the word: `make install test`
-  runs the tests, and a package of such a name counts too (`npm install test-utils`).
+  pipe or a parenthesis. A build tool with `test` after no letter further on in its
+  command counts as a test runner there, inside a word too and whatever stands before
+  it: `make install test` runs the tests, and a package, a target or a path of such a
+  name counts too (`npm install test-utils`, `make run-testsuite`,
+  `go build ./internal/testutil/...`). Nor does the text before the run hold the word
+  `ssh`, `docker`, `podman` or `kubectl`, in a set-up command's value too: what follows
+  one may run elsewhere, so `docker compose up -d db; pytest tests/test_big.py` counts
+  as neither.
   After `&&` or `||` the run waits on what the command before it returned. After `&` or
   a pipe the run always starts, and that command runs beside it: what it prints and
   writes may come after the run's. The `;` is one the shell reads: a run after `\;`, or

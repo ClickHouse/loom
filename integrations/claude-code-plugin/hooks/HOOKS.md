@@ -1485,10 +1485,15 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     before the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or
     the commands of a session that edits and then checks in one shell call
     (an inline script, `git diff --stat`, `sed`): text that names no test
-    runner (`startsRunner`), no build tool with a word that starts with
-    `test` after it, whatever stands before the word (`make install test`
-    runs the tests, and `npm install test-utils` counts too:
-    `BUILDS_TEST`), no `pytest` or `py.test` in any word
+    runner (`startsRunner`), no build tool with `test` after no letter
+    further on in its command, inside a word too and whatever stands
+    before it (`make install test` runs the tests, and
+    `npm install test-utils`, `make run-testsuite` and
+    `go build ./internal/testutil/...` count too: `BUILDS_TEST`), no word
+    `ssh`, `docker`, `podman` or `kubectl`, in a set-up command's value
+    too (`ranHere`: what follows one may run elsewhere, so
+    `docker compose up -d db; pytest <file>` is noted as nothing), no
+    `pytest` or `py.test` in any word
     (`.pytest_cache`, `pytest.ini`) and nothing that ends the
     shell where a command fails (`exit`, `errexit`, a `set` with `-e`
     among its flags, as `set -e` and `set -u -e`), with `;` or a line's
