@@ -20,7 +20,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 MADE = datetime(2026, 1, 1, tzinfo=UTC)
-LATER = 2**31
+LATER = int(time.time()) + 30 * 86400
 
 
 def _invite(

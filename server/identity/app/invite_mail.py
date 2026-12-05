@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from email.message import EmailMessage
 from urllib.parse import unquote, urlsplit
 
-from server.core.logging_config import log_value
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -78,6 +77,7 @@ async def send_invite(
         )
         await asyncio.to_thread(_send, msg)
     except Exception as e:  # noqa: BLE001 — a failed email leaves the link to copy
-        log.warning("invite mail: not sent to %s: %s", log_value(repr(to)), type(e).__name__)
+        # Not the address: the audit row leaves it out, and no erasure reaches the log.
+        log.warning("invite mail: not sent: %s", type(e).__name__)
         return False
     return True

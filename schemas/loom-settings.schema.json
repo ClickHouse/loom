@@ -6898,7 +6898,7 @@
           "exclusiveMinimum": 0,
           "maximum": 60,
           "type": "number",
-          "description": "Seconds each step of sending an invitation email (connecting, TLS, the login, each command) may wait on the mail server; past it the email is reported not sent, and the link is shown to pass on. grants.invite answers after the send."
+          "description": "Seconds each step of an invitation email may wait on the mail server; past it the email is reported not sent and the link is shown to pass on."
         },
         "storage_authority": {
           "default": "clickhouse",

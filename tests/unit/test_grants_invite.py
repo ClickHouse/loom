@@ -19,6 +19,7 @@ import pytest
 from server.auth import fail_closed
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
@@ -117,6 +118,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return creator not in w.disabled
 
     async def find_active_grant(org: str, namespace: str, subject: str, **_: Any) -> Any:
+        if not sequential_reads_active():
+            return None  # a replica that has not seen the grant just written
         held = [
             g for g, _ in w.grants if (g.org, g.namespace, g.subject) == (org, namespace, subject)
         ]

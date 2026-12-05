@@ -207,12 +207,13 @@ token, which only a server with auth off serves, grants every person as typed: n
 signs in there to accept a link. Any other email, one plain address as sign-up checks
 it (a dot-atom local part and a domain IDNA encodes, so no list, display name or
 comment), gets an invitation: a `loom.namespace_invites` row and the link
-`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the secret's SHA-256 is stored, as the row's `invite_id`, and
-the link works once, for seven days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`, `mail_from` and
+`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the secret's
+SHA-256 is stored, as the row's `invite_id`, and the link works once, for seven days by
+default (`invite_ttl_seconds`). The server emails it when `smtp_url`, `mail_from` and
 `public_base_url` are set; otherwise, or when the send fails, the answer carries the link
-for the admin to pass on. An invitation is made only on an active namespace, where its link
-can be accepted. A handle no account holds is refused with 404, so a typo is never kept as
-a grant for whoever signs up under that handle later.
+for the admin to pass on. An invitation is made only on an active namespace, where its
+link can be accepted. A handle no account holds is refused with 404, so a typo is never
+kept as a grant for whoever signs up under that handle later.
 
 Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
 provider verifies every account's email, so an email no account holds is granted as typed
@@ -243,10 +244,10 @@ everyone's, there or on a collection above; elsewhere its grant, or an inheritin
 account's creator's. The maker's account must also be active and their subject not
 revoked, as for a token they delegated (`delegation.creator_account_active`,
 `revocation.is_revoked` at the time the link was made). Short of any of these, the link is
-not made, or admits nobody; a failed read answers 503, so the dashboard keeps the link. An admin whose token alone makes them one (a platform admin, an operator's
-token) holds no grant that a later read could tell from a revoked one, so they cannot make
-a link: an admin through a grant invites the person. The open invitations name each
-maker.
+not made, or admits nobody; a failed read answers 503, so the dashboard keeps the link. An
+admin whose token alone makes them one (a platform admin, an operator's token) holds no
+grant that a later read could tell from a revoked one, so they cannot make a link: an
+admin through a grant invites the person. The open invitations name each maker.
 
 Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
 namespace of another org is accepted by an account an operator made there.
@@ -346,21 +347,21 @@ writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
 merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
 id as the issuer of the grants they gave others (those grants stay) and as the maker of
-their invitations, closing the open ones, removes them from every group, blanks their id as the creator of the collections they made (the collections
-stay), and retires their personal collection's directory row (`namespace.delete` and
-`collection.delete` refuse a personal collection: it goes only with its user's erasure).
-The request ledger keeps the user's calls for cost with their `user:<id>` subject
-scrubbed, and the user's newest-call row is deleted. Deleting a SCIM group revokes the
-grants that named it, so a group made later under the same id starts with none.
-Collections that hold other writers' documents stay: Loom deletes only what its writer
-asked to delete. `collection.delete` purges what its collection held (a namespace erasure
-that takes the rows off disk) before the collection leaves the tree. A user-scope
-`erasure.export` returns the chunks and the conversation rows (transcript turns, saved
-messages and threads) that user owns in the collections its caller may read, and in the
-user's own personal collection. An org admin may erase a collection's rows without
-reading them; a platform admin sees every collection. Each section's read leaves out what
-the caller may not see before its limit, so a hidden row never takes a visible row's place
-on the page.
+their invitations, closing the open ones, removes them from every group, blanks their id
+as the creator of the collections they made (the collections stay), and retires their
+personal collection's directory row (`namespace.delete` and `collection.delete` refuse a
+personal collection: it goes only with its user's erasure). The request ledger keeps the
+user's calls for cost with their `user:<id>` subject scrubbed, and the user's newest-call
+row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
+later under the same id starts with none. Collections that hold other writers' documents
+stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
+its collection held (a namespace erasure that takes the rows off disk) before the
+collection leaves the tree. A user-scope `erasure.export` returns the chunks and the
+conversation rows (transcript turns, saved messages and threads) that user owns in the
+collections its caller may read, and in the user's own personal collection. An org admin
+may erase a collection's rows without reading them; a platform admin sees every
+collection. Each section's read leaves out what the caller may not see before its limit,
+so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 

@@ -31,6 +31,7 @@ from server.auth.fail_closed import reset, unreadable
 from server.auth.grant_claims import invite_change
 from server.auth.revocation import is_revoked
 from server.auth.self_signup import valid_signup_email
+from server.core.ch import own_write_reads
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
@@ -308,7 +309,9 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
 
     async with invite_change(invite.org, invite.namespace, invite.invite_id):
         granted_to = await canonical_subject(invite.org, subject)
-        held = await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
+        # Right after the grant's own write: another replica may not have it yet.
+        with own_write_reads():
+            held = await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
         if held is not None and grant_rank(held.role) >= grant_rank(invite.role):
             return
         current = await invites_repo.get(invite.org, invite.namespace, invite.invite_id)

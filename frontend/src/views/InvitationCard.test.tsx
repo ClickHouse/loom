@@ -112,6 +112,18 @@ describe("InvitationCard", () => {
     expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
   });
 
+  it("keeps the link through a sign-in the session ended for", async () => {
+    vi.mocked(acceptInvite).mockRejectedValueOnce(
+      new ApiError({ status: 401, code: "AUTH_REQUIRED", message: "sign in again" }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText(/sign in again/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+  });
+
   it("keeps the link for the next visit on Not now", async () => {
     const user = userEvent.setup();
     opened();

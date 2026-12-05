@@ -460,17 +460,14 @@ class AuthSettings(BaseModel):
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
 
-    # The mail server an invitation is emailed through: `smtps://user:password@host:465`
-    # (TLS from the start) or `smtp://user:password@host:587` (STARTTLS, which every send
-    # requires: the email carries the link). Empty: no email is sent, and whoever makes an
-    # invitation sends its link.
+    # The mail server invitations go through: `smtps://user:password@host:465`, or `smtp://`
+    # on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on.
     smtp_url: str = ""
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty
     # sends none, as does an empty smtp_url or public_base_url (the link needs it).
     mail_from: str = ""
-    # Seconds each step of sending an invitation email (connecting, TLS, the login, each
-    # command) may wait on the mail server; past it the email is reported not sent, and
-    # the link is shown to pass on. grants.invite answers after the send.
+    # Seconds each step of an invitation email may wait on the mail server; past it the
+    # email is reported not sent and the link is shown to pass on.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.
     invite_ttl_seconds: int = Field(default=7 * 86400, ge=3600, le=30 * 86400)

@@ -39,7 +39,8 @@ export function InvitationCard() {
   const [link, setLink] = useState(stashed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The server refused the link (used, cancelled, expired, or for another org): only Close is left.
+  // The server refused the link: 404 when it is used, cancelled or expired, 422 when this
+  // account cannot accept it. Only Close is left.
   const [refused, setRefused] = useState(false);
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
@@ -67,7 +68,8 @@ export function InvitationCard() {
         setSavedNamespace(out.namespace);
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+      // Any other refusal (an ended session, a rate limit) keeps the link for a retry.
+      if (e instanceof ApiError && (e.status === 404 || e.status === 422)) {
         drop();
         setRefused(true);
       }
