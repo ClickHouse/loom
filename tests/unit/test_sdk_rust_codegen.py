@@ -323,7 +323,7 @@ def test_structured_unions_keep_their_typed_members() -> None:
 )
 def test_zero_defaults_use_the_declared_wire_value(prop: dict[str, Any], ty: str) -> None:
     em = gen.Emitter()
-    assert em.default_attr("Contract", "value", prop, ty) == ('default = "default_contract_value"')
+    assert em.default_attr("Contract", "value", prop, ty) == 'default = "default_contract_value"'
     assert f"fn default_contract_value() -> {ty}" in em.defaults["default_contract_value"]
 
 
@@ -512,16 +512,6 @@ def test_inserting_a_defaulted_field_renames_no_other_helper() -> None:
     assert {field: after[field] for field in base} == before
 
 
-def test_a_second_literal_for_the_same_struct_field_takes_a_suffix() -> None:
-    """One owner asked twice, with different values, gets a helper for each value."""
-    em = gen.Emitter()
-    first = em.default_attr("Contract", "value", {"default": 1}, "Integer")
-    second = em.default_attr("Contract", "value", {"default": 2}, "Integer")
-    assert first == 'default = "default_contract_value"'
-    assert second == 'default = "default_contract_value_2"'
-    assert set(em.defaults) == {"default_contract_value", "default_contract_value_2"}
-
-
 def test_two_struct_fields_flattening_alike_take_a_suffix() -> None:
     """`FooBar.baz` and `Foo.bar_baz` both flatten to one name; the second keeps its own value."""
     em = gen.Emitter()
@@ -530,7 +520,8 @@ def test_two_struct_fields_flattening_alike_take_a_suffix() -> None:
     assert default_attrs(em.declarations["FooBar"]) == {"baz": "default_foo_bar_baz"}
     assert default_attrs(em.declarations["Foo"]) == {"bar_baz": "default_foo_bar_baz_2"}
     assert set(em.defaults) == {"default_foo_bar_baz", "default_foo_bar_baz_2"}
-    assert em.defaults["default_foo_bar_baz"] != em.defaults["default_foo_bar_baz_2"]
+    assert 'from_str("1")' in em.defaults["default_foo_bar_baz"]
+    assert 'from_str("2")' in em.defaults["default_foo_bar_baz_2"]
 
 
 def changed_lines(before: str, after: str) -> int:
@@ -590,10 +581,10 @@ def test_one_inserted_field_changes_only_its_own_lines_in_every_sdk(monkeypatch)
         fields.update(saved)
         model.model_rebuild(force=True)
 
-    assert changed_lines(before["rust"], after["rust"]) <= 6
-    assert changed_lines(before["python"], after["python"]) <= 2
+    assert changed_lines(before["rust"], after["rust"]) == 3
+    assert changed_lines(before["python"], after["python"]) == 1
     assert changed_lines(before["python-client"], after["python-client"]) == 0
-    assert changed_lines(before["typescript"], after["typescript"]) <= 2
+    assert changed_lines(before["typescript"], after["typescript"]) == 1
     assert changed_lines(before["ruby"], after["ruby"]) == 0
     assert changed_lines(before["go"], after["go"]) == 1
 

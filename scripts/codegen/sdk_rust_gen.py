@@ -456,20 +456,15 @@ class Emitter:
         if "default" not in prop:
             return "default"
         literal = json.dumps(prop["default"], separators=(",", ":"), ensure_ascii=False)
-
-        def body(name: str) -> str:
-            return (
-                f"fn {name}() -> {ty} {{ serde_json::from_str("
-                f'{rust_string(literal)}).expect("schema default") }}'
-            )
-
         base = f"default_{snake(model)}_{snake(field)}"
-        fn = base
-        suffix = 2
-        while fn in self.defaults and self.defaults[fn] != body(fn):
+        fn, suffix = base, 2
+        while fn in self.defaults:
             fn = f"{base}_{suffix}"
             suffix += 1
-        self.defaults[fn] = body(fn)
+        self.defaults[fn] = (
+            f"fn {fn}() -> {ty} {{ serde_json::from_str("
+            f'{rust_string(literal)}).expect("schema default") }}'
+        )
         return f'default = "{fn}"'
 
     def request_field(
