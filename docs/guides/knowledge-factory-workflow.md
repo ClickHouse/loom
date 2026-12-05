@@ -97,39 +97,39 @@ Three things to know before running:
 
 ## The stages
 
-| Stage           | Token              | What happens                                                                                                                                                                                                                                                          |
-| --------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `preflight`     | all three          | Identity, claims, ops and fields, the absent team namespace; then the two writers' `memory.definitions.list` must answer 403                                                                                                                                          |
-| `setup`         | all three          | `namespace.register` for both names with the run's marker, and the curator's refused read of the reporter's namespace; the definition (`memory.set`, `memory.promote`), the data dictionary (`knowledge.upsert`), the procedure (`procedure.add`), a personal request |
-| `run_1`         | reporter, reviewer | `run.begin`, a labelled `memory.search` and `memory.get`, the report on week 1's numbers, `run.complete` with a reflection, `run.grade`: fail, then `run.reliance` for the revision the run was served                                                                |
-| `report`        |                    | Not exercised                                                                                                                                                                                                                                                         |
-| `investigation` | curator            | `knowledge.get` of the source document, then the candidate: `memory.set` with `if_match_sha256` and `source_resource_id`; the same write sent a second time answers 409                                                                                               |
-| `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected, a team note proposed and accepted, a note the reviewer proposed and cannot accept          |
-| `publication`   | reviewer           | `memory.get` of the amended text, `memory.promote` of that read's hash, `memory.lineage`, `audit.list`                                                                                                                                                                |
-| `run_2`         | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes, and `run.reliance` lists a later revision than run 1's                                                                                      |
-| `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`                                                                                                                                                                                                          |
+| Stage           | Token              | What happens                                                                                                                                                                                                                                                                                                                                       |
+| --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preflight`     | all three          | Identity, claims, ops and fields, the absent team namespace; then the two writers' `memory.definitions.list` must answer 403                                                                                                                                                                                                                       |
+| `setup`         | all three          | `namespace.register` for both names with the run's marker, and the curator's refused read of the reporter's namespace; the definition (`memory.set`, `memory.promote`), the data dictionary (`knowledge.upsert`), the procedure (`procedure.add`), a personal request; then a `memory.search` of the shared scope for the copy the promotion wrote |
+| `run_1`         | reporter, reviewer | `run.begin`, a labelled `memory.search` and `memory.get`, the report on week 1's numbers, `run.complete` with a reflection, `run.grade`: fail, then `run.reliance`, which lists the copy the first promotion wrote                                                                                                                                 |
+| `report`        |                    | Not exercised                                                                                                                                                                                                                                                                                                                                      |
+| `investigation` | curator            | `knowledge.get` of the source document, then the candidate: `memory.set` with `if_match_sha256` and `source_resource_id`; the same write sent a second time answers 409                                                                                                                                                                            |
+| `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected, a team note proposed and accepted, a note the reviewer proposed and cannot accept                                                                                       |
+| `publication`   | reviewer           | `memory.get` of the amended text, `memory.promote` of that read's hash, `memory.lineage`, `audit.list`, then a `memory.search` of the shared scope for the copy the promotion wrote                                                                                                                                                                |
+| `run_2`         | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes, and `run.reliance` lists the copy the correction's promotion wrote                                                                                                                                                       |
+| `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`                                                                                                                                                                                                                                                                                       |
 
 The numbers come from the fixture's numbers source on every run and are never saved as
 knowledge: no request of the example holds one of them.
 
 ## What Loom enforces and what the example arranges
 
-| Property                                                    | Loom                                                                                                                          | The example                                                                 |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Publication needs `admin` on the namespace                  | Enforced: `memory.promote` answers 403 to a `writer`                                                                          |                                                                             |
-| An approval names the exact text                            | Enforced: `approved_sha256`, else 409 `PRECONDITION_FAILED` with `current_sha256`                                             | Reads the text again after a 409                                            |
-| A write does not replace a revision its writer did not read | Enforced for a write that sends `if_match_sha256`: 409 when the row holds another hash                                        | Both of the curator's writes send it                                        |
-| The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                                                      | Preflight requires a person's token for the reviewer                        |
-| The approver is not the author                              | Not enforced for a promotion                                                                                                  | By tokens: the curator holds `writer`; the result shows author and approver |
-| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                  |                                                                             |
-| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                   | The reviewer cannot accept a note it proposed: 200 with nothing decided     |
-| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                             | The same search returns the row once it is accepted                         |
-| A `writer` cannot change an active team row without review  | Not enforced                                                                                                                  | A limit, below                                                              |
-| The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                                                         | The reporter uses a definition only from a governed hit                     |
-| The link from the problem to the correction                 | Not held                                                                                                                      | Text in the promotion's `rationale` that names run 1                        |
-| The revision a run was served                               | Kept as a read receipt where one is written; `run.reliance` lists it ([what a run read](../features/runs.md#what-a-run-read)) | Reads it after each run; a run with no receipt fails                        |
-| An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                                                  | The reviewer's token grades; the audit row shows who called                 |
-| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                                                              | One call; one that gets no usable answer is settled by reads                |
+| Property                                                    | Loom                                                                                                                          | The example                                                                                                 |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Publication needs `admin` on the namespace                  | Enforced: `memory.promote` answers 403 to a `writer`                                                                          |                                                                                                             |
+| An approval names the exact text                            | Enforced: `approved_sha256`, else 409 `PRECONDITION_FAILED` with `current_sha256`                                             | Reads the text again after a 409                                                                            |
+| A write does not replace a revision its writer did not read | Enforced for a write that sends `if_match_sha256`: 409 when the row holds another hash                                        | Both of the curator's writes send it                                                                        |
+| The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                                                      | Preflight requires a person's token for the reviewer                                                        |
+| The approver is not the author                              | Not enforced for a promotion                                                                                                  | By tokens: the curator holds `writer`; the result shows author and approver                                 |
+| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                  |                                                                                                             |
+| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                   | The reviewer cannot accept a note it proposed: 200 with nothing decided                                     |
+| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                             | The same search returns the row once it is accepted                                                         |
+| A `writer` cannot change an active team row without review  | Not enforced                                                                                                                  | A limit, below                                                                                              |
+| The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                                                         | The reporter uses a definition only from a governed hit                                                     |
+| The link from the problem to the correction                 | Not held                                                                                                                      | Text in the promotion's `rationale` that names run 1                                                        |
+| The revision a run was served                               | Kept as a read receipt where one is written; `run.reliance` lists it ([what a run read](../features/runs.md#what-a-run-read)) | Reads it after each run and compares it with the copy the last promotion wrote; a run with no receipt fails |
+| An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                                                  | The reviewer's token grades; the audit row shows who called                                                 |
+| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                                                              | One call; one that gets no usable answer is settled by reads                                                |
 
 [Governed definitions in search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 explains when a definition is governed and how a query matches its term.
@@ -166,10 +166,11 @@ explains when a definition is governed and how a query matches its term.
 6. The fresh run is served the published text. Its first search result is governed,
    `term_leg` is `complete`, the served value equals the approved one, and the report
    equals the expected report for week 2.
-7. Loom recorded the revision each run was served. After each run the reporter reads
-   `run.reliance`, which must list a version for the definition, and run 2's version is
-   above run 1's: the fresh run was served a copy written after the one the failed run
-   read.
+7. Loom recorded the revision each run was served, and it is the published one. After
+   each promotion the reviewer reads the version of the shared copy the promotion wrote.
+   After each run the reporter reads `run.reliance`, whose newest version for the
+   definition must be that copy's: run 1 was served the copy of the first promotion and
+   the fresh run the copy of the correction.
 8. The correction leaves a question it does not concern unaffected. The report's title
    and account count rest on the procedure row: both runs read the same revision of it
    and both get that part right.
@@ -205,24 +206,28 @@ With the names and ids of the result file, each read as the token named:
 7. `run.get` on run 2 (any): `grade` is `pass`.
 8. `run.reliance` on each run (any): the item of `definition/active-account` reads
    `reported` and lists one revision. Its highest version is the one the run's stage
-   names, and run 2's is above run 1's.
+   names.
+9. `memory.search` for the same question with `scope: "shared"` and `min_body_chars: 1`
+   (any): `term_leg` is `off`, and the hit of `definition/active-account` carries the
+   `version` of the copy the correction's promotion wrote, the one run 2's stage and
+   the `copy` of the `publication` stage name.
 
 ## The result document
 
-| Field          | Holds                                                                                                                                  |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`         | `deterministic`: every role is scripted                                                                                                |
-| `status`       | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                  |
-| `qualified`    | True when the run passed and every gating coverage entry is exercised                                                                  |
-| `run`          | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects                 |
-| `stages`       | Each stage's status and request ids; a `revision` where the stage read one; for the two runs `served` and the `revision` Loom recorded |
-| `runs`         | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                     |
-| `links`        | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it  |
-| `observations` | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                   |
-| `coverage`     | What this version exercises, and the capability each entry that is not exercised needs                                                 |
-| `checks`       | Every check, with its stage and a detail; a refusal, a grade, the search during review and the audited promotion name their request id |
-| `ids`          | The source document's `doc_id` and the two promotion events                                                                            |
-| `cleanup`      | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                      |
+| Field          | Holds                                                                                                                                                                                                |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`         | `deterministic`: every role is scripted                                                                                                                                                              |
+| `status`       | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                                                                                |
+| `qualified`    | True when the run passed and every gating coverage entry is exercised                                                                                                                                |
+| `run`          | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects                                                                               |
+| `stages`       | Each stage's status and request ids; a `revision` where the stage read one; for `setup` and `publication` the `copy` the promotion wrote; for the two runs `served` and the `revision` Loom recorded |
+| `runs`         | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                                                                                   |
+| `links`        | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it                                                                |
+| `observations` | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                                                                                 |
+| `coverage`     | What this version exercises, and the capability each entry that is not exercised needs                                                                                                               |
+| `checks`       | Every check, with its stage and a detail; a refusal, a grade, the search during review and the audited promotion name their request id                                                               |
+| `ids`          | The source document's `doc_id` and the two promotion events                                                                                                                                          |
+| `cleanup`      | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                                                                                    |
 
 A revision is the source row's `version_text` and `content_sha256` from one
 `memory.get`, with `read` saying which. The version is a decimal string: as a number it
@@ -239,22 +244,35 @@ no hash: the op answers none.
 That version names the namespace's shared copy, the row a governed hit is served from
 ([the version and the hash](../architecture/read-receipts.md#the-version-and-the-hash)).
 A promotion writes the copy at a version of its own, so it differs from the
-`version_text` of the source row, and no other op answers it. The result therefore
-does not match the served version against the published revision. It checks that
-run 2's version is above run 1's. The team namespace saw two promotions, so a later
-copy than the one run 1 was served is the one the correction's promotion wrote.
+`version_text` of the source row, and `memory.promote` does not answer it. The
+reviewer reads it after each promotion with a `memory.search` of the shared scope
+whose term leg is off: `scope: "shared"` and `min_body_chars: 1`, a floor that drops
+no row with a text and
+[turns the leg off](../concepts/identities-and-namespaces.md#governed-definitions-in-search).
+The copy is then served as the stored row it is, and the hit carries its `version`.
+The read is repeated until the hit holds the approved text, and the `setup` and
+`publication` stages keep the version as `copy`. A search hit holds the version as a
+number, which the Python client reads whole; the result holds it as decimal text.
+`memory_type` does not select the copy: `memory.search` takes no `definition` type.
+
+Each run's `served_the_published_copy` check then compares the two: the newest version
+`run.reliance` lists for the definition must be the `copy` of the last promotion
+before the run.
 
 The report can list a second, older version in the same revision. A search that
 answers before the term leg serves the copy returns the source row as an ordinary hit,
 and the reporter searches again. The row holds the same content at its own version,
 so the report lists one revision under both versions, and the newest is the copy's.
 
-A receipt is written after its read answered, so the reporter repeats the read of the
-report for up to 10 s. A report that still lists no version for the definition is not
-filled in from another read: the stage prints `revision: "not_recorded"`, its
-`revision_recorded` check fails and the run ends `failed`. A deployment writes no
-receipt while `LOOM_READ_RECEIPTS_ENABLED` is off or a replica of an older build
-serves, and in the other cases of
+A receipt is written after its read answered, and the receipts of two searches can be
+written apart, so the reporter repeats the read of the report for up to 10 s, until
+its newest version is the copy's. The source row's version alone does not end the
+wait. A report that still lists no version for the definition is not filled in from
+another read: the stage prints `revision: "not_recorded"`, its `revision_recorded`
+check fails and the run ends `failed`. A report whose newest version is not the
+copy's fails `served_the_published_copy`, and the stage holds the version it lists.
+A deployment writes no receipt while `LOOM_READ_RECEIPTS_ENABLED` is off or a replica
+of an older build serves, and in the other cases of
 [what gets none](../architecture/read-receipts.md#what-gets-none).
 
 `returned` holds what `run.get` reports and nothing else. It reads `not_recorded` unless
@@ -358,10 +376,11 @@ them runs in the agent host. In the example a script plays every part.
   approved hash before. Any other write that ends this way fails the run and is not
   sent again.
 - **`grade_source` is text the caller sent.** The audit row says who graded.
-- **The served version is not matched against the promotion.** `run.reliance` lists
-  the version of the shared copy a governed hit was served from, and no op answers the
-  version of the copy a promotion wrote. The example shows that the two runs were
-  served different copies, the later one after the correction.
+- **The copy's version is read by a search.** `memory.promote` and `memory.lineage`
+  answer no version of the shared copy, and `memory.get` serves the source row. The
+  example reads the copy with a `memory.search` of the shared scope, so the read
+  depends on the ordinary legs returning the definition for the question that names
+  its term.
 - **A run with no receipt fails.** The example needs a deployment that writes read
   receipts: a report that lists no version for the definition ends the run `failed`.
 - **Run 1's fail grade stays with the key.** Grades are counted against each key a run

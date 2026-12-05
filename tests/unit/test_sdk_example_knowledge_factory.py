@@ -325,9 +325,8 @@ class ScriptedLoom:
         shared.update(promotion_event=self.new_id(), namespace=body["namespace"])
         # A promotion writes a new copy, at a version of its own.
         self.clock += 1001
-        kept = "a promotion keeps the copy's version" in self.wrong and self.copies
-        self.copies.append(self.copies[-1] if kept else self.clock)
-        shared["version"] = self.copies[-1]
+        self.copies.append(self.clock)
+        shared["version"] = self.clock
         self.state["shared"][body["namespace"] + "|" + body["memory_key"]] = shared
         self.audited("memory.promote", who, call)
         return 200, {"promotion_event": shared["promotion_event"]}
@@ -355,6 +354,21 @@ class ScriptedLoom:
         return 200, {name: shared.get(name, "") for name in names}
 
     def on_memory_search(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        if body.get("scope") == "shared" and body.get("min_body_chars"):
+            # A body floor turns the term leg off: a shared copy is served as the stored
+            # row it is, with its version, which the answer holds as a number.
+            copies = self.state["shared"].values()
+            hits = [
+                {
+                    "memory_key": shared["memory_key"],
+                    "agent": "_shared",
+                    "version": shared["version"],
+                    "content_excerpt": json.dumps(shared["value"]),
+                }
+                for shared in copies
+                if shared["namespace"] == body["namespace"]
+            ]
+            return 200, {"results": hits, "term_leg": "off"}
         query = body["query"].lower()
         hits: list[dict[str, Any]] = []
         # The stored row each hit's text came from: a governed hit's is the shared copy.
@@ -367,7 +381,9 @@ class ScriptedLoom:
                 text = json.dumps(shared["value"])
                 hit = {"memory_key": shared["memory_key"], "governed": True, "agent": "_shared"}
                 hits.append({**hit, "version": 0, "content_excerpt": text})
-                read.append(shared)
+                source = {"namespace": shared["namespace"], "memory_key": shared["memory_key"]}
+                misfiled = "a governed hit's receipt names the source row" in self.wrong
+                read.append(self.row(source, agent="-") if misfiled else shared)
         served = {hit["memory_key"] for hit in hits}
         words = set(re.findall(r"[a-z]+", query))
         statuses = {"active", "proposed"} if "search serves proposals" in self.wrong else {"active"}
@@ -704,14 +720,18 @@ async def test_no_model_written_op_and_every_search_is_fast_and_unreranked(
     assert MODEL_WRITTEN <= set(OPERATIONS_BY_NAME)
     assert not MODEL_WRITTEN & ({call["op"] for call in server.calls} | set(kf.NEEDS))
     searches = server.ops("memory.search")
-    # Run 1's, the review window's, one per proposal, the accepted note's, run 2's.
-    assert len(searches) == 6
+    # Run 1's, the review window's, one per proposal, the accepted note's, run 2's, and
+    # the reviewer's read of the copy each of its two promotions wrote.
+    assert len(searches) == 8 and len(server.ops("memory.search", REVIEWER)) == 2
     for call in searches:
         body = call["body"]
         sent = {name: body[name] for name in kf.SEARCH}
         assert sent == kf.SEARCH and "memory_type" not in body
         assert (body["rerank"], body["retrieval_budget"]) == ("none", "fast")
         assert (body["namespace_scope"], body["bodies"]) == ("this", "unit")
+        # Only the read of a copy names the shared scope and turns the term leg off.
+        leg_off = {"scope": "shared", "min_body_chars": 1} if call["subject"] == REVIEWER else {}
+        assert {n: body[n] for n in ("scope", "min_body_chars") if n in body} == leg_off
 
 
 async def test_every_call_stays_in_the_runs_org_and_its_two_namespaces(
@@ -762,13 +782,13 @@ async def test_a_refusal_a_grade_and_the_window_search_carry_their_request_id(
 ) -> None:
     _, result = await run(kf, tmp_path / "result.json")
     ids = {check["name"]: check["request_id"] for check in result["checks"]}
-    # The second search is the review window's, and the reviewer's third decision is
-    # the acceptance of its own proposal.
+    # The reporter's second search is the review window's, and the reviewer's third
+    # decision is the acceptance of its own proposal.
     decided = {
         "curator_promote_refused": server.ops("memory.promote", CURATOR)[0],
         "stale_write_refused_with_the_current_hash": server.ops("memory.set", CURATOR)[1],
         "stale_approval_refused_with_the_current_hash": server.ops("memory.promote", REVIEWER)[1],
-        "window_no_hit_governed": server.ops("memory.search")[1],
+        "window_no_hit_governed": server.ops("memory.search", REPORTER)[1],
         "reviewer_cannot_accept_its_own_proposal": server.ops(DECIDE, REVIEWER)[2],
         "run_1_graded_once": server.ops("run.grade")[0],
         "promotion_audited_to_the_reviewer": server.ops("memory.promote", REVIEWER)[2],
@@ -784,11 +804,13 @@ async def test_versions_survive_a_reader_that_holds_numbers_as_doubles(
 ) -> None:
     _, result = await run(kf, tmp_path / "result.json")
     revisions = [entry["revision"] for entry in result["stages"] if "revision" in entry]
+    revisions += [entry["copy"] for entry in result["stages"] if "copy" in entry]
     revisions += [run["control"]["revision"] for run in result["runs"].values()]
     revisions += [link["ref"] for link in result["links"] if "version" in link["ref"]]
     versions = [found["version"] for found in revisions if isinstance(found, dict)]
-    # The two a run was served are among them: `run.reliance` answers decimal text.
-    assert len(versions) == 9 and all(isinstance(version, str) for version in versions)
+    # The two a run was served are among them: `run.reliance` answers decimal text. So
+    # are the two copies, whose version a search hit holds as a number.
+    assert len(versions) == 11 and all(isinstance(version, str) for version in versions)
     as_doubles = json.loads(json.dumps(result), parse_int=float)
     assert as_doubles["stages"] == result["stages"] and as_doubles["links"] == result["links"]
     # As a number, the same version would not survive the round trip.
@@ -1180,15 +1202,26 @@ async def test_the_result_names_the_revision_each_run_was_served(
     first, second = (stage(result, name)["revision"] for name in ("run_1", "run_2"))
     # Each run names the copy its governed hit was served: the one the last promotion
     # before it wrote, which no `memory.get` of the source row answers.
-    names = {"kind": "memory", "namespace": TEAM, "key": kf.DEFINITION_KEY, "read": kf.SERVED_READ}
-    assert first == {**names, "version": str(server.copies[0])}
-    assert second == {**names, "version": str(server.copies[1])}
-    assert int(second["version"]) > int(first["version"])
+    names = {"kind": "memory", "namespace": TEAM, "key": kf.DEFINITION_KEY}
+    assert first == {**names, "version": str(server.copies[0]), "read": kf.SERVED_READ}
+    assert second == {**names, "version": str(server.copies[1]), "read": kf.SERVED_READ}
+    assert first["version"] != second["version"]
     rows = [stage(result, name)["revision"] for name in ("setup", "investigation", "publication")]
     assert not {first["version"], second["version"]} & {row["version"] for row in rows}
+    # The stage of each promotion names the copy it wrote, as the reviewer's search of
+    # the shared scope answered it, and each run was served that copy.
+    written = [stage(result, name)["copy"] for name in ("setup", "publication")]
+    assert written == [
+        {**names, "version": found["version"], "read": kf.COPY_READ} for found in (first, second)
+    ]
     passed = checks(result)
     assert passed["run_1_revision_recorded"] and passed["run_2_revision_recorded"]
-    assert passed["run_2_served_a_later_revision_than_run_1"]
+    assert passed["run_1_served_the_published_copy"] and passed["run_2_served_the_published_copy"]
+    # A copy is read by the reviewer, under no run: the read leaves no run a receipt.
+    copies = server.ops("memory.search", REVIEWER)
+    assert [call["run"] for call in copies] == ["", ""]
+    assert copies[0]["request_id"] in stage(result, "setup")["request_ids"]
+    assert copies[1]["request_id"] in stage(result, "publication")["request_ids"]
 
     # One read per run, the reporter's, once the run is closed and graded.
     reads = server.ops("run.reliance")
@@ -1221,6 +1254,87 @@ async def test_the_newest_copy_is_named_when_a_lagging_search_served_the_source_
     assert stage(result, "run_2")["revision"]["version"] == str(server.copies[1])
 
 
+def source_row_alone(loom: ScriptedLoom) -> httpx.Response:
+    """A report that lists the definition at its source row's version and nowhere else."""
+    listed = [{"versions": [str(DEFINITION(loom)["version"])]}]
+    item = {"kind": "memory", "key": "definition/active-account", "state": "reported"}
+    body = {"found": True, "items": [{**item, "revisions": listed}], "truncated": False}
+    return httpx.Response(200, json=body)
+
+
+async def test_the_wait_for_the_copys_receipt_does_not_end_on_the_source_rows(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # After the correction's promotion the reporter's replica lags for one search, which
+    # serves the amended source row as an ordinary hit. Receipts are written one at a
+    # time: the first read of run 2's report lists that row's version alone.
+    server.script[("memory.promote", 5)] = lambda loom: loom.lag(REPORTER, "memory.search", 1)
+    server.script[("run.reliance", 2)] = source_row_alone
+    code, result = await run(kf, tmp_path / "result.json")
+    published = stage(result, "publication")["revision"]["version"]
+    served = stage(result, "run_2")["revision"]["version"]
+    assert published == str(DEFINITION(server)["version"]) != str(server.copies[1])
+    assert code == 0 and served == str(server.copies[1])
+    run_2 = result["runs"]["run_2"]["run_id"]
+    assert len([c for c in server.ops("run.reliance") if c["body"]["run_id"] == run_2]) == 2
+
+
+async def test_a_run_that_was_not_served_the_published_copy_fails(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # Run 2's report never lists the copy the correction's promotion wrote: it lists the
+    # source row's version, which is above the version run 1 was served.
+    for read in range(2, 2 + kf.VISIBILITY_READS):
+        server.script[("run.reliance", read)] = source_row_alone
+    code, result = await run(kf, tmp_path / "result.json")
+    run_2 = stage(result, "run_2")
+    assert code == 1 and run_2["status"] == "failed"
+    assert int(run_2["revision"]["version"]) > int(stage(result, "run_1")["revision"]["version"])
+    # The stage names what the report lists, and not the copy the reviewer read.
+    assert run_2["revision"]["version"] == stage(result, "publication")["revision"]["version"]
+    assert run_2["revision"]["version"] != stage(result, "publication")["copy"]["version"]
+    failed = {c["name"]: c["detail"] for c in result["checks"] if not c["passed"]}
+    assert failed == {"run_2_served_the_published_copy": "another version"}
+
+
+async def test_a_copy_the_reviewer_never_reads_stops_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # After the correction's promotion the reviewer's searches still serve the copy of
+    # the first one: no version is taken from a copy that holds another text.
+    lagging = kf.VISIBILITY_READS + 1
+    server.script[("memory.promote", 5)] = lambda loom: loom.lag(REVIEWER, "memory.search", lagging)
+    code, result = await run(kf, tmp_path / "result.json")
+    publication = stage(result, "publication")
+    assert code == 1 and publication["status"] == "failed"
+    assert publication["detail"] == "not_visible_in_time: the shared copy as the reviewer reads it"
+    assert "copy" not in publication and stage(result, "run_2")["status"] == "not_run"
+    assert len(server.ops("memory.search", REVIEWER)) == 1 + kf.VISIBILITY_READS
+
+
+def test_a_copys_version_is_read_only_from_a_stored_row_with_the_approved_text(
+    kf: ModuleType,
+) -> None:
+    approved = {"term": "active account", "aliases": []}
+
+    def served(**hit: Any) -> dict[str, Any]:
+        text = json.dumps(hit.pop("value", approved))
+        return {"results": [{"memory_key": kf.DEFINITION_KEY, "content_excerpt": text, **hit}]}
+
+    # The version a hit holds as a number, as decimal text.
+    version = 1796381474080645465
+    assert kf.copy_version(served(version=version), approved) == str(version)
+    # A governed hit carries no version, and neither does a hit that names none.
+    assert kf.copy_version(served(version=0, governed=True), approved) == ""
+    assert kf.copy_version(served(), approved) == ""
+    # Another text is the copy of another promotion, and another key is another row.
+    assert kf.copy_version(served(version=version, value={"term": "other"}), approved) == ""
+    assert kf.copy_version(served(version=version, memory_key="note/a"), approved) == ""
+    assert kf.copy_version({"results": []}, approved) == kf.copy_version({}, approved) == ""
+    unread = {"memory_key": kf.DEFINITION_KEY, "content_excerpt": "not JSON", "version": version}
+    assert kf.copy_version({"results": [unread]}, approved) == ""
+
+
 async def test_a_missing_receipt_is_reported_not_guessed(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
@@ -1247,7 +1361,8 @@ async def test_a_missing_receipt_is_reported_not_guessed(
     run_1 = stage(result, "run_1")
     assert code == 1 and (run_1["status"], run_1["revision"]) == ("failed", "not_recorded")
     failed = {c["name"]: c["detail"] for c in result["checks"] if not c["passed"]}
-    assert failed == {"run_1_revision_recorded": "not_recorded"}
+    recorded = ("run_1_revision_recorded", "run_1_served_the_published_copy")
+    assert failed == dict.fromkeys(recorded, "not_recorded")
     # The read was repeated for the whole wait, and its last answer held a version of the
     # procedure, which the stage does not print in the definition's place.
     assert len(server.ops("run.reliance")) == kf.VISIBILITY_READS
@@ -1462,6 +1577,7 @@ LAGS: list[tuple[str, tuple[str, int], tuple[str, int], str, str]] = [
     ("team namespace", (REGISTER, 2), (REGISTER, 2), REVIEWER, "namespace.get"),
     ("revision 1", (SET, 1), (SET, 1), REVIEWER, "memory.get"),
     ("first verdict", (PROMOTE, 1), (PROMOTE, 1), REVIEWER, "memory.definitions.list"),
+    ("first copy", (PROMOTE, 1), (PROMOTE, 1), REVIEWER, "memory.search"),
     ("personal request", (SET, 2), (SET, 2), REPORTER, "memory.get"),
     ("candidate", (SET, 3), (SET, 3), CURATOR, "memory.get"),
     ("lapse", (SET, 3), (SET, 3), REVIEWER, "memory.definitions.list"),
@@ -1472,6 +1588,7 @@ LAGS: list[tuple[str, tuple[str, int], tuple[str, int], str, str]] = [
     ("amendment after the promotion", (SET, 5), (PROMOTE, 5), REVIEWER, "memory.get"),
     ("second verdict", (PROMOTE, 5), (PROMOTE, 5), REVIEWER, "memory.definitions.list"),
     ("second lineage", (PROMOTE, 5), (PROMOTE, 5), REVIEWER, "memory.lineage"),
+    ("second copy", (PROMOTE, 5), (PROMOTE, 5), REVIEWER, "memory.search"),
     ("reflection", ("run.complete", 1), ("run.grade", 2), REPORTER, "memory.get"),
     ("source of the correction", (SET, 3), ("run.grade", 2), REPORTER, "memory.provenance"),
 ]
@@ -1519,6 +1636,8 @@ async def test_a_read_that_never_shows_the_write_is_not_visible_in_time(
         "run_2_first_result_governed": "not_visible_in_time",
         "run_2_served_text_equals_approved": "not_visible_in_time",
         "run_2_grade_is_pass": "fail",
+        # Every search served the source row, so the report lists that row's version.
+        "run_2_served_the_published_copy": "another version",
         "control_unaffected_by_the_correction": "",
     }
     run_2 = result["runs"]["run_2"]
@@ -1797,7 +1916,12 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
     (
         "run 1's search leaves no receipt",
         wrong("a search writes no receipt"),
-        {"run_1_revision_recorded"},
+        {"run_1_revision_recorded", "run_1_served_the_published_copy"},
+    ),
+    (
+        "the receipt of run 1's governed hit names the source row",
+        wrong("a governed hit's receipt names the source row"),
+        {"run_1_served_the_published_copy"},
     ),
     (
         "the source document holds another text",
@@ -1973,12 +2097,12 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
     (
         "run 2's search leaves no receipt",
         after("run.begin", 2, wrong("a search writes no receipt")),
-        {"run_2_revision_recorded", "run_2_served_a_later_revision_than_run_1"},
+        {"run_2_revision_recorded", "run_2_served_the_published_copy"},
     ),
     (
-        "the correction's promotion keeps the copy run 1 was served",
-        wrong("a promotion keeps the copy's version"),
-        {"run_2_served_a_later_revision_than_run_1"},
+        "the receipt of run 2's governed hit names the source row",
+        after("run.begin", 2, wrong("a governed hit's receipt names the source row")),
+        {"run_2_served_the_published_copy"},
     ),
     (
         "the procedure changes between the two runs",

@@ -70,8 +70,9 @@ MARKER = "kf-example-run:"
 # reads from it which namespaces the run made.
 REGISTERED = "{role}_namespace_registered_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
-# The read behind the revision a run stage prints.
+# The read behind the revision a run stage prints, and the one behind a copy.
 SERVED_READ = "run.reliance: the newest version the run was served"
+COPY_READ = "memory.search: scope shared, the term leg off"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 # What is wrong with a base URL the SDK refuses, which it does when a client is built.
 ADDRESS = "not an http or https URL with a host"
@@ -89,6 +90,10 @@ SEARCH: dict[str, Any] = {
     "bodies": "unit",
     "retrieval_budget": "fast",
 }
+# The read of the shared copy a promotion wrote. A governed hit carries no version, and
+# a body floor turns the term leg off: the copy is then served as the stored row it is,
+# with its version. A floor of one character drops no row that holds a text.
+COPY: dict[str, Any] = {**SEARCH, "scope": "shared", "min_body_chars": 1}
 # A read that must show an earlier write may reach a replica that does not hold the
 # write yet: it is repeated for up to 10 s. An erasure is awaited for up to 120 s.
 VISIBILITY_READS, VISIBILITY_POLL_S = 21, 0.5
@@ -124,7 +129,7 @@ NEEDS: dict[str, list[str]] = {
     "knowledge.get": ["source_uri"],
     "procedure.add": ["name", "situation", "steps"],
     "run.begin": ["goal"],
-    "memory.search": ["query", *(name for name in SEARCH if name not in ("agent", "session_id"))],
+    "memory.search": ["query", *(name for name in COPY if name not in ("agent", "session_id"))],
     "run.complete": ["run_id", "status", "outcome", "memories_used", "reflection"],
     "run.get": ["run_id"],
     "run.reliance": ["run_id"],
@@ -245,6 +250,8 @@ class Held:
     first_sha256: str = ""
     first_event: str = ""
     doc_id: Any = None
+    # Setup, then publication: the version of the shared copy the last promotion wrote.
+    copy: str = ""
     # Investigation: the candidate's hash and the revision of the document it names.
     candidate_sha256: str = ""
     document_revision: Any = None
@@ -394,6 +401,23 @@ def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, 
             names = {"kind": "memory", "namespace": namespace, "key": key}
             return {**names, "version": str(max(listed, key=int)), "read": SERVED_READ}
     return "not_recorded"
+
+
+def copy_version(found: dict[str, Any], approved: dict[str, Any]) -> str:
+    """The version of the definition's shared copy, from a search of the shared scope
+    with the term leg off: the hit is the stored row, and its version, a number in the
+    answer, is kept as decimal text. Empty when no hit holds the approved text at a
+    version: the search served nothing, or the copy of an earlier promotion."""
+    for hit in found.get("results") or []:
+        if hit.get("memory_key") != DEFINITION_KEY or not hit.get("version"):
+            continue
+        try:
+            value = json.loads(hit.get("content_excerpt") or "")
+        except ValueError:
+            continue
+        if value == approved:
+            return str(hit["version"])
+    return ""
 
 
 def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
@@ -652,6 +676,22 @@ class Factory:
         )
         self.accepted(answer, "memory.search as reporter")
         return answer
+
+    async def shared_copy(self, approved: dict[str, Any]) -> dict[str, Any]:
+        """The shared copy the promotion of `approved` wrote, as the reviewer's search
+        of the shared scope serves it: the row a governed hit is served from, at a
+        version of its own. The read is repeated until the copy holds the approved
+        text, and the run stops when the wait is spent: no version is taken from the
+        copy of an earlier promotion."""
+        got, _, seen = await self.until(
+            lambda: self.call(REVIEWER, "memory.search", query=QUESTION, **COPY),
+            lambda got: bool(copy_version(got, approved)),
+        )
+        if not seen:
+            raise Stop("failed", "not_visible_in_time: the shared copy as the reviewer reads it")
+        self.held.copy = copy_version(got, approved)
+        names = {"kind": "memory", "namespace": self.team, "key": DEFINITION_KEY}
+        return {**names, "version": self.held.copy, "read": COPY_READ}
 
     async def audit_actor(self, event_type: str, request_id: str) -> Any:
         """Who Loom recorded as the caller of the audited call `request_id`, read from
@@ -923,7 +963,8 @@ class Factory:
     async def setup(self) -> None:
         """Register both namespaces with the run's marker, then publish what the first
         run reads: revision 1 of the definition, the data dictionary, the procedure and
-        the reporter's personal request."""
+        the reporter's personal request. The reviewer then reads the shared copy its
+        promotion wrote."""
         await self.register_namespaces()
         first = self.fixture["definition.json"]
         fields = {"agent": "-", "memory_key": DEFINITION_KEY, "memory_type": "definition"}
@@ -955,6 +996,7 @@ class Factory:
         self.held.first_sha256, self.held.first_event = row["content_sha256"], event
         self.held.doc_id = published.get("doc_id")
         self.result["ids"].update(doc_id=published.get("doc_id"), promotion_events=[event])
+        self.entry()["copy"] = await self.shared_copy(first)
 
     # ---- stages 2 and 7: the two reporting runs ---------------------------------------
 
@@ -1033,15 +1075,21 @@ class Factory:
         """The revision of the definition the closed run was served, as `run.reliance`
         lists it, with one line printed for each item of the report. The governed hit
         carries no revision: Loom keeps the one it served as a read receipt, written
-        after the search answered, so the read is repeated until the report lists it.
-        When the wait is spent the stage says `not_recorded` and fails."""
+        after the search answered, so the read is repeated until the newest version
+        the report lists is that of the copy the last promotion wrote. The receipt of
+        a search that served the source row lists an older version, which does not end
+        the wait. When the wait is spent the stage holds what the report lists,
+        `not_recorded` when that is no version, and fails."""
 
         def named(got: dict[str, Any]) -> dict[str, Any] | str:
             return served_revision(got, self.team, DEFINITION_KEY)
 
+        def copy_served(got: dict[str, Any]) -> bool:
+            found = named(got)
+            return isinstance(found, dict) and found["version"] == self.held.copy
+
         got = await self.shown(
-            lambda: self.call(REPORTER, "run.reliance", run_id=run_id),
-            lambda got: named(got) != "not_recorded",
+            lambda: self.call(REPORTER, "run.reliance", run_id=run_id), copy_served
         )
         for item in got.get("items") or []:
             revisions = item.get("revisions") or []
@@ -1051,6 +1099,9 @@ class Factory:
         found = named(got)
         absent = "" if found != "not_recorded" else "not_recorded"
         self.check(f"{name}_revision_recorded", not absent, absent)
+        same = copy_served(got)
+        other = absent or ("" if same else "another version")
+        self.check(f"{name}_served_the_published_copy", same, other)
         return found
 
     def control(self, procedure: dict[str, Any], report: Any, week: str) -> dict[str, Any]:
@@ -1109,13 +1160,6 @@ class Factory:
         )
         unaffected = same and first["grade"] == second["grade"] == "pass"
         self.check("control_unaffected_by_the_correction", unaffected)
-        # A governed hit is served from the shared copy its promotion wrote, at a version
-        # of its own, and the namespace saw two promotions: a version above the one run 1
-        # was served names the copy of the correction.
-        before, after = (self.entry(name)["revision"] for name in ("run_1", "run_2"))
-        both = isinstance(before, dict) and isinstance(after, dict)
-        later = both and int(after["version"]) > int(before["version"])
-        self.check("run_2_served_a_later_revision_than_run_1", later)
 
     # ---- stage 4: investigation --------------------------------------------------------
 
@@ -1357,7 +1401,8 @@ class Factory:
         """After the refused approval the reviewer reads the row again, compares it with
         the text it accepts and approves the hash of that read. The hash a refusal
         carried is never sent back unseen. A read that must show the curator's amendment
-        or the promotion is repeated until it does."""
+        or the promotion is repeated until it does. The last read is of the shared copy
+        the promotion wrote."""
         amended = self.fixture["curation.json"]["amended"]
 
         def read() -> Awaitable[dict[str, Any]]:
@@ -1392,6 +1437,7 @@ class Factory:
         held.event, held.promote_request_id, held.published = event, request_id, published
         held.author, held.promoted_by = after.get("actor"), lineage.get("promoted_by")
         self.result["ids"]["promotion_events"].append(event)
+        self.entry()["copy"] = await self.shared_copy(amended)
 
     # ---- stage 8: evidence ---------------------------------------------------------------
 

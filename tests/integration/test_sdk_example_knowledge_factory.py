@@ -239,17 +239,23 @@ async def test_the_fresh_run_is_served_the_published_revision(
     example: ModuleType, first: Setup, ch_client: Any
 ) -> None:
     """Each run stage names the version `run.reliance` answers for the run's governed
-    hit, and run 2's is the shared copy the correction's promotion wrote. No op answers
-    that copy's version, so the test reads it from the store."""
+    hit, and it is the version of the shared copy the last promotion before the run
+    wrote, which the reviewer's search of the shared scope answered. The store's row is
+    the independent check that run 2's is the copy of the correction."""
     result = first.result
     assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
     assert result["coverage"]["revision_receipts"]["exercised"] is True
     passed = first.checks()
     assert passed["run_1_revision_recorded"] and passed["run_2_revision_recorded"]
-    assert passed["run_2_served_a_later_revision_than_run_1"]
+    assert passed["run_1_served_the_published_copy"] and passed["run_2_served_the_published_copy"]
 
     stages = {entry["stage"]: entry for entry in result["stages"]}
     served = {name: stages[name]["revision"] for name in ("run_1", "run_2")}
+    # The copy each promotion wrote, as the search with the term leg off answered it.
+    copies = {"run_1": stages["setup"]["copy"], "run_2": stages["publication"]["copy"]}
+    for name, promoted in copies.items():
+        assert promoted["read"] == example.COPY_READ
+        assert promoted["version"] == served[name]["version"], name
     # The source row each run's copy was promoted from, as `memory.get` answered it.
     source = {"run_1": stages["setup"]["revision"], "run_2": stages["publication"]["revision"]}
     for name, revision in served.items():
@@ -274,8 +280,13 @@ async def test_the_fresh_run_is_served_the_published_revision(
     ).result_rows
     [(published, value)] = rows
     assert json.loads(value) == example.load_fixture()[0]["curation.json"]["amended"]
-    assert served["run_2"]["version"] == published
+    assert served["run_2"]["version"] == copies["run_2"]["version"] == published
     assert int(served["run_1"]["version"]) < int(published)
+    # The same search, sent again, answers the stored row and its version.
+    search = {**example.COPY, "query": example.QUESTION}
+    found = await first.call("reviewer", "memory.search", **search)
+    assert found["term_leg"] == "off"
+    assert example.copy_version(found, json.loads(value)) == published
     # The copy has a version of its own: `memory.get` answers the source row's.
     written = {revision["version"] for revision in source.values()}
     assert not written & {served["run_1"]["version"], served["run_2"]["version"]}
