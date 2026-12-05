@@ -112,7 +112,7 @@ def test_independent_semver(source, version: str) -> None:
     "name",
     [
         "src/operations.rs",
-        "src/wire_models.rs",
+        "src/wire_models/mod.rs",
         "src/blocking_operations.rs",
         "examples/README.md",
         "tests/generated_contracts.rs",

@@ -24,7 +24,7 @@ SEMVER = re.compile(
 )
 REQUIRED = {
     "src/lib.rs",
-    "src/wire_models.rs",
+    "src/wire_models/mod.rs",
     "src/operations.rs",
     "src/blocking.rs",
     "src/blocking_operations.rs",
