@@ -195,7 +195,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     fail_closed.reset()
 
 
-def signed_in(subject: str, *, org: str = "o", service: bool = False, creator: str = "") -> None:
+def signed_in(
+    subject: str,
+    *,
+    org: str = "o",
+    service: bool = False,
+    creator: str = "",
+    impersonated_by: str = "",
+) -> None:
     set_current_auth(
         AuthInfo(
             subject=subject,
@@ -204,6 +211,7 @@ def signed_in(subject: str, *, org: str = "o", service: bool = False, creator: s
             roles=(Role.WRITER,),
             is_service_account=service,
             creator=creator,
+            impersonated_by=impersonated_by,
         )
     )
 
@@ -856,20 +864,21 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "service", "creator", "named"),
+    ("subject", "service", "creator", "via", "named"),
     [
-        ("admin-ann", False, "", "admin-ann"),
-        ("sa:ann-7f3a2b", True, "admin-ann", "admin-ann"),  # a delegated token: its creator
-        ("ci-bot", True, "", ""),  # a service account acting as itself, prefix or not
-        ("sa:bot-7f3a2b", True, "", ""),
-        ("user:42", False, "", ""),
+        ("admin-ann", False, "", "", "admin-ann"),
+        ("sa:ann-7f3a2b", True, "admin-ann", "", "admin-ann"),  # a delegated token: its creator
+        ("admin-ann", True, "", "gateway", "admin-ann"),  # a trusted caller on her behalf
+        ("ci-bot", True, "", "", ""),  # a service account acting as itself, prefix or not
+        ("sa:bot-7f3a2b", True, "", "", ""),
+        ("user:42", False, "", "", ""),
     ],
 )
 async def test_the_mail_names_a_person_who_invited_and_no_service_account(
-    world: World, subject: str, service: bool, creator: str, named: str
+    world: World, subject: str, service: bool, creator: str, via: str, named: str
 ) -> None:
     world.maker_roles[subject] = Role.ADMIN
-    signed_in(subject, service=service, creator=creator)
+    signed_in(subject, service=service, creator=creator, impersonated_by=via)
     await invite("robin@example.com")
     assert world.mail[0]["inviter"] == named
     msg = invite_mail._message(

@@ -102,11 +102,13 @@ def _maker() -> str:
 def _inviter(maker: str) -> str:
     """The maker as the email names them: a person's handle, else "" for a service
     account acting as itself or an end user's `user:<id>`, who name nobody the reader
-    knows."""
+    knows. A delegated or on-behalf token's subject is the person, not the bearer."""
     from server.auth.context import current_auth
 
     auth = current_auth()
-    as_itself = auth is not None and auth.is_service_account and not auth.creator
+    as_itself = (
+        auth is not None and auth.is_service_account and not (auth.creator or auth.impersonated_by)
+    )
     return maker if has_aliases(maker) and not as_itself else ""
 
 
