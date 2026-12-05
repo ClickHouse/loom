@@ -177,16 +177,25 @@ receipt that names no revision is one, so an item past its 32 pairs can list few
 every reported item is kept, then the items served most recently.
 
 Those bounds are on the answer, not on the read. The read's cost grows with the receipts
-the namespace keeps and with the receipts that carry the run's id, and for
-[a run opened in an MCP session](#a-run-opened-in-an-mcp-session) with that session's
-reads made while it was open. An id that one
+the namespace keeps and with the receipts that carry the run's id. An id that one
 long-lived client sends on every read is the costly case: it is one list of every read
 labelled with it. The read runs under the caller-shaped caps
 (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory peers); one that needs
-more answers 422, and a run id of its own for each run avoids it. A read past the read
-deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op. Neither answers a
-partial list. [The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run)
-gives the measured cost.
+more answers 422, and a run id of its own for each run avoids it.
+
+For [a run opened in an MCP session](#a-run-opened-in-an-mcp-session) the cost also grows
+with the receipts of the session's run, and a run id of its own does not avoid the 422:
+such a run has one. The run's window decides which of the session's receipts are grouped
+into the list, not which are read. The read takes every granule of the namespace that
+holds a receipt of the session's run, in the window or not, so a run of five seconds
+opened in a session that has read the namespace for weeks reads the granules that hold
+those weeks' receipts. Closing the run bounds what is grouped. A new MCP session bounds
+what is read: its run starts with no receipt, and a run opened in it names that run.
+
+A read past the read deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op.
+Neither a 422 nor a failed read answers a partial list.
+[The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run) gives
+the measured cost.
 
 ```bash
 loom call run.reliance run_id=<id> --namespace <namespace>

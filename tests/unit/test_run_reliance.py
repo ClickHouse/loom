@@ -400,9 +400,24 @@ def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> Non
     assert shaped == [("one", False), ("all", True)]
 
 
-def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(env) -> None:
+@pytest.mark.parametrize(
+    ("metadata", "narrow"),
+    [
+        ('{"k": 1}', "one run id for each run"),
+        (
+            json.dumps({"session_run": SESSION_RUN}),
+            "close the run, and open the next one in a new MCP session",
+        ),
+    ],
+    ids=["own_id", "session_run"],
+)
+def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
+    env, metadata: str, narrow: str
+) -> None:
+    """A run opened in an MCP session has an id of its own, and its read grows with the
+    receipts of the session's run: the refusal names what bounds those, not a run id."""
     fake, h = env
-    fake.one.append(_run_row(memories_used=["k1"]))
+    fake.one.append(_run_row(memories_used=["k1"], metadata=metadata))
     over = RuntimeError(
         "Code: 241. DB::Exception: Query memory limit exceeded: would use 3.74 GiB "
         "(attempt to allocate chunk of 4.00 MiB), maximum: 3.73 GiB: While executing "
@@ -416,8 +431,9 @@ def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(env)
 
     fake.query_all = capped
 
-    with pytest.raises(ValidationError, match=r"narrow it \(one run id for each run\)"):
+    with pytest.raises(ValidationError) as refused:
         _reliance(h)
+    assert str(refused.value).endswith(f"narrow it ({narrow})")
 
 
 def test_a_closed_run_with_no_report_lists_no_reported_item(env) -> None:

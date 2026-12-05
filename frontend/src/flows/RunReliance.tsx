@@ -106,7 +106,7 @@ function Answer({ answer, sessionReads }: { answer: RunRelianceResponse; session
 }
 
 /** What the list covers, in view under it: a read that is not listed is not a read that did
- *  not happen. For a run opened in an MCP session, which rows are that session's. */
+ *  not happen. For a run opened in an MCP session, that the list also holds that session's reads. */
 function Covers({ sessionReads }: { sessionReads: boolean }) {
   return (
     <>

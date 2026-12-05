@@ -593,7 +593,9 @@ async def receipted_items(
         "pairs": RECEIPT_PAIRS + 1,
         "lim": DERIVED_LIMIT + 1,
     }
-    labels = "run_id = {rid:String}"
+    # A run id on a read is client input and the aggregate grows with the receipts that
+    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
+    labels, narrow = "run_id = {rid:String}", "one run id for each run"
     if session:
         # A session's label is on every read of the session, so only those made while
         # the run was open are the run's. `ts` is a whole second: the window starts at
@@ -604,9 +606,12 @@ async def receipted_items(
             " toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}))"
         )
         params["session"], params["opened"], params["closed"] = session
-    # A run id on a read is client input and the aggregate grows with the receipts that
-    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
-    with caller_shaped("one run id for each run"):
+        # Under `OR` with the unbounded own label the window prunes no part and no
+        # granule: it bounds what is grouped, and the read takes every granule that holds
+        # a receipt of the session's label. Such a run has an id of its own, so its close
+        # and a new session are what narrow the read.
+        narrow = "close the run, and open the next one in a new MCP session"
+    with caller_shaped(narrow):
         rows = await ch.query_all(
             """
             SELECT kind, item_key, max(ts) AS last_served,

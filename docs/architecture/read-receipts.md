@@ -480,8 +480,11 @@ gives the answer's states and limits.
   the session's whole history. The condition is
   `run_id IN (<the run>, <the session's run>)` with the window on the second id alone:
   one statement, so an item read under both ids is one row that holds the pairs of
-  both, and the `IN` is what the bloom filter prunes by. A run whose row names no
-  session run is read by the one-id statement.
+  both, and the `IN` is what the bloom filter prunes by. The window bounds what is
+  grouped, not what is read: it is under `OR` with the run's own id, which has no bound,
+  so neither the month partition nor the sort key can use `ts`. The statement reads
+  every granule of the namespace that holds a receipt of the session's run, whenever it
+  was stamped. A run whose row names no session run is read by the one-id statement.
 - **The session's run never widens the read.** A stored `session_run` can be a client's
   ([the receipt row](#the-receipt-row)), so it is read under the `(org, namespace)` the
   caller named and was authorized on, as the run's own id is. At most it lists another
@@ -495,6 +498,11 @@ gives the answer's states and limits.
   on 2 million receipts of distinct revisions makes one call use about 600 MB and take
   over a second. With the session's run the filter keeps the granules of both ids: in a
   namespace of 4 million receipts in 493 granules, 12 where the one-id statement keeps 7.
+  The granules kept for the session's run are those of any time, not of the window. In a
+  second namespace of that size, in three monthly parts, the two-id statement keeps 24
+  of 492 granules and reads 0.19 million rows. With the session's run on 2,000 more
+  receipts of distinct items, stamped in the 40 days before the run opened, it keeps 242
+  of 494, in all three parts, and reads 1.96 million rows for the same 20 items.
 - **No hash in the answer.** A receipt written before a row was redacted or labelled
   high-sensitivity keeps that read's hash for the receipt's lifetime, and the hash of a
   short secret names it as well as the value does. The op groups and matches on the hash
@@ -504,7 +512,9 @@ gives the answer's states and limits.
 - **A failed read fails the op.** A partial list would print "not recorded" for a
   receipt that was not read. A run id on a read is client input, so the receipt read is
   the caller's to shape and runs under the caller-shaped ceilings
-  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. One
+  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
+  refusal names what narrows the read: one run id for each run, or, for a run that names
+  a session's run, the run's close and a new MCP session. One
   past the read deadline (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
   fails the op.
