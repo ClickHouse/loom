@@ -404,8 +404,9 @@ step's limit keeps what it finished. Each pass carries:
   `unsupported`, `timeout`, `overloaded`, `unavailable`, `reconnect`, or
   `raised:<ExceptionName>` for a request that raised.
 - `confirmed`: worker requests answered with content or with a confirmed access check,
-  whether or not the copy was then written; `written` counts those written.
-- `written` and `retired`: copies stored and removed.
+  whether or not the content was then stored.
+- `written`: copies whose text was stored (an unchanged digest writes nothing);
+  `retired`: copies removed.
 - `turn_seconds`: percentiles of the time each source's turn took. A turn that raised
   counts with the status `raised:<ExceptionName>` in `turn_statuses`.
 - `pass_bound_marks`: turns that reached a pass bound. A turn is marked when the pass's
@@ -429,8 +430,7 @@ counts the timed-out passes in `timed_out_passes` and names the pass after which
 faults went on in `faults_on_after_pass`.
 
 The driver exits 1 only for a harness error, which `harness_errors` names; the figures
-never fail the run. Unit tests for the driver's configuration, layout, percentiles and
-metrics shape are in `tests/unit/test_bench_source_worker_copies.py`.
+never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.
 
 ### Everything else
 

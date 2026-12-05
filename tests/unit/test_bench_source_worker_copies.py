@@ -1,5 +1,6 @@
-"""Pure parts of the source worker copy capacity harness: its configuration, the source and
-fault layout, the percentile math, the listing state and the fixed metrics shape."""
+"""The source worker copy capacity harness: its configuration and the source and fault
+layout, the metrics and their fixed shape, the run and pass loops with stubbed setup, sync
+and worker, and the sync hooks it wraps to time each worker request and turn."""
 
 from __future__ import annotations
 
@@ -291,19 +292,13 @@ def test_validation_names_each_departure():
 
 def test_the_timed_sync_seams_exist():
     """The harness wraps these to time each worker request and each turn."""
-    from server.knowledge.app import source_sync, source_sync_worker
+    from server.knowledge.app import source_sync_worker
 
     exchange = inspect.signature(source_sync_worker._Turn._exchange)
     assert list(exchange.parameters) == ["self", "item", "content"]
     assert exchange.parameters["content"].kind is inspect.Parameter.KEYWORD_ONLY
     assert list(inspect.signature(source_sync_worker.turn).parameters) == ["src", "state", "run"]
     assert isinstance(source_sync_worker._LISTED, str)
-    assert list(inspect.signature(source_sync.run_sync).parameters) == [
-        "org",
-        "namespace",
-        "only",
-        "full",
-    ]
 
 
 def test_metrics_replace_the_file_whole(tmp_path):
@@ -926,3 +921,36 @@ def test_a_copy_the_turn_writes_is_one_the_recorder_counts_as_stored(monkeypatch
     timed = recorder.timed_turn(finished, source_sync_worker._LISTED, source_sync_worker._COPIES)
     asyncio.run(timed(src, {}, None))
     assert recorder.stored == {src.name: {resource_digest("doc:one")}}
+
+
+def test_a_worker_request_a_turn_makes_is_recorded_with_its_outcome(monkeypatch):
+    from datetime import UTC, datetime
+
+    from server.knowledge.app import source_sync, source_sync_worker
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+    from server.knowledge.domain.mcp_identity import ResourceIdentity
+
+    async def times_out(self, item, *, content):
+        raise WorkerReadRefused("timeout")
+
+    # Replaced before the recorder wraps it, and put back by monkeypatch after.
+    monkeypatch.setattr(source_sync_worker._Turn, "_exchange", times_out)
+    recorder = swc._Recorder()
+    restore = recorder.install()
+    try:
+        recorder.current = PassRecord(index=0, started_s=0.0, seconds=0.0, sources=1)
+        result = source_sync.TurnResult()
+        turn = source_sync_worker._Turn(
+            _worker_source(monkeypatch), None, SimpleNamespace(left=1), result
+        )
+        copy = source_sync_worker._Copy(
+            ResourceIdentity(type="resource", id="doc:one"), "u1", False, {}
+        )
+        # A resource with no copy is read for its content; a timeout lets the turn go on.
+        assert asyncio.run(turn.visit(copy, datetime.now(UTC))) is True
+    finally:
+        restore()
+    [exchange] = recorder.current.exchanges
+    assert (exchange.operation, exchange.outcome) == ("copy", "timeout")
+    assert exchange.ms >= 0
+    assert result.note == "timeout" and "retry_at" in copy.entry
