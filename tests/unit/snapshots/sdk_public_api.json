@@ -1052,7 +1052,15 @@
               "body",
               "options"
             ],
+            "source_worker_accounts": [
+              "body",
+              "options"
+            ],
             "source_worker_approve": [
+              "body",
+              "options"
+            ],
+            "source_worker_assign": [
               "body",
               "options"
             ],
@@ -2168,7 +2176,8 @@
           "exclude_globs",
           "langs",
           "namespaces",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "history": [
           "name",
@@ -2274,7 +2283,8 @@
           "pr_number",
           "namespaces",
           "presence",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "test_gate": [
           "files",

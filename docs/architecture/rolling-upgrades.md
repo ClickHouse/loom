@@ -1243,8 +1243,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     rollout. `tests/unit/test_namespace_curator_mode.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
-81. **Namespace invitations** (`loom.namespace_invites`, migration
-    `124_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
+81. **A source assigned to a worker subject** (`worker_subject` on
+    `loom.knowledge_sources`, migration `124_knowledge_source_worker_subject.sql`): N
+    writes a worker row with `access` `namespace`, no owner and the subject that syncs
+    it ([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
+    N-1 does not know the column. It lists the row as a worker source with its details
+    withheld, skips it in its sync, refuses its other ops with `SOURCE_WORKER_OWNED`,
+    and never writes it active: its only rewrite retires the row, which leaves
+    `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
+    `knowledge.source.worker_assign` answers 503 `OVERLOADED` (`retry_after_s` 30) while
+    any live process of any deployment on the ClickHouse service reports a schema
+    version below the migration, or no heartbeat has been read; the gate reads the
+    number from one constant, which `tests/unit/test_assigned_source.py` holds to the
+    migration's file name. The gate covers the roll forward only. N-1's
+    `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
+    rollback below N is unsupported while one is active: remove each with
+    `knowledge.source.remove` first. This statement lists them:
+    `SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != ''`.
+    The mixed-version gate does not check this rule.
+
+82. **Namespace invitations** (`loom.namespace_invites`, migration
+    `125_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1
     serves, an add or an acceptance can fail on an N-1 replica and succeed on a retry that

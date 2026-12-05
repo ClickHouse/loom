@@ -879,8 +879,9 @@ async def _settings_section(
     return out
 
 
-# not a setting: CodeSymbolHistoryInput.name's max_length, copied: the brief's modules
-# import no server.code.api (test_review_brief_builder_imports_no_handler_or_operation)
+# Copied: the brief's modules import no server.code.api
+# (test_review_brief_builder_imports_no_handler_or_operation).
+# not a setting: CodeSymbolHistoryInput.name's max_length
 HISTORY_NAME_MAX = 300
 
 

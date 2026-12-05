@@ -1451,6 +1451,9 @@ type KnowledgeSourceAddInput = wire.KnowledgeSourceAddInput
 // KnowledgeSourceAddOutput is the response from knowledge.source.add.
 type KnowledgeSourceAddOutput = wire.KnowledgeSourceAddOutput
 
+// KnowledgeSourceAssignedItem is a model used by Loom operations.
+type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
+
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
@@ -1550,11 +1553,23 @@ type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput = wire.KnowledgeSourceUpdateOutput
 
+// KnowledgeSourceWorkerAccountsInput is the request to knowledge.source.worker_accounts.
+type KnowledgeSourceWorkerAccountsInput = wire.KnowledgeSourceWorkerAccountsInput
+
+// KnowledgeSourceWorkerAccountsOutput is the response from knowledge.source.worker_accounts.
+type KnowledgeSourceWorkerAccountsOutput = wire.KnowledgeSourceWorkerAccountsOutput
+
 // KnowledgeSourceWorkerApproveInput is the request to knowledge.source.worker_approve.
 type KnowledgeSourceWorkerApproveInput = wire.KnowledgeSourceWorkerApproveInput
 
 // KnowledgeSourceWorkerApproveOutput is the response from knowledge.source.worker_approve.
 type KnowledgeSourceWorkerApproveOutput = wire.KnowledgeSourceWorkerApproveOutput
+
+// KnowledgeSourceWorkerAssignInput is the request to knowledge.source.worker_assign.
+type KnowledgeSourceWorkerAssignInput = wire.KnowledgeSourceWorkerAssignInput
+
+// KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
+type KnowledgeSourceWorkerAssignOutput = wire.KnowledgeSourceWorkerAssignOutput
 
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
@@ -3349,6 +3364,15 @@ type WebhookRemoveInput = wire.WebhookRemoveInput
 
 // WebhookRemoveOutput is the response from webhook.remove.
 type WebhookRemoveOutput = wire.WebhookRemoveOutput
+
+// WorkerAccountChoice is a model used by Loom operations.
+type WorkerAccountChoice = wire.WorkerAccountChoice
+
+// WorkerAccountsInput is a model used by Loom operations.
+type WorkerAccountsInput = wire.WorkerAccountsInput
+
+// WorkerAccountsOutput is a model used by Loom operations.
+type WorkerAccountsOutput = wire.WorkerAccountsOutput
 
 // WorkerApproveInput is a model used by Loom operations.
 type WorkerApproveInput = wire.WorkerApproveInput
@@ -6140,6 +6164,19 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
 }
 
+// SourceWorkerAccounts calls knowledge.source.worker_accounts.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceWorkerAccounts(ctx context.Context, opts ...Option[KnowledgeSourceWorkerAccountsInput]) (*KnowledgeSourceWorkerAccountsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerAccountsOutput](s.client, ctx, "knowledge.source.worker_accounts", in)
+}
+
 // SourceWorkerApprove calls knowledge.source.worker_approve.
 func (s KnowledgeService) SourceWorkerApprove(ctx context.Context, in KnowledgeSourceWorkerApproveInput) (*KnowledgeSourceWorkerApproveOutput, error) {
 	if in.Namespace == "" {
@@ -6149,6 +6186,17 @@ func (s KnowledgeService) SourceWorkerApprove(ctx context.Context, in KnowledgeS
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerApproveOutput](s.client, ctx, "knowledge.source.worker_approve", in)
+}
+
+// SourceWorkerAssign calls knowledge.source.worker_assign.
+func (s KnowledgeService) SourceWorkerAssign(ctx context.Context, in KnowledgeSourceWorkerAssignInput) (*KnowledgeSourceWorkerAssignOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerAssignOutput](s.client, ctx, "knowledge.source.worker_assign", in)
 }
 
 // SourceWorkerEnroll calls knowledge.source.worker_enroll.

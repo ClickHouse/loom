@@ -101,6 +101,10 @@ class WorkerRoutes:
     def profile(self, worker_id: UUID, org: str, profile_digest: str) -> WorkerProfile | None:
         return self._profiles.get((worker_id, org, profile_digest))
 
+    def enrolls(self, worker_id: UUID) -> bool:
+        """Whether the operator gave this worker an enrollment key."""
+        return worker_id in self._enrollment
+
     def permits(
         self, worker_id: UUID, org: str, profile_digest: str, mode: WorkerMode, team: bool
     ) -> bool:
@@ -118,7 +122,7 @@ class WorkerRoutes:
         start = bisect_right(ordered, after) if after is not None else 0
         keys = ordered[start : start + limit]
         items = tuple(
-            (worker, self._profiles[(worker, org, digest)], worker in self._enrollment)
+            (worker, self._profiles[(worker, org, digest)], self.enrolls(worker))
             for worker, digest in keys
         )
         return items, start + limit < len(ordered)

@@ -176,11 +176,45 @@ async def _staged(name: str, coro: Any) -> Any:
         return await coro
 
 
+async def _pinned_leads(
+    org: str,
+    ns: str,
+    head: list[dict[str, Any]],
+    input: CodeSymbolInput,
+    *,
+    started: float,
+    shape: str,
+) -> code_lead.Block:
+    """The lead block as of `input.at_commit`. A commit that does not resolve raises, so the
+    call is refused where the block is joined, as on code.test_gate; one the wall leaves no
+    time to place serves no block. With no definition to lead with, the commit is not
+    read."""
+    at = input.at_commit if code_lead.lead_definition(head) is not None else ""
+    limit = code_lead.wall_s("code.symbol", started, shape) if at else 0.0
+    try:
+        pin = await code_lead.pin(org, ns, at, op="code.symbol", limit_s=limit)
+    except TimeoutError:
+        degradations.partial("code_index", "lead_at_commit_deadline", "lead_wall")
+        return code_lead.Block([], ran=False)
+    return await code_lead.definition_leads(
+        "code.symbol",
+        org,
+        ns,
+        head,
+        agent=input.agent,
+        user_id=input.user_id,
+        started=started,
+        shape=shape,
+        pin=pin,
+    )
+
+
 class _SymbolLegs:
     """The reads of a code.symbol answer that need only the resolved definitions, started
-    together the moment the rows are in hand and awaited where their result is joined.
-    Every leg is fail-open on its own (a missing block never fails the definitions);
-    `cancel()` reaps the ones still running when the handler fails before joining them."""
+    together the moment the rows are in hand and awaited where their result is joined. Every
+    leg is fail-open on its own (a missing block never fails the definitions), but for the
+    lead's `at_commit` refusal; `cancel()` reaps the ones still running when the handler
+    fails before joining them."""
 
     def __init__(
         self,
@@ -229,13 +263,11 @@ class _SymbolLegs:
             asyncio.ensure_future(
                 _staged(
                     "symbol.lead",
-                    code_lead.definition_leads(
-                        "code.symbol",
+                    _pinned_leads(
                         org,
                         ns,
                         head,
-                        agent=input.agent,
-                        user_id=input.user_id,
+                        input,
                         started=started,
                         shape=self.shape,
                     ),
@@ -244,6 +276,9 @@ class _SymbolLegs:
             if input.lead and not for_edit
             else None
         )
+        if self.lead is not None:
+            # read when it is dropped unjoined, so a refused commit is not logged as lost
+            self.lead.add_done_callback(code_lead.retrieved)
         self.enrich = asyncio.ensure_future(
             _enrichment(
                 repo,
@@ -1014,7 +1049,7 @@ async def handle_code_symbol(
     # Every read that needs only the resolved definitions starts here (the defining-chunk
     # hashes, the uses legs, the enrichment, the citing documents and the neighbours
     # block) and the bodies are read side by side too, so none of them waits on the
-    # bodies. Each leg stays fail-open on its own.
+    # bodies. Each leg stays fail-open on its own, but for the lead's `at_commit` refusal.
     head = rows if matched_members else rows[:MAX_DEFINITIONS]
     legs = _SymbolLegs(
         repo,
@@ -1131,6 +1166,7 @@ async def handle_code_symbol(
             "pr_number",
             "uses_brief",
             "uses",
+            "at_commit",
             test_examples_only=(
                 True if input.include_examples and input.test_examples_only else None
             ),

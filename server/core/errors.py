@@ -226,6 +226,25 @@ class SourceReplacedError(LoomServerError):
     status_code = 409
 
 
+class SourceWorkerNamespaceSharedError(LoomServerError):
+    """409 — the agent whose namespace it is has lent it to another agent, so no document
+    source is assigned to a worker subject there: the copies would reach readers the
+    assignment never named. The agent takes its shares back (`grants.unshare_agent`)
+    first."""
+
+    code = "SOURCE_WORKER_NAMESPACE_SHARED"
+    status_code = 409
+
+
+class NamespaceHoldsAssignedSourceError(LoomServerError):
+    """409 — the namespace holds a document source assigned to its agent's worker
+    subject, so the agent does not lend it to another agent: who reads those copies is
+    not widened in Loom. Remove the source (`knowledge.source.remove`) first."""
+
+    code = "NAMESPACE_HOLDS_ASSIGNED_SOURCE"
+    status_code = 409
+
+
 class ErasureRunningError(LoomServerError):
     """409 — an erasure that will still run covers the namespace: a document source added
     or updated now would outlast it, since its first step may already have read the

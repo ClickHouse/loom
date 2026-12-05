@@ -208,7 +208,10 @@ server descriptions cannot expand the accepted operations or outbound addresses.
 Returned data is evidence for the requested resource only. An account host can
 implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
-credential export. An agent's own integration does not establish that authority.
+credential export. A host connection gives authority for the host identity's own
+namespace only, and only when an administrator of that namespace, not the agent,
+assigned the source
+([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
 
 ## Live read statuses
 
@@ -261,6 +264,30 @@ seconds, a second before the 30 seconds its challenge lives. Both may be retried
 are. `unavailable`, answered only once the caller check passes, means the deployment has
 no routes file or Postgres authority, the collection does not approve the profile, the
 worker has no enrollment key, or the worker failed to answer.
+
+The experimental
+[`knowledge.source.worker_accounts`](../reference/operations/knowledge.md#knowledgesourceworker_accounts)
+shows a member what to link and which account to register a source on. It pages, up to
+50 at a time and ordered by worker and digest, through the profiles the routes file
+provisions for the organization that the collection actively approves with at least one
+mode the provision still allows. Loom reads the collection's active approvals in that
+order and keeps each one whose profile the routes file still provisions, so a page costs
+reads in proportion to the collection's approvals, not to the size of the provision.
+Each entry gives the approved modes and team access within that provision, whether the
+worker has an enrollment key, and the caller's own account on the profile: whether it is
+linked, its connection ID and its generation as exact decimal text, `0` when the caller
+has none. When the caller holds several accounts on one profile, the entry shows the
+linked account written last, else the account written last. A member never sees a
+profile the collection does not approve, an approval generation, or another subject's
+account. The caller check is the one `knowledge.source.worker_enroll` runs, and it runs
+again after the reads. It refuses tokens restricted to one user or session. `denied`
+means what it means for `knowledge.source.worker_enroll`. `unavailable` means only that
+the deployment has no routes file or Postgres authority, or that the runtime stopped
+during the read. Where an enrollment would answer `unavailable` because the collection
+does not approve the profile or the worker has no enrollment key, this list answers
+`ok`, with the profile left out or with `enrollment_configured` false. The cursor is the
+last entry shown, and a next page is returned exactly when another listed profile sorts
+after it.
 
 ## Source registration
 
@@ -343,14 +370,15 @@ restricted to one user or session.
 
 ## Command line
 
-`loom knowledge source worker-profiles`, `worker-approve`, `worker-enroll`,
-`worker-preview` and `worker-register` call these five operations on a running server
-with the CLI's token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each
-prints the answer as JSON and exits 1 when its `status` is not `ok`. The preview and the
-registration read the selection from a JSON file (`--selection-file`), and the
-registration reads the fingerprint and evidence from the preview's saved answer
-(`--preview-file`). The CLI sends no session protection declaration, so the server
-answers these commands `denied`, as it answers any caller that does not declare one.
+`loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
+`worker-enroll`, `worker-preview` and `worker-register` call these six operations on a
+running server with the CLI's token, as an SDK caller does
+([CLI reference](../reference/cli.md)). Each prints the answer as JSON and exits 1 when
+its `status` is not `ok`. The preview and the registration read the selection from a
+JSON file (`--selection-file`), and the registration reads the fingerprint and evidence
+from the preview's saved answer (`--preview-file`). The CLI sends no session protection
+declaration, so the server answers these commands `denied`, as it answers any caller
+that does not declare one.
 
 ## Worker account stores
 
