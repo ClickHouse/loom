@@ -8,6 +8,7 @@ Skips cleanly when LOOM_CH_HOST is unset.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -55,8 +56,14 @@ async def ch() -> Any:
 
 
 async def _ledger_call(
-    ch: Any, namespace: str, run_id: str, subject: str = "", org: str = ORG
+    ch: Any,
+    namespace: str,
+    run_id: str,
+    subject: str = "",
+    org: str = ORG,
+    at: datetime | None = None,
 ) -> None:
+    """One request ledger row under `run_id`, made now or at `at`."""
     await ch.insert(
         "loom.agent_events",
         [
@@ -72,11 +79,169 @@ async def _ledger_call(
                 "request_id": uuid.uuid4().hex,
                 "latency_ms": 1,
                 "success": True,
-                "ts": datetime.now(UTC),  # the web process's clock, as the ledger writes it
+                # the web process's clock, as the ledger writes it
+                "ts": at or datetime.now(UTC),
             }
         ],
         settings={"async_insert": 0},
     )
+
+
+def _client_sweep_only(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
+    """As `_sweep_only`, for the sweep's client leg."""
+    every_org = run_handlers.runs_store.idle_client_runs
+
+    async def idle_in_org(ch: Any, *, idle_seconds: int, limit: int) -> list[Any]:
+        rows = await every_org(ch, idle_seconds=idle_seconds, limit=1_000_000)
+        return [r for r in rows if r["org"] == org][:limit]
+
+    monkeypatch.setattr(run_handlers.runs_store, "idle_client_runs", idle_in_org)
+
+
+def _client_run(org: str, run_id: str, begun_ns: int) -> dict[str, Any]:
+    """The row a client's `run.begin` wrote at `begun_ns`, never completed."""
+    return {
+        "org": org,
+        "namespace": "ns",
+        "agent": AGENT,
+        "run_id": run_id,
+        "goal": "g",
+        "metadata": '{"pr":7}',
+        "version": begun_ns,
+        "started_at": _at(begun_ns),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_grade_lands_on_an_idle_closed_run(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run its client never completed is closed once no request named it within the
+    window, lasting until its last request, and `run.grade` then lands on it. A run
+    another token named a moment ago stays open."""
+    from server.tasks.api.models_run import RunGradeInput
+    from server.tasks.app.run import close_idle_client_runs, handle_run_grade
+    from server.tasks.store.runs import fetch_run
+
+    org = f"itest-idle-{uuid.uuid4().hex[:8]}"
+    idle, busy = (f"run-{uuid.uuid4().hex[:12]}" for _ in range(2))
+    begun = time.time_ns() - 6 * 3600 * 10**9
+    grade = RunGradeInput(org=org, namespace="ns", run_id=idle, grade="pass", source="ci")
+    _client_sweep_only(monkeypatch, org)
+    try:
+        await ch.insert(
+            "loom.agent_runs",
+            [_client_run(org, run_id, begun) for run_id in (idle, busy)],
+            settings={"async_insert": 0},
+        )
+        # Its last request came an hour in, in another namespace.
+        await _ledger_call(ch, "elsewhere", idle, org=org, at=_at(begun + 3600 * 10**9))
+        await _ledger_call(ch, "elsewhere", busy, subject="sa:eve", org=org)
+        skipped = await handle_run_grade(grade)
+        assert (skipped.graded, skipped.skipped_active) == (0, 1)
+        assert await close_idle_client_runs(14400) == 1
+        assert await close_idle_client_runs(14400) == 0
+        row = await fetch_run(ch, org, "ns", idle)
+        assert row is not None
+        assert (row["status"], row["duration_ms"]) == ("completed", 3_600_000)
+        assert json.loads(row["metadata"]) == {"pr": 7, "closed_by": "idle"}
+        assert (await fetch_run(ch, org, "ns", busy) or {}).get("status") == "active"
+        graded = await handle_run_grade(grade)
+        assert (graded.graded, graded.skipped_active) == (1, 0)
+        row = await fetch_run(ch, org, "ns", idle)
+        assert row is not None and (row["status"], row["grade"]) == ("completed", "pass")
+    finally:
+        for table in ("agent_runs", "agent_events"):
+            await ch.execute(
+                f"DELETE FROM loom.{table} WHERE org = {{org:String}}", params={"org": org}
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "complete_lands", ["after_the_pick", "after_the_reread", "after_the_close"]
+)
+async def test_a_sweep_racing_a_run_complete_keeps_the_callers_close(
+    ch: Any, monkeypatch: pytest.MonkeyPatch, complete_lands: str
+) -> None:
+    """The caller's `run.complete(status="failed", retain="demote")` in each order
+    against the sweep's close of the same run: after the sweep's candidate read, after
+    its re-read of the row (the sweep's row is then written last, one version above the
+    row it read), and after its close landed. Under FINAL the run is the caller's
+    failed one each time, and its retain ran once."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.write import handle_memory_set
+    from server.settings import settings
+    from server.tasks.api.models_run import RunCompleteInput
+    from server.tasks.app.run import close_idle_client_runs, handle_run_complete
+
+    org = f"itest-idle-race-{uuid.uuid4().hex[:8]}"
+    run_id = f"run-{uuid.uuid4().hex[:12]}"
+    store = run_handlers.runs_store
+    pick, reread = store.idle_client_runs, store.fetch_run
+
+    async def callers_complete() -> None:
+        out = await handle_run_complete(
+            RunCompleteInput(
+                org=org, namespace="ns", run_id=run_id, status="failed", retain="demote"
+            )
+        )
+        assert (out.status, out.retain) == ("failed", "demote")
+
+    async def pick_in_org(ch: Any, *, idle_seconds: int, limit: int) -> list[Any]:
+        rows = await pick(ch, idle_seconds=idle_seconds, limit=1_000_000)
+        if complete_lands == "after_the_pick":
+            await callers_complete()
+        return [r for r in rows if r["org"] == org][:limit]
+
+    async def reread_then(ch: Any, *key: str, version: int | None = None) -> Any:
+        row = await reread(ch, *key, version=version)
+        if version is not None and complete_lands == "after_the_reread":
+            await callers_complete()
+        return row
+
+    async def stored() -> tuple[str, dict[str, Any], float]:
+        """The run's status and metadata, and its memory's confidence, as read now."""
+        row = await reread(ch, org, "ns", run_id)
+        memory = await ch.query_one(
+            "SELECT confidence FROM loom.memory FINAL WHERE org = {org:String}",
+            params={"org": org},
+        )
+        assert row is not None and memory is not None
+        return str(row["status"]), json.loads(row["metadata"]), float(memory["confidence"])
+
+    monkeypatch.setattr(store, "idle_client_runs", pick_in_org)
+    monkeypatch.setattr(store, "fetch_run", reread_then)
+    try:
+        await ch.insert(
+            "loom.agent_runs",
+            [_client_run(org, run_id, time.time_ns() - 6 * 3600 * 10**9)],
+            settings={"async_insert": 0},
+        )
+        await handle_memory_set(
+            MemorySetInput(
+                org=org,
+                namespace="ns",
+                agent=AGENT,
+                run_id=run_id,
+                memory_key="t/fact/1",
+                value="the run noted a fact",
+            )
+        )
+        closed = await close_idle_client_runs(14400)
+        # The pick alone no longer matches after the caller's close; a sweep that read
+        # the row before it still writes its own, which the caller's then outranks.
+        assert closed == (0 if complete_lands == "after_the_pick" else 1)
+        if complete_lands == "after_the_close":
+            assert await stored() == ("completed", {"pr": 7, "closed_by": "idle"}, 1.0)
+            await callers_complete()
+        demoted = float(settings.memory_expiry_demote_factor)
+        assert await stored() == ("failed", {"pr": 7}, demoted)
+    finally:
+        for table in ("agent_runs", "memory"):
+            await ch.execute(
+                f"DELETE FROM loom.{table} WHERE org = {{org:String}}", params={"org": org}
+            )
 
 
 @pytest.mark.asyncio

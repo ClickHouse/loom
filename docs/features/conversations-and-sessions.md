@@ -253,9 +253,11 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,
 and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id).
 
-The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` at
-session end, so facts are extracted whether or not the transcript is recorded (a session
-with under 40 bytes of user and assistant text is not sent), and record tool actions as
+The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in
+windows of up to 200: before a compaction, at a Stop once 40 turns follow the last window
+or once two do and it is 30 minutes old, and at the session's end. Facts are extracted
+whether or not the transcript is recorded (a window with under 40 bytes of user and
+assistant text is not sent). The plugins record tool actions as
 episodic observations through `observe.record` / `observe.crystallize` (see
 [extraction](./memory/extraction.md)). The hook-by-hook wiring is in
 [Claude Code](./integrations/claude-code.md).

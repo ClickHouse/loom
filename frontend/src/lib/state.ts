@@ -11,6 +11,7 @@ export type View =
   | "recall"
   | "profile"
   | "knowledge"
+  | "skills"
   | "sharing"
   | "sessions"
   | "runs"
@@ -35,6 +36,7 @@ export const ALL_VIEWS: View[] = [
   "recall",
   "profile",
   "knowledge",
+  "skills",
   "sharing",
   "sessions",
   "runs",
@@ -109,6 +111,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
   // The Runs page also carries its agent filter, so a link opens on one agent's runs.
   runs: ["run", "agent"],
+  // The skill whose page is open (`?skill=builtin/<name>`) and the tab open on it.
+  skills: ["skill", "tab"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a

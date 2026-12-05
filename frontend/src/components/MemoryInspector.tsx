@@ -56,6 +56,7 @@ import { openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { SkillsLink } from "./SkillsLink";
 import { DiffView } from "./DiffView";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
@@ -1094,6 +1095,13 @@ export function MemoryInspector({
                   </Title>
                   <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
                     <Row label="Type" value={detail.memory_type || "—"} mono />
+                    {/* A procedure an agent saved is a memory; the ones packaged as folders
+                        are skills, listed on their own page. */}
+                    {detail.memory_type === "procedural" && (
+                      <dd className="col-start-2 text-xs text-text-muted">
+                        A procedure saved as a memory. <SkillsLink>See the skills this server holds</SkillsLink>
+                      </dd>
+                    )}
                     {detail.char_limit != null && (
                       <Row label="Char limit" value={`${detail.char_limit.toLocaleString()} chars`} mono />
                     )}

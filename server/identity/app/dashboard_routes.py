@@ -46,6 +46,7 @@ PAGE_SEGMENTS = frozenset(
         "repositories",
         "runs",
         "settings",
+        "skills",
         "spaces",
         "tasks",
     }

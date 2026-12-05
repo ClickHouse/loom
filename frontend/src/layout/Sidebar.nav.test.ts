@@ -54,7 +54,7 @@ describe("Flow in the admin drawer", () => {
 describe("the rail reads as groups", () => {
   it("groups destinations by context, activity and sources", () => {
     expect(RAIL_GROUPS.map((g) => g.label)).toEqual(["Context", "Agent activity", "Sources"]);
-    expect(RAIL_GROUPS[0].items.map((i) => i.id)).toEqual(["memories", "knowledge", "profile"]);
+    expect(RAIL_GROUPS[0].items.map((i) => i.id)).toEqual(["memories", "knowledge", "skills", "profile"]);
     expect(RAIL_GROUPS[1].items.map((i) => i.id)).toEqual(["sessions", "runs", "tasks"]);
     expect(RAIL_GROUPS[2].items.map((i) => i.id)).toEqual(["code"]);
     expect(SETTINGS_ITEM).toMatchObject({ id: "setup", label: "Settings" });
