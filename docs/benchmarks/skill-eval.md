@@ -163,7 +163,8 @@ Graders use only documented grader types:
   revision key: the shapes `namespace.audit` grades critical or warning. Both bounds are
   given because `min` is 1 when a grader gives none;
 - `tool_used: Skill` matching `loom-memory`, the plugin-fired indicator;
-- positive minimums for per-item claims and for a working-memory write through `loom_op`.
+- positive minimums for per-item claims and, through `loom_op`, for a typed record per item
+  and a working-memory write.
 
 There are no `llm` graders: a rubric read of the prose is not a gate. `--tag loom-memory`
 keeps the cases whose `prompt.md` front matter carries that tag, and `--case` filters by

@@ -3881,7 +3881,7 @@
           "maximum": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times the turn concurrency below plus room for live reads."
+          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times `knowledge_source_worker_turn_concurrency` plus room for live reads."
         },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
@@ -5727,7 +5727,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Most shared definitions a namespace holds; a promotion past it is refused (docs/concepts/identities-and-namespaces.md)."
+          "description": "Most shared definitions a namespace holds; a promotion past it is refused. Also how many definitions memory.definitions.disputes compares, the first by key (docs/concepts/identities-and-namespaces.md)."
         },
         "memory_structured_answer_excerpt_limit": {
           "default": 4096,

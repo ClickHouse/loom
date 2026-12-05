@@ -666,6 +666,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.definitions.disputes": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.definitions.list": (
         "sdk_method",
         "dashboard",

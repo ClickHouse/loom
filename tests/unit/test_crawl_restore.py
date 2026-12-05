@@ -60,7 +60,10 @@ class _HistoryWorld:
         assert settle_writes is True
         prefix, org, namespace = name.split(":")
         assert prefix == "knowledge-source" and org == "org" and namespace == "namespace"
-        assert self.scope is None and ttl_s == 60.0 and wait_s == 5.0
+        # The process queue comes first and the lease store gets the rest of the caller's
+        # 5 s wait: never more, and more than half of it with nobody queued, a floor that
+        # leaves room for a stalled runner.
+        assert self.scope is None and ttl_s == 60.0 and 2.5 < wait_s <= 5.0
         self.scope = org, namespace
         try:
             yield True

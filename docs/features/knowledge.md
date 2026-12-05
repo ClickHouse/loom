@@ -204,6 +204,21 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
+The dashboard words who reads a source's copies from the server's `access_rule`
+([who reads a source's copies](#who-reads-a-sources-copies)) and states no rule of its
+own. A source's details show the policy, one line per limit, how a token that is no
+person reads where the provider's permissions decide, and whether Loom keeps a copy and
+imports later matches, each only when the answer carries it; the verified owner of a
+connected source that is served also reads there that their own searches get live results from the
+provider. In Add a source, the Account choice says that everyone who can see the place
+reads a shared credential's copies, and that a connected account's rule depends on the
+provider and the account. Check's answer states the rule, shown under the check's
+result, and Add also stays off until that answer carries a policy the dashboard words
+(`collection_wide`, `source_permission_checked`, `owner_only` or `unavailable`): with no
+`access_rule`, `not_stated` or a policy it does not know, the dialog says the server did
+not say who can read the copies and asks to check again. A code the dashboard does not
+know never reads as one it knows.
+
 | Operation                                                                                         | Role   | Does                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`knowledge.source.list`](../reference/operations/knowledge.md#knowledgesourcelist)               | viewer | The namespace's sources, each with its items and last sync request.                                                                                           |

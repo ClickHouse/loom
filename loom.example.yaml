@@ -3231,8 +3231,8 @@ settings:
   # knowledge_source_worker_copies_enabled: false
 
   # Copies and access checks a process's copy turn sends at once; 1 sends one at a time.
-  # Raise it only with each worker's `concurrent_per_org` at least this times the turn
-  # concurrency below plus room for live reads. [restart]
+  # Raise it only with each worker's `concurrent_per_org` at least this times
+  # `knowledge_source_worker_turn_concurrency` plus room for live reads. [restart]
   # knowledge_source_worker_copy_concurrency: 1
 
   # Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs
@@ -3420,7 +3420,8 @@ settings:
 
   # --- governed definitions ---
 
-  # Most shared definitions a namespace holds; a promotion past it is refused
+  # Most shared definitions a namespace holds; a promotion past it is refused. Also how
+  # many definitions memory.definitions.disputes compares, the first by key
   # (docs/concepts/identities-and-namespaces.md). [live]
   # memory_shared_definitions_max: 500
 

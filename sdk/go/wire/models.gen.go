@@ -4025,6 +4025,23 @@ type DedupDuplicate struct {
 	CreatedAt Optional[string] `json:"created_at,omitempty"`
 }
 
+// DefinitionClaim is a model used by Loom operations.
+type DefinitionClaim struct {
+	MemoryKey     string           `json:"memory_key"`
+	MemoryID      string           `json:"memory_id"`
+	Version       int64            `json:"version"`
+	ContentSHA256 string           `json:"content_sha256"`
+	Term          string           `json:"term"`
+	Aliases       *[]string        `json:"aliases,omitempty"`
+	Body          Optional[string] `json:"body,omitempty"`
+}
+
+// DefinitionDispute is a model used by Loom operations.
+type DefinitionDispute struct {
+	Names  []string          `json:"names"`
+	Claims []DefinitionClaim `json:"claims"`
+}
+
 // DefinitionEntry is a model used by Loom operations.
 type DefinitionEntry struct {
 	MemoryKey   string           `json:"memory_key"`
@@ -7124,6 +7141,26 @@ type MemoryDedupResolveOutput struct {
 	Decision            string             `json:"decision"`
 	CanonicalTombstoned *bool              `json:"canonical_tombstoned,omitempty"`
 	DuplicateTombstoned *bool              `json:"duplicate_tombstoned,omitempty"`
+}
+
+// MemoryDefinitionsDisputesInput is the request to memory.definitions.disputes.
+type MemoryDefinitionsDisputesInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Term      Optional[string] `json:"term,omitempty"`
+}
+
+// MemoryDefinitionsDisputesOutput is the response from memory.definitions.disputes.
+type MemoryDefinitionsDisputesOutput struct {
+	IgnoredArgs *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored    *bool               `json:"mirrored,omitempty"`
+	Degraded    *[]string           `json:"degraded,omitempty"`
+	Disputes    []DefinitionDispute `json:"disputes"`
+	Compared    int64               `json:"compared"`
+	Skipped     int64               `json:"skipped"`
+	Capped      bool                `json:"capped"`
+	UnreadNames *[]string           `json:"unread_names,omitempty"`
 }
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.
