@@ -45,6 +45,7 @@ from server.memory.api import ops_calibration as calibration
 from server.memory.api import ops_conflicts as conflicts
 from server.memory.api import ops_context as context
 from server.memory.api import ops_context_offload as context_offload
+from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
 from server.memory.api import ops_demonstrate as demonstrate
@@ -83,6 +84,7 @@ _OPERATION_MODULES = (
     conversations,
     context,
     context_offload,
+    copy_rules,
     learnings,
     blacklist,
     webhook,

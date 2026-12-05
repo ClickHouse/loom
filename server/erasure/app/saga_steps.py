@@ -469,4 +469,6 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
+    # Last: a rule saved while the saga ran is deleted by it.
+    ("copy_rules.delete", ledger_steps.delete_copy_rules_by_namespace),
 )

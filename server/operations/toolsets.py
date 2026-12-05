@@ -120,6 +120,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # A copy rule feeds a namespace from another one under a person's name: a
+        # person saves and deletes it. memory.copy_rule.list stays callable.
+        "memory.copy_rule.set",
+        "memory.copy_rule.delete",
     }
 )
 

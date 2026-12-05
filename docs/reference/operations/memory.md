@@ -454,6 +454,59 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the merge LLM calls. |
 
+## `memory.copy_rule.delete`
+
+Delete a copy rule.
+
+`POST /v1/memory.copy_rule.delete` · MCP `loom_memory_copy_rule_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `rule_id` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule_id` | `str` |  |
+| `deleted` | `bool` | False when the rule was deleted already. |
+
+## `memory.copy_rule.list`
+
+List the namespace's copy rules by id, or the one named.
+
+`POST /v1/memory.copy_rule.list` · MCP `loom_memory_copy_rule_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `rule_id` | `str \| None` | `None` | Read this rule alone; an id the namespace does not hold answers an empty list. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rules` | `list[CopyRule]` |  |
+
+## `memory.copy_rule.set`
+
+Save a copy rule in the namespace it writes into; a field left out stores its default.
+
+`POST /v1/memory.copy_rule.set` · MCP `loom_memory_copy_rule_set` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
+| `rule_id` | `str` | required | Lowercase letters, digits, `_` and `-`, at most 64 characters, starting with a letter or a digit. |
+| `from_namespace` | `str` | required | The namespace of the same org to read; the caller must be able to read it, and a saved rule keeps it. |
+| `conditions` | `CopyRuleConditions` | required |  |
+| `enabled` | `bool` | `False` | A rule is saved paused unless this is true. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule` | `CopyRule` | The rule as stored after the call. |
+| `revised` | `bool` | True when this call stored a new revision: a new rule, or changed conditions. |
+
 ## `memory.copy_to`
 
 Self-service copy of a memory into another namespace.

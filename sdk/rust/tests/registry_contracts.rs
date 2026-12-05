@@ -5304,6 +5304,43 @@ fn context_fetch() {
     );
 }
 #[test]
+fn memory_copy_rule_set() {
+    let value: clickhouse_loom::MemoryCopyRuleSetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rule_id\":\"sample\",\"from_namespace\":\"sample\",\"conditions\":{}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleSetOutput = serde_json::from_str("{\"rule\":{\"rule_id\":\"sample\",\"from_namespace\":\"sample\",\"conditions\":{},\"enabled\":false,\"revision\":1,\"owner\":\"sample\",\"created_at\":\"sample\",\"updated_at\":\"sample\"},\"revised\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn memory_copy_rule_list() {
+    let value: clickhouse_loom::MemoryCopyRuleListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["rules"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.copy_rule.list:rules"
+    );
+}
+#[test]
+fn memory_copy_rule_delete() {
+    let value: clickhouse_loom::MemoryCopyRuleDeleteInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"rule_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleDeleteOutput =
+        serde_json::from_str("{\"rule_id\":\"sample\",\"deleted\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn learnings_list() {
     let value: clickhouse_loom::LearningsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

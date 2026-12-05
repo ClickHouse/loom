@@ -455,6 +455,11 @@ build's erasure has no step for the table
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
 newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
+After a rollback to a build without copy rules, the stored rules stay and nothing reads
+them. A namespace erasure the previous build runs leaves the rules stored in that
+namespace or reading from it: namespace names, conditions and the owner's subject, no
+memory value. Run the erasure again once the newer build serves
+([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 81).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the
