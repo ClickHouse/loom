@@ -254,17 +254,18 @@ values are tried in this order:
   (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
   (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
   `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
-  `rationale:not_requested`, or a section verdict such as `tests:partly_covered`.
+  `rationale:not_requested`, a section verdict such as `tests:partly_covered`, or
+  `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
+  changed in the same PRs as the source (`pr_cooccurrence`): the claim says `covered_by`
+  and the tests section `covered`, but a co-change does not show that the test runs the
+  changed code.
 - `nothing_to_check`: the PR's source changes are blank lines in no function
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
   `unsettled`.
 - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
-  file-level, every setting is known and the rationale `clear` or `none`. A claim settles
-  only on a coverage run or a test that names its subject: one whose strongest evidence
-  is a test file that changed in the same PRs as the source (`pr_cooccurrence`) leaves
-  the brief `unsettled` with `tests:cooccurrence_only:<n>`, though its row and the tests
-  section still say `covered_by` and `covered`.
+  file-level, every setting is known and the rationale `clear` or `none`; each claim
+  rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four

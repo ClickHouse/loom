@@ -197,20 +197,39 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         "covered_no_gaps",
         [],
     )
-    # a claim covered by a co-changed test file alone is a lead the brief does not settle on
+    # a claim, of a function or a setting, covered by a co-changed test file alone is a
+    # lead the brief does not settle on; its cause follows the section's own
     claims = [
-        {"kind": "symbol", "verdict": "covered_by", "strongest_tier": tier}
-        for tier in ("executed", "exact_scoped", "pr_cooccurrence", "pr_cooccurrence")
+        {"kind": kind, "verdict": "covered_by", "strongest_tier": tier}
+        for kind, tier in (
+            ("symbol", "executed"),
+            ("symbol", "exact_scoped"),
+            ("symbol", "pr_cooccurrence"),
+            ("setting", "pr_cooccurrence"),
+        )
     ]
-    home = {"kind": "home", "verdict": "add_case_to", "strongest_tier": "pr_cooccurrence"}
+    home = {"kind": "home", "verdict": "add_case_to"}
     tests = secs()
     tests["tests"]["rows"] = [*claims, home]
     assert rb.brief_verdict(tests) == ("unsettled", ["tests:cooccurrence_only:2"])
+    tests = secs(tests=("covered", ["not_claimed:1"]), history=("clean", ["not_read:1"]))
+    tests["rationale"]["verdict"] = ""
+    tests["tests"]["rows"] = claims
+    assert rb.brief_verdict(tests) == (
+        "unsettled",
+        [
+            "tests:not_claimed:1",
+            "tests:cooccurrence_only:2",
+            "history:not_read:1",
+            "rationale:not_requested",
+        ],
+    )
+    tests = secs()
     tests["tests"]["rows"] = [*claims[:2], home]
     assert rb.brief_verdict(tests) == ("covered_no_gaps", [])
     # a gap still answers first
     tests = secs(tests="uncovered")
-    tests["tests"]["rows"] = claims
+    tests["tests"]["rows"] = [*claims, {"kind": "symbol", "verdict": "uncovered"}]
     assert rb.brief_verdict(tests) == ("gaps", ["uncovered_symbol"])
     # every gap is named, and a gap answers before anything else
     assert rb.brief_verdict(
@@ -819,6 +838,42 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     impact_body = calls.calls[0][1]
     assert impact_body["depth"] == 1 and impact_body["files"] == PATHS
     assert impact_body["diff"] == rb.reversed_diff(DIFF)
+
+
+class _CoChangedCalls(_Calls):
+    """Every coverage claim is `covered_by` on a test file that changed with the source."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.coverage_claim":
+            test = {"test_path": "tests/queries/0_stateless/01103_x.sh", "tier": "pr_cooccurrence"}
+            out = {**out, "verdict": "covered_by", "strongest_tier": "pr_cooccurrence"}
+            out["tests"] = [test]
+        return out
+
+
+@pytest.mark.asyncio
+async def test_a_built_brief_whose_claims_rest_on_a_co_change_does_not_settle() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_CoChangedCalls(),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    tests = payload["sections"]["tests"]
+    claims = [r for r in tests["rows"] if r["kind"] in ("symbol", "setting")]
+    assert claims and tests["verdict"] == "covered"
+    settled = {"verdict": "", "causes": [], "rows": []}
+    secs = {
+        "paths": {**settled, "verdict": "src"},
+        "symbols": {**settled, "verdict": "touched"},
+        "tests": tests,
+        "history": {**settled, "verdict": "clean"},
+        "settings": {**settled, "verdict": "none"},
+        "rationale": {**settled, "verdict": "none"},
+    }
+    assert rb.brief_verdict(secs) == ("unsettled", [f"tests:cooccurrence_only:{len(claims)}"])
 
 
 @pytest.mark.asyncio
