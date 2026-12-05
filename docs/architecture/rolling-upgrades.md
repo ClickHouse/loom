@@ -1260,6 +1260,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     rollback below N is unsupported while one is active: remove each with
     `knowledge.source.remove` first. This statement lists them:
     `SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != ''`.
+    A removed assignment's retirement entry is filed under the namespace itself
+    ([removing an assigned source](document-sources.md#removing-an-assigned-source)).
+    N-1's queue scan filters on a mirror name, so it never reads an entry filed under a
+    plain namespace: the entry waits for a retirement pass of N, and the name it holds
+    answers `SOURCE_RETIRING` until then. No assigned row exists before the gate above
+    opens, so no such entry is written while a process below the migration serves.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
@@ -1405,3 +1411,15 @@ review; an explicit false field on an ordinary rejected fact preserves its corre
 Clients accepting proposals must send `approved_sha256` for each key and use an
 authenticated human administrator independent of the proposer. Automatic policies continue
 to reject failed proposals and leave passing proposals pending human review.
+
+A rejection is bound to the text that was read by the same field, which a build a release
+behind does not check:
+
+- Build N refuses a rejection that sends no `approved_sha256` for a key with
+  `hash_required` and writes nothing. A client that rejects without it, such as a
+  dashboard page loaded from build N-1, is refused until it sends the hash. A result
+  without `code`, from N-1, is shown by its `reason`.
+- Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
+  newest row of the key, whichever pending proposal the reviewer read. While both builds
+  serve, decide a key that several pending proposals hold only once every server is on N;
+  the dashboard offers no decision for such a key.

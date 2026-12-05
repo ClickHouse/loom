@@ -16189,6 +16189,8 @@ class MemoryProposalDecision(TypedDict, total=False):
     decided: Required[bool]
     status: NotRequired[str]
     reason: NotRequired[str]
+    code: NotRequired[str]
+    memory_id: NotRequired[str]
 
 
 class MemoryProposalsInput(TypedDict, total=False):

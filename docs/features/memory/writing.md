@@ -398,9 +398,9 @@ the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
-Service accounts and anonymous callers cannot approve. Acceptance supplies
-`approved_sha256`, a map from each key to the canonical `content_sha256` that the reviewer
-read. Missing hashes or changed content leave that key undecided. The approved revision
+Service accounts and anonymous callers cannot approve. Either decision supplies
+`approved_sha256`, a map from each key to the `content_sha256` of the text the reviewer
+read. A missing hash or changed content leaves that key undecided. The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
@@ -412,11 +412,144 @@ agent, when the fact was first proposed, its graded runs and the advice above th
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
 proposed again.
-A decision names a key and decides its newest row, so the tab offers no decision for a key
+A call decides one pending row of a key, and the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
+
+### Deciding proposals from a script
+
+A decision is three calls: list the proposals, read each chosen text whole, decide with
+the hashes of those reads. Every surface reaches the same three operations.
+
+| Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           |
+| -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- |
+| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       |
+| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       |
+| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` |
+| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  |
+
+An acceptance sends the hash of the full read (`memory.get_by_id`), because the reviewer
+read the whole text. A rejection sends that hash or the one `memory.proposals` listed
+beside the preview; a `high` row lists none, so it is rejected with the hash of its full
+read. Build `memory_keys` and `approved_sha256` from the keys the reviewer chose, never
+from every row the list answered. A call decides one pending row per key: when several
+identities hold pending proposals under one key, the hash names the row, and a hash that
+two of them share decides neither. Among several pending proposals of one key a row is
+named by the hash `memory.proposals` lists, so a value whose listed and full-read hashes
+differ, such as an object with a null field, is rejected with the listed hash, answers
+`changed` to an acceptance, and is accepted once it is the key's only pending proposal.
+A call whose keys hold more pending proposals than `memory_proposals_scan_cap` is refused
+with a 422 and decides nothing: send fewer keys. The owner's automatic policy names no
+text, so it rejects a key only while one pending proposal holds it.
+
+```console
+$ loom call memory.proposals memory_keys:='["deploy_window"]'
+{
+  "proposals": [
+    {
+      "memory_key": "deploy_window",
+      "memory_id": "<memory_id>",
+      "content_sha256": "<listed hash>",
+      "actor": "process:release-bot",
+      "value_preview": "\"Deploys run on Tuesday mornings before ten\""
+    }
+  ],
+  "total": 1
+}
+$ loom call memory.get_by_id memory_id=<memory_id>
+{
+  "found": true,
+  "memory_key": "deploy_window",
+  "value": "Deploys run on Tuesday mornings before ten",
+  "content_sha256": "<hash of the read>"
+}
+$ loom call memory.proposal_decide memory_keys:='["deploy_window"]' decision=accept \
+    approved_sha256:='{"deploy_window": "<hash of the read>"}'
+{
+  "decided": 1,
+  "results": [
+    {
+      "memory_key": "deploy_window",
+      "decided": true,
+      "status": "active",
+      "reason": "",
+      "code": "",
+      "memory_id": "<memory_id>"
+    }
+  ]
+}
+```
+
+The answers are cut to the fields the route reads. `loom call` exits 0 for every answered
+call, so a script reads `results[].code` for each key.
+
+```python
+from loom import Agent
+
+chosen = ["deploy_window", "standup_time"]
+
+async with Agent(org="acme", namespace="platform-team", agent="review") as agent:
+    listed = await agent.client.memory.proposals(memory_keys=chosen)
+    read = {}
+    for proposal in listed["proposals"]:
+        if proposal["memory_key"] in chosen:
+            row = await agent.memory.get_by_id(memory_id=proposal["memory_id"])
+            print(proposal["memory_key"], proposal["actor"], row["value"])  # the reviewer reads it
+            read[proposal["memory_key"]] = row["content_sha256"]
+    out = await agent.client.memory.proposal_decide(
+        memory_keys=list(read), decision="accept", approved_sha256=read
+    )
+    for result in out["results"]:
+        print(result["memory_key"], result["code"] or result["status"])
+```
+
+```ts
+import { LoomClient } from "@clickhouse/loom";
+
+const loom = new LoomClient({ baseUrl, apiKey });
+const chosen = ["deploy_window", "standup_time"];
+
+const listed = await loom.memory.proposals({ org, namespace, memory_keys: chosen });
+const read: Record<string, string> = {};
+for (const proposal of (listed.proposals ?? []).filter((p) => chosen.includes(p.memory_key))) {
+  const row = await loom.memory.getById({ org, memory_id: proposal.memory_id });
+  console.log(proposal.memory_key, proposal.actor, row.value); // the reviewer reads it
+  if (row.content_sha256) read[proposal.memory_key] = row.content_sha256;
+}
+const out = await loom.memory.proposalDecide({
+  org,
+  namespace,
+  memory_keys: Object.keys(read),
+  decision: "accept",
+  approved_sha256: read,
+});
+for (const result of out.results ?? []) {
+  console.log(result.memory_key, result.code || result.status);
+}
+```
+
+Each result carries `decided`, the row's `status` after the call, the `memory_id` of the
+row that was decided or judged (empty when the key named none), and for an undecided key
+a `code` with its `reason` sentence. A client shows a code it does not know by its
+`reason`.
+
+| `code`             | When                                         | `reason`                                                                            |
+| ------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `""`               | The key is decided                           | `""`                                                                                |
+| `not_found`        | No live row holds the key                    | `no memory holds this key`                                                          |
+| `not_proposed`     | The key's newest row is not pending          | `not a proposal (status <status>)`                                                  |
+| `hash_required`    | The call sent no hash for the key            | `send the content hash of the text you read for this key`                           |
+| `changed`          | The hash names no pending row of the key     | `the text changed since it was read; read it again`                                 |
+| `ambiguous`        | Several pending rows of the key match        | `several pending proposals of this key match`                                       |
+| `not_independent`  | The reviewer, or a linked alias, proposed it | `the reviewer proposed it; another administrator accepts it`                        |
+| `proposer_unknown` | The stored proposer is not a valid actor     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again` |
+
+The same batch sent again answers `not_proposed` for each key it decided and writes
+nothing. When a row of the batch changes between the call's read and its write, the call
+answers 503 `ADMISSION_CONTENDED` and writes no row of the batch; the retry answers each
+key. One call's decisions are one insert into the audit log.
 
 ## Facts that need a second look
 
