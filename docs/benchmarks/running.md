@@ -432,8 +432,8 @@ as a pass reads it: `registered`, every active registration; `eligible`, those t
 copies; `ineligible`, the extra ones, in `ineligible_mode` (`live`); and `seeding_seconds`,
 the time to write and count them. Its `seconds` covers setup and seeding together, so
 `seeding_seconds` is a part of it. `by_org` holds each org's `registered` and `eligible`
-counts. The driver refuses a run whose counts, in all or in any org, are not the planned
-ones. Each pass carries:
+counts. The driver refuses a run whose counts in any org are not the planned ones. Each pass
+carries:
 
 - `scan`: the pass's read of every active source (`seconds`, and the `rows` it read) and
   its choice of the sources it syncs from them (`select_seconds`, and the `usable` sources

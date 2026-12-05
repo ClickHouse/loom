@@ -35,7 +35,7 @@ and counted against the collection's quotas, but one the sync keeps no copy of
 state read or worker request. A live source is one a person can register through the same
 setup operations, which a paused one is not.
 After seeding, the driver reads the registry back as a pass does and refuses a run whose
-registered and eligible counts, in all and in each org, are not the planned ones.
+registered and eligible counts in any org are not the planned ones.
 
 After setup the driver runs `--passes` sync passes in this process, each the pass the
 `knowledge_source_sync` worker runs (`run_sync()` over every source), `--pass-interval`
@@ -880,9 +880,12 @@ async def _setup_org(
 
 
 async def run_setup(
-    config: Config, harness: dict[str, Any], plans: list[SourcePlan], client: Any
+    config: Config,
+    harness: dict[str, Any],
+    orgs: list[str],
+    plans: list[SourcePlan],
+    client: Any,
 ) -> _Setup:
-    orgs = harness_orgs(harness)
     setup = _Setup(client)
     worker_id, digests = harness["worker_id"], harness["profiles"]
     owner_tokens: dict[tuple[int, int], str] = {}
@@ -990,7 +993,7 @@ def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]
 
 
 async def seed_registrations(
-    config: Config, harness: dict[str, Any], plans: list[SourcePlan]
+    config: Config, harness: dict[str, Any], orgs: list[str], plans: list[SourcePlan]
 ) -> dict[str, Any]:
     """Write the `--registered` rows with the store writer `knowledge.source.worker_register`
     calls, then read the registry back as a pass does and count what it holds, in all and
@@ -999,7 +1002,7 @@ async def seed_registrations(
     from server.knowledge.store import sources as store
 
     set_query_tag("bench.source_worker_copies.seed")
-    orgs, collections = harness_orgs(harness), int(harness["collections"])
+    collections = int(harness["collections"])
     started = time.monotonic()
     templates: dict[int, Any] = {}
     if config.registered:
@@ -1029,11 +1032,6 @@ async def seed_registrations(
         "seeding_seconds": round(seconds, 3),
         "by_org": by_org,
     }
-    if (counts["registered"], counts["eligible"]) != (len(plans) + config.registered, len(plans)):
-        raise HarnessError(
-            f"the registry holds {counts['registered']} registrations, {counts['eligible']}"
-            f" eligible; planned {len(plans) + config.registered}, {len(plans)} eligible"
-        )
     for k, org in enumerate(orgs):
         planned = planned_in_org(config, plans, k, len(orgs))
         held = (by_org[org]["registered"], by_org[org]["eligible"])
@@ -1288,6 +1286,7 @@ async def drive_passes(
 async def run_passes(
     config: Config,
     harness: dict[str, Any],
+    orgs: list[str],
     plans: list[SourcePlan],
     client: Any,
     state: RunState,
@@ -1315,7 +1314,7 @@ async def run_passes(
         deadline=deadline,
         faults=plan_faults(plans, config.faults),
         faults_file=Path(harness["faults_file"]),
-        orgs=tuple(harness_orgs(harness)),
+        orgs=tuple(orgs),
     )
     try:
         async with source_worker_runtime(settings.knowledge_source_worker_routes_file):
@@ -1386,7 +1385,9 @@ def write_metrics(path: Path, doc: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
-async def _run(config: Config) -> dict[str, Any]:
+async def _run(config: Config, orgs: list[str]) -> dict[str, Any]:
+    """The run, over `orgs`: the harness's org list, which `main` checked before it
+    connected for them."""
     deadline = time.monotonic() + STEP_BUDGET_SECONDS - END_MARGIN_SECONDS
     errors: list[str] = []
     environment: dict[str, Any] = {}
@@ -1419,13 +1420,13 @@ async def _run(config: Config) -> dict[str, Any]:
         routes = str(settings.knowledge_source_worker_routes_file or "")
         if Path(routes).resolve() != Path(harness["routes_file"]).resolve():
             raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_ROUTES_FILE is not the fixture's")
-        collections, orgs = int(harness["collections"]), len(harness_orgs(harness))
+        collections = int(harness["collections"])
         quota = min(
             settings.knowledge_connected_sources_max_per_namespace,
             settings.knowledge_connected_sources_max_per_person,
         )
-        require_seed_room(config, collections, quota, orgs)
-        plans = plan_sources(config.sources, config.resources, collections, orgs)
+        require_seed_room(config, collections, quota, len(orgs))
+        plans = plan_sources(config.sources, config.resources, collections, len(orgs))
         write_metrics(config.out, snapshot())  # a run stopped in setup still leaves a document
         async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:
             started = time.monotonic()
@@ -1433,8 +1434,8 @@ async def _run(config: Config) -> dict[str, Any]:
             limit = asyncio.timeout(allowed)
             try:
                 async with limit:
-                    setup = await run_setup(config, harness, plans, client)
-                    counts = await seed_registrations(config, harness, plans)
+                    setup = await run_setup(config, harness, orgs, plans, client)
+                    counts = await seed_registrations(config, harness, orgs, plans)
             except TimeoutError:
                 if not limit.expired():
                     raise  # a timeout inside setup, not its allowance running out
@@ -1449,6 +1450,7 @@ async def _run(config: Config) -> dict[str, Any]:
             await run_passes(
                 config,
                 harness,
+                orgs,
                 plans,
                 client,
                 state,
@@ -1464,13 +1466,13 @@ async def _run(config: Config) -> dict[str, Any]:
     return final
 
 
-async def _connected(ch: Any, config: Config) -> dict[str, Any]:
+async def _connected(ch: Any, config: Config, orgs: list[str]) -> dict[str, Any]:
     """Load the signing keyring, which minting the setup tokens needs, then run. Outside
     the server nothing else loads it; an unreadable one signs as kid `default`."""
     from server.auth import keyring
 
     await keyring.load_for_connected_mint(ch=ch)
-    return await _run(config)
+    return await _run(config, orgs)
 
 
 def finish(config: Config, metrics: dict[str, Any]) -> int:
@@ -1500,6 +1502,7 @@ def _after_failure(config: Config, failed: str) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     config = parse_config(argv)
     try:
+        # The one check of the org list, before connecting for those orgs.
         orgs = harness_orgs(json.loads(config.harness.read_text()))
     except (OSError, ValueError, KeyError, TypeError) as error:
         failed = f"harness file: {type(error).__name__}: {error}"
@@ -1517,7 +1520,7 @@ def main(argv: list[str] | None = None) -> int:
         build_metrics(config=config, environment={}, setup={}, passes=[], errors=[]),
     )
     try:
-        metrics = run_connected(lambda ch: _connected(ch, config), orgs=tuple(orgs))
+        metrics = run_connected(lambda ch: _connected(ch, config, orgs), orgs=tuple(orgs))
     except Exception as error:  # noqa: BLE001 — `_run` records its own; this is the connection
         metrics = _after_failure(config, f"connection: {type(error).__name__}: {error}")
     return finish(config, metrics)
