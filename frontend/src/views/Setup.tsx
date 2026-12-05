@@ -70,7 +70,11 @@ export function Setup() {
   // A link or browser history can change the tab without remounting Settings.
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {
-    const sync = () => setTab(readTabParam());
+    const sync = () => {
+      // The Review queue owns `tab` too, and a navigation carries it between the two pages.
+      if (urlParam("tab") !== null && !isSettingsTab(urlParam("tab"))) setViewParam("tab", null);
+      setTab(readTabParam());
+    };
     sync();
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);

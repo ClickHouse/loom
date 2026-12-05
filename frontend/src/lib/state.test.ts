@@ -49,6 +49,12 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("graph")).toBe("/graph?seed=a+b");
   });
 
+  it("the Review queue keeps its tab and its key across a navigation to it", () => {
+    setLocation("/admin/review_queue?tab=proposals&key=deploy_window&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals&key=deploy_window");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   it("shortens links to the default Settings tab", () => {
     setLocation("/?view=setup&tab=tokens");
     expect(pathnameView()).toBe("setup");
