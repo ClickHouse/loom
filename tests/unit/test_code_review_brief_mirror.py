@@ -8,6 +8,7 @@ measurement consumer's. A ledger-backed build is byte-identical to the base brie
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -542,6 +543,39 @@ async def test_a_stored_mirror_brief_is_served_only_while_the_head_holds_its_mer
     monkeypatch.setattr(h, "present_dir", _no_mirror_here)
     kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
     assert kept.source == "precomputed"
+
+
+@pytest.mark.asyncio
+async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored brief of an older payload version records no cap or failed read, so it
+    never settles: a read builds it again and stores the new one. When that build cannot
+    run, the stored brief is served as it was."""
+    built = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    [(_table, [row])] = wired["repo"].inserted
+    old = json.loads(row["payload"])
+    old["v"] = 1
+    wired["repo"].stored = {**row, "payload": json.dumps(old)}
+    wired["repo"].inserted.clear()
+
+    async def _on_this_host(cfg: Any) -> str:
+        return "/nonexistent/mirror.git"
+
+    monkeypatch.setattr(h, "present_dir", _on_this_host)
+    rebuilt = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert rebuilt.source == "built_from_mirror" and rebuilt.stored
+    assert "brief:v1" not in rebuilt.verdict_causes
+    assert (rebuilt.verdict, rebuilt.sections) == (built.verdict, built.sections)
+    [(_table, [again])] = wired["repo"].inserted
+    assert json.loads(again["payload"])["v"] == rb.PAYLOAD_VERSION
+
+    async def _no_build(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("mirror unreadable")
+
+    monkeypatch.setattr(review_brief_build, "build_for_merge", _no_build)
+    kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert kept.source == "precomputed" and kept.sections == built.sections
 
 
 # ---- the ledger path is byte-identical to the base brief ---------------------

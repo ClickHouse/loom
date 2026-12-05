@@ -263,6 +263,11 @@ async def _payload_for(
         if payload is not None and not is_open:
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
+    # A brief stored at an older payload version never settles (`brief:v<n>`): rebuild
+    # it, and serve the stored one only when the build cannot run.
+    stale = None
+    if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
+        stale, payload = payload, None
     if payload is not None:
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
@@ -290,6 +295,8 @@ async def _payload_for(
                 store=store,
             )
         span_attrs(sp, results=int(payload is not None))
+    if payload is None and stale is not None:
+        return stale, "precomputed"
     return payload, source
 
 
