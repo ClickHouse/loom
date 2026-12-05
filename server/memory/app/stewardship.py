@@ -11,9 +11,10 @@ a problem on the next call.
 
 A review binds the content hash its caller read. A confirm attests the memory through
 `handle_memory_verify` and the other results remove a live attestation of that content
-through it, so a memory never reads verified while its newest review asks for a
-correction. The review row is written after that write, and a failed one records no
-review.
+through it, so a review that asks for a correction leaves behind no attestation it
+found. The review row is written after that write, and a failed one records no review.
+Two reviews that overlap are not ordered against each other: a confirm can attest after
+a correction request found nothing to remove, until the next review of the item.
 
 Every statement on the table runs under `own_write_reads()`: a list or an assign that
 lands on another replica than the last write still reads it.

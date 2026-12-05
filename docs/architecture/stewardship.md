@@ -139,8 +139,8 @@ any person who can write the namespace reviews, and the row names who did.
 - **A confirm attests.** It calls the `memory.verify` handler with the same hash, which
   checks it again under its own head fence, so the memory reads verified by the
   reviewer. The other two results remove a live attestation of the reviewed content
-  through the same handler, so a memory never reads verified while its newest review
-  asks for a correction. Content nobody attested takes no memory write.
+  through the same handler, so a review that asks for a correction leaves behind no
+  attestation it found. Content nobody attested takes no memory write.
 - **The review row is written last**, stamped one millisecond past the target's newest
   review when the clock is not past it. A failed attestation or revoke records no
   review. A failed insert after it leaves the item as it read before; the retry finds
@@ -151,9 +151,15 @@ any person who can write the namespace reviews, and the row names who did.
 Verifying a memory outside a review records no review, and removing a verification does
 not undo one: the two acts are compared in
 [history and provenance](../features/memory/history-and-provenance.md#verification-and-review).
-Two reviews of one item at once each append a row; the later one is the item's last
-review, and an attestation is never left without the confirming row of the person it
-names.
+Two reviews of one item at once each append a row, and the later one is the item's last
+review. The attestation and the newest review can disagree in two cases, each until the
+next review of the item:
+
+- A confirm overlaps a correction request, and attests after the other call found
+  nothing to remove. The memory reads verified by the confirmer under a newest review
+  that asks for a correction.
+- A confirm's attestation is written and its review row is not. The memory reads
+  verified by the confirmer, and the item reads as it did before, until the retry.
 
 ## Cost
 
@@ -224,8 +230,8 @@ older build runs leaves the rows; the
 - No read, rank, expiry, pin or authorization path depends on a stewardship row.
 - A revoked or ungranted steward reads as a problem, never as `current` without one.
 - A review binds the hash its caller read; no 2xx answer carries content or a hash.
-- A review changes no value, and no memory reads verified under a newest review that
-  asks for a correction of the same content.
+- A review changes no value, and one that asks for a correction or for evidence is
+  recorded only after the attestation it found on that content is removed.
 - Every statement on the table binds its scope and runs with sequential consistency.
 
 ## Related
