@@ -1171,6 +1171,8 @@ def test_denying_mcp_connect_sends_the_client_an_error(sso, _world) -> None:
         follow_redirects=False,
     )
     assert "error=access_denied" in r.headers["location"] and not _world["store"].records("code")
+    denied = [kw for name, kw in _world["events"] if name == "auth.connect_denied"]
+    assert "roles" not in denied[-1]["subject"]  # nothing was minted
 
 
 async def test_logout_survives_an_unreachable_identity_provider(monkeypatch) -> None:
