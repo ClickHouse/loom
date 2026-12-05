@@ -327,13 +327,15 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
         "INSERT INTO loom.revoked_tokens (jti, expires_at, reason) VALUES "
         "('Bob', now() + 3600, 'op'), ('acme/user:7', now() + 3600, 'op'), "
         "('beta/user:9', now() + 3600, 'op'), ('ÖLAF@X', now() + 3600, 'op'), "
-        "('owner', now() - 3600, 'lapsed'), ('carl', now() + 3600, 'op')",
+        "('owner', now() - 3600, 'lapsed'), ('carl', now() + 3600, 'op'), "
+        "('\\0scim:Zed', now() + 3600, 'scim')",  # SCIM's key, its prefix stripped
     ]
-    revoked = run(setup, REVOKED, {"lowered": keys})
+    revoked = run(setup, REVOKED, {"lowered": [*keys, "zed"]})
     assert sorted(r["subject"] for r in revoked) == [
         "acme/user:7",
         "beta/user:9",
         "bob",
+        "zed",
         "ölaf@x",
     ]
 
@@ -517,13 +519,24 @@ def test_the_digest_names_whether_sign_on_links_land() -> None:
     assert off.problems == on.problems == [] and off.digest != on.digest
 
 
-def test_an_org_name_is_free_but_must_name_an_org_without_a_slash() -> None:
+def test_an_org_name_is_free_but_must_name_an_org() -> None:
     rows = [_ns("acme", "team", "x")]
     drop = {"acme/x": "drop"}
-    for target, bad in (("Acme_Corp", None), ("*", "names no org"), ("a/b", "holds a '/'")):
+    for target, bad in (
+        ("Acme_Corp", None),
+        ("a/b", None),
+        ("*", "names no org"),
+        ("-", "names no org"),
+    ):
         rules = {"orgs": {"acme": target}, "subjects": drop}
         p = _plan(rows, subjects={"x"}, targets={target: EMPTY}, rules=rules)
         assert (p.problems == []) if bad is None else any(bad in x for x in p.problems), p.problems
+    # A source org's name may hold a `/` too: an earlier landing of it is still found.
+    rows = [_ns("x/y", "team", "x")]
+    landed = TargetOrg({"team": LANDED}, frozenset(), {("team", f"{SOURCE}/x/y/team"): AT})
+    rules = {"orgs": {"x/y": "t"}, "subjects": {"x/y/x": "drop"}}
+    p = _plan(rows, subjects={"x/y": {"x"}}, targets={"t": landed}, rules=rules)
+    assert p.problems == [] and [d.action for d in p.namespaces] == ["create"], p.problems
 
 
 def test_two_source_orgs_into_one_target_org() -> None:

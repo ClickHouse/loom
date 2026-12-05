@@ -287,12 +287,10 @@ def _collection_only(subject: str) -> bool:
 
 
 def _org_problem(org: str) -> str | None:
-    """Why no landing may name `org`: it names no org (`naming.named`), or holds a `/`,
-    which landing keys (`<source>/<org>/<name>`) split on. An org's name is otherwise free."""
+    """Why nothing may land in target org `org`: it names no org (`naming.named`). An
+    org's name is otherwise free."""
     if named(org, wildcard=True) is None:
-        return f"{org!r} names no org"
-    if "/" in org:
-        return f"{org!r} holds a '/', which the import's keys split on"
+        return f"{org!r} names no org: map it to another target org"
     return None
 
 
@@ -720,7 +718,7 @@ def plan(
     emails: dict[str, str] = {}
     for org in sorted(selected):
         target_org = rules.orgs.get(org, org)
-        if bad := _org_problem(org) or _org_problem(target_org):
+        if bad := _org_problem(target_org):
             p.problems.append(f"orgs.{org}: {bad}")
             continue
         p.orgs[org] = target_org
@@ -731,7 +729,8 @@ def plan(
             name
             for name, key in target.landed
             if key.startswith(f"{source}/")
-            and key.split("/")[1] in landing[target_org]
+            # `<source>/<org>/<name>`: a name holds no `/`, an org may.
+            and key.removeprefix(f"{source}/").rpartition("/")[0] in landing[target_org]
             and target.holds(name, key)
         }
         here = by_org.get(org, {})

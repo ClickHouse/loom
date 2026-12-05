@@ -19,11 +19,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
-# SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
-_SCIM = "\\0scim:"
+# SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
+_SCIM = SCIM_PREFIX.replace("\x00", "\\0")
 # The subjects among {lowered} revoked outright, by an operator or by SCIM and under any
 # case (grants fold case), read through `revoked_among`.
 REVOKED = (
@@ -479,7 +480,22 @@ async def _left_behind(
         "UNION ALL SELECT 'documents_of_end_users', org, count() FROM loom.documents FINAL "
         f"WHERE {scope} AND superseded_at IS NULL AND user_id != '-' GROUP BY org "
         "UNION ALL SELECT 'documents_of_sources', org, count() FROM loom.documents FINAL "
-        f"WHERE {scope} AND superseded_at IS NULL AND user_id = '-' AND {_RESYNCED} GROUP BY org",
+        f"WHERE {scope} AND superseded_at IS NULL AND user_id = '-' AND {_RESYNCED} GROUP BY org "
+        # Content and settings the import does not write, for the owners to set up again.
+        "UNION ALL SELECT 'working_memory', org, count() FROM loom.working_memory FINAL "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
+        "UNION ALL SELECT 'memory_evidence', org, count() FROM loom.memory_evidence FINAL "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
+        "UNION ALL SELECT 'extraction_policies', org, count() FROM loom.extraction_policies FINAL "
+        f"WHERE {scope} AND deleted = 0 GROUP BY org "
+        "UNION ALL SELECT 'conflict_allowlist', org, count() FROM loom.conflict_allowlist FINAL "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
+        "UNION ALL SELECT 'namespace_ontology', org, count() FROM loom.namespace_ontology FINAL "
+        f"WHERE {scope} GROUP BY org "
+        "UNION ALL SELECT 'profile_schemas', org, count() FROM loom.profile_schemas FINAL "
+        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
+        "UNION ALL SELECT 'memory_webhooks', org, count() FROM loom.memory_webhooks FINAL "
+        f"WHERE {scope} AND is_deleted = 0 GROUP BY org",
         params=p,
     )
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
