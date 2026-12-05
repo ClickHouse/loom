@@ -204,15 +204,19 @@ export interface ProposalDecision {
   memory_id?: string;
 }
 
-/** How many proposals the Review queue asks for, newest first. */
+/** How many proposals the Review queue asks for, from one end of the queue. */
 export const PROPOSAL_LIST_LIMIT = 100;
 
-/** POST /v1/memory.proposals: the newest pending proposals, or with `keys` only those under
- *  these keys. A server a release behind lists every proposal and names `memory_keys` in
+/** The end of the queue a proposal list starts from. */
+export type ProposalOrder = "newest" | "oldest";
+
+/** POST /v1/memory.proposals: the newest pending proposals, with `order: "oldest"` the ones
+ *  that waited longest, or with `keys` only those under these keys. A server a release
+ *  behind lists every proposal newest first and names `memory_keys` and `order` in
  *  `ignored_args`. */
 export async function listProposals(
   id: Scope,
-  opts: RequestOpts & { keys?: string[] } = {},
+  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder } = {},
 ): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[] }> {
   return post(
     "/v1/memory.proposals",
@@ -221,6 +225,8 @@ export async function listProposals(
       namespace: id.namespace,
       limit: PROPOSAL_LIST_LIMIT,
       ...(opts.keys ? { memory_keys: opts.keys } : {}),
+      // The default order is sent as no field, which every server lists the same.
+      ...(opts.order === "oldest" ? { order: opts.order } : {}),
     },
     opts.signal,
   );

@@ -2558,6 +2558,7 @@ type CodeTestGateOutput struct {
 	TouchedSymbols *[]map[string]json.RawMessage `json:"touched_symbols,omitempty"`
 	Obligations    *bool                         `json:"obligations,omitempty"`
 	TestsTotal     *int64                        `json:"tests_total,omitempty"`
+	MustRunTotal   *int64                        `json:"must_run_total,omitempty"`
 	TestsUnnamed   *int64                        `json:"tests_unnamed,omitempty"`
 	UntestedTotal  *int64                        `json:"untested_total,omitempty"`
 	UnlinkedTotal  *int64                        `json:"unlinked_total,omitempty"`
@@ -8402,6 +8403,7 @@ type MemoryProposalsInput struct {
 	MemoryKeys *[]string `json:"memory_keys,omitempty"`
 	Only       *string   `json:"only,omitempty"`
 	Limit      *int64    `json:"limit,omitempty"`
+	Order      *string   `json:"order,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
 }
 

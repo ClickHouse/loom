@@ -327,7 +327,7 @@ A repeat of a publish that landed writes nothing and skips the rule when `approv
 - **Tenant isolation.** The transport admits a decision at `admin` on the addressed namespace, and every statement scopes by `org` and `namespace`. A caller below `admin` gets one refusal, for a name the namespace holds and for one it does not. A reader learns no draft, count, number or time of an unpublished revision from any field of `skill.get` or `skill.list`.
 - **Belief revision.** A publish is Expand for the first revision a namespace serves under a name and Revise for a later one. A reject is Refuse of a candidate. An archive is Contract.
 - **Fail closed.** A decision whose audit row cannot be written decides nothing. A failed read of the caller's aliases or grants refuses a publish. Rows that share the deciding `seq` and disagree serve nothing.
-- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 89.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 91.
 
 ### Invariants of a delete
 

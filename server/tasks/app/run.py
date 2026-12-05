@@ -1308,17 +1308,26 @@ def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
 
 
 async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
-    """What the run was served under its own id in the namespace, beside what its last
-    `run.complete` kept as relied on. A failed receipt read fails the op: a partial answer
-    would print a report as having no record."""
+    """What the run was served in the namespace, under its own id and, while it was open,
+    under the run of the session it was opened in, beside what its last `run.complete`
+    kept as relied on. A failed receipt read fails the op: a partial answer would print a
+    report as having no record."""
     ch = get_client()
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
         return RunRelianceOutput(found=False)
     reported = [str(k) for k in (existing.get("memories_used") or [])]
+    # The stored session run can be a client's (`session_run_of`), so it chooses receipts
+    # inside the namespace the caller was authorized on and never widens it.
+    session_run = session_run_of(_parse_metadata(existing.get("metadata")))
     # Refused to narrowed tokens, as run.get: a run's receipts name rows other users wrote.
     served, truncated = await runs_store.receipted_items(
-        ch, input.org, input.namespace, str(existing["run_id"]), reported
+        ch,
+        input.org,
+        input.namespace,
+        str(existing["run_id"]),
+        reported,
+        session=(session_run, *_run_window(existing)) if session_run else None,
     )
     return RunRelianceOutput(
         found=True,

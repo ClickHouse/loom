@@ -1941,6 +1941,7 @@ export interface CodeTestGateOutput {
   touched_symbols?: Array<Record<string, unknown>>;
   obligations?: boolean;
   tests_total?: number;
+  must_run_total?: number;
   tests_unnamed?: number;
   untested_total?: number;
   unlinked_total?: number;
@@ -7564,6 +7565,7 @@ export interface MemoryProposalsInput {
   memory_keys?: string[];
   only?: "" | "ready";
   limit?: number;
+  order?: "newest" | "oldest";
   count_only?: boolean;
 }
 

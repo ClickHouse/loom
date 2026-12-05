@@ -56,6 +56,16 @@ describe("review requests", () => {
     expect(whole).toEqual({ ...scope, limit: 100 });
   });
 
+  it("the oldest order is sent, and the newest is the request with no order", async () => {
+    // Fails when the default list sends a field a server a release behind would name as ignored.
+    const [oldest, newest] = await bodies(async () => {
+      await listProposals(scope, { order: "oldest" });
+      await listProposals(scope, { order: "newest" });
+    });
+    expect(oldest).toEqual({ ...scope, limit: 100, order: "oldest" });
+    expect(newest).toEqual({ ...scope, limit: 100 });
+  });
+
   it("a rejection sends the hash it read and the reason", async () => {
     const hash = { deploy_window: "a".repeat(64) };
     const [rejected, bare, accepted] = await bodies(async () => {
