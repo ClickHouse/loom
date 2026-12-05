@@ -2509,12 +2509,14 @@ def test_the_file_lookups_wider_read_serves_only_the_callers_own_rows(
 
 
 def test_a_viewer_of_another_namespace_sees_no_assigned_source(
-    control_plane_url, seed, tokens, mint_test_token, ch_client
+    control_plane_url, seed, tokens, mint_test_token, ch_client, worker_source_org
 ) -> None:
     """A source assigned to a worker subject is shown to every reader of its namespace
     and to nobody else: tenant B's viewer, writer and admin and a principal of another
     org get the gate's refusal for `list`, `inspect` and the assignment itself, and none
     of the answers carries the source's name, items, worker subject or manager."""
+    # The seed's org is no `unique_org`, so the session purge never deletes its rows.
+    worker_source_org(seed.org)
     tail = uuid.uuid4().hex[:6]
     trust, nonce = f"leakfleet{tail}", _canary()
     home, worker = f"{trust}-scout", f"sa:{trust}:scout"
