@@ -693,7 +693,7 @@ SUBMODULE_STEPS: tuple[GitStep, ...] = (
 
 # How many times `git` runs a timed-out step again, so one step is up to
 # `1 + CHECKOUT_MOVE_RETRIES` attempts.
-CHECKOUT_MOVE_RETRIES = 1
+CHECKOUT_MOVE_RETRIES = 1  # not a setting: the retry count the pass deadline is priced at
 
 
 def checkout_lead_steps(bare: Path, target: str) -> tuple[GitStep, ...]:
