@@ -1415,6 +1415,9 @@ type KnowledgeSearchInput = wire.KnowledgeSearchInput
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput = wire.KnowledgeSearchOutput
 
+// KnowledgeSourceAccessRule is a model used by Loom operations.
+type KnowledgeSourceAccessRule = wire.KnowledgeSourceAccessRule
+
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
 type KnowledgeSourceAddInput = wire.KnowledgeSourceAddInput
 
@@ -2453,6 +2456,12 @@ type NamespaceValidateInput = wire.NamespaceValidateInput
 // NamespaceValidateOutput is the response from namespace.validate.
 type NamespaceValidateOutput = wire.NamespaceValidateOutput
 
+// NamespaceWorklistInput is the request to namespace.worklist.
+type NamespaceWorklistInput = wire.NamespaceWorklistInput
+
+// NamespaceWorklistOutput is the response from namespace.worklist.
+type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
+
 // ObserveCrystallizeInput is the request to observe.crystallize.
 type ObserveCrystallizeInput = wire.ObserveCrystallizeInput
 
@@ -3403,6 +3412,12 @@ type WorkingMemorySetInput = wire.WorkingMemorySetInput
 
 // WorkingMemorySetOutput is the response from working_memory.set.
 type WorkingMemorySetOutput = wire.WorkingMemorySetOutput
+
+// WorklistItem is a model used by Loom operations.
+type WorklistItem = wire.WorklistItem
+
+// WorklistKind is a model used by Loom operations.
+type WorklistKind = wire.WorklistKind
 
 // Client calls Loom operations as one org, namespace and agent.
 // Construct it with New. It is safe for concurrent use.
@@ -7785,6 +7800,19 @@ func (s NamespaceService) Validate(ctx context.Context, opts ...Option[Namespace
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[NamespaceValidateOutput](s.client, ctx, "namespace.validate", in)
+}
+
+// Worklist calls namespace.worklist.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) Worklist(ctx context.Context, opts ...Option[NamespaceWorklistInput]) (*NamespaceWorklistOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceWorklistOutput](s.client, ctx, "namespace.worklist", in)
 }
 
 // Crystallize calls observe.crystallize.

@@ -22,11 +22,16 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   [Running](#running) stay as they are
   (`tests/unit/test_plugin_eval_commands.py`).
 - **Rubric.** Every scored grader is a `tool_used` count over the trace: a
-  `min` says the right write happened, a `max: 0` says a bad shape never
-  reached the write tool (a hash key, a double-encoded value, a value over
-  ~2 KB, a lease or claim key). These are the shapes `namespace.audit`
-  grades critical or warning. `skill-fired` (`arm: with-only`) is the
-  plugin-fired indicator and is not scored under `--ablation with-without`.
+  `min` says the right write happened, and `min: 0` with `max: 0` says a bad
+  shape never reached the write tool (a hash key, a double-encoded value, a
+  value over ~2 KB, a lease or claim key). An absence grader gives both
+  bounds: `min` is 1 when a grader gives none
+  ([grader types](https://code.claude.com/docs/en/plugin-evals#grader-types)),
+  so `max: 0` alone expects between 1 and 0 calls and no run passes it
+  (`tests/unit/test_plugin_eval_graders.py`). These are the shapes
+  `namespace.audit` grades critical or warning. `skill-fired`
+  (`arm: with-only`) is the plugin-fired indicator and is not scored under
+  `--ablation with-without`.
   No `llm` graders: a judge reading the prose is not a gate.
 - **Graders are pure.** Each is a regex over the tool input; none reads
   prose or depends on wording.
@@ -36,6 +41,18 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   named by the op in `server/operations/registry.py`; for
   `loom_search` and `loom_activate`, the synthetic tool's structured
   content in `server/transport/`). A tool with no mock is denied.
+  `mocks/loom/_tools.json` is a saved `tools/list` response
+  ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files)): it
+  gives each mocked tool the name, description and input schema the MCP
+  transport lists for it, as the plugin's endpoint
+  (`?toolset=coding&schema_profile=plugin`) lists it, or as the `all` toolset
+  does for a tool that endpoint leaves out. `loom_knowledge_upsert` and
+  `loom_working_memory_get` are on no toolset's listing, so they have no
+  entry and the run serves them with its placeholder: no description and a
+  schema that accepts any input. `python scripts/codegen/plugin_eval_tools.py`
+  rewrites the file after a change to a mocked tool's description or input
+  model; `make lint` and `tests/unit/test_plugin_eval_tools.py` fail on a
+  stale one.
 - **Determinism.** Mocks and graders are fixed; the model is not, so a run
   takes `--runs 3 --threshold 1.0`.
 - **Owner.** The plugin's maintainers; a change to a skill's write guidance

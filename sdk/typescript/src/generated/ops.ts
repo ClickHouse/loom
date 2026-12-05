@@ -4651,6 +4651,14 @@ export interface KnowledgeSourceProbe {
   sampled?: boolean;
 }
 
+export interface KnowledgeSourceAccessRule {
+  reader_policy: string;
+  reason?: string;
+  stores_copy?: boolean | null;
+  later_matches?: boolean | null;
+  limits?: string[];
+}
+
 export interface KnowledgeSourceAddOutput {
   crawl_proof?: KnowledgeSourceCrawlProof | null;
   name: string;
@@ -4661,6 +4669,7 @@ export interface KnowledgeSourceAddOutput {
   config?: Record<string, unknown>;
   probe?: KnowledgeSourceProbe;
   dry_run?: boolean;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -4734,6 +4743,7 @@ export interface KnowledgeSourceInspectOutput {
   created_at?: string;
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -4757,6 +4767,7 @@ export interface KnowledgeSourceEntry {
   created_by?: string;
   created_at?: string;
   sync?: KnowledgeSourceSync;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListOutput {
@@ -9214,6 +9225,51 @@ export interface NamespaceValidateOutput {
   checked_at: string; // date-time
 }
 
+export interface NamespaceWorklistInput {
+  org: string;
+  namespace: string;
+  window_days?: number;
+  limit?: number;
+}
+
+export interface WorklistKind {
+  kind: string;
+  total: number;
+  truncated: boolean;
+  reason: string;
+  settle_op: string;
+  settle_role: string;
+}
+
+export interface WorklistItem {
+  kind: string;
+  memory_key: string;
+  memory_id: string;
+  version: number;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  source_class: string;
+  sensitivity: string;
+  updated_at: string; // date-time
+  served_count: number;
+  served_agents: number;
+  last_served_at: string | null;
+  used_count: number;
+  harm_count: number;
+}
+
+export interface NamespaceWorklistOutput {
+  org: string;
+  namespace: string;
+  computed_at: string; // date-time
+  window_days: number;
+  kinds: WorklistKind[];
+  items: WorklistItem[];
+  served_recorded: boolean;
+  served_covers: string;
+}
+
 export interface ObserveCrystallizeInput {
   org: string;
   namespace: string;
@@ -11543,6 +11599,7 @@ export type OpName =
   | "namespace.taxonomy"
   | "namespace.tune"
   | "namespace.validate"
+  | "namespace.worklist"
   | "observe.crystallize"
   | "observe.record"
   | "ops.capabilities"
@@ -11939,6 +11996,7 @@ export interface OpMap {
   "namespace.taxonomy": { input: NamespaceTaxonomyInput; output: NamespaceTaxonomyOutput };
   "namespace.tune": { input: NamespaceTuneInput; output: NamespaceTuneOutput };
   "namespace.validate": { input: NamespaceValidateInput; output: NamespaceValidateOutput };
+  "namespace.worklist": { input: NamespaceWorklistInput; output: NamespaceWorklistOutput };
   "observe.crystallize": { input: ObserveCrystallizeInput; output: ObserveCrystallizeOutput };
   "observe.record": { input: ObserveRecordInput; output: ObserveRecordOutput };
   "ops.capabilities": { input: OpsCapabilitiesInput; output: OpsCapabilitiesOutput };
@@ -12335,6 +12393,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "namespace.validate", group: "namespace", method: "validate", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "observe.crystallize", group: "observe", method: "crystallize", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
@@ -12436,4 +12495,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 393;
+export const GENERATED_OP_COUNT = 394;

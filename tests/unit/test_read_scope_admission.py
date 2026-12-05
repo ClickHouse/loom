@@ -186,6 +186,7 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory_schema.register",
         "memory_schema.propose",
         "memory_schema.approve",
+        "namespace.worklist",  # served rows carry no user or session to narrow the counts by
         "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
         "knowledge.suites.list",
         "knowledge.suites.publish",
@@ -342,10 +343,11 @@ def test_the_gate_refuses_an_unpinned_own_user_token_on_an_unscoped_op() -> None
 
 def _readers() -> list[Any]:
     from server.memory.app import curation, profile_search
-    from server.memory.store import conflicts, history, reads, session_briefs
+    from server.memory.store import conflicts, history, reads, session_briefs, worklist
     from server.tasks.store import runs
 
     return [
+        worklist.ranked,
         reads.live_tally,
         reads.identity_tally,
         runs.run_tally,
@@ -451,6 +453,26 @@ async def test_history_conflicts_and_briefs_carry_the_scope() -> None:
     await session_briefs.by_revision(ch, "o", "n", "b", 2, scope=U1)
     await session_briefs.listing(ch, "o", "n", scope=U1)
     _bound_to_u1(ch)
+
+
+async def test_the_worklist_ranking_bounds_both_reads_of_memory() -> None:
+    """The waiting rows and the copies whose served reads are summed: a scope on one
+    alone would count another user's reads on this user's key."""
+    from datetime import date
+
+    from server.memory.store import worklist
+
+    ch = _CH()
+    await worklist.ranked("o", "n", date(2026, 1, 1), 5, scope=U1, ch=ch)
+    _bound_to_u1(ch)
+    ((sql, _params),) = ch.calls
+    # Each read is a subquery; its own WHERE ends where the subquery is named.
+    reads = [read.split(") AS ")[0] for read in sql.split("FROM loom.memory FINAL")[1:]]
+    assert len(reads) == 2
+    assert all("user_id = {scope_uid:String}" in read for read in reads), sql
+    ch = _CH()
+    await worklist.ranked("o", "n", date(2026, 1, 1), 5, scope=WHOLE_NAMESPACE, ch=ch)
+    assert "scope_uid" not in ch.calls[0][0]
 
 
 async def test_policy_decisions_carry_the_scope() -> None:
