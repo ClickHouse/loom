@@ -349,6 +349,45 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
     return {str(r["source_uri"]): str(restore_text(r["access_json"]) or "") for r in got}
 
 
+class HeadRevision(NamedTuple):
+    """A head's identifiers, and the bytes of its text when it was measured."""
+
+    version: int
+    revision: int
+    deleted: bool
+    text_bytes: int
+
+
+async def head_revisions(
+    org: str, namespace: str, held: Mapping[str, int]
+) -> dict[str, HeadRevision]:
+    """The identifiers of each head among the sources of `held` (deleted ones included),
+    read without the rest of the row. `held` gives the version ClickHouse holds of each
+    source (0 for none): the text is measured, in UTF-8 bytes as Postgres stores it,
+    only for a head newer than that, and is 0 otherwise. Text kept in base64
+    (`keep_text`) is measured in that form, so larger than it is."""
+    uris = sorted(u for u in held if not pg.unstorable(u))
+    if not uris or pg.unstorable([org, namespace]):
+        return {}
+    got = await pg.fetch(
+        "SELECT h.source_uri, h.version, h.revision, h.deleted, "
+        "CASE WHEN h.version > s.version THEN octet_length(h.row->>'content') ELSE 0 END "
+        "AS text_bytes FROM loom.knowledge_heads h "
+        "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
+        "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
+        org,
+        namespace,
+        uris,
+        [int(held[u]) for u in uris],
+    )
+    return {
+        str(r["source_uri"]): HeadRevision(
+            int(r["version"]), int(r["revision"]), bool(r["deleted"]), int(r["text_bytes"] or 0)
+        )
+        for r in got
+    }
+
+
 async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[str, str], Serving]:
     """What the heads of these (namespace, source_uri) pairs serve, in one read; a pair
     with no head (or a key Postgres cannot store, which holds none) is absent."""

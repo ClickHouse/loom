@@ -231,12 +231,20 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
         ),
+        "namespace.worklist": (
+            "the Review queue lists the same conflicts and proposals with conflicts.list and "
+            "memory.proposals"
+        ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
         "search.query": (
             "each page searches its own plane: Memories memory.search, the Library "
             "knowledge.search, Conversations conversation.search"
+        ),
+        "curator.status": (
+            "read from the command line with `loom curator status`; the Review queue lists "
+            "proposals with memory.proposals and conflicts with conflicts.list"
         ),
         "assistant.ask": (
             "the assistant for agents and scripts, one whole answer; the Assistant page's "
@@ -268,5 +276,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
+        "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
     },
 )

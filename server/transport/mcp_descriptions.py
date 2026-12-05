@@ -920,9 +920,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the grade; a regrade replaces the verdict."
     ),
     "memory.proposals": (
-        "List facts on trial (written with memory.set proposed=true) with the "
-        "graded runs that relied on each — passes, fails — and what the "
-        "namespace's proposal policy says (`ready`: accept / reject). "
+        "List facts on trial (memory.set proposed=true) with the graded runs "
+        "that relied on each — passes, fails — and `ready`: `accept` = enough "
+        "passes for a person to review, `reject` = at the fail limit. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`count_only` only counts."
     ),
@@ -1138,6 +1138,28 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "section, read that — and it costs a fraction of knowledge.get. "
         "`structured=false` means the document has no headings; fall back to "
         "knowledge.get or loom_search."
+    ),
+    # The first sentence is the op's row in the help catalog: it carries the shape of one
+    # citation, which the row's argument list cannot show for a list of objects.
+    "knowledge.citations.check": (
+        "Verify document citations without a model: is each exact quote in the revision "
+        "it cites; citations=[{ref:{key,version},quote}]. "
+        "Build `ref` from a knowledge hit: `key` is the hit's `source_uri`, `version` its "
+        "`revision`, and `namespace` its `namespace` when the hit names one. One "
+        'citation: {"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": '
+        '"keeps every pinned row"}.\n'
+        "Each citation answers `found`, `not_in_cited_revision`, or `unchecked` with a "
+        "`reason`. The match is exact and on whole words at the quote's edges, after runs "
+        "of whitespace and Unicode compatibility forms are folded (superscripts and "
+        "subscripts are kept): copy the quote from the hit's `content`, in whole words. A "
+        "retyped or paraphrased quote reads `not_in_cited_revision`, with the reason "
+        "`partial_word` when its characters are there only inside longer words. `found` "
+        "means the words are in the document, not that they support the claim. "
+        "`missing` means Loom stores no live document at that address in the namespace; "
+        "a connected source's documents are not compared.\n"
+        "Keep `recheck` and `text_sha256` of a `found` answer to check again without the "
+        "quote: send `recheck` in place of `quote`, and `text_sha256` as `ref.sha256`.\n"
+        "Code citations go to code.verify_citations."
     ),
     "knowledge.bulk_add": (
         "Ingest many documents in one call. Use for genuine bulk "
@@ -1924,6 +1946,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a real model and embedder serve the answering process. A section not counted says why "
         "(`complete: false`). `read_scope=own_user` with `user_id` counts one user."
     ),
+    "namespace.worklist": (
+        "The live memories of a namespace that wait for a person's decision, read-only, "
+        "by kind (conflicts, then proposals), each kind's most served key first. Items "
+        "name the row and its served reads over `window_days`, never its value; a kind "
+        "gives its total, why its rows wait, and the op and role that settle them "
+        "(`settle_op`, `settle_role`). `served_recorded: false`: the namespace recorded no "
+        "served read, so the order is by last write."
+    ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
         "recent writes and recalls, distinct agents, last activity."
@@ -2300,6 +2330,17 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "their validity. Each check has a count and sample keys; `skipped` names checks "
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
+    ),
+    # The connection lists five rows of each kind (`ASSISTANT_FORCED_ARGS`), so the text
+    # offers no limit and sends the reader to each kind's count.
+    "namespace.worklist": (
+        "The live memories of a namespace that wait for a person's decision, read-only, "
+        "by kind (conflicts, then proposals): each kind's `total`, why its rows wait and "
+        "the role that settles them (`settle_role`), then at most five of its rows, the "
+        "most served key first. A kind is listed whole only when its `truncated` is false. "
+        "Items name the row and its key's served reads over `window_days`, never its "
+        "value. `served_recorded: false`: the namespace recorded no served read, so the "
+        "order is by last write; it does not say that nothing was read."
     ),
     "namespace.guide_get": (
         "The namespace's guide: Markdown its writers keep on what it holds, its key layout "

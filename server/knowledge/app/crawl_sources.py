@@ -253,6 +253,7 @@ async def add(
             probe=KnowledgeSourceProbe(),
             dry_run=input.dry_run,
             crawl_proof=_proof(source, draft),
+            access_rule=ops._access_rule(source, items_shown=True),
         )
 
 

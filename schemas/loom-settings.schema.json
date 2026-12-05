@@ -3858,6 +3858,13 @@
           "type": "boolean",
           "description": "Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it."
         },
+        "knowledge_source_worker_copy_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this plus room for live reads."
+        },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,
@@ -5173,7 +5180,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are one statement over them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
+          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
         },
         "memory_quality_actor_names": {
           "default": "",
@@ -5986,7 +5993,7 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
-          "description": "Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read to cite a row's content hash; a larger row is cited with none. 0 = cite no hash."
+          "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -6631,6 +6638,12 @@
           "type": "integer",
           "description": "Seconds between embedder calibration probes."
         },
+        "reflection_distill_active_run_wait_hours": {
+          "default": 24,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Hours the labeller waits on a session whose run is still active, so the label reads how the run ended; a run active longer is judged as it stands, and 0 never waits."
+        },
         "reflection_distill_enabled": {
           "default": false,
           "type": "boolean",
@@ -6655,6 +6668,12 @@
           "default": 40,
           "type": "integer",
           "description": "Sessions one pass sends to the outcome labeller."
+        },
+        "reflection_distill_max_pages_per_pass": {
+          "default": 5,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads at most; a session waiting on its run is read but takes no judged slot."
         },
         "reflection_distill_min_confidence": {
           "default": 0.7,

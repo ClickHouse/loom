@@ -65,6 +65,7 @@ from server.identity.api.models_namespace_guide import (
     NamespaceGuideSetOutput,
 )
 from server.identity.api.models_namespace_tune import NamespaceTuneInput, NamespaceTuneOutput
+from server.identity.api.models_worklist import NamespaceWorklistInput, NamespaceWorklistOutput
 from server.identity.app.namespace import (
     handle_namespace_browse,
     handle_namespace_delete,
@@ -105,6 +106,7 @@ from server.identity.app.namespace_snapshot import (
 from server.identity.app.namespace_summary import handle_namespace_summary
 from server.identity.app.namespace_tune import handle_namespace_tune
 from server.identity.app.namespace_validate import handle_namespace_validate
+from server.identity.app.namespace_worklist import handle_namespace_worklist
 from server.operations.base import Operation, Role
 
 namespace_register = Operation(
@@ -449,6 +451,18 @@ namespace_guide_history = Operation(
 )
 
 
+namespace_worklist = Operation(
+    name="namespace.worklist",
+    maturity="experimental",
+    input_model=NamespaceWorklistInput,
+    output_model=NamespaceWorklistOutput,
+    handler=handle_namespace_worklist,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+
 OPERATIONS: list[Operation] = [
     namespace_register,
     namespace_list,
@@ -477,4 +491,5 @@ OPERATIONS: list[Operation] = [
     namespace_guide_get,
     namespace_guide_set,
     namespace_guide_history,
+    namespace_worklist,
 ]

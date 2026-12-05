@@ -42,8 +42,9 @@ SERVED_STATUSES: tuple[str, ...] = ("active", "conflicted")
 # changed — never by default.
 SUPERSEDED_STATUS = "superseded"
 # A `proposed` row is a fact written for trial. It is served
-# only to a read that opts in (`include_proposed`) — the run that tests it —
-# and graded outcomes of such runs are what it is accepted or rejected on.
+# only to a read that opts in (`include_proposed`) — the run that tests it.
+# A human administrator accepts it on the graded outcomes of such runs; an
+# owner-set `auto` policy rejects it at `reject_after_fails` failed ones.
 PROPOSED_STATUS = "proposed"
 
 
