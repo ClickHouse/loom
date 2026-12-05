@@ -434,27 +434,43 @@ not read. The dashboard's Review queue shows this list on its **Definitions** ta
 namespace's definitions hold while their texts differ. It compares the live definitions
 saved for the whole namespace (agent, user and session `-`) under a `definition/` key. A
 row an agent saved under its own name, a deleted, expired, ended or superseded row and a
-row labelled `high` are not compared. A definition's names are its term and aliases, folded
-as the name checks fold them. Its text is its `body` with case and spacing folded, or the
-served hash of its whole value when it has no `body` string, so two definitions that say
-the same in another case or spacing do not differ.
+row labelled `high` are not compared. Over MCP a write lands under the client's agent, so
+a definition that is compared is saved by a call that names `agent: "-"`. A definition's
+names are its term and aliases, folded as the name checks fold them. Its text is its `body`
+with case and spacing folded, or the served hash of its whole value when it has no `body`
+string, so two definitions that say the same in another case or spacing do not differ.
 
 Each dispute carries its `names` (names held by the same definitions are one dispute) and
 its `claims` in key order: each definition's key, id, version, content hash, term, aliases
 and `body`. None is preferred: the read marks no row, writes nothing and changes no search
-result, so a caller shows both or asks which applies. A name leaves the answer when its
-definitions say the same, after an edit or a delete of one. `term` narrows the answer to
-the dispute that holds one name.
+result, so a caller shows both or asks which applies. The claim an admin approved is the
+one whose key a `governed: true` search hit carries. `term` narrows the answer to the
+dispute that holds one name.
+
+A name leaves the answer when its definitions say the same. A writer ends a dispute with
+one of two calls:
+
+- **An edit** of one definition to say what the other says: `memory.set` on its key, or
+  `memory.update_by_id`. An edited definition that was governed lapses (`changed`) until
+  an admin promotes the edited text with its hash, or the edit is reverted.
+- **A delete** of one definition: `memory.delete`. A deleted definition that was governed
+  lapses (`gone`) and search leaves it out; its shared copy stays until `memory.demote`
+  retires it.
 
 The read compares at most `memory_shared_definitions_max` definitions, in key order, and
-sets `capped` when it left some out. `compared` counts the definitions it compared and
-`skipped` those it did not: no term, aliases that are not a list of names, names too long
-to compare, or a `high` label, of which nothing is served. It reads at most 256 KiB of
-definition text a call. `unread_names` lists the names past that bound, which belong to no
-dispute of the answer; passing one as `term` reads that name alone. A token narrowed to a
-user or a session is refused, since these definitions belong to the whole namespace. The
-dashboard's Review queue shows the answer above the shared definitions on its
-**Definitions** tab.
+sets `capped` when it left some out. Raising `memory_shared_definitions_max` compares
+more; it also raises the promotion ceiling and the number of definitions the term leg
+reads. `compared` counts the definitions it compared and `skipped` those it did not: no
+term, aliases that are not a list of names, names too long to compare, a `high` label, of
+which nothing is served, or a definition that changed before it was read. It reads at most
+256 KiB of definition text a call. `unread_names` lists the names past that bound, which
+belong to no dispute of the answer; passing one as `term` reads that name alone. A name
+whose definitions alone pass the bound stays in `unread_names`, and each of its definitions
+is then read by its key with `memory.get`. A `term` longer than 16,384 characters, the
+most a compared definition's names hold, is refused (422 `VALIDATION_FAILED`). A token
+narrowed to a user or a session is refused, since these definitions belong to the whole
+namespace. The dashboard's Review queue shows the answer above the shared definitions on
+its **Definitions** tab.
 
 ### Governed definitions in search
 
