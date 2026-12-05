@@ -17,7 +17,8 @@ SDK_COMMANDS = {
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
     "pointers": "Print the code pointer block for the task prompt on standard input.",
-    "curator": "Report what in a namespace needs a person (`loom curator --help`).",
+    "curator": "Report what in a namespace needs a person, and set its curator mode "
+    "(`loom curator --help`).",
 }
 
 

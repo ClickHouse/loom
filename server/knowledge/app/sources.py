@@ -311,22 +311,31 @@ async def _source_refusal(org: str, namespace: str) -> ValidationError | None:
     # import), imported here since server.identity.app.namespace imports this module.
     from server.identity.app.collections import in_tree
 
-    personal = ValidationError(
-        f"{namespace!r} is a person's own collection or namespace and holds no "
-        "document source; register it on a shared one",
-        code="PERSONAL_NAMESPACE",
-    )
-    if is_own_namespace(namespace):
-        return personal
     row = await store.directory_row(org, namespace)
-    if row.claimed_at_signup:
-        return personal
+    if await is_personal_namespace(org, namespace, row=row):
+        return ValidationError(
+            f"{namespace!r} is a person's own collection or namespace and holds no "
+            "document source; register it on a shared one",
+            code="PERSONAL_NAMESPACE",
+        )
     gone = is_collection(namespace) and not await in_tree(org, namespace)
     if gone or row.inactive:
         return ValidationError(
             f"{namespace!r} is not an active namespace", code="NAMESPACE_INACTIVE"
         )
     return None
+
+
+async def is_personal_namespace(
+    org: str, namespace: str, *, row: store.DirectoryRow | None = None
+) -> bool:
+    """Whether `namespace` is a person's own place: a name of that form, or a namespace
+    whose directory row was claimed at signup. `row` is that row when the caller holds it."""
+    if is_own_namespace(namespace):
+        return True
+    if row is None:
+        row = await store.directory_row(org, namespace)
+    return row.claimed_at_signup
 
 
 async def _require_no_erasure(org: str, namespace: str, *, ch: Any = None) -> None:

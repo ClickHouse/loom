@@ -49,9 +49,13 @@ from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
-from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
+from server.knowledge.app.sources import (
+    deactivate_namespace_sources,
+    is_personal_namespace,
+    sources_lease,
+)
 from server.memory.app import namespace_retrieval_defaults as _rd
-from server.memory.domain import code_change
+from server.memory.domain import code_change, curator
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -253,6 +257,8 @@ def registry_row(
         "code_change_policy": _set_or_stored(
             input.code_change_policy, existing, "code_change_policy", ""
         ),
+        # Preserved unless the form set it, a mode this build does not know included.
+        "curator_mode": _set_or_stored(input.curator_mode, existing, "curator_mode", ""),
         # Preserve auth fields written by self_signup, else a
         # settings-only update wipes the user's login silently.
         "contact_email": ((existing or {}).get("contact_email") or ""),
@@ -293,6 +299,26 @@ def _parse_proposal_policy(raw: Any) -> Any:
     from server.memory.domain.proposal_policy import parse_policy
 
     return parse_policy(raw)
+
+
+async def refuse_curator_mode(org: str, namespace: str, mode: str | None, kind: str) -> None:
+    """Refuse a curator mode other than `off` where no pass may read: a namespace of
+    another kind holds no memory, and a person's own namespace is never read by one.
+    `off` is taken everywhere, and a mode the call omits is not checked."""
+    if mode is None or mode == curator.MODE_OFF:
+        return
+    if kind != "memory":
+        raise ValidationError(
+            f"curator_mode {mode!r} is set on a memory namespace; {namespace!r} is a "
+            f"{kind} namespace"
+        )
+    # A failed read raises, so the mode is not stored.
+    if await is_personal_namespace(org, namespace):
+        raise ValidationError(
+            f"{namespace!r} is a person's own namespace and takes no curator mode but "
+            f"{curator.MODE_OFF!r}; set it on a shared one",
+            code="PERSONAL_NAMESPACE",
+        )
 
 
 def _is_auto_registered_owner(existing: dict[str, Any], caller: str) -> bool:
@@ -411,6 +437,7 @@ async def handle_namespace_register(
                 )
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
+        await refuse_curator_mode(input.org, input.namespace, input.curator_mode, row["kind"])
         with identity_write():
             await ch.insert("loom.namespaces", [row])
     # The claim cap reads which accounts tie a person's spellings from this table.
@@ -506,6 +533,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                conflict_threshold,
                retention_days, warm_days,
                toString(visibility) AS visibility,
+               curator_mode,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -533,6 +561,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 retention_days=int(r.get("retention_days") or 0),
                 warm_days=int(r.get("warm_days") or 0),
                 visibility=r.get("visibility") or "private",
+                curator_mode=curator.stored_mode(r.get("curator_mode")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -562,6 +591,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                ifNull(default_conflict_policy, '') AS default_conflict_policy,
                proposal_policy,
                code_change_policy,
+               curator_mode,
                toString(classification) AS classification,
                created_at, updated_at
         FROM loom.namespaces FINAL
@@ -626,6 +656,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         default_conflict_policy=row.get("default_conflict_policy") or "auto_reinforce",
         proposal_policy=_parse_proposal_policy(row.get("proposal_policy")),
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
+        curator_mode=curator.stored_mode(row.get("curator_mode")),
         tag_registry=tag_registry,
         # Only on the found branch: the transport's restricted gate has already admitted the
         # caller to this row, so the word says nothing the caller could not read.

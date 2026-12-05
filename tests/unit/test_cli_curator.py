@@ -1,10 +1,13 @@
 """`loom curator status` (the Python SDK's command): one line per section and one per
 finding of the `curator.status` answer, with no fact's value and no write argument on
-the terminal; `--json` prints the answer whole."""
+the terminal; `--json` prints the answer whole. `loom curator mode` prints the
+`namespace.register` row that sets a namespace's curator mode and sends it only with
+`--apply`, with the stored owner and tags."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +99,9 @@ class _Wire:
         return httpx.Response(self.status, json=self.reply)
 
 
-def _wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wire: _Wire) -> _Wire:
+def _wired[Server: Callable[[httpx.Request], httpx.Response]](
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wire: Server
+) -> Server:
     for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
@@ -237,3 +242,106 @@ def test_the_command_needs_a_namespace_and_a_refusal_is_said_without_the_token(
     assert (code, out) == (1, "")
     assert err.startswith("loom curator: ")
     assert "private-admin-bearer" not in err
+
+
+# What `namespace.get` answers for a registered namespace: `loom curator mode` sends the
+# owner and the tags back, and leaves every other setting to the stored row.
+STORED_ROW: dict[str, Any] = {
+    "found": True,
+    "namespace": "support",
+    "owner_email": "owner@example.com",
+    "description": "what support knows",
+    "tags": ["billing", "auto-registered"],
+    "visibility": "public",
+    "daily_cost_cap_usd": 5.0,
+    "curator_mode": "off",
+}
+# Every field the command sends; the rest of a body is the SDK's identity fields.
+SENT = ("org", "namespace", "owner_email", "tags", "curator_mode")
+
+
+class _Registry:
+    """A server that answers `namespace.get` with one row and keeps what each
+    `namespace.register` sent."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.row = row
+        self.calls: list[str] = []
+        self.registered: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        self.calls.append(op)
+        if op == "namespace.get":
+            return httpx.Response(200, json=self.row)
+        assert op == "namespace.register", op
+        self.registered.append(json.loads(request.content))
+        return httpx.Response(200, json={"registered": True, "namespace": "support"})
+
+
+def _mode(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["curator", "mode", "--namespace", "support", "--org", "acme", *args])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _printed_row(out: str) -> tuple[dict[str, Any], str]:
+    """The row the command printed, and the line it ends with."""
+    body, _, last = out.rstrip("\n").rpartition("\n")
+    return json.loads(body), last
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_mode_prints_the_row_and_sends_nothing_without_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: tuple[str, ...],
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _mode(capsys, "findings", *flags)
+    assert (code, err) == (0, "")
+    row, last = _printed_row(out)
+    assert row == {
+        "org": "acme",
+        "namespace": "support",
+        "owner_email": "owner@example.com",
+        "tags": ["billing", "auto-registered"],
+        "curator_mode": "findings",
+    }
+    assert last == "dry run: nothing was sent; re-run with --apply to send it"
+    # The row was read and nothing was written.
+    assert wire.calls == ["namespace.get"]
+
+
+def test_mode_sends_the_stored_owner_and_tags_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _mode(capsys, "findings", "--apply")
+    assert (code, err) == (0, "")
+    row, last = _printed_row(out)
+    assert last == "sent: the curator mode is findings"
+    assert wire.calls == ["namespace.get", "namespace.register"]
+    (sent,) = wire.registered
+    # What was sent is the row that was printed: the stored owner and tags, and the mode.
+    assert {k: sent[k] for k in SENT} == row
+    assert (sent["owner_email"], sent["tags"]) == (STORED_ROW["owner_email"], STORED_ROW["tags"])
+    # No other setting of the stored row is sent, so the server keeps each one.
+    assert not {"description", "visibility", "daily_cost_cap_usd", "kind", "active"} & set(sent)
+
+
+def test_mode_refuses_a_word_outside_the_set_and_a_namespace_with_no_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry({"found": False, "namespace": "support"}))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["curator", "mode", "--namespace", "support", "everything", "--apply"])
+    assert refused.value.code == 2
+    with pytest.raises(SystemExit):
+        cli.main(["curator", "mode", "--namespace", "support", "off", "--apply", "--dry-run"])
+    capsys.readouterr()
+    code, out, err = _mode(capsys, "findings", "--apply")
+    assert (code, out) == (1, "")
+    assert err == "loom curator: namespace 'support' is not registered\n"
+    assert wire.calls == ["namespace.get"]
