@@ -40,9 +40,8 @@ class RunBeginInput(BaseModel):
     session_id: str = Field(default=SENTINEL)
     # The run's id; empty or "-" = the server mints one. A caller-supplied id
     # serves end-to-end tracing (re-sending the same id is a replace, not a
-    # duplicate). The shape of an MCP session's implicit run (`mcp-` and 40 hex
-    # digits) is the transport's: a begin naming one is answered with an id of
-    # its own.
+    # duplicate). A begin naming an id the server reserves
+    # (`server/tasks/domain/session_runs.py`) is answered with an id of its own.
     run_id: str = Field(default="", max_length=128)
     # What the run sets out to do, in the agent's words; stored on the run row.
     goal: str = Field(min_length=1, max_length=2000)
@@ -321,9 +320,11 @@ class RunGradeInput(BaseModel):
     result held up. Address one run by `run_id`, or every closed run of a
     session by `session_id` (e.g. `pr_<number>`). A regrade replaces the
     run's verdict. Every memory in the run's `memories_used` is counted
-    against the grade — the counts `memory.proposals` shows — and, under an
-    owner-set `proposal_policy` of mode `auto`, proposals among them are
-    accepted or rejected on those counts."""
+    against the grade — the counts `memory.proposals` shows. Under an
+    owner-set `proposal_policy` of mode `auto`, the grade rejects a proposal
+    among them once its failed graded runs reach `reject_after_fails`
+    (0 = never). No policy accepts a proposal; a human administrator who is
+    not its proposer accepts it with `memory.proposal_decide`."""
 
     org: str
     namespace: str
@@ -352,6 +353,7 @@ class RunGradeInput(BaseModel):
 
 class RunGradeProposal(BaseModel):
     memory_key: str
+    # Always `reject`: no policy accepts a proposal.
     decision: Literal["accept", "reject"]
     passes: int
     fails: int
@@ -368,7 +370,8 @@ class RunGradeOutput(BaseModel):
     unchanged: int = 0
     # Distinct memories the graded runs relied on (memories_used).
     memories_counted: int = 0
-    # Proposals the owner-set policy decided on this grade (auto mode only).
+    # Proposals the owner-set `auto` policy rejected on this grade, each at
+    # `reject_after_fails` failed graded runs; no policy accepts a proposal.
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 

@@ -2432,7 +2432,7 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces">;
   include_decisions?: boolean;
   deadline_ms?: number;
 }
@@ -2892,6 +2892,52 @@ export interface CostSummaryOutput {
   total_cost_usd: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+}
+
+export interface CuratorStatusInput {
+  org: string;
+  namespace: string;
+  sections?: Array<"proposals" | "flagged" | "stale">;
+  limit?: number;
+}
+
+export interface CuratorProposals {
+  pending?: number;
+  oldest_days?: number;
+  filed_7d?: number;
+  decided_7d?: number;
+  over_scan_cap?: boolean;
+  unavailable?: string;
+}
+
+export interface CuratorFindings {
+  items?: CuratorFinding[];
+  unavailable?: string;
+}
+
+export interface CuratorFinding {
+  memory_id: string;
+  memory_key: string;
+  code: string;
+  title: string;
+  count?: number;
+  ref?: string;
+  apply?: TuneApply | null;
+}
+
+export interface TuneApply {
+  op: string;
+  via?: "op" | "admin_route" | "environment";
+  args: Record<string, unknown>;
+  args_complete?: boolean;
+  required_role: string;
+  guard: string;
+}
+
+export interface CuratorStatusOutput {
+  proposals?: CuratorProposals | null;
+  flagged?: CuratorFindings | null;
+  stale?: CuratorFindings | null;
 }
 
 export interface DecisionChainInput {
@@ -4605,6 +4651,14 @@ export interface KnowledgeSourceProbe {
   sampled?: boolean;
 }
 
+export interface KnowledgeSourceAccessRule {
+  reader_policy: string;
+  reason?: string;
+  stores_copy?: boolean | null;
+  later_matches?: boolean | null;
+  limits?: string[];
+}
+
 export interface KnowledgeSourceAddOutput {
   crawl_proof?: KnowledgeSourceCrawlProof | null;
   name: string;
@@ -4615,6 +4669,7 @@ export interface KnowledgeSourceAddOutput {
   config?: Record<string, unknown>;
   probe?: KnowledgeSourceProbe;
   dry_run?: boolean;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -4688,6 +4743,7 @@ export interface KnowledgeSourceInspectOutput {
   created_at?: string;
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -4711,6 +4767,7 @@ export interface KnowledgeSourceEntry {
   created_by?: string;
   created_at?: string;
   sync?: KnowledgeSourceSync;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListOutput {
@@ -9017,15 +9074,6 @@ export interface TuneEvidence {
   documents?: string[];
 }
 
-export interface TuneApply {
-  op: string;
-  via?: "op" | "admin_route" | "environment";
-  args: Record<string, unknown>;
-  args_complete?: boolean;
-  required_role: string;
-  guard: string;
-}
-
 export interface ChunkingPreview {
   before: ChunkStats;
   after: ChunkStats;
@@ -9112,6 +9160,51 @@ export interface NamespaceValidateOutput {
   keys_scoped?: number;
   coverage: ReportCoverage;
   checked_at: string; // date-time
+}
+
+export interface NamespaceWorklistInput {
+  org: string;
+  namespace: string;
+  window_days?: number;
+  limit?: number;
+}
+
+export interface WorklistKind {
+  kind: string;
+  total: number;
+  truncated: boolean;
+  reason: string;
+  settle_op: string;
+  settle_role: string;
+}
+
+export interface WorklistItem {
+  kind: string;
+  memory_key: string;
+  memory_id: string;
+  version: number;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  source_class: string;
+  sensitivity: string;
+  updated_at: string; // date-time
+  served_count: number;
+  served_agents: number;
+  last_served_at: string | null;
+  used_count: number;
+  harm_count: number;
+}
+
+export interface NamespaceWorklistOutput {
+  org: string;
+  namespace: string;
+  computed_at: string; // date-time
+  window_days: number;
+  kinds: WorklistKind[];
+  items: WorklistItem[];
+  served_recorded: boolean;
+  served_covers: string;
 }
 
 export interface ObserveCrystallizeInput {
@@ -9217,11 +9310,24 @@ export interface OpsIncident {
   age_s?: number | null;
 }
 
+export interface OpsIncidentSources {
+  failing?: number;
+  sample?: OpsFailingSource[];
+  read?: "read" | "not_permitted" | "unread";
+}
+
+export interface OpsFailingSource {
+  namespace: string;
+  name: string;
+  status: string;
+}
+
 export interface OpsIncidentsOutput {
   status: "ok" | "degraded";
   incidents?: OpsIncident[];
   window_minutes: number;
   requests: "read" | "not_permitted" | "unread";
+  sources?: OpsIncidentSources;
 }
 
 export interface OpsProjectionFailuresListInput {
@@ -10218,6 +10324,47 @@ export interface SessionBriefSaveOutput {
   reason?: string;
   rendered?: string;
   stats?: SessionBriefStats;
+}
+
+export interface SkillFile {
+  path: string;
+  text: string;
+}
+
+export interface SkillCheckInput {
+  org: string;
+  namespace: string;
+  files: SkillFile[];
+}
+
+export interface SkillNote {
+  code: string;
+  path?: string;
+  line?: number;
+  message: string;
+}
+
+export interface SkillOperation {
+  name: string;
+  kind: "op" | "tool";
+  known: boolean;
+  required_role?: string;
+  mcp?: "" | "tool" | "loom_op" | "none";
+  toolsets?: string[];
+  path: string;
+  line: number;
+}
+
+export interface SkillCheckOutput {
+  ok: boolean;
+  refusals?: SkillNote[];
+  findings?: SkillNote[];
+  name?: string;
+  description?: string;
+  content_sha256?: string;
+  bytes?: number;
+  file_count?: number;
+  operations?: SkillOperation[];
 }
 
 export interface TaskAcceptInput {
@@ -11230,6 +11377,7 @@ export type OpName =
   | "cost.budget_status"
   | "cost.record_turns"
   | "cost.summary"
+  | "curator.status"
   | "decision.chain"
   | "decision.outcome"
   | "decision.precedents"
@@ -11426,6 +11574,7 @@ export type OpName =
   | "namespace.taxonomy"
   | "namespace.tune"
   | "namespace.validate"
+  | "namespace.worklist"
   | "observe.crystallize"
   | "observe.record"
   | "ops.capabilities"
@@ -11470,6 +11619,7 @@ export type OpName =
   | "session.brief_get"
   | "session.brief_list"
   | "session.brief_save"
+  | "skill.check"
   | "task.accept"
   | "task.block"
   | "task.cancel"
@@ -11622,6 +11772,7 @@ export interface OpMap {
   "cost.budget_status": { input: CostBudgetStatusInput; output: CostBudgetStatusOutput };
   "cost.record_turns": { input: CostRecordTurnsInput; output: CostRecordTurnsOutput };
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
+  "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
   "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
@@ -11818,6 +11969,7 @@ export interface OpMap {
   "namespace.taxonomy": { input: NamespaceTaxonomyInput; output: NamespaceTaxonomyOutput };
   "namespace.tune": { input: NamespaceTuneInput; output: NamespaceTuneOutput };
   "namespace.validate": { input: NamespaceValidateInput; output: NamespaceValidateOutput };
+  "namespace.worklist": { input: NamespaceWorklistInput; output: NamespaceWorklistOutput };
   "observe.crystallize": { input: ObserveCrystallizeInput; output: ObserveCrystallizeOutput };
   "observe.record": { input: ObserveRecordInput; output: ObserveRecordOutput };
   "ops.capabilities": { input: OpsCapabilitiesInput; output: OpsCapabilitiesOutput };
@@ -11862,6 +12014,7 @@ export interface OpMap {
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
   "session.brief_list": { input: SessionBriefListInput; output: SessionBriefListOutput };
   "session.brief_save": { input: SessionBriefSaveInput; output: SessionBriefSaveOutput };
+  "skill.check": { input: SkillCheckInput; output: SkillCheckOutput };
   "task.accept": { input: TaskAcceptInput; output: TaskOutput };
   "task.block": { input: TaskBlockInput; output: TaskOutput };
   "task.cancel": { input: TaskReasonInput; output: TaskOutput };
@@ -12014,6 +12167,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
@@ -12210,6 +12364,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "namespace.validate", group: "namespace", method: "validate", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "observe.crystallize", group: "observe", method: "crystallize", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
@@ -12254,6 +12409,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_save", group: "session", method: "briefSave", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "task.accept", group: "task", method: "accept", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.block", group: "task", method: "block", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
@@ -12311,4 +12467,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 389;
+export const GENERATED_OP_COUNT = 392;

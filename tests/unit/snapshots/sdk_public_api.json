@@ -696,6 +696,15 @@
             ]
           }
         },
+        "curator": {
+          "class": "CuratorOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "decision": {
           "class": "DecisionOps",
           "methods": {
@@ -1547,6 +1556,10 @@
             "validate": [
               "body",
               "options"
+            ],
+            "worklist": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1771,6 +1784,15 @@
               "options"
             ],
             "brief_save": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "skill": {
+          "class": "SkillOps",
+          "methods": {
+            "check": [
               "body",
               "options"
             ]

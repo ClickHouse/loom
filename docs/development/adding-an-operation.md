@@ -173,6 +173,7 @@ python scripts/codegen/sdk_rust_gen.py --fixtures          # Rust schema mapping
 python scripts/codegen/sdk_go_gen.py                       # Go wire models and grouped client methods
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
+python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
 make format
 make lint          # ruff, gates, every generator with --check, the reach census --check, Biome's dashboard accessibility rules
 make typecheck

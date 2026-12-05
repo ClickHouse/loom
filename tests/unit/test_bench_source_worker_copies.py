@@ -334,7 +334,11 @@ def _harness(tmp_path) -> None:
 
 
 def _copies_on(_harness: dict) -> dict:
-    return {"loom": {"knowledge_source_worker_copies_enabled": True}, "worker": {}}
+    loom = {
+        "knowledge_source_worker_copies_enabled": True,
+        "knowledge_source_worker_copy_concurrency": 1,
+    }
+    return {"loom": loom, "worker": {}}
 
 
 @pytest.mark.parametrize(
@@ -782,6 +786,49 @@ def test_a_routes_file_other_than_the_fixtures_is_a_harness_error(tmp_path, monk
     assert any("ROUTES_FILE" in e for e in metrics["harness_errors"])
 
 
+def test_the_environment_records_the_copy_concurrency(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 3)
+    environment = swc._environment({"worker": {"concurrent_per_org": 4}})
+    assert environment["loom"]["knowledge_source_worker_copy_concurrency"] == 3
+
+
+def test_a_copy_concurrency_past_the_workers_per_org_limit_is_a_harness_error(
+    tmp_path, monkeypatch
+) -> None:
+    # A turn with more requests in flight would answer overloaded, read as a figure.
+    _harness(tmp_path)
+
+    def environment(harness: dict) -> dict:
+        on = _copies_on(harness)
+        on["loom"]["knowledge_source_worker_copy_concurrency"] = 5
+        on["worker"] = {"concurrent_per_org": 4}
+        return on
+
+    monkeypatch.setattr(swc, "_environment", environment)
+    metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
+    assert validate_metrics(metrics) == []
+    assert any("COPY_CONCURRENCY 5" in e for e in metrics["harness_errors"])
+
+
+def test_the_workflow_passes_the_copy_concurrency_through_the_environment() -> None:
+    text = (
+        Path(__file__).parents[2] / ".github/workflows/mcp-source-worker-capacity.yml"
+    ).read_text()
+    workflow = yaml.safe_load(text)
+    # PyYAML reads the `on` key as True.
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    assert inputs["copy_concurrency"]["default"] <= inputs["worker_concurrent_per_org"]["default"]
+    [job] = workflow["jobs"].values()
+    assert (
+        job["env"]["LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY"]
+        == "${{ inputs.copy_concurrency }}"
+    )
+    # An input reaches a script only through the environment, never interpolated into it.
+    assert not any("inputs." in step.get("run", "") for step in job["steps"])
+
+
 def test_the_step_budget_is_the_workflows_measure_step() -> None:
     # The driver stops in time only if its budget is the Measure step's own limit.
     workflow = yaml.safe_load(
@@ -946,10 +993,29 @@ def test_a_worker_request_a_turn_makes_is_recorded_with_its_outcome(monkeypatch)
             ResourceIdentity(type="resource", id="doc:one"), "u1", False, {}
         )
         # A resource with no copy is read for its content; a timeout lets the turn go on.
-        assert asyncio.run(turn.visit(copy, datetime.now(UTC))) is True
+        asyncio.run(turn.visit(copy, datetime.now(UTC)))
+        assert result.status == "ok"
     finally:
         restore()
     [exchange] = recorder.current.exchanges
     assert (exchange.operation, exchange.outcome) == ("copy", "timeout")
     assert exchange.ms >= 0
     assert result.note == "timeout" and "retry_at" in copy.entry
+
+
+def test_main_wires_the_composition_root_before_it_connects(tmp_path, monkeypatch):
+    # Without the wiring no namespace directory exists and every turn refuses its source.
+    import server.auth.directory as directory_module
+    import server.cli._ch as ch_module
+
+    _harness(tmp_path)
+    monkeypatch.setattr(directory_module, "_directory", None)
+    seen: list[object] = []
+
+    def connected(command, *, orgs):
+        seen.append(directory_module.directory())  # raises DirectoryNotWired if unwired
+        return build_metrics(config=_config(), environment={}, setup={}, passes=[], errors=[])
+
+    monkeypatch.setattr(ch_module, "run_connected", connected)
+    main(_paths(tmp_path))
+    assert len(seen) == 1

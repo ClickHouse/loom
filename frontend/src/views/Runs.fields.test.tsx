@@ -99,6 +99,8 @@ describe("Runs: the projected field list covers what the row reads", () => {
     beforeEach(() => {
       vi.clearAllMocks();
       resetNamespaceRoleCache();
+      // The open run is in the address: a run the test before left open would open here.
+      window.history.replaceState(null, "", "/runs");
       useStore.setState({
         authed: true,
         whoami: owner,

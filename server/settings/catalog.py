@@ -2628,6 +2628,9 @@ class KnowledgeSettings(BaseModel):
     # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy
     # in the collection's mirror. Turn it on only once every replica runs a build that has it.
     knowledge_source_worker_copies_enabled: bool = False
+    # Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise
+    # it only with each worker's `concurrent_per_org` at least this plus room for live reads.
+    knowledge_source_worker_copy_concurrency: int = Field(default=1, ge=1, le=16)
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
@@ -3191,6 +3194,12 @@ class MemorySettings(BaseModel):
     # Cosine floor between the failed and the successful summary; below it the
     # sessions were not about the same thing.
     reflection_distill_min_pair_similarity: float = 0.55
+    # Hours the labeller waits on a session whose run is still active, so the label reads
+    # how the run ended; a run active longer is judged as it stands, and 0 never waits.
+    reflection_distill_active_run_wait_hours: int = Field(default=24, ge=0)
+    # Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads at
+    # most; a session waiting on its run is read but takes no judged slot.
+    reflection_distill_max_pages_per_pass: int = Field(default=5, ge=1)
 
     # ---- entity extraction ----
     # Async LLM entity tagging of memory rows (fills `entities` for search's
@@ -3448,7 +3457,7 @@ class MemorySettings(BaseModel):
     # Seconds a namespace's proposal policy is cached; a change applies within it.
     memory_proposals_policy_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # A listing reads at most this many proposals before `only` / `limit` — the graded
-    # counts are one statement over them; a namespace holding more on trial than this is a
+    # counts are read for all of them; a namespace holding more on trial than this is a
     # queue nobody is deciding, not a page.
     memory_proposals_scan_cap: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
@@ -4423,8 +4432,8 @@ class NamespaceSettings(BaseModel):
     # Most live rows the namespace audit's value scan reads (it is O(total value
     # bytes)); above it that check is skipped and says so.
     namespace_audit_index_row_scan_cap: Annotated[int, LIVE] = Field(default=20000, ge=1)
-    # Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read
-    # to cite a row's content hash; a larger row is cited with none. 0 = cite no hash.
+    # Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and
+    # curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash.
     namespace_report_hash_max_bytes: Annotated[int, LIVE] = Field(default=65536, ge=0, le=2**32 - 1)
     # Most live documents namespace.tune re-chunks in process to judge the chunk size and
     # stride, picked by a hash of their source_uri; the report states the cap.
@@ -6555,6 +6564,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # Up to eleven reads. Side by side: the three proposal counts, a GROUP BY over the
+    # namespace's usage totals and one over its failed runs with the rows they name, the
+    # stale links and a tag read over the namespace's rows. Then the revisions and hashed
+    # values of the facts the lists show.
+    "curator.status": 1500,
     "decision.chain": 500,
     "decision.outcome": 1500,
     "decision.precedents": 800,
@@ -6878,6 +6892,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Ten FINAL-scoped aggregates plus two identity joins; namespace-sized,
     # not cluster-sized.
     "namespace.validate": 1500,
+    # Two FINAL reads of the namespace's rows without their values (the waiting rows,
+    # the served copies) joined to the window's served rows; namespace-sized.
+    "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.
     "observe.record": 150,
@@ -6939,6 +6956,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one insert; the `model` shape is up to `session_brief_max_windows`
     # sequential model calls (about 47 s for four haiku windows).
     "session.brief_save": 800,
+    # No statement: the content rules read at most 400,000 bytes of text (a package over a
+    # size limit is refused without them), off the event loop.
+    "skill.check": 150,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,

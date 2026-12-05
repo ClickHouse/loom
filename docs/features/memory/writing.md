@@ -222,7 +222,14 @@ source (a path, document id or URL). The values are in
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
   fills them later.
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
-  before an edit. Unset, files are detected from the value.
+  before an edit. Unset, files are detected from the value. The coding plugins' file block
+  asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
+  (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
+  without that tag is not in the block. The plugins' own captures carry the tag, and a
+  `memory.set` over an MCP connection bound to an indexed repository takes it when the call
+  names no `repo:` tag; any other writer passes the tag itself. A row in the repository's
+  primary code namespace, which the block reads beside the session's, needs none
+  ([what the file block asks for](../integrations/claude-code.md#hook-context-does-not-appear)).
 
 ## Expiry on a write
 
@@ -379,6 +386,32 @@ that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
+
+## Facts that need a second look
+
+`curator.status` tells a namespace admin what waits for a person: how many proposals are
+pending and how long the oldest has waited, the accepted facts with a harm report or a
+failed graded run (`flagged`), and the served facts whose linked code or source document
+changed (`stale`). It answers with counts, ids and keys, never a value, and changes
+nothing.
+
+Each finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
+the `content_sha256` that `memory.get` serves for it. Add the new `value` and run it:
+the write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
+report. A high-sensitivity fact is listed with no write, because a report cites no hash
+of one.
+
+```console
+$ loom curator status --namespace support
+proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
+flagged: 1
+  Reported harmful (4): refund-window  fix with memory.update_by_id
+stale: 0
+`loom curator status --namespace support --json` prints each write's arguments.
+```
+
+[Curator status](../../architecture/curator.md) describes what each section reads, its
+bounds and its codes.
 
 ## Typed records
 

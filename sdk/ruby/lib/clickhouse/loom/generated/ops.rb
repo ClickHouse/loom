@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 389
+      OP_COUNT = 392
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -110,6 +110,7 @@ module ClickHouse
         "cost.budget_status" => OpSpec.new("cost.budget_status", "cost", "budget_status", true, true, "viewer", "stable", %w[org namespace user_id].freeze, %w[org].freeze),
         "cost.record_turns" => OpSpec.new("cost.record_turns", "cost", "record_turns", true, false, "writer", "experimental", %w[org namespace agent user_id session_id consumer turns].freeze, %w[org namespace session_id turns].freeze),
         "cost.summary" => OpSpec.new("cost.summary", "cost", "summary", true, true, "viewer", "stable", %w[org namespace from_date to_date group_by agent operation user_id traffic_class instance_label include_cache].freeze, %w[org from_date to_date].freeze),
+        "curator.status" => OpSpec.new("curator.status", "curator", "status", true, false, "admin", "experimental", %w[org namespace sections limit].freeze, %w[org namespace].freeze),
         "decision.chain" => OpSpec.new("decision.chain", "decision", "chain", true, true, "viewer", "experimental", %w[org namespace memory_key direction max_hops].freeze, %w[org namespace memory_key].freeze),
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[org namespace memory_key realized_outcome success agent].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only].freeze, %w[org namespace query].freeze),
@@ -306,6 +307,7 @@ module ClickHouse
         "namespace.taxonomy" => OpSpec.new("namespace.taxonomy", "namespace", "taxonomy", true, true, "viewer", "stable", %w[org namespace top_n_tags top_n_entities top_n_communities].freeze, %w[org namespace].freeze),
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals].freeze, %w[org namespace].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
+        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
@@ -350,6 +352,7 @@ module ClickHouse
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full].freeze, %w[org namespace agent].freeze),
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
         "session.brief_save" => OpSpec.new("session.brief_save", "session", "brief_save", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key project repo branch head_sha checkout trigger events sections event_cursor if_revision use_llm].freeze, %w[org namespace agent].freeze),
+        "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files].freeze, %w[org namespace files].freeze),
         "task.accept" => OpSpec.new("task.accept", "task", "accept", false, false, "writer", "experimental", %w[org namespace agent task_id priority constraints note].freeze, %w[org namespace task_id].freeze),
         "task.block" => OpSpec.new("task.block", "task", "block", false, false, "writer", "experimental", %w[org namespace agent task_id fence reason blocked_on].freeze, %w[org namespace task_id fence reason].freeze),
         "task.cancel" => OpSpec.new("task.cancel", "task", "cancel", false, false, "writer", "experimental", %w[org namespace agent task_id reason fence].freeze, %w[org namespace task_id reason].freeze),
@@ -1059,6 +1062,16 @@ module ClickHouse
         end
       end
 
+      # The `curator.*` operations.
+      class CuratorOps < OpGroup
+        # `curator.status` (admin, writes, Idempotency-Key, experimental).
+        # Report a namespace's proposal queue and the facts that need a second look.
+        # Required: org, namespace.
+        def status(body = nil, request_options: nil, **fields)
+          call_op("curator.status", body, fields, request_options)
+        end
+      end
+
       # The `decision.*` operations.
       class DecisionOps < OpGroup
         # `decision.chain` (viewer, read-only, experimental).
@@ -1487,14 +1500,14 @@ module ClickHouse
         end
 
         # `knowledge.source.inspect` (viewer, read-only, experimental).
-        # One registered document source: its items, its sync state and the
+        # One document source: its items, sync state, documents and who reads its copies.
         # Required: org, namespace, name.
         def source_inspect(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.inspect", body, fields, request_options)
         end
 
         # `knowledge.source.list` (viewer, read-only, experimental).
-        # The document sources registered on a namespace, with each one's sync
+        # A namespace's document sources, each with its sync state and who reads its copies.
         # Required: org, namespace.
         def source_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.list", body, fields, request_options)
@@ -2402,6 +2415,13 @@ module ClickHouse
         def validate(body = nil, request_options: nil, **fields)
           call_op("namespace.validate", body, fields, request_options)
         end
+
+        # `namespace.worklist` (viewer, read-only, experimental).
+        # The live memories of one namespace that wait for a person's decision, by kind,
+        # Required: org, namespace.
+        def worklist(body = nil, request_options: nil, **fields)
+          call_op("namespace.worklist", body, fields, request_options)
+        end
       end
 
       # The `observe.*` operations.
@@ -2705,6 +2725,16 @@ module ClickHouse
         # Required: org, namespace, agent.
         def brief_save(body = nil, request_options: nil, **fields)
           call_op("session.brief_save", body, fields, request_options)
+        end
+      end
+
+      # The `skill.*` operations.
+      class SkillOps < OpGroup
+        # `skill.check` (viewer, read-only, experimental).
+        # Report whether a skill folder passes the package rules (not whether its text is
+        # Required: org, namespace, files.
+        def check(body = nil, request_options: nil, **fields)
+          call_op("skill.check", body, fields, request_options)
         end
       end
 
@@ -3078,6 +3108,7 @@ module ClickHouse
         "context" => ContextOps,
         "conversation" => ConversationOps,
         "cost" => CostOps,
+        "curator" => CuratorOps,
         "decision" => DecisionOps,
         "erasure" => ErasureOps,
         "extraction_policy" => ExtractionPolicyOps,
@@ -3102,6 +3133,7 @@ module ClickHouse
         "run" => RunOps,
         "search" => SearchOps,
         "session" => SessionOps,
+        "skill" => SkillOps,
         "task" => TaskOps,
         "tracker" => TrackerOps,
         "ui" => UiOps,
@@ -3165,6 +3197,10 @@ module ClickHouse
 
         def cost
           op_group("cost")
+        end
+
+        def curator
+          op_group("curator")
         end
 
         def decision
@@ -3261,6 +3297,10 @@ module ClickHouse
 
         def session
           op_group("session")
+        end
+
+        def skill
+          op_group("skill")
         end
 
         def task

@@ -1,0 +1,239 @@
+"""`loom curator status` (the Python SDK's command): one line per section and one per
+finding of the `curator.status` answer, with no fact's value and no write argument on
+the terminal; `--json` prints the answer whole."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom import cli
+
+HASH = "ab" * 32
+
+
+def _item(key: str, code: str, title: str, **more: Any) -> dict[str, Any]:
+    memory_id = f"id-of-{key}"
+    return {
+        "memory_id": memory_id,
+        "memory_key": key,
+        "code": code,
+        "title": title,
+        "count": 0,
+        "ref": "",
+        "apply": {
+            "op": "memory.update_by_id",
+            "via": "op",
+            "args": {"org": "acme", "memory_id": memory_id, "if_match_sha256": HASH},
+            "args_complete": False,
+            "required_role": "writer",
+            "guard": "if_match_sha256: the write is refused when the fact changed.",
+        },
+        # No field of the answer holds a fact's value. One that did would stay off the
+        # terminal: the report prints the fields it names and nothing else.
+        "value": f"the text of {key}",
+        **more,
+    }
+
+
+ANSWER: dict[str, Any] = {
+    "proposals": {
+        "pending": 3,
+        "oldest_days": 12,
+        "filed_7d": 5,
+        "decided_7d": 2,
+        "over_scan_cap": False,
+        "unavailable": "",
+    },
+    "flagged": {
+        "items": [
+            _item("refund-window", "harm_reported", "Reported harmful", count=4),
+            _item("retry-policy", "graded_fails", "Relied on by runs graded fail", count=2),
+        ],
+        "unavailable": "",
+    },
+    "stale": {
+        "items": [
+            _item(
+                "upload-backoff",
+                "stale_link",
+                "Linked code changed",
+                ref="src/uploads/retry.py::retry_upload",
+            ),
+            _item("pricing-table", "source_changed", "Source document changed"),
+        ],
+        "unavailable": "",
+    },
+}
+
+REPORT = [
+    "proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days",
+    "flagged: 2",
+    "  Reported harmful (4): refund-window  fix with memory.update_by_id",
+    "  Relied on by runs graded fail (2): retry-policy  fix with memory.update_by_id",
+    "stale: 2",
+    "  Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)"
+    "  fix with memory.update_by_id",
+    "  Source document changed: pricing-table  fix with memory.update_by_id",
+    "`python -m loom curator status --namespace support --json` prints each write's arguments.",
+]
+
+
+class _Wire:
+    """A server that answers every `curator.status` with one reply and keeps the bodies."""
+
+    def __init__(self, reply: Any, status: int = 200) -> None:
+        self.reply = reply
+        self.status = status
+        self.bodies: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST" and request.url.path == "/v1/curator.status"
+        self.bodies.append(json.loads(request.content))
+        return httpx.Response(self.status, json=self.reply)
+
+
+def _wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wire: _Wire) -> _Wire:
+    for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
+    monkeypatch.setenv("LOOM_API_KEY", "private-admin-bearer")
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    real_client = httpx.AsyncClient
+
+    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(wire)
+        kwargs.pop("http2", None)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+    return wire
+
+
+def _status(capsys: pytest.CaptureFixture[str], *args: str, prog: str = "") -> tuple[int, str, str]:
+    argv = ["curator", "status", "--namespace", "support", *args]
+    code = cli.main(argv, prog=prog) if prog else cli.main(argv)
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_status_prints_one_line_per_finding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    code, out, err = _status(capsys, "--org", "acme")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [*REPORT, ""]
+    # Every finding of the answer has its line, and the lines hold no fact's value, no
+    # id and no content hash: those are the write's arguments, which `--json` prints.
+    findings = [i for name in ("flagged", "stale") for i in ANSWER[name]["items"]]
+    assert sum(line.startswith("  ") for line in out.split("\n")) == len(findings) == 4
+    for item in findings:
+        assert item["memory_key"] in out
+        assert item["value"] not in out and item["memory_id"] not in out
+    assert HASH not in out
+    # One call, for every section at the op's own limit.
+    assert len(wire.bodies) == 1
+    sent = wire.bodies[0]
+    assert (sent["org"], sent["namespace"]) == ("acme", "support")
+    assert not {"sections", "limit"} & set(sent)
+
+
+def test_json_prints_the_operations_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    code, out, err = _status(capsys, "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == ANSWER
+    assert json.loads(out)["flagged"]["items"][0]["apply"]["args"]["if_match_sha256"] == HASH
+
+
+def test_the_hint_names_the_command_as_it_was_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    _, out, _ = _status(capsys, prog="loom")
+    assert out.rstrip("\n").split("\n")[-1] == (
+        "`loom curator status --namespace support --json` prints each write's arguments."
+    )
+
+
+def test_an_empty_namespace_prints_its_zeros_and_no_hint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty = {
+        "proposals": {**ANSWER["proposals"], "pending": 0, "oldest_days": 0, "filed_7d": 0}
+        | {"decided_7d": 0},
+        "flagged": {"items": [], "unavailable": ""},
+        "stale": {"items": [], "unavailable": ""},
+    }
+    _wired(monkeypatch, tmp_path, _Wire(empty))
+    code, out, _ = _status(capsys)
+    assert code == 0 and out.split("\n") == [
+        "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
+        "flagged: 0",
+        "stale: 0",
+        "",
+    ]
+
+
+def test_a_section_that_was_not_computed_says_why_and_the_rest_is_printed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {
+        "proposals": {**ANSWER["proposals"], "over_scan_cap": True},
+        "flagged": {"items": [], "unavailable": "too_large"},
+        "stale": ANSWER["stale"],
+    }
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys)
+    assert code == 0 and out.split("\n")[:5] == [
+        REPORT[0],
+        "  more are pending than memory.proposals lists at once",
+        "flagged: not computed (too_large)",
+        "stale: 2",
+        REPORT[5],
+    ]
+
+
+def test_a_section_the_answer_leaves_out_has_no_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({"proposals": None, "flagged": None, "stale": None}))
+    assert _status(capsys) == (0, "\n", "")
+
+
+def test_a_key_with_a_line_break_stays_on_its_line_and_a_fact_with_no_write_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A key is its writer's text: a line break or an escape sequence in one would
+    forge a line of the report or drive the terminal."""
+    forged = _item("a\nstale: 0\x1b[2J", "source_changed", "Source document changed")
+    answer = {"stale": {"items": [{**forged, "apply": None}], "unavailable": ""}}
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys)
+    assert code == 0 and out.split("\n")[:2] == [
+        "stale: 1",
+        "  Source document changed: a\\nstale: 0\\x1b[2J  no guarded write",
+    ]
+    assert "\x1b" not in out
+
+
+def test_the_command_needs_a_namespace_and_a_refusal_is_said_without_the_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "curator.status needs admin"}}
+    wire = _wired(monkeypatch, tmp_path, _Wire(refusal, status=403))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["curator", "status"])
+    assert refused.value.code == 2 and wire.bodies == []
+    capsys.readouterr()
+    code, out, err = _status(capsys)
+    assert (code, out) == (1, "")
+    assert err.startswith("loom curator: ")
+    assert "private-admin-bearer" not in err

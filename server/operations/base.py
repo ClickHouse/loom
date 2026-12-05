@@ -108,9 +108,10 @@ class Operation:
     # by caller role); the handler enforces its own rules. Role check still runs.
     skip_namespace_authz: bool = False
     # The op reads facts about the DEPLOYMENT (its build, its op registry, its
-    # incidents) and no namespace's data; an org-wide aggregate it also answers is
-    # authorized by its handler (ops.incidents' request counts). A scoped token — whose
-    # authority is per-namespace and which the transport would otherwise refuse with
+    # incidents) and no namespace's memory; an org-wide read it also answers
+    # (ops.incidents' request counts, and its failing sources, which name namespaces and
+    # sources) is authorized by its handler. A scoped token — whose authority is
+    # per-namespace and which the transport would otherwise refuse with
     # IDENTITY_INCOMPLETE for want of a namespace — passes the role gate with its best
     # per-namespace role, in its own org only.
     deployment_scoped: bool = False

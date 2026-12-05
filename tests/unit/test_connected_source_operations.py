@@ -20,13 +20,16 @@ from server.core import request_work
 from server.core.errors import ValidationError
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import sources
+from server.knowledge.app import connected_sources, source_access, source_titles, sources
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import mirrors, source_push, source_retirements
@@ -80,6 +83,7 @@ class _World(_AuthorityWorld):
         monkeypatch.setattr(source_retirements, "_default_client", lambda: self)
         monkeypatch.setattr(source_push, "get", self.no_push)
         monkeypatch.setattr(gdrive, "get_client", lambda: http)
+        monkeypatch.setattr(connected_sources, "get_client", lambda: self)
 
     @staticmethod
     def row_owner(subject: str) -> str:
@@ -405,3 +409,130 @@ async def test_foreign_writer_is_refused_but_current_admin_can_run_local_control
         result = await _local_operation(operation)
         _private_answer(result, bag)
     _assert_local_result(state, result, operation)
+
+
+# What a connected folder-store source answers: a reader the provider admits, with no
+# group expanded and no link share read.
+_CHECKED = {
+    "reader_policy": "source_permission_checked",
+    "reason": "",
+    "stores_copy": True,
+    "later_matches": False,  # its one item names one file
+    "limits": ["groups_not_expanded", "link_shares_not_read"],
+}
+
+
+def _reads(state: _World, monkeypatch: pytest.MonkeyPatch, *listed: KnowledgeSource) -> None:
+    """Serve list and inspect from `listed` (the world's own source when none is given)."""
+
+    async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
+        assert (org, namespace) == ("team", "shared-space")
+        return list(listed) or [state.source]
+
+    async def read_states(org: str, namespace: str, names: list[str]) -> dict[str, Any]:
+        return {name: {"detail": json.dumps({"status": "ok", "changed": 7})} for name in names}
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        return next((s for s in await list_sources(org, namespace) if s.name == name), None)
+
+    async def accepted(*_a: Any) -> None:
+        return None
+
+    async def no_mirror_plan(*_a: Any) -> Any:
+        return source_access.ReadPlan("team")
+
+    async def no_titles(*_a: Any, **_kw: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(sources.store, "list_sources", list_sources)
+    monkeypatch.setattr(sources.store, "read_states", read_states)
+    monkeypatch.setattr(sources.store, "get_source", get_source)
+    monkeypatch.setattr(sources, "_source_refusal", accepted)
+    monkeypatch.setattr(source_access, "prepare", no_mirror_plan)
+    monkeypatch.setattr(source_titles, "collect", no_titles)
+
+
+async def _listed_and_inspected(name: str = "documents") -> tuple[Any, Any]:
+    listing = await sources.handle_knowledge_source_list(
+        KnowledgeSourceListInput(org="team", namespace="shared-space")
+    )
+    (entry,) = [e for e in listing.sources if e.name == name]
+    seen = await sources.handle_knowledge_source_inspect(
+        KnowledgeSourceInspectInput(org="team", namespace="shared-space", name=name)
+    )
+    return entry, seen
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_every_source_answer_states_its_access_rule(
+    world, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    state, bag = world
+
+    async def free(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    for check in ("_require_source_namespace", "_require_no_erasure", "_require_free"):
+        monkeypatch.setattr(sources, check, free)
+    held, state.source = state.source, None  # the name is free: the add registers it
+    with request_work.bind(bag), acting_as(_auth()):
+        added = await sources.handle_knowledge_source_add(
+            KnowledgeSourceAddInput(
+                **_SCOPE,
+                kind="gdrive",
+                credential_mode="connected",
+                items=[{"type": "file", "id": _FILE}],
+                include=["pdf"],
+                dry_run=dry_run,
+            )
+        )
+        _private_answer(added, bag)
+        assert len(state.source_writes) == (0 if dry_run else 1)
+        assert added.access_rule is not None and added.access_rule.model_dump() == _CHECKED
+        state.source = held
+        _reads(state, monkeypatch)
+        for answer in await _listed_and_inspected():
+            assert answer.owned_by_caller and answer.items == [{"type": "file", "id": _FILE}]
+            assert answer.access_rule is not None
+            assert answer.access_rule.model_dump() == _CHECKED
+
+
+async def test_a_reader_of_anothers_connected_source_gets_the_rule_and_no_selection(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, bag = world
+    _reads(state, monkeypatch)
+    with request_work.bind(bag), acting_as(_operator(Role.VIEWER)):
+        for answer in await _listed_and_inspected():
+            assert not answer.owned_by_caller
+            assert answer.items == answer.include == [] and answer.config == {}
+            assert answer.owner_subject == "" and answer.sync.status == ""
+            # The policy, its limits and that a copy is stored follow from the kind and
+            # mode every reader is shown; what follows from the items is withheld.
+            assert answer.access_rule is not None
+            assert answer.access_rule.model_dump() == _CHECKED | {"later_matches": None}
+            assert _FILE not in answer.model_dump_json()
+
+
+async def test_sources_that_differ_only_in_hidden_fields_answer_one_rule_to_a_viewer(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, bag = world
+    assert state.source is not None
+    other = replace(
+        state.source,
+        name="folders",
+        source_id="99999999-2222-4333-8444-555555555555",
+        items=[{"type": "folder", "id": "a-folder-0001", "recursive": True}],
+        owner_subject="another-person",
+        created_by="another-person",
+    )
+    _reads(state, monkeypatch, state.source, other)
+    with request_work.bind(bag), acting_as(_operator(Role.VIEWER)):
+        one = await _listed_and_inspected("documents")
+        two = await _listed_and_inspected("folders")
+    rules = [answer.access_rule for answer in (*one, *two)]
+    # One file or a walked folder, either owner, any sync state: a viewer who is shown
+    # none of them reads the same rule for both.
+    assert all(rule is not None and rule == rules[0] for rule in rules)
+    assert rules[0] is not None and rules[0].later_matches is None

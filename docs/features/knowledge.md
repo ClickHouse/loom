@@ -436,6 +436,51 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
+### Who reads a source's copies
+
+Who reads an imported copy depends on the source, not only on the namespace or
+collection it is registered on. Every entry of `knowledge.source.list`,
+`knowledge.source.inspect` and every `knowledge.source.add` answer, a dry run's too,
+states it in `access_rule`, as codes:
+
+| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                               |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential.                                                                                                                                              |
+| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
+| `owner_only`                | At most the source's owner: a connected `notion` source.                                                                                                                                                                                                                           |
+| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
+| `not_stated`                | The answer does not say. It never means nobody: a worker source's readers follow from its registration, and a source another build wrote may be served by that build.                                                                                                              |
+
+- `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
+  so no reader can be checked) or `mirrored_sources_off`
+  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, which stops every connected and
+  crawl source).
+- `limits`, on a `source_permission_checked` source, name the provider's shares the
+  check does not follow: `groups_not_expanded` (a share to a group admits nobody),
+  `selected_groups_only` (a share to a group admits its members only when the crawl
+  selects that group) and `link_shares_not_read` (a share to anyone with the link admits
+  nobody).
+- `stores_copy`: whether the source stores copies of what it reads; `null` when the
+  policy is `not_stated`. It stays `true` on an `unavailable` source, whose copies are
+  kept and not served. A connected source's owner also gets live results from the
+  provider in their own searches.
+- `later_matches`: whether a later sync pass may bring in documents the items do not
+  name now. `false` when every item of a `gdrive` source is one `file`; `true` for a
+  folder, shared drive, filter, page, database or project, and for a `recording` source,
+  which list a set on each pass. `null` when the policy is `not_stated`, and for a
+  caller who is not shown the items: a reader who is not a connected source's owner gets
+  the other four fields.
+
+A sign-in session, and a personal token that reads as its creator, read as that person.
+A service account's token, an agent's token and a request on behalf of someone read as
+nobody, and get only what the provider shares with anyone.
+
+A server that does not state the rule answers no `access_rule`; read that as
+`not_stated`. A caller without the viewer role on the namespace or collection gets the
+refusal a collection that does not exist gives, and a refused `add` answers no rule.
+`loom knowledge source list` and `loom knowledge source add --dry-run` print the answer
+whole, and `loom call knowledge.source.inspect` reads one source.
+
 ### Syncing a source
 
 Every `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` (default 900) the worker first
@@ -679,6 +724,73 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: pinned, attested, or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                                                |
+
+### Source failures and the worker's health
+
+A failed turn belongs to its source: its `status` and `error` here, and, for a source
+every reader of its namespace sees, the org's failing sources an org admin reads in
+[`ops.incidents`](../operations/monitoring.md#opsincidents)' `sources`. It counts toward
+the worker's failure streak only as part of an outage of most orgs:
+
+- A leg of a pass (the sync turns, the mining, the retirement of removed sources) fails
+  the pass when most of the orgs it serves had most of their units fail: sources, or
+  for the mining the documents it tried. The worker's status row then reads
+  `SourcesFailed`, with an error that names the leg, such as
+  `sync: failed for most sources in 3 of 4 orgs (most often failed)`.
+- The sync turns and the mining serve the orgs with a source the pass syncs and those
+  they ran for. An org a leg had nothing to do for, or that the pass bound left for the
+  next pass, has not failed.
+- The retirement serves only the orgs whose removed sources it retired: nothing a
+  tenant does fails a retirement, which deletes Loom's own copies with no credential, so
+  one org's failing retirement fails the pass when it fails for most of the orgs it
+  retired for, as when that org is the only one retiring.
+- So what most orgs' sources rely on counts: the store, a provider most of them use, the
+  model, or the deployment's secret, when it no longer opens the stored credentials. So
+  does a failure of most of an org's sources, or of the documents it tried, where that
+  org is the only one the pass serves: it holds every source the pass syncs, or every
+  other org's turns were refused. So does the failing retirement above. Otherwise one
+  org's failing sources, however many they are, never degrade the worker or
+  `ops.incidents` for the other orgs, and neither does an outage of a provider no more
+  than half the orgs use.
+- A source another copy holds counts neither way.
+- A credential the provider refuses (`credential_invalid`) on a namespace's source is
+  its org's to rotate, so the turn is left out. An org whose every turn was refused
+  counts only in a leg that ran for it, such as mining the documents it stored before,
+  so dormant orgs never hide an outage of the active ones. A refusal every org's
+  credentials share, such as a provider refusing every token exchange of a host whose
+  clock is off, is not counted either.
+- A folder or shared drive the account no longer sees ends its turn `failed`, as a
+  provider's error does, and counts: Loom asking for an item by a wrong id gets the same
+  answer. The cost: a lost folder fails every turn of its source until it is shared
+  again or the source is removed, so on a deployment where, in most orgs, most sources
+  each lost a folder or shared drive, at once or one by one, the sync leg fails every
+  pass.
+- The mining leg is judged from two documents tried in the pass, or from one source that
+  failed whole: its documents unread, its record unwritten, or its mining raised. The
+  only document a pass tries failing to mine is that document's. An org with nothing to
+  mine has not failed, nor has one whose documents the pass's document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, which the retirement and the sync's
+  fetches spend first) left waiting. So a model outage is not counted while the pass
+  tries documents for no more than half the orgs it serves: while no more than half
+  have changed documents, while one org's backlog takes the bound and leaves the others
+  waiting, and always when the pass serves at least twice as many orgs as the bound.
+- A pass that runs any mirrored turn is private: the worker's streak stays as it was,
+  and a pass with a failed leg reads `SYNC_FAILED` in its status row. A pass that runs
+  none counts as any other: a mirrored turn starts only in the first quarter of
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` (a third of the time the pass starts
+  sources in), so a pass whose earlier steps take that long runs none.
+
+Counted or not, a source whose last sync turn failed shows in its `status`, one every
+reader of its namespace sees also in its org's `ops.incidents` `sources` (a mirrored or
+a person's connected source never does), and a document that failed to mine shows in
+its source's `extract_error`. A removed source whose documents could not be retired shows
+in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
+documents are retired; the next pass tries again.
+
+The sooner retry of a pass with a failed leg (`LOOM_WORKER_PARTIAL_RETRY_S`) follows the
+same count: where the sync interval is longer than that setting, a pass that counted no
+failure waits the whole interval, so the worker tries a failing source that is not part
+of an outage again at its next pass on the interval.
 
 ### A recording source
 

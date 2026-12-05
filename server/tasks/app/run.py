@@ -62,7 +62,12 @@ from server.tasks.api.models_run import (
 )
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reported, reliance
-from server.tasks.domain.session_runs import SESSION_RUN, is_session_run_id, session_run_of
+from server.tasks.domain.session_runs import (
+    SESSION_RUN,
+    is_pass_run_id,
+    is_session_run_id,
+    session_run_of,
+)
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
 
@@ -419,8 +424,9 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     if named(supplied) is None:
         # A server-made id cannot collide: nothing to claim or check.
         return await _open_run(ch, input, uuid.uuid4().hex, None)
-    if is_session_run_id(supplied):
-        # The MCP transport's session runs open only through begin_session_run.
+    if is_session_run_id(supplied) or is_pass_run_id(supplied):
+        # The MCP transport's session runs open only through begin_session_run, and a
+        # curator pass's row is the server's alone.
         run_id, existing = await _own_run(ch, input, supplied)
         return await _open_run(ch, input, run_id, existing)
     claim = await runs_store.claim_run(
@@ -619,8 +625,9 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     # synchronous insert that preceded it.
     with sequential_reads():
         existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
-    # Another user's run answers like a missing one.
-    if existing is None or not _run_in_scope(existing):
+    # Another user's run answers like a missing one, and so does a curator pass's row,
+    # which the server alone closes.
+    if existing is None or is_pass_run_id(input.run_id) or not _run_in_scope(existing):
         raise NotFoundError(
             f"run {input.run_id!r} not found in {input.org}/{input.namespace}; "
             "call run.begin first",
@@ -909,8 +916,9 @@ _GRADE_SESSION_LIMIT = 200
 
 
 async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
-    """The run addressed by `run_id`, or the session's runs, newest first."""
-    return await runs_store.runs_to_grade(
+    """The run addressed by `run_id`, or the session's runs, newest first. A curator
+    pass's row is never among them: no caller grades one, by its id or by its session."""
+    rows = await runs_store.runs_to_grade(
         ch,
         input.org,
         input.namespace,
@@ -918,6 +926,7 @@ async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
         session_id=input.session_id,
         limit=1 if input.run_id else _GRADE_SESSION_LIMIT,
     )
+    return [r for r in rows if not is_pass_run_id(str(r["run_id"]))]
 
 
 async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
@@ -1252,9 +1261,9 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         where.append("(notEmpty(memories_used) OR notEmpty(memories_written))")
     elif input.memory_activity == "without":
         where.append("(empty(memories_used) AND empty(memories_written))")
-    # A grader pages the runs it has not graded yet.
+    # A grader pages the runs it has not graded yet. A curator pass is not one of them.
     if input.grade == "ungraded":
-        where.append("grade = ''")
+        where += ["grade = ''", runs_store.NOT_A_PASS]
     elif input.grade == "graded":
         where.append("grade != ''")
     elif input.grade:
