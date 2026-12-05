@@ -244,10 +244,15 @@ def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None
     assert "triage" in world["bots"]
 
 
-def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world) -> None:
+@pytest.mark.parametrize("microsecond", [0, 999_999])
+def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world, monkeypatch, microsecond) -> None:
+    cutoff_sample = datetime.fromtimestamp(1_000, UTC).replace(microsecond=microsecond)
+    monkeypatch.setattr(
+        revocation, "datetime", SimpleNamespace(now=lambda tz: cutoff_sample.astimezone(tz))
+    )
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     asyncio.run(account_admin.disable_bot("triage", by="ops"))
-    ahead = time.time() + revocation.CLOCK_SKEW_S  # `since` on that replica
+    ahead = cutoff_sample.timestamp() + revocation.CLOCK_SKEW_S
     assert world["cutoff"].timestamp() > ahead
 
 
