@@ -3789,6 +3789,12 @@ type CostSummaryRow struct {
 	CacheSavedUsd *float64         `json:"cache_saved_usd,omitempty"`
 }
 
+// CuratorCode is a model used by Loom operations.
+type CuratorCode struct {
+	Code  string `json:"code"`
+	Title string `json:"title"`
+}
+
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding struct {
 	MemoryID  string              `json:"memory_id"`
@@ -3815,6 +3821,26 @@ type CuratorLastPass struct {
 	DurationMs int64             `json:"duration_ms"`
 	Mode       string            `json:"mode"`
 	Counts     *map[string]int64 `json:"counts,omitempty"`
+	Model      *string           `json:"model,omitempty"`
+	LLMCalls   *int64            `json:"llm_calls,omitempty"`
+	SpendUsd   *float64          `json:"spend_usd,omitempty"`
+}
+
+// CuratorOpinion is a model used by Loom operations.
+type CuratorOpinion struct {
+	MemoryID      string      `json:"memory_id"`
+	MemoryKey     string      `json:"memory_key"`
+	Verdict       CuratorCode `json:"verdict"`
+	Reason        CuratorCode `json:"reason"`
+	GuideRevision int64       `json:"guide_revision"`
+	PromptVersion int64       `json:"prompt_version"`
+	EarlierGuide  *bool       `json:"earlier_guide,omitempty"`
+}
+
+// CuratorOpinions is a model used by Loom operations.
+type CuratorOpinions struct {
+	Items       *[]CuratorOpinion `json:"items,omitempty"`
+	Unavailable *string           `json:"unavailable,omitempty"`
 }
 
 // CuratorPrimer is a model used by Loom operations.
@@ -3835,6 +3861,7 @@ type CuratorProposals struct {
 	Filed7D     *int64  `json:"filed_7d,omitempty"`
 	Decided7D   *int64  `json:"decided_7d,omitempty"`
 	OverScanCap *bool   `json:"over_scan_cap,omitempty"`
+	WithOpinion *int64  `json:"with_opinion,omitempty"`
 	Unavailable *string `json:"unavailable,omitempty"`
 }
 
@@ -3844,6 +3871,7 @@ type CuratorStatusInput struct {
 	Namespace string    `json:"namespace"`
 	Sections  *[]string `json:"sections,omitempty"`
 	Limit     *int64    `json:"limit,omitempty"`
+	MemoryIds *[]string `json:"memory_ids,omitempty"`
 }
 
 // CuratorStatusOutput is the response from curator.status.
@@ -3862,6 +3890,7 @@ type CuratorStatusOutput struct {
 	Primer      Optional[CuratorPrimer]    `json:"primer,omitempty"`
 	Pin         Optional[CuratorFindings]  `json:"pin,omitempty"`
 	Unpin       Optional[CuratorFindings]  `json:"unpin,omitempty"`
+	Opinions    Optional[CuratorOpinions]  `json:"opinions,omitempty"`
 }
 
 // DatasetClarificationOut is a model used by Loom operations.

@@ -10190,8 +10190,11 @@ class CuratorStatusInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
+    sections: NotRequired[
+        list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]]
+    ]
     limit: NotRequired[int]
+    memory_ids: NotRequired[list[str]]
 
 
 class CuratorStatusBody(TypedDict, total=False):
@@ -10199,8 +10202,11 @@ class CuratorStatusBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
+    sections: NotRequired[
+        list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]]
+    ]
     limit: NotRequired[int]
+    memory_ids: NotRequired[list[str]]
 
 
 class CuratorStatusOutput(TypedDict, total=False):
@@ -10218,6 +10224,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
     unpin: NotRequired[Optional["CuratorFindings"]]
+    opinions: NotRequired[Optional["CuratorOpinions"]]
 
 
 class CuratorLastPass(TypedDict, total=False):
@@ -10230,6 +10237,9 @@ class CuratorLastPass(TypedDict, total=False):
     duration_ms: Required[int]
     mode: Required[str]
     counts: NotRequired[dict[str, int]]
+    model: NotRequired[str]
+    llm_calls: NotRequired[int]
+    spend_usd: NotRequired[float]
 
 
 class CuratorProposals(TypedDict, total=False):
@@ -10240,6 +10250,7 @@ class CuratorProposals(TypedDict, total=False):
     filed_7d: NotRequired[int]
     decided_7d: NotRequired[int]
     over_scan_cap: NotRequired[bool]
+    with_opinion: NotRequired[int]
     unavailable: NotRequired[str]
 
 
@@ -10283,6 +10294,32 @@ class CuratorPrimer(TypedDict, total=False):
     pinned_budget_tokens: Required[int]
     over: Required[bool]
     unavailable: NotRequired[str]
+
+
+class CuratorOpinions(TypedDict, total=False):
+    "The opinions on the namespace's pending proposals, the newest proposal first."
+
+    items: NotRequired[list["CuratorOpinion"]]
+    unavailable: NotRequired[str]
+
+
+class CuratorOpinion(TypedDict, total=False):
+    "What the deployment's model answered about one pending proposal: whether it fits"
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+    verdict: Required["CuratorCode"]
+    reason: Required["CuratorCode"]
+    guide_revision: Required[int]
+    prompt_version: Required[int]
+    earlier_guide: NotRequired[bool]
+
+
+class CuratorCode(TypedDict, total=False):
+    "A code of a closed set and the words for it, the same on every surface."
+
+    code: Required[str]
+    title: Required[str]
 
 
 class DecisionChainInput(TypedDict, total=False):
@@ -19134,7 +19171,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
-    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -19210,7 +19247,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
-    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
