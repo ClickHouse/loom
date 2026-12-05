@@ -18,8 +18,8 @@ re-registering an existing namespace needs admin. A name with no row that alread
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
 (default), a first write into a namespace with no row registers it, with the token subject as owner (no owner when
-the name is already in use) and `retention_days = 0`. That owner may complete the registration while nobody else holds
-a live grant on the name.
+the name is already in use or the token is of another org, as a platform administrator's is) and `retention_days = 0`.
+That owner may complete the registration while nobody else holds a live grant on the name.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
@@ -71,7 +71,8 @@ touch the data. To remove the data, run an erasure first
 A grant gives a subject (a person's login handle, the verified email of an SSO or linked
 account, or a service account `sa:<name>`) a role on one namespace: `viewer` reads,
 `writer` writes, `admin` manages grants and settings. The token carries the org and the
-namespaces it may reach; the grant table decides the role.
+namespaces it may reach; the grant table decides the role. A platform admin reaches
+every standard namespace without either ([the gate](../architecture/security.md#the-gate)).
 
 | Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

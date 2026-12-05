@@ -221,8 +221,11 @@ async def _gate_role(auth: AuthInfo, org: str, namespace: str) -> str:
     read it needed failed, not for the role."""
     gate = CachedGate(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
-        if await gate.admits(namespace, role):
-            return role.name.lower()
+        try:
+            if await gate.admits(namespace, role):
+                return role.name.lower()
+        except BackendUnavailableError:  # a read the gate needs failed (a 503): role unknown
+            return "unknown"
         if fail_closed.unreadable():
             return "unknown"
     return "viewer"

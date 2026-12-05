@@ -560,6 +560,26 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     grant_cache.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Platform authority covers a check at writer or above only where the repository
+    registry holds no active row for the namespace that is not a maintainer's access row
+    (`repo_registry.registered`, read at the check). Unit fakes answer statements by
+    shape, so the registry holds no row beyond the configured entries unless a test is
+    marked `registry_rows`."""
+    from server.code.app.index import repo_registry
+
+    before = repo_registry.registered
+    if not request.node.get_closest_marker("registry_rows"):
+
+        async def _none(org: str, namespace: str) -> bool:
+            return False
+
+        repo_registry.registered = _none  # type: ignore[assignment]
+    yield
+    repo_registry.registered = before  # type: ignore[assignment]
+
+
 @pytest.fixture
 def subjects_not_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Token-minting paths read the subject's revocations from ClickHouse;
