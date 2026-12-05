@@ -1,0 +1,874 @@
+"""Source worker copy capacity: how many owner-only worker copies one Loom process keeps
+served, measured through the real setup operations and sync passes.
+
+The `MCP source worker copy capacity` workflow runs this against a Loom server started
+from the checkout, its own ClickHouse and Postgres, and the fixture of
+`bench/source_worker_copies_fixture.py` (the bundled source worker and two owned
+synthetic MCP upstreams). Free: no model, provider or external service is called.
+
+Setup goes through the server's HTTP operations as the people who own the sources would:
+an org administrator creates `--collections` collections (the fixture's count) and grants
+each its owner the writer role; the administrator approves both provisioned profiles
+(`knowledge.source.worker_profiles`, `knowledge.source.worker_approve`); each owner links
+one account per profile (`knowledge.source.worker_enroll`) and registers its sources
+(`knowledge.source.worker_preview`, `knowledge.source.worker_register`). Each request
+declares session protection (`X-Loom-Session-Protection: v1`), as this harness's own
+client, and carries a personal sign-in token minted here with a session id; the
+directory contacts those sign-ins need are written straight into ClickHouse as trusted
+fixture inputs. Source `i` lives in collection `i % collections`, is a `snapshot` source
+when `i` is even and a `selected_refresh` one when odd, and reads through the resource
+profile when `i // 2` is even and the mapped-tool profile otherwise; each selects
+`--resources` resources.
+
+After setup the driver writes the fixture's fault table (`--faults`, at most one fault per
+resource, never on a source's first resource when another source can take it) and runs
+`--passes` sync passes in this process, each the pass the `knowledge_source_sync` worker
+runs (`run_sync()` over every source), `--pass-interval` seconds apart from start to start
+or back to back when a pass overruns. The server runs with that worker off, so these are
+the only passes. Per pass it records:
+
+- every worker request a turn makes, timed from its authority read to its last check
+  (`copy` reads content, `check` confirms access), and its answer: confirmed, or the
+  refusal reason (`overloaded` is the worker's 429 or this process's channel share);
+- each source's turn: its status, whether the pass bound cut it, and the listing it
+  recorded;
+- listing lapses: a source is served while its recorded listing is younger than
+  `knowledge_source_acl_stale_seconds` at the pass's end; a lapse is a source that was
+  served and is not;
+- the worker's own request counts by route and HTTP status, and its request durations.
+
+It writes one JSON document of fixed shape (`SCHEMA`, checked by `validate_metrics`) to
+`--out`. It exits 1 only on a harness error (a setup step that did not answer `ok`, a
+pass that raised, a fixture that could not be read) and records the error in the
+document; capacity figures never fail the run.
+
+    PYTHONPATH=$PWD .venv/bin/python bench/source_worker_copies.py \\
+        --base-url http://127.0.0.1:7777 --harness "$FIXTURE/harness.json" \\
+        --sources 40 --resources 20 --passes 6 --out source-worker-copies.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import sys
+import time
+import uuid
+from collections import Counter
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "loom.bench.source_worker_copies.v1"
+FAULT_KINDS = ("denied", "unsupported", "timeout", "unavailable", "slow")
+KINDS = ("resource", "mapped")
+SETUP_OPS = (
+    "collection.create",
+    "grants.create",
+    "knowledge.source.worker_profiles",
+    "knowledge.source.worker_approve",
+    "knowledge.source.worker_enroll",
+    "knowledge.source.worker_preview",
+    "knowledge.source.worker_register",
+)
+# The setup answers a retry may clear: another proof or enrollment held the slot.
+_RETRIED = frozenset({"overloaded", "timeout"})
+_SETUP_ATTEMPTS = 5
+_ADMIN = "capacity-admin"
+# Every percentile summary has exactly these keys.
+SUMMARY_KEYS = ("count", "mean", "p50", "p90", "p99", "max")
+
+
+# --- pure parts ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Config:
+    base_url: str
+    harness: Path
+    out: Path
+    sources: int
+    resources: int
+    passes: int
+    pass_interval: float
+    refresh_interval: int
+    faults: dict[str, int]
+
+
+def parse_faults(spec: str) -> dict[str, int]:
+    """`denied=1,timeout=2` as {kind: count}, every kind present; '' or 'none' for none."""
+    counts = dict.fromkeys(FAULT_KINDS, 0)
+    spec = spec.strip()
+    if spec in ("", "none"):
+        return counts
+    for part in spec.split(","):
+        name, sep, value = part.strip().partition("=")
+        if not sep or name not in counts:
+            raise ValueError(f"unknown fault {name!r}; known: {', '.join(FAULT_KINDS)}")
+        if not value.isdigit():
+            raise ValueError(f"fault {name} needs a whole count, got {value!r}")
+        counts[name] += int(value)
+    return counts
+
+
+def parse_config(argv: list[str] | None = None) -> Config:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base-url", required=True, help="The Loom server under test")
+    parser.add_argument("--harness", required=True, help="The fixture's harness.json")
+    parser.add_argument("--out", required=True, help="Where the metrics JSON goes")
+    parser.add_argument("--sources", type=int, default=40, help="Worker sources, 1 to 2000")
+    parser.add_argument("--resources", type=int, default=20, help="Resources per source, 1 to 240")
+    parser.add_argument("--passes", type=int, default=6, help="Sync passes, 1 to 100")
+    parser.add_argument(
+        "--pass-interval",
+        type=float,
+        default=60.0,
+        help="Seconds from one pass's start to the next's (0: back to back)",
+    )
+    parser.add_argument(
+        "--refresh-interval",
+        type=int,
+        default=300,
+        help="interval_seconds of the selected_refresh sources, 300 to 86400",
+    )
+    parser.add_argument(
+        "--faults",
+        default="denied=1,unsupported=1,timeout=1,unavailable=1,slow=2",
+        help=f"Resources per fault kind ({', '.join(FAULT_KINDS)}), or 'none'",
+    )
+    args = parser.parse_args(argv)
+    try:
+        faults = parse_faults(args.faults)
+    except ValueError as error:
+        parser.error(str(error))
+    checks = (
+        (1 <= args.sources <= 2000, "--sources must be 1 to 2000"),
+        (1 <= args.resources <= 240, "--resources must be 1 to 240"),
+        (1 <= args.passes <= 100, "--passes must be 1 to 100"),
+        (0 <= args.pass_interval <= 3600, "--pass-interval must be 0 to 3600"),
+        (300 <= args.refresh_interval <= 86_400, "--refresh-interval must be 300 to 86400"),
+        (
+            sum(faults.values()) <= args.sources * args.resources,
+            "--faults names more resources than the sources select",
+        ),
+    )
+    for ok, message in checks:
+        if not ok:
+            parser.error(message)
+    return Config(
+        base_url=args.base_url.rstrip("/"),
+        harness=Path(args.harness),
+        out=Path(args.out),
+        sources=args.sources,
+        resources=args.resources,
+        passes=args.passes,
+        pass_interval=args.pass_interval,
+        refresh_interval=args.refresh_interval,
+        faults=faults,
+    )
+
+
+@dataclass(frozen=True)
+class SourcePlan:
+    index: int
+    name: str
+    collection: int
+    mode: str
+    kind: str
+    resources: tuple[str, ...]
+
+
+def resource_id(kind: str, source: int, resource: int) -> str:
+    return f"urn:capacity:{kind}:s{source:05d}:r{resource:04d}"
+
+
+def plan_sources(sources: int, resources: int, collections: int) -> list[SourcePlan]:
+    plans = []
+    for i in range(sources):
+        kind = KINDS[(i // 2) % 2]
+        plans.append(
+            SourcePlan(
+                index=i,
+                name=f"cap{i:05d}",
+                collection=i % collections,
+                mode="snapshot" if i % 2 == 0 else "selected_refresh",
+                kind=kind,
+                resources=tuple(resource_id(kind, i, r) for r in range(resources)),
+            )
+        )
+    return plans
+
+
+def plan_faults(plans: list[SourcePlan], faults: dict[str, int]) -> dict[str, str]:
+    """{resource id: fault}, deterministic: faults go in `FAULT_KINDS` order to the first
+    resource of sources 1, 2, ..., then source 0, then the second resource of each, so each
+    fault lands on its own source while there are sources enough."""
+    order = [*plans[1:], *plans[:1]]
+    slots = [plan.resources[r] for r in range(len(plans[0].resources)) for plan in order]
+    wanted = [kind for kind in FAULT_KINDS for _ in range(faults.get(kind, 0))]
+    if len(wanted) > len(slots):
+        raise ValueError("more faults than resources")
+    return dict(zip(slots, wanted, strict=False))
+
+
+def percentile(sorted_values: list[float], q: float) -> float:
+    """Nearest-rank percentile of an ascending list: the smallest value with at least
+    q percent of the values at or below it."""
+    if not sorted_values:
+        raise ValueError("no values")
+    if not 0 < q <= 100:
+        raise ValueError("q must be in (0, 100]")
+    rank = math.ceil(q / 100 * len(sorted_values))
+    return sorted_values[rank - 1]
+
+
+def summarize(values: Iterable[float]) -> dict[str, float | int | None]:
+    ordered = sorted(values)
+    if not ordered:
+        return {"count": 0, "mean": None, "p50": None, "p90": None, "p99": None, "max": None}
+    return {
+        "count": len(ordered),
+        "mean": round(sum(ordered) / len(ordered), 3),
+        "p50": round(percentile(ordered, 50), 3),
+        "p90": round(percentile(ordered, 90), 3),
+        "p99": round(percentile(ordered, 99), 3),
+        "max": round(ordered[-1], 3),
+    }
+
+
+def count_diff(
+    after: dict[str, dict[str, int]], before: dict[str, dict[str, int]]
+) -> dict[str, dict[str, int]]:
+    """What cumulative {route: {status: count}} counters gained between two reads."""
+    gained: dict[str, dict[str, int]] = {}
+    for route, statuses in after.items():
+        for status, count in statuses.items():
+            delta = count - before.get(route, {}).get(status, 0)
+            if delta:
+                gained.setdefault(route, {})[status] = delta
+    return gained
+
+
+def listing_state(
+    listed: dict[str, str], names: Iterable[str], at: datetime, stale_seconds: int
+) -> dict[str, list[str]]:
+    """Which sources the mirror read gate serves at `at`: those whose recorded listing is
+    younger than the stale window. `never` have recorded none."""
+    window = timedelta(seconds=stale_seconds)
+    state: dict[str, list[str]] = {"served": [], "unserved": [], "never": []}
+    for name in names:
+        stamp = listed.get(name, "")
+        if not stamp:
+            state["never"].append(name)
+            continue
+        when = datetime.fromisoformat(stamp)
+        state["served" if at - when < window else "unserved"].append(name)
+    return state
+
+
+@dataclass
+class Exchange:
+    """One worker request a turn made."""
+
+    source: str
+    operation: str  # "copy" or "check"
+    ms: float
+    outcome: str  # "confirmed" or the refusal reason
+
+
+@dataclass
+class TurnRecord:
+    source: str
+    status: str
+    cut: bool
+    seen: int
+    changed: int
+    removed: int
+    note: str
+    seconds: float
+
+
+@dataclass
+class PassRecord:
+    index: int
+    started_s: float
+    seconds: float
+    exchanges: list[Exchange] = field(default_factory=list)
+    turns: list[TurnRecord] = field(default_factory=list)
+    cut: bool = False
+    errors: int = 0
+    listing: dict[str, list[str]] = field(default_factory=dict)
+    lapsed: list[str] = field(default_factory=list)
+    worker_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    worker_ms: dict[str, list[float]] = field(default_factory=dict)
+
+
+def _exchange_summary(exchanges: list[Exchange], operation: str) -> dict[str, Any]:
+    mine = [e for e in exchanges if e.operation == operation]
+    return {
+        "attempted": len(mine),
+        "confirmed": sum(e.outcome == "confirmed" for e in mine),
+        "outcomes": dict(sorted(Counter(e.outcome for e in mine).items())),
+        "latency_ms": summarize(e.ms for e in mine if e.outcome == "confirmed"),
+    }
+
+
+def _worker_429(counts: dict[str, dict[str, int]]) -> int:
+    return sum(statuses.get("429", 0) for statuses in counts.values())
+
+
+def pass_metrics(record: PassRecord) -> dict[str, Any]:
+    exchanges = record.exchanges
+    return {
+        "index": record.index,
+        "started_s": round(record.started_s, 3),
+        "seconds": round(record.seconds, 3),
+        "cut": record.cut,
+        "errors": record.errors,
+        "turns": len(record.turns),
+        "turn_statuses": dict(sorted(Counter(t.status for t in record.turns).items())),
+        "pass_bound_marks": sum(t.cut for t in record.turns),
+        "copies": _exchange_summary(exchanges, "copy"),
+        "checks": _exchange_summary(exchanges, "check"),
+        "confirmed": sum(e.outcome == "confirmed" for e in exchanges),
+        "written": sum(t.changed for t in record.turns),
+        "retired": sum(t.removed for t in record.turns),
+        "overloaded": sum(e.outcome == "overloaded" for e in exchanges),
+        "listing": {
+            "served": len(record.listing.get("served", [])),
+            "unserved": len(record.listing.get("unserved", [])),
+            "never": len(record.listing.get("never", [])),
+            "lapses": len(record.lapsed),
+            "lapsed_sources": sorted(record.lapsed),
+        },
+        "worker": {
+            "counts": record.worker_counts,
+            "status_429": _worker_429(record.worker_counts),
+            "latency_ms": {
+                route: summarize(values) for route, values in sorted(record.worker_ms.items())
+            },
+        },
+    }
+
+
+def build_metrics(
+    *,
+    config: Config,
+    environment: dict[str, Any],
+    setup: dict[str, Any],
+    passes: list[PassRecord],
+    errors: list[str],
+) -> dict[str, Any]:
+    exchanges = [e for p in passes for e in p.exchanges]
+    worker_ms: dict[str, list[float]] = {}
+    for p in passes:
+        for route, values in p.worker_ms.items():
+            worker_ms.setdefault(route, []).extend(values)
+    settings = asdict(config)
+    settings["harness"], settings["out"] = str(config.harness), str(config.out)
+    return {
+        "schema": SCHEMA,
+        "config": settings,
+        "environment": environment,
+        "setup": setup,
+        "passes": [pass_metrics(p) for p in passes],
+        "totals": {
+            "passes": len(passes),
+            "copy_latency_ms": summarize(
+                e.ms for e in exchanges if e.operation == "copy" and e.outcome == "confirmed"
+            ),
+            "check_latency_ms": summarize(
+                e.ms for e in exchanges if e.operation == "check" and e.outcome == "confirmed"
+            ),
+            "confirmed": sum(e.outcome == "confirmed" for e in exchanges),
+            "outcomes": dict(sorted(Counter(e.outcome for e in exchanges).items())),
+            "overloaded": sum(e.outcome == "overloaded" for e in exchanges),
+            "worker_429": sum(_worker_429(p.worker_counts) for p in passes),
+            "worker_latency_ms": {
+                route: summarize(values) for route, values in sorted(worker_ms.items())
+            },
+            "pass_bound_marks": sum(t.cut for p in passes for t in p.turns),
+            "passes_cut": sum(p.cut for p in passes),
+            "lapses": sum(len(p.lapsed) for p in passes),
+        },
+        "harness_errors": list(errors),
+    }
+
+
+_TOP = {
+    "schema": str,
+    "config": dict,
+    "environment": dict,
+    "setup": dict,
+    "passes": list,
+    "totals": dict,
+    "harness_errors": list,
+}
+_PASS = {
+    "index": int,
+    "started_s": float,
+    "seconds": float,
+    "cut": bool,
+    "errors": int,
+    "turns": int,
+    "turn_statuses": dict,
+    "pass_bound_marks": int,
+    "copies": dict,
+    "checks": dict,
+    "confirmed": int,
+    "written": int,
+    "retired": int,
+    "overloaded": int,
+    "listing": dict,
+    "worker": dict,
+}
+_TOTALS = {
+    "passes": int,
+    "copy_latency_ms": dict,
+    "check_latency_ms": dict,
+    "confirmed": int,
+    "outcomes": dict,
+    "overloaded": int,
+    "worker_429": int,
+    "worker_latency_ms": dict,
+    "pass_bound_marks": int,
+    "passes_cut": int,
+    "lapses": int,
+}
+
+
+def _check_fields(where: str, value: Any, fields: dict[str, type]) -> list[str]:
+    if not isinstance(value, dict):
+        return [f"{where}: not an object"]
+    problems = (
+        [f"{where}: keys {sorted(value)} != {sorted(fields)}"] if set(value) != set(fields) else []
+    )
+    for name, kind in fields.items():
+        if name not in value:
+            continue
+        item = value[name]
+        # A whole number is a valid float; a bool is never an int here.
+        ok = (
+            isinstance(item, (int, float)) and not isinstance(item, bool)
+            if kind is float
+            else isinstance(item, kind) and not (kind is int and isinstance(item, bool))
+        )
+        if not ok:
+            problems.append(f"{where}.{name}: expected {kind.__name__}")
+    return problems
+
+
+def _check_summary(where: str, value: Any) -> list[str]:
+    if not isinstance(value, dict) or tuple(value) != SUMMARY_KEYS:
+        return [f"{where}: summary keys must be {SUMMARY_KEYS}"]
+    return []
+
+
+def validate_metrics(doc: Any) -> list[str]:
+    """Every way `doc` departs from the fixed shape; empty when it conforms."""
+    problems = _check_fields("metrics", doc, _TOP)
+    if problems:
+        return problems
+    if doc["schema"] != SCHEMA:
+        problems.append(f"schema: expected {SCHEMA}")
+    for i, entry in enumerate(doc["passes"]):
+        where = f"passes[{i}]"
+        found = _check_fields(where, entry, _PASS)
+        problems += found
+        if found:
+            continue
+        for part in ("copies", "checks"):
+            problems += _check_summary(f"{where}.{part}.latency_ms", entry[part].get("latency_ms"))
+        for route, summary in entry["worker"].get("latency_ms", {}).items():
+            problems += _check_summary(f"{where}.worker.latency_ms.{route}", summary)
+    totals = doc["totals"]
+    problems += _check_fields("totals", totals, _TOTALS)
+    if not problems:
+        for name in ("copy_latency_ms", "check_latency_ms"):
+            problems += _check_summary(f"totals.{name}", totals[name])
+        if totals["passes"] != len(doc["passes"]):
+            problems.append("totals.passes: does not match the pass list")
+    return problems
+
+
+# --- the run ---------------------------------------------------------------------------
+
+
+class HarnessError(Exception):
+    """A step of the harness itself failed; the run's figures are incomplete."""
+
+
+class _Setup:
+    """The setup operations over HTTP, each timed and its answer recorded."""
+
+    def __init__(self, client: Any, org: str) -> None:
+        self.client = client
+        self.org = org
+        self.ms: dict[str, list[float]] = {op: [] for op in SETUP_OPS}
+        self.statuses: dict[str, Counter[str]] = {op: Counter() for op in SETUP_OPS}
+        self.retries = 0
+
+    async def call(self, op: str, bearer: str, body: dict[str, Any]) -> dict[str, Any]:
+        payload = {"org": self.org, **body}
+        for attempt in range(_SETUP_ATTEMPTS):
+            started = time.perf_counter()
+            response = await self.client.post(
+                f"/v1/{op}",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {bearer}",
+                    # This harness's own client keeps no session content, so it declares
+                    # protection as the integration witnesses' clients do.
+                    "X-Loom-Session-Protection": "v1",
+                },
+            )
+            self.ms[op].append((time.perf_counter() - started) * 1000)
+            last = attempt == _SETUP_ATTEMPTS - 1
+            if response.status_code == 429 and not last:
+                # Loom's own rate limit: wait as it asks, then send the same request again.
+                self.statuses[op]["http_429"] += 1
+                self.retries += 1
+                await asyncio.sleep(float(response.headers.get("retry-after", "1")))
+                continue
+            if response.status_code != 200:
+                self.statuses[op][f"http_{response.status_code}"] += 1
+                raise HarnessError(f"{op}: HTTP {response.status_code}: {response.text[:300]}")
+            answer = response.json()
+            status = str(answer.get("status", "ok"))
+            self.statuses[op][status] += 1
+            if status == "ok":
+                return answer
+            if status not in _RETRIED or last:
+                raise HarnessError(f"{op}: answered {status!r} for {body.get('namespace')}")
+            self.retries += 1
+            await asyncio.sleep(0.5 * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    def report(self, seconds: float, sources: int, resources: int) -> dict[str, Any]:
+        return {
+            "seconds": round(seconds, 3),
+            "sources": sources,
+            "resources": resources,
+            "retries": self.retries,
+            "ops": {
+                op: {
+                    "statuses": dict(sorted(self.statuses[op].items())),
+                    "latency_ms": summarize(self.ms[op]),
+                }
+                for op in SETUP_OPS
+            },
+        }
+
+
+def _bearer(subject: str, org: str, namespaces: list[str], role: str) -> str:
+    """A personal sign-in with a session id, which worker setup needs."""
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject,
+        org,
+        namespaces,
+        [role],
+        is_service_account=False,
+        session_id=uuid.uuid4().hex,
+        ttl_seconds=4 * 3600,
+    )
+
+
+def collection_name(index: int) -> str:
+    return f"col-capacity-{index:03d}"
+
+
+async def _seed_identities(org: str, subjects: list[str]) -> None:
+    """Directory contacts for the sign-ins, as trusted fixture inputs: an owner's standing
+    and the setup caller check resolve each subject through them."""
+    from server.core.ch import get_client, set_query_tag
+
+    set_query_tag("bench.source_worker_copies.identities")
+    rows = [
+        {
+            "org": org,
+            "namespace": f"identity-{subject}",
+            "owner_email": subject,
+            "contact_email": f"{subject}@example.test",
+            "password_hash": "",
+            "active": True,
+        }
+        for subject in subjects
+    ]
+    await get_client().insert("loom.namespaces", rows)
+
+
+async def run_setup(
+    config: Config, harness: dict[str, Any], plans: list[SourcePlan], client: Any
+) -> _Setup:
+    org = harness["org"]
+    collections = int(harness["collections"])
+    owners = {a["collection"]: a["owner"] for a in harness["accounts"]}
+    accounts = {(a["collection"], a["kind"]): a["connection_id"] for a in harness["accounts"]}
+    if len(accounts) != collections * len(KINDS):
+        raise HarnessError("harness.json: expected one account per collection and profile")
+    await _seed_identities(org, [_ADMIN, *owners.values()])
+    setup = _Setup(client, org)
+    admin = _bearer(_ADMIN, org, ["*"], "org_admin")
+    worker_id, digests = harness["worker_id"], harness["profiles"]
+    for c in range(collections):
+        ns = collection_name(c)
+        await setup.call("collection.create", admin, {"namespace": ns})
+        await setup.call(
+            "grants.create", admin, {"namespace": ns, "subject": owners[c], "role": "writer"}
+        )
+        listed = await setup.call("knowledge.source.worker_profiles", admin, {"namespace": ns})
+        offered = {(p["worker_id"], p["profile_digest"]): p for p in listed["profiles"]}
+        for kind in KINDS:
+            profile = offered.get((worker_id, digests[kind]))
+            if profile is None or "snapshot" not in profile["provisioned_modes"]:
+                raise HarnessError(f"{ns}: the {kind} profile is not provisioned")
+            await setup.call(
+                "knowledge.source.worker_approve",
+                admin,
+                {
+                    "namespace": ns,
+                    "worker_id": worker_id,
+                    "profile_digest": digests[kind],
+                    "modes": ["live", "snapshot", "selected_refresh"],
+                    "expected_generation": profile["approval_generation"],
+                },
+            )
+        owner = _bearer(owners[c], org, [ns], "writer")
+        for kind in KINDS:
+            await setup.call(
+                "knowledge.source.worker_enroll",
+                owner,
+                {
+                    "namespace": ns,
+                    "worker_id": worker_id,
+                    "profile_digest": digests[kind],
+                    "connection_id": accounts[(c, kind)],
+                    "connection_generation": "1",
+                },
+            )
+    owner_tokens = {
+        c: _bearer(owners[c], org, [collection_name(c)], "writer") for c in range(collections)
+    }
+    for plan in plans:
+        body: dict[str, Any] = {
+            "namespace": collection_name(plan.collection),
+            "name": plan.name,
+            "worker_id": worker_id,
+            "profile_digest": digests[plan.kind],
+            "connection_id": accounts[(plan.collection, plan.kind)],
+            "mode": plan.mode,
+            "selection": [{"type": "resource", "id": rid} for rid in plan.resources],
+        }
+        if plan.mode == "selected_refresh":
+            body["interval_seconds"] = config.refresh_interval
+        token = owner_tokens[plan.collection]
+        preview = await setup.call("knowledge.source.worker_preview", token, body)
+        await setup.call(
+            "knowledge.source.worker_register",
+            token,
+            {**body, "fingerprint": preview["fingerprint"], "evidence": preview["evidence"]},
+        )
+    return setup
+
+
+class _Recorder:
+    """Times each worker request and each turn the sync makes in this process."""
+
+    def __init__(self) -> None:
+        self.current: PassRecord | None = None
+        self.listed: dict[str, str] = {}
+
+    def install(self) -> Callable[[], None]:
+        from server.knowledge.app import source_sync_worker as worker
+        from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+
+        exchange, turn = worker._Turn._exchange, worker.turn
+        recorder = self
+
+        async def timed_exchange(self: Any, item: Any, *, content: bool) -> Any:
+            started, outcome = time.perf_counter(), "confirmed"
+            try:
+                return await exchange(self, item, content=content)
+            except WorkerReadRefused as refusal:
+                # The upstream's own refusal of the account is the one denial that retires.
+                upstream = refusal.reason == "denied" and refusal.upstream_access
+                outcome = "denied_upstream" if upstream else str(refusal.reason)
+                raise
+            except BaseException as error:
+                outcome = f"raised:{type(error).__name__}"
+                raise
+            finally:
+                if recorder.current is not None:
+                    recorder.current.exchanges.append(
+                        Exchange(
+                            self.src.name,
+                            "copy" if content else "check",
+                            (time.perf_counter() - started) * 1000,
+                            outcome,
+                        )
+                    )
+
+        async def timed_turn(src: Any, state: Any, run: Any) -> Any:
+            started = time.perf_counter()
+            result = await turn(src, state, run)
+            listed = str(result.kind_state.get(worker._LISTED) or "")
+            if listed:
+                recorder.listed[src.name] = listed
+            if recorder.current is not None:
+                recorder.current.turns.append(
+                    TurnRecord(
+                        src.name,
+                        result.status,
+                        result.cut,
+                        result.documents_seen,
+                        result.changed,
+                        result.removed,
+                        result.note,
+                        time.perf_counter() - started,
+                    )
+                )
+            return result
+
+        worker._Turn._exchange = timed_exchange
+        worker.turn = timed_turn
+
+        def restore() -> None:
+            worker._Turn._exchange = exchange
+            worker.turn = turn
+
+        return restore
+
+
+async def _worker_stats(client: Any, url: str) -> dict[str, Any]:
+    response = await client.get(url)
+    response.raise_for_status()
+    return response.json()
+
+
+async def run_passes(
+    config: Config, harness: dict[str, Any], plans: list[SourcePlan], client: Any
+) -> list[PassRecord]:
+    from server.core.ch import set_query_tag
+    from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
+    from server.knowledge.app.source_sync import run_sync
+    from server.settings import settings
+
+    set_query_tag("bench.source_worker_copies.passes")
+    recorder = _Recorder()
+    restore = recorder.install()
+    names = [plan.name for plan in plans]
+    passes: list[PassRecord] = []
+    served_before: set[str] = set()
+    counts = (await _worker_stats(client, harness["stats_url"]))["counts"]
+    try:
+        async with source_worker_runtime(settings.knowledge_source_worker_routes_file):
+            origin = time.monotonic()
+            for index in range(config.passes):
+                wait = origin + index * config.pass_interval - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                record = PassRecord(index=index, started_s=time.monotonic() - origin, seconds=0)
+                recorder.current = record
+                started = time.monotonic()
+                try:
+                    result = await run_sync()
+                except Exception as error:  # any failure of a pass is the harness's error
+                    raise HarnessError(
+                        f"pass {index} raised {type(error).__name__}: {error}"
+                    ) from error
+                finally:
+                    recorder.current = None
+                record.seconds = time.monotonic() - started
+                record.cut, record.errors = result.cut, len(result.errors)
+                record.listing = listing_state(
+                    recorder.listed,
+                    names,
+                    datetime.now(UTC),
+                    int(settings.knowledge_source_acl_stale_seconds),
+                )
+                served = set(record.listing["served"])
+                record.lapsed = sorted(served_before - served)
+                served_before = served
+                stats = await _worker_stats(client, harness["stats_url"])
+                record.worker_counts = count_diff(stats["counts"], counts)
+                record.worker_ms = stats["duration_ms"]
+                counts = stats["counts"]
+                passes.append(record)
+                print(json.dumps(pass_metrics(record)["listing"] | {"pass": index}), flush=True)
+    finally:
+        restore()
+    return passes
+
+
+def _environment(harness: dict[str, Any]) -> dict[str, Any]:
+    from server.settings import settings
+
+    names = (
+        "knowledge_source_worker_copies_enabled",
+        "knowledge_source_acl_stale_seconds",
+        "knowledge_source_sync_interval_seconds",
+        "knowledge_source_sync_max_pass_seconds",
+        "knowledge_source_mirror_documents_per_pass",
+        "knowledge_source_worker_live_timeout_s",
+    )
+    return {
+        "loom": {name: getattr(settings, name) for name in names},
+        "worker": harness.get("worker", {}),
+        "python": sys.version.split()[0],
+    }
+
+
+async def _run(config: Config) -> dict[str, Any]:
+    import httpx
+
+    errors: list[str] = []
+    harness: dict[str, Any] = {}
+    environment: dict[str, Any] = {}
+    setup_report: dict[str, Any] = {}
+    passes: list[PassRecord] = []
+    try:
+        harness = json.loads(config.harness.read_text())
+        environment = _environment(harness)
+        if not environment["loom"]["knowledge_source_worker_copies_enabled"]:
+            raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off")
+        plans = plan_sources(config.sources, config.resources, int(harness["collections"]))
+        async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:
+            started = time.monotonic()
+            setup = await run_setup(config, harness, plans, client)
+            setup_report = setup.report(
+                time.monotonic() - started, len(plans), len(plans) * config.resources
+            )
+            Path(harness["faults_file"]).write_text(
+                json.dumps(plan_faults(plans, config.faults), indent=2)
+            )
+            passes = await run_passes(config, harness, plans, client)
+    except (HarnessError, OSError, ValueError, KeyError) as error:
+        errors.append(f"{type(error).__name__}: {error}")
+    return build_metrics(
+        config=config, environment=environment, setup=setup_report, passes=passes, errors=errors
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    config = parse_config(argv)
+    from server.cli._ch import run_connected
+
+    harness_org = json.loads(config.harness.read_text())["org"]
+    metrics = run_connected(lambda _ch: _run(config), orgs=(harness_org,))
+    problems = validate_metrics(metrics)
+    metrics["harness_errors"] += [f"metrics shape: {p}" for p in problems]
+    config.out.write_text(json.dumps(metrics, indent=2, sort_keys=False) + "\n")
+    print(json.dumps(metrics["totals"], indent=2))
+    for error in metrics["harness_errors"]:
+        print(f"harness error: {error}", file=sys.stderr)
+    return 1 if metrics["harness_errors"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -348,6 +348,54 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
 
+### Source worker copy capacity
+
+The `MCP source worker copy capacity` workflow
+(`.github/workflows/mcp-source-worker-capacity.yml`) measures how many owner-only worker
+copies one Loom process keeps served, the bound the [stored copies
+section](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)
+describes. It runs only when dispatched, on one GitHub-hosted runner, and calls no model,
+provider or external service. It starts ClickHouse and Postgres, Loom from the checkout
+with `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` on and its own sync worker off, and
+`bench/source_worker_copies_fixture.py`: the bundled source worker's read and enrollment
+service behind an mTLS listener, an in-memory credential store in place of the KV
+backend, and two owned MCP SDK upstreams, one read with `resources/read` and one through a
+mapped tool. `bench/source_worker_copies.py` then sets up the sources through the
+operations a person would call (collection, grant, profile approval, account enrollment,
+preview and registration), with a test client that declares session protection, and runs a
+fixed number of sync passes in its own process.
+
+Dispatch it from the Actions tab, or with
+`gh workflow run mcp-source-worker-capacity.yml -f sources=200 -f resources=20`. The inputs
+set the number of sources, resources per source, collections and passes, the time between
+passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`,
+the refresh interval of the `selected_refresh` sources, the upstream and credential
+latencies, the worker's read limits and the faults (resources whose upstream denies the
+read, returns an empty document, stalls past the read deadline, answers 503 or answers
+slowly; each applies once setup is done). The defaults shorten the stale window and the
+pass bound so a run reaches both within its time limit.
+
+The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
+with the server and fixture logs. Per pass, and in total:
+
+- `copies` and `checks`: the worker requests the sync made, each timed in Loom from its
+  authority read to the check after the reply, with latency percentiles over the
+  confirmed ones and a count per outcome (`confirmed`, `denied_upstream`, `denied`,
+  `unsupported`, `timeout`, `overloaded`, `unavailable`, `reconnect`).
+- `confirmed`: copies written or rechecked and checks that confirmed access.
+- `written` and `retired`: copies stored and removed.
+- `pass_bound_marks` and `cut`: turns the pass bound stopped, and passes it cut.
+- `listing`: sources whose recorded listing is younger than the stale window at the end of
+  the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
+  sources served at the previous pass and not at this one.
+- `overloaded` and `worker.status_429`: refusals for lack of a slot, as Loom saw them and
+  as the worker answered them, with the worker's own request counts and durations by route.
+
+The driver exits 1 only for a harness error, which `harness_errors` names; the figures
+never fail the run. Unit tests for the driver's configuration, layout, percentiles and
+metrics shape are in `tests/unit/test_bench_source_worker_copies.py`.
+
 ### Everything else
 
 Every other harness is `python bench/<name>.py --base-url … --token …` plus its dataset
