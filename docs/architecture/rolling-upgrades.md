@@ -1203,10 +1203,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     under the served embedding model — are digested when they are read and read again after
     them, which catches a write that lands while the read runs. Each of those rows names the
     commit it was written at, and every one of those commits must be the head or in its
-    history: one `rev-list --count` against the head catches a write that had already landed
+    history: one `rev-list` against the head catches a write that had already landed
     before the read began, which is the N-1 shape, since N-1 flushes a round's chunk rows
     before its symbol and file rows. A commit the mirror does not hold is unverifiable and
-    counted as neither. The files are compared one way with the blobs the head's tree holds
+    counted as neither, and so is ancestry git cannot read (a head the mirror lacks). The files are compared one way with the blobs the head's tree holds
     at exactly the manifest's paths — a row whose path the tree does not hold, or whose blob
     differs, is another commit's file, and a tree path with no live row is one the index
     declines to hold (the denylist, a binary, a path outside the configured prefixes, a
