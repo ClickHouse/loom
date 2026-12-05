@@ -605,8 +605,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     ambiguous: bool = False
     # With `ambiguous`: up to 20 qualified names to pick from.
     candidates: list[str] = Field(default_factory=list)
-    # newest first: {pr_number, title, author, merged_at, is_revert, is_fix,
-    #  touches_symbol true|named|false|unknown, linked_issues[{number,title,state}],
+    # newest first: {pr_number, title, author, merged_at, merge_sha (when recorded),
+    #  is_revert, is_fix, touches_symbol true|named|false|unknown,
+    #  linked_issues[{number,title,state}],
     #  comments_on_symbol, qa{has_test, ci_result, first_release, caused[], names[]}}
     prs: list[dict[str, Any]] = Field(default_factory=list)
     # inline review comments inside the symbol's span, newest first (≤5)
