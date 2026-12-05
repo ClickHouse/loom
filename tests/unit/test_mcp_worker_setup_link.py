@@ -667,8 +667,11 @@ def test_the_ops_are_experimental_viewer_ops_refused_to_narrow_tokens() -> None:
 def test_an_unlink_names_a_reader_or_the_caller() -> None:
     body = {"org": "org", "namespace": "team", "name": "handbook"}
     assert WorkerUnlinkInput(**body).reader is None
-    with pytest.raises(ValueError):
-        WorkerUnlinkInput(**body, reader="")
+    assert WorkerUnlinkInput(**body, reader="Élodie@Example.test").reader == "Élodie@Example.test"
+    # Postgres text holds no NUL, so a control character is refused before any read.
+    for reader in ("", "bob\x00", "bob\nalice", "bob\x7f"):
+        with pytest.raises(ValueError):
+            WorkerUnlinkInput(**body, reader=reader)
     with pytest.raises(ValueError):
         WorkerLinkInput(**body, connection_id="not-a-uuid")
 

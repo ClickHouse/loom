@@ -27,6 +27,10 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+# A sign-in subject or email: Postgres text cannot hold a control character.
+_Subject = Annotated[
+    str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")
+]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 # The registry's source name rule, already in its stored form.
 _SourceName = Annotated[str, StringConstraints(pattern=f"^{SOURCE_NAME_RE.pattern}$")]
@@ -265,7 +269,7 @@ class WorkerUnlinkInput(BaseModel):
     org: _ScopeName = Field(description="Organization that owns the collection.")
     namespace: _ScopeName = Field(description="Collection the source is registered in.")
     name: _SourceName = Field(description="Name of the worker source.")
-    reader: _ScopeName | None = Field(
+    reader: _Subject | None = Field(
         default=None,
         description=(
             "Any verified spelling of the reader to unlink (sign-in subject or email); omit"
