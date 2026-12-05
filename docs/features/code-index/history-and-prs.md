@@ -256,8 +256,8 @@ values are tried in this order:
   `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
   `rationale:not_requested`, a section verdict such as `tests:partly_covered`, or
   `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
-  changed in the same PRs as the source (`pr_cooccurrence`): the claim says
-  `covered_by`, but a co-change does not show that the test runs the changed code.
+  changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
+  co-change does not show that the test runs the changed code.
 - `nothing_to_check`: the PR's source changes are blank lines in no function
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is

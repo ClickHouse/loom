@@ -660,8 +660,7 @@ def brief_verdict(
       (`<section>:<cause>`), `rationale` not served on this call
       (`rationale:not_requested`) or `unknown`, a claim, record or setting that did not
       decide (`<section>:<verdict>`), or a `covered_by` claim whose strongest evidence is
-      a test file that changed in the same PRs as the source
-      (`tests:cooccurrence_only:<n>`);
+      a test file that changed in a PR with the source (`tests:cooccurrence_only:<n>`);
     - `nothing_to_check`: the PR's source lines are all in no function and leave no
       cause (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
       language the call graph is not built for, `symbols:<verdict>`) is `unsettled`;
