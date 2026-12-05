@@ -290,12 +290,14 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
     from server.memory.store.rows import identity_key
 
     if pg.enabled():
-        after = None
-        while page := await pg_memory.live_heads_in(org, ns, after=after, limit=5000):
+        after, limit = None, 5000
+        while True:
+            page = await pg_memory.live_heads_in(org, ns, after=after, limit=limit)
             for r in page:
                 yield r
+            if len(page) < limit:
+                return
             after = identity_key(page[-1])
-        return
     async for r in stream_rows(
         ch,
         f"SELECT toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} FROM loom.memory FINAL "

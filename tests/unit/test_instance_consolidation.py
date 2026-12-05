@@ -519,7 +519,7 @@ def test_two_accounts_of_the_bundle_never_land_with_one_email() -> None:
 
 def test_the_map_names_only_what_the_bundle_holds_and_whom_a_namespace_can_name() -> None:
     rows = [_account("acme", "alice", "a@x"), _ns("acme", "team", "alice")]
-    target = TargetOrg({}, frozenset({"group:eng", "everyone", "carla"}))
+    target = TargetOrg({}, frozenset({"group:eng", "everyone", "carla", "user:9"}))
     typo = _plan(rows, target=target, rules={"namespaces": {"acme/teem": "skip"}})
     assert typo.problems == ["namespaces.acme/teem: names nothing in this bundle"]
     # A namespace is no subject: its entry belongs under namespaces.
@@ -527,6 +527,7 @@ def test_the_map_names_only_what_the_bundle_holds_and_whom_a_namespace_can_name(
     assert wrong.problems == ["subjects.acme/team: names nothing in this bundle"]
     for rules, named in (
         ({"subjects": {"acme/alice": "group:eng"}}, "group:eng"),  # an account onto one
+        ({"subjects": {"acme/alice": "user:9"}}, "user:9"),  # nor onto an end user
         ({"subjects": {"acme/bob@x": "everyone"}}, "everyone"),
     ):
         p = _plan(rows, subjects={"bob@x"}, target=target, rules=rules)
@@ -550,8 +551,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     async def held_in(
         org: str, ns: str, *, after: Any = None, limit: int = 5000, keys: Any = None
     ) -> Any:
-        # pages of two
-        return [h for h in heads if (after is None or h > after) and keys in (None, [h[3]])][:2]
+        return [h for h in heads if (after is None or h > after) and keys in (None, [h[3]])][:limit]
 
     sent: list[tuple[str, Any]] = []
 
@@ -566,6 +566,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "held_in", held_in)
+    monkeypatch.setattr(imp, "_PG_PAGE", 2)  # a full page reads on; a short one is the last
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
@@ -850,6 +851,9 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         ("n", "a", "erin", "s2", "k5", "2024", "active", "2026-06-01T00:00:00"),
         ("n", "a", "fay", "s1", "k6", "2025", "active", "", "2025-06-01T00:00:00"),  # redacted
         ("n", "a", "fay", "s2", "k6", "2024", "active"),
+        ("n", "a", "gus", "s1", "k8", "2025", "conflicted"),  # served, judged again
+        ("n", "-", "-", "-", "k7", "2023", "active", "", "", "definition"),  # namespace-wide
+        ("n", "a", "-", "-", "k7", "2025", "active"),  # leaves the definition be
     ]
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
@@ -857,7 +861,8 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
             identity = {"agent": agent, "user_id": user, "session_id": session}
             at = f"{year}-01-01T00:00:00" if year else None
             row = {"valid_at": at, "status": status}
-            row |= {k: v or None for k, v in zip(("expires_at", "redacted_at"), more, strict=False)}
+            extra = zip(("expires_at", "redacted_at", "memory_type"), more, strict=False)
+            row |= {k: v for k, v in extra if v}
             sink.write(_head(ns, key, memory_id=str(uuid.UUID(int=i)), **row, **identity))
     w.finish({"source": {"deployment_id": SOURCE}})
     policy = ""
@@ -888,12 +893,12 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     for policy, expected, counts in (
         (
             "newest_wins",
-            [5, 4, 7, 10, 12, 8],  # the row with no user first
+            [14, 5, 15, 4, 7, 10, 12, 13, 8],  # the definition, the rows with no user, the rest
             {"memories_the_target_holds": 2, "memories_not_live": 3, "memories_superseded": 2},
         ),
         (
             "auto_reinforce",
-            [0, 2, 3, 4, 5, 7, 10, 12, 8],
+            [0, 2, 3, 4, 5, 7, 10, 12, 13, 14, 15, 8],
             {"memories_not_live": 3, "memories_superseded": 1},
         ),
     ):
@@ -920,7 +925,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
-    assert written == [4, 7, 10, 12, 8]
+    assert written == [14, 15, 4, 7, 10, 12, 13, 8]
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -982,11 +987,21 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     assert counts == {"memories": 1, "memories_not_admitted": 1, "memories_the_target_holds": 2}
 
 
-async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> None:
+async def test_the_dry_run_names_a_memory_the_target_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The apply would stop at the same row at every run: the dry run builds each row it
     writes and names the ones the target refuses, but not a row it leaves out."""
     from server.cli import instance_import as imp
     from server.cli.instance_plan import Plan
+    from server.core import datetimes
+    from server.settings import settings
+
+    monkeypatch.setattr(datetimes, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
+    monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    # The target's sensitive retention window expires a medium row by anonymizing it.
+    monkeypatch.setattr(settings, "memory_sensitive_retention_days", 30)
+    monkeypatch.setattr(settings, "memory_sensitive_on_expire", "anonymize")
 
     late = "2200-01-01T00:00:00"  # past what a DateTime column holds
     w = BundleWriter(tmp_path / "b")
@@ -998,6 +1013,9 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> 
         sink.write(_head("team", "long", value='"héllo"', char_limit=7))
         sink.write(_head("team", "demoted", on_expire="demote", expires_at="2099-01-01T00:00:00"))
         sink.write(_head("team", "never", on_expire="demote"))  # never expires: nothing lost
+        # The target's window, on a row the source never expires or deletes at its expiry.
+        sink.write(_head("team", "window", sensitivity="medium"))
+        sink.write(_head("team", "deleted", sensitivity="medium", expires_at="2026-03-01T00:00:00"))
         sink.write(_head("team", "gone", valid_at=late, status="tombstoned"))  # left out
         sink.write(_head("team", "scrubbed", valid_at=late, redacted_at="2025-01-01T00:00:00"))
         sink.write(_head("team", "theirs", valid_at=late, user_id="alice"))  # a dropped user

@@ -391,7 +391,8 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         o.plan.namespaces.append(NsDecision(o.org, name, o.target_org, "", "skip"))
         return
     if rule is not None and rule.action == "map":
-        if _collection_only(rule.target) or rule.target not in o.target.subjects:
+        account = not (_collection_only(rule.target) or rule.target.startswith(USER))
+        if not account or rule.target not in o.target.subjects:
             o.problem(
                 f"subjects.{key}: {rule.target!r} is no account or grant subject of "
                 f"{o.target_org} on the target a namespace can name"

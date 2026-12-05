@@ -43,6 +43,7 @@ from server.cli.instance_plan import (
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
+from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.store.rows import key_in_namespace
 
 LANDED = "instance.import"
@@ -58,7 +59,7 @@ _CLEARED: dict[str, Any] = {
     "budget_alert_inbox": "",
 }
 # A row in any other state is history, not a fact a merge states again.
-_MERGED_STATUS = "active"
+_PG_PAGE = 5000  # Postgres heads per read
 
 
 def source_key(bundle: Bundle, org: str, name: str) -> str:
@@ -192,8 +193,9 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     already holds access there (a setting such as `LOOM_PLATFORM_ADMINS` names it, or it
     holds a grant, a namespace, a token or a task, as self-signup refuses it), a refusal
     this deployment cannot compile, a created namespace whose refusals would pass the regex
-    budget, a memory the target cannot store, an original missing from the bundle. Each is
-    added as a problem."""
+    budget, a memory the target cannot store or a merge would lose the expiry action of
+    (`_merge_problem`), an original missing from the bundle. Each is added as a
+    problem."""
     from fastapi import HTTPException
     from pydantic import ValidationError as ModelError
 
@@ -261,7 +263,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             continue
         try:
             row = _row(run, into, m)
-            if row is not None and (why := await _built(into, row, run.now)):
+            if row is not None and (why := await _merge_problem(into, row, run.now)):
                 p.problems.append(
                     f"{into.source_org}/{into.source} memory {m['memory_key']!r}: {why}"
                 )
@@ -285,12 +287,13 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 )
 
 
-async def _built(d: NsDecision, row: Any, now: datetime) -> str | None:
+async def _merge_problem(d: NsDecision, row: Any, now: datetime) -> str | None:
     """Build source row `row` as the apply writes it into `d`'s namespace, raising where the
-    target refuses it; what a merge would lose of it, as a problem."""
+    target refuses it; returns what a merge would lose of it, else None."""
     from server.core.errors import ValidationError
     from server.memory.api.models_bulk import _BulkSetEntry
     from server.memory.app import snapshot_rows as snap
+    from server.memory.app.expiry import DEFAULT_ACTION, effective_action
     from server.memory.app.sensitivity_level import decoded_text, resolve_level
     from server.memory.domain.sensitive_retention import sensitive_retention
     from server.settings import settings
@@ -299,18 +302,24 @@ async def _built(d: NsDecision, row: Any, now: datetime) -> str | None:
         if not _live(row, now):
             return None  # left out
         _BulkSetEntry.model_validate(entry := _bulk_entry(row))
-        # memory.bulk_set takes no expiry action: on a row that expires there it sets the
-        # one the target gives the level it grades, as it grades it.
-        level = await resolve_level(row.sensitivity, await decoded_text(json.dumps(entry["value"])))
-        expires, theirs, _ = sensitive_retention(
-            sensitivity=level, expires_at=row.expires_at, on_expire="", now=now, settings=settings
-        )
-        if expires is not None and (row.on_expire or "tombstone") != (theirs or "tombstone"):
-            return (
-                f"a merge expires it by {theirs or 'tombstone'!r}, not its own "
-                f"{row.on_expire!r} (memory.bulk_set takes no expiry action): land the "
-                "namespace as a created one, which keeps it"
+        # memory.bulk_set takes no expiry action. It gives the row the target's action
+        # for the sensitivity level it grades the row at: a source action other than
+        # deletion would be lost.
+        if row.expires_at is not None and (mine := effective_action(row)) != DEFAULT_ACTION:
+            text = await decoded_text(json.dumps(entry["value"]))
+            _, theirs, _ = sensitive_retention(
+                sensitivity=await resolve_level(row.sensitivity, text),
+                expires_at=row.expires_at,
+                on_expire="",
+                now=now,
+                settings=settings,
             )
+            if (theirs or DEFAULT_ACTION) != mine:
+                return (
+                    f"a merge expires it by {theirs or DEFAULT_ACTION!r}, not its own {mine!r} "
+                    "(memory.bulk_set takes no expiry action): land the namespace as a "
+                    "created one, which keeps it"
+                )
         # As memory.bulk_set measures it, which refuses the whole call.
         if (
             entry["char_limit"] is not None
@@ -734,7 +743,8 @@ async def _memories(run: _Run) -> None:
     one user's rows of a key, and the rows of a key with no user. There a write with no
     user also retires the named rows of its key written before it, and a named write
     retires none with no user, so the rows with no user are written first and both land,
-    as the source served them."""
+    as the source served them. A namespace definition, which no other write of its key
+    retires, is one group of its own and is written before them."""
     batch: dict[tuple[str, str], list[Any]] = {}
     exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], tuple[str, str, str]]] = {}
     scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], tuple[str, str, str]]] = {}
@@ -751,21 +761,21 @@ async def _memories(run: _Run) -> None:
         merged[k] += 1
         rank = (to_naive_utc(row.valid_at or row.created_at) or run.now, -i)
         group: tuple[Any, ...]
-        if t in run.reach:  # newest_wins: (target, user or None, key)
+        if t in run.reach and not is_namespace_definition(row):  # (target, user or None, key)
             user = None if is_anonymous_user(row.user_id) else row.user_id
             groups, group = scoped, (t, user, row.memory_key)
         else:
             groups, group = exact, (t, key_in_namespace(m))
         if group not in groups or rank > groups[group][0]:
             groups[group] = (rank, (*k, str(m["memory_id"])))
-    first = {ref for _, ref in exact.values()}
-    first |= {ref for (_, user, _), (_, ref) in scoped.items() if user is None}
+    alone = {ref for _, ref in exact.values()}  # under newest_wins, the definitions
+    first = {ref for (_, user, _), (_, ref) in scoped.items() if user is None}
     then = {ref for (_, user, _), (_, ref) in scoped.items() if user is not None}
-    won = Counter(ref[:2] for ref in first | then)
+    won = Counter(ref[:2] for ref in alone | first | then)
     for k, n in merged.items():
         if n > won[k]:
             run.count(run.by_source[k], "memories_superseded", n - won[k])
-    for wave in (first, then):  # a read each: what a merge writes is known once all is read
+    for wave in (alone, first, then):  # a read each: a merge's rows are known once all is read
         if wave:
             for m in run.bundle.records("memories"):
                 if (m["org"], m["namespace"], str(m["memory_id"])) in wave:
@@ -901,20 +911,24 @@ async def _held_keys(
         params["keys"] = keys
     held = {key_in_namespace(r) async for r in stream_rows(ch, sql, params)}
     after = None
-    while pg.enabled() and (
-        page := await pg_memory.held_in(org, namespace, after=after, keys=keys)
-    ):
+    while pg.enabled():
+        page = await pg_memory.held_in(org, namespace, after=after, limit=_PG_PAGE, keys=keys)
         held.update(page)
+        if len(page) < _PG_PAGE:
+            return held
         after = page[-1]
     return held
 
 
 def _live(m: Any, now: datetime) -> bool:
-    """Whether a merge carries source head `m`: an active row, not redacted (its value is
-    the placeholder, which no read serves), and not past its expiry at `now`, the run's
-    start, so every pass of a run decides it alike."""
+    """Whether a merge carries source head `m`: a row reads serve (active or conflicted,
+    which the target's admission judges again), not redacted (its value is the
+    placeholder, which no read serves), and not past its expiry at `now`, the run's start,
+    so every pass of a run decides it alike."""
+    from server.memory.domain.temporal_sql import SERVED_STATUSES
+
     return (
-        m.status == _MERGED_STATUS
+        m.status in SERVED_STATUSES
         and m.redacted_at is None
         and (m.expires_at is None or to_naive_utc(m.expires_at) > now)
     )

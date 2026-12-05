@@ -74,11 +74,13 @@ search once the embedding worker's next full pass embeds them
    loom instance import --bundle ./acme-bundle --map map.yaml --apply --expect-plan 5e25ef6da948b233
    ```
 
-6. Hand out the receipt's `set_up_again` list, and register the repositories and
-   knowledge sources the manifest's `left_behind` names. A source registered again
-   writes its documents again, and keeps them up to date. A recording source lists only
-   its last weeks of meetings, so its transcripts move with the bundle instead: they never
-   change once written, and the source leaves each address it finds held as it is.
+6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
+   and connected accounts, whichever namespaces the bundle selects), and register the
+   repositories and knowledge sources the manifest's `left_behind` names. A source
+   registered again writes its documents again, and keeps them up to date. A recording
+   source lists only its last weeks of meetings, so its transcripts move with the bundle
+   instead: they never change once written, and the source leaves each address it finds
+   held as it is.
 
 ## The map
 
@@ -120,26 +122,30 @@ subjects: # "<org>/<subject>": rule
   (its `created_at` where it has none), then the first in the bundle, lands, and the
   receipt counts the others as `memories_superseded`. Under `newest_wins` the rows with
   no user are written first, so a named row of the same key, which a later write with no
-  user would retire, lands beside them, as the source served both. Admission may still
-  mark a target row a merged one contradicts as conflicted, and retire one: under
-  `newest_wins`, a row that states the same attribute of the same subject with another
-  value, unless the merged row is the older statement by `valid_at`, and, with the
-  conflict resolver on, one it judges the merged row updates. The source's refusals that
-  reach the source namespace refuse the rows it brings, and none is stored on the
-  target's namespace. It writes live facts only: a row in another state, redacted, or
-  past its expiry when the run starts, is left out (one that expires before its write
-  lands with a one-second expiry), and pins and locks are not carried. A merged row's
-  `created_at` is the import's; its validity, expiry, sensitivity and evidence are the
-  source's. `memory.bulk_set` sets the expiry action the target gives a row's
-  sensitivity, so the dry run names a merged row that expires there whose own action
-  differs: land its namespace as a created one, which keeps it. The reason recorded for
-  an expiry is not carried. A created namespace's rows name their verifier and locker
-  under the mapped subject, and no one where the map drops or never planned it. A
-  document whose `source_uri` the target namespace holds or has held is left as it is,
-  read just before its write, and of two namespaces merged into one, the first in the
-  bundle brings an address both hold. Admission may decline a memory (a pinned peer, or
-  a restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
-  Per-type settings, policies and the guide land with a created namespace only.
+  user would retire, lands beside them, as the source served both. A namespace
+  definition, which no other write of its key retires, is written before them. Admission
+  may still mark a target row a merged one contradicts as conflicted, and retire one:
+  under `newest_wins`, a row that states the same attribute of the same subject with
+  another value, unless the merged row is the older statement by `valid_at`, and, with
+  the conflict resolver on, one it judges the merged row updates. The source's refusals
+  that reach the source namespace refuse the rows it brings, and none is stored on the
+  target's namespace. It writes the rows reads serve, active or conflicted (the target's
+  admission judges the pair again): a row in another state, redacted, or past its expiry
+  when the run starts, is left out (one that expires before its write lands with a
+  one-second expiry), and pins and locks are not carried. A merged row's `created_at` is
+  the import's; its validity, expiry, sensitivity and evidence are the source's. The
+  target's sensitive retention window applies to a merged row as to any write there, and
+  `memory.bulk_set` gives it the target's expiry action for the level it grades the row
+  at, so the dry run names a merged row the source expires by an action other than
+  deleting it when the target's differs: land its namespace as a created one, which
+  keeps it. The reason recorded for an expiry is not carried. A created namespace's rows
+  name their verifier and locker under the mapped subject, and no one where the map
+  drops or never planned it. A document whose `source_uri` the target namespace holds or
+  has held is left as it is, read just before its write, and of two namespaces merged
+  into one, the first in the bundle brings an address both hold. Admission may decline a
+  memory (a pinned peer, or a restatement it folds into a row): the receipt counts it as
+  `memories_not_admitted`. Per-type settings, policies and the guide land with a created
+  namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
