@@ -1484,10 +1484,17 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     before the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or
     the commands of a session that edits and then checks in one shell call
     (an inline script, `git diff --stat`, `sed`): text that names no test
-    runner (`startsRunner`), no pytest and no `||`, with `;` or a line's
-    end before the run's own command, not `&&`, `&`, a pipe or a
-    parenthesis (`startsNoRun`). A script that starts pytest under another
-    name is not told apart. Quotes are not read,
+    runner (`startsRunner`), no pytest, no `||` and nothing that ends the
+    shell where a command fails (`set -e`, `errexit`, `exit`), with `;` or
+    a line's end before the run's own command, not `&&`, `&`, a pipe or a
+    parenthesis, and a run that with what follows it closes no parenthesis
+    and no quote opened before it (`startsNoRun`): a run in a group that
+    waits on an earlier command (`edit && (git diff; pytest <file>)`) and
+    the text of a quoted argument (`git commit -m "fix; pytest <file>"`)
+    are noted as nothing. The text before the run is not read for an open
+    quote or parenthesis: an inline script holds its own. A script that
+    starts pytest under another name is not told apart, nor is a shell
+    that ends another way (`exec`). Quotes are not read,
     so a `|`, `;`, `&`, `<`, backquote or
     parenthesis inside one counts as if unquoted: a run piped into
     `grep -E "passed|failed"` and one with

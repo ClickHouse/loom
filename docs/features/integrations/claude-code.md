@@ -1773,8 +1773,13 @@ session's private state, by the file:
   then that command's. What may stand before the run is `cd`, `export`, `source` and `.`,
   or the commands of a session that edits and then checks in one shell call, such as
   `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`: they name
-  no test runner, no `pytest` and no `||`, and `;` or a line's end stands before the
-  run's own command, not `&&`, `&`, a pipe or a parenthesis.
+  no test runner, no `pytest`, no `||` and nothing that ends the shell where a command
+  fails (`set -e`, `errexit`, `exit`), and `;` or a line's end stands before the run's
+  own command, not `&&`, `&`, a pipe or a parenthesis. The run and what follows it close
+  no parenthesis and no quote opened before them: a run in a group that waits on an
+  earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
+  the text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`) count
+  as neither.
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the
@@ -1894,6 +1899,8 @@ What it does not do:
   result file of a run put in the background at once, of two paths or another selection
   of the test file, told apart from the run of a later command that prints its saved
   summary and whose own run outlives the call;
+- a run that never starts because the shell ends in a way the command's text does not
+  name, such as an `exec` before it, is kept as one that outlives its call;
 - the session keeps one run that outlives its call. A later one of another test file
   takes its place, and the earlier run is not counted. A later one of the same file and
   the other kind, whole after `-k` or `-k` after whole, drops both, since the earlier

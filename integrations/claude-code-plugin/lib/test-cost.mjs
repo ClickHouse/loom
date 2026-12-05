@@ -103,8 +103,8 @@ function ofFile(run, cost) {
   const file = run.file.split(path.sep).join("/");
   if (!cost.file) return false;
   if (cost.file.endsWith(".py")) return file.endsWith(`/${cost.file}`);
-  const folders = file.replace(/\.py$/, "").split("/");
-  return folders.some((_, at) => `${cost.classname}.`.startsWith(`${folders.slice(at).join(".")}.`));
+  const parts = file.replace(/\.py$/, "").split("/");
+  return parts.some((_, at) => `${cost.classname}.`.startsWith(`${parts.slice(at).join(".")}.`));
 }
 
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
