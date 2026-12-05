@@ -395,8 +395,9 @@ step's limit keeps what it finished. Each pass carries:
 
 - `errors`: the pass's failed source turns, which a fault can cause and the pass records
   in its own result. They are figures, not harness errors.
-- `timed_out`: the pass ran past its bound and was cancelled. `faults_on`: the faults
-  applied during the pass.
+- `timed_out`: the pass ran past its bound and was cancelled; its `errors` reads 0, and the
+  sources after the cancelled turn count as not reached. `faults_on`: the faults applied
+  during the pass.
 - `copies` and `checks`: the worker requests the sync made, each timed in Loom from its
   authority read to the check after the reply, with latency percentiles over the
   confirmed ones and a count per outcome: `confirmed`, `denied_upstream`, `denied`,
@@ -409,9 +410,9 @@ step's limit keeps what it finished. Each pass carries:
 - `pass_bound_marks`: turns that reached a pass bound. A turn is marked when the pass's
   time is spent, and stops there, or when the pass's document bound is spent while a copy
   is due, and goes on checking its stored copies. `sources_not_reached`: sources whose
-  turn never started, because the mirrored phase's time ran out first or the source's
-  lease could not be taken (which also counts in `errors`). `cut`: a pass with a
-  source not reached or a marked turn.
+  turn never started: the mirrored phase's time ran out first, another copy held the
+  source's lease (which `errors` does not count), taking the lease failed (which it does),
+  or the pass timed out. `cut`: a pass with a source not reached or a marked turn.
 - `listing`: sources whose recorded listing is younger than the stale window at the end of
   the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
   sources served at the previous pass and not at this one.

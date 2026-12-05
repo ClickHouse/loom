@@ -42,8 +42,8 @@ timed out, and no pass starts when one more such bound would end past the step, 
   refusal reason (`overloaded` is the worker's 429 or this process's channel share);
 - each source's turn: its status (`raised:<ExceptionName>` for one that raised), whether
   it reached a pass bound, its time, the copies it wrote and retired, and the listing it
-  recorded; a source with no turn in the pass is one the mirrored phase's time ran out
-  before, and a pass with such a source or a marked turn is cut;
+  recorded; a source with no turn in the pass is one whose turn never started (see
+  `not_reached`), and a pass with such a source or a marked turn is cut;
 - listing lapses: a source is served while its recorded listing is younger than
   `knowledge_source_acl_stale_seconds` at the pass's end; a lapse is a source that was
   served and is not;
@@ -378,8 +378,9 @@ def _worker_429(counts: dict[str, dict[str, int]]) -> int:
 def not_reached(record: PassRecord) -> int:
     """Sources whose turn never started: the mirrored phase's time ran out before them (it
     stops starting turns once its budget is spent, which `PassResult.cut` does not record),
-    or the source's lease could not be taken, which also counts in `errors`. A turn that
-    raised was reached and recorded."""
+    or another copy held the source's lease (not counted in `errors`) or taking it failed
+    (counted there), or the pass ran past its bound and the sources after the cancelled
+    turn never began. A turn that raised was reached and recorded."""
     return max(0, record.sources - len({t.source for t in record.turns}))
 
 
