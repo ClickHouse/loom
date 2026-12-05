@@ -1202,6 +1202,10 @@
               "body",
               "options"
             ],
+            "copy_rule_run": [
+              "body",
+              "options"
+            ],
             "copy_rule_set": [
               "body",
               "options"
