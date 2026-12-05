@@ -829,8 +829,13 @@ def test_the_supervisor_pass_reads_its_config_from_settings(
     monkeypatch.setattr(settings, "extraction_queue_lease_seconds", 120)
     monkeypatch.setattr(settings, "extraction_queue_max_attempts", 2)
     monkeypatch.setattr(settings, "extraction_queue_namespace_concurrency", 1)
+    monkeypatch.setattr(settings, "extraction_queue_prompt_cache_ttl", "5m")
     assert worker._config_from_settings() == worker.ExtractionQueueConfig(
-        max_batches_per_pass=5, lease_seconds=120, max_attempts=2, namespace_concurrency=1
+        max_batches_per_pass=5,
+        lease_seconds=120,
+        max_attempts=2,
+        namespace_concurrency=1,
+        prompt_cache_ttl="5m",
     )
 
 
@@ -971,6 +976,78 @@ async def test_a_replay_that_made_no_model_call_writes_no_ledger_row(
     _replaying(monkeypatch, ModelCallRefused("refused", hold_s=600.0, gateway_status=429))
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     assert (res.skipped, emitted) == (1, [])
+
+
+# ---------------------------------------------------------------- prompt cache lifetime
+
+
+class _Messages:
+    """Stands in for the shared HTTP client: records each Messages API request body."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def post(self, url: str, *, json: dict[str, Any], **_kw: Any) -> httpx.Response:
+        self.sent.append(json)
+        reply = {
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
+
+
+async def _replayed_and_inline_cache_controls(
+    monkeypatch: pytest.MonkeyPatch, cfg: worker.ExtractionQueueConfig
+) -> list[dict[str, str]]:
+    """The cache breakpoint of a model call one replay of a pass under `cfg` makes, then
+    of the same call made outside the worker."""
+    from server.llm import anthropic as anthropic_mod
+    from server.llm import traits
+    from server.memory.app.extract import handler as extract_handler_mod
+
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    http = _Messages()
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: http)
+    _ledger(monkeypatch)
+    ch = StubCH()
+    ch.query_all_returns = [[_session_row("org-a", "one", "s1")]]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    client = anthropic_mod.AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    async def _extracts(inp: Any, **_kw: Any) -> Any:
+        await client.complete("extraction instructions", "one session")
+        return SimpleNamespace(written=[1])
+
+    monkeypatch.setattr(extract_handler_mod, "handle_memory_set_from_messages", _extracts)
+    assert (await worker.run_pass(cfg)).done_count == 1
+    await client.complete("extraction instructions", "an inline call")
+    return [body["system"][0]["cache_control"] for body in http.sent]
+
+
+@pytest.mark.asyncio
+async def test_a_replays_model_call_asks_for_the_one_hour_cache_and_a_call_outside_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay that starts more than five minutes after the last one with the same prompt
+    prefix would write it again on the provider's five-minute default; every other caller
+    keeps that default."""
+    cfg = worker.ExtractionQueueConfig()
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
+        {"type": "ephemeral", "ttl": "1h"},
+        {"type": "ephemeral"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_configured_for_five_minutes_sends_no_lifetime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = worker.ExtractionQueueConfig(prompt_cache_ttl="5m")
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
+        {"type": "ephemeral"},
+        {"type": "ephemeral"},
+    ]
 
 
 # ---------------------------------------------------------------- held, backoff, TTL

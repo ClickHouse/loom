@@ -138,7 +138,7 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
         if auth is not None:
             gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org))
         admits, extra = await _gate_view(auth, org, home, gate)
-        named = [] if auth is None else named_claims(auth)
+        named = [] if auth is None else named_claims(auth, org)
         default = await _pick_default(auth, org, home, named, admits, extra)
         return default, [] if default else await readable_named_claims(auth, org, gate)
     except BackendUnavailableError:

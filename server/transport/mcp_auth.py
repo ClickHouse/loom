@@ -20,6 +20,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -66,9 +67,12 @@ def _not_accessible_result(
     *,
     assistant: bool = False,
     unverified: bool = False,
+    away: bool = False,
 ) -> dict[str, Any]:
     """A namespace the token may not read. `assistant`: the connection is the assistant
     toolset, which reaches neither loom_search nor loom_op, so neither is suggested.
+    `away`: the call names an org other than the caller's, where no default fills an
+    omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
     refusal asks for no grant: the caller may hold one and should retry. A plain
     namespace's refusal is the same either way."""
@@ -107,13 +111,17 @@ def _not_accessible_result(
                 ns,
             )
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
+    grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
+    omit = "Omit the namespace argument to use your default namespace"
     if assistant:
-        msg += (
-            f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
-            if collection
-            else " Omit the namespace argument to use your default namespace, or request a "
-            f"grant from the dashboard {DASHBOARD_REQUEST}."
-        )
+        if collection:
+            msg += (
+                f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
+            )
+        elif away:
+            msg += f" Request {grant}."
+        else:
+            msg += f" {omit}, or request {grant}."
     elif collection:
         # Never "omit the namespace": a write meant for the collection would land in the
         # default namespace instead.
@@ -122,16 +130,16 @@ def _not_accessible_result(
             f"collection.list (through loom_op) lists the collections you can read.{creator}"
         )
     else:
-        reads = (
-            "your namespaces and the collections you can read"
-            if knowledge_search_reads_collections()
-            else "your namespaces"
-        )
-        msg += (
-            f" Next: {NAMESPACE_NEXT}. Omit the namespace argument to use your default "
-            f"namespace (loom_search reads {reads}), or request a grant from the dashboard "
-            f"{DASHBOARD_REQUEST}.{creator}"
-        )
+        msg += f" Next: {NAMESPACE_NEXT}."
+        if away:
+            msg += f" Request {grant}.{creator}"
+        else:
+            reads = (
+                "your namespaces and the collections you can read"
+                if knowledge_search_reads_collections()
+                else "your namespaces"
+            )
+            msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
         return _refusal_body(msg, ns, next=NAMESPACE_NEXT)
     return _refusal_body(msg, ns)
 
@@ -442,9 +450,13 @@ async def _screen_tool_call(
     target_org = req_org or auth.org
     if not req_ns:
         return None
+    # No default fills an omitted namespace outside the caller's own org.
+    away = req_org not in (None, caller_org(auth))
 
     try:
-        return await _screen_namespace(req, tool_name, args, auth, target_org, req_ns, consumer)
+        return await _screen_namespace(
+            req, tool_name, args, auth, target_org, req_ns, consumer, away=away
+        )
     except WrongCellError as e:
         # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
         # 409 with no JSON-RPC frame and lose the batch's other answers.
@@ -510,10 +522,12 @@ async def _screen_namespace(
     target_org: str,
     req_ns: str,
     consumer: str,
+    *,
+    away: bool,
 ) -> dict[str, Any] | None:
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
-    the refusal, ledgered."""
+    the refusal, ledgered. `away`: the call names an org other than the caller's."""
     from server.transport import gates
 
     # A code call that omits `org` acts in the code plane's, as on HTTP: the org its
@@ -544,6 +558,7 @@ async def _screen_namespace(
                 req_ns,
                 assistant=consumer == ASSISTANT_CONSUMER,
                 unverified=given_unverified,
+                away=away,
             )
             unverified = given_unverified
         # The org the token may act in, as HTTP records the same refusal.

@@ -292,6 +292,7 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.publish": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.get": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.submit_results": "a runner records results; nothing to call",
 }
 
 

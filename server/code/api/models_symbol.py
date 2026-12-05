@@ -652,15 +652,16 @@ class CodeImpactOutput(_LessonsOut):
     # registry; the key is absent otherwise.
     impacted_symbols: list[dict[str, Any]]
     # The test files code.test_gate lists for the same change at its default depth (2,
-    # whatever `depth` the radius is walked at), at most 30, strongest evidence first:
-    # each row as a code.test_gate `tests` row ({test_path, why, evidence,
-    # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
-    # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
-    # definition; a test-map row of a seed or impacted path is `why: "test_map"`
-    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. At most
-    # four leads (`static_call` rows at two or more hops, `test_map` and `file_neighbor`
-    # rows) are listed beside the other rows; code.test_gate's `tests_unnamed` says how
-    # many more there are.
+    # whatever `depth` the radius is walked at), at most 30, strongest evidence first: each
+    # row as a code.test_gate `tests` row ({test_path, why, evidence, run, run_unknown,
+    # must_run}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path` or
+    # `callees` by `why`). A `coverage` or `static_call` row is about a seed definition; a
+    # test-map row of a seed or impacted path is `why: "test_map"` ({src_path, confidence});
+    # a `file_neighbor` row says nothing about a seed. At most four leads (`static_call`
+    # rows whose test uses no touched definition, itself or through a test helper,
+    # `test_map` and `file_neighbor` rows; the file named after an edited module is never
+    # one) are listed beside the other rows; code.test_gate's `tests_unnamed` says how many
+    # more there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
