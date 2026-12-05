@@ -63,6 +63,7 @@ async def test_each_channel_holds_the_copy_concurrency_in_its_sync_share(monkeyp
     async with open_worker_routes((route,)) as routes:
         channel = routes.get(route.worker_id)
         assert channel is not None
+        # Only the wiring is checked here; the share's behaviour is in test_mcp_worker_read.
         assert channel._slots["sync"] == 5
 
 

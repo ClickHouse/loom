@@ -411,6 +411,12 @@ class _Turn:
 
     async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> bool:
         reason, result = refusal.reason, self.result
+        if result.status != "ok":
+            # A request in flight beside it already ended the turn: that refusal stands, the
+            # copy stays unconfirmed for the next turn, and nothing is retired.
+            if not copy.stored:
+                self._retry_later(copy, asked, resource_word=False)
+            return False
         if reason == "denied":
             # Only the worker's report of the upstream's denial, under authority read again
             # just now, says the owner's account no longer reads the resource. A grant the
@@ -424,8 +430,7 @@ class _Turn:
                 result.fail("denied", "denied")
                 return False
             if copy.stored and result.status != "ok":
-                # A request in flight beside it already ended the turn, which retires
-                # nothing: the copy stays unconfirmed and the next turn asks again.
+                # The turn ended while this denial's authority was read again: keep the copy.
                 return False
             if copy.stored and await sync.retire(self.src, copy.uri):
                 result.removed += 1
@@ -562,6 +567,11 @@ class _Visits:
             task.cancel()
         if self.running:
             await asyncio.wait(self.running)
+        for task in self.running:
+            # A request that raised just before the cancel: read its error so it is not
+            # reported as never retrieved; the cancel is what ends the turn.
+            if task.done() and not task.cancelled():
+                task.exception()
         self.running.clear()
 
     async def finish(self) -> None:

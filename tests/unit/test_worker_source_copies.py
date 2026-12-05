@@ -1291,6 +1291,19 @@ async def test_a_refusal_that_ends_the_turn_starts_no_new_request(world, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_the_refusal_that_ended_the_turn_stands_against_a_later_one(
+    world, monkeypatch
+) -> None:
+    # doc:0 ends the turn; doc:1, in flight beside it, answers another refusal later.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "reconnect", "doc:1": "overloaded"}
+    result, _ = await world.turn(detail)
+    assert worker.started == ["doc:0", "doc:1"]
+    assert result.status == "reconnect" and not world.retired
+
+
+@pytest.mark.asyncio
 async def test_an_upstream_denial_beside_a_turn_ending_refusal_retires_nothing(
     world, monkeypatch
 ) -> None:
