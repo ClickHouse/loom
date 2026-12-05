@@ -674,7 +674,7 @@ async def _platform_covers(
 
     For a viewer check, a repository is a configured or snapshot entry (`code_entry`), so
     the read check of a member write (`member_writes`) stays the grant's. At writer or
-    above (a write, or a read's admin check), a write outside the token's `ns_write` claim
+    above (a write, or a read's admin check), a check outside the token's `ns_write` claim
     is not covered, and the registry row is read at the call; when that registry read
     fails it raises `ClassificationUnavailable`, which the gate answers with a 503 unless
     a grant admits the call. A blank, `-` or `*` org is no tenant. A third-party client's

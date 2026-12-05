@@ -506,7 +506,7 @@ def transports(repository, monkeypatch):
     write = replace(OPERATIONS_BY_NAME["memory.set"], handler=_write)
     monkeypatch.setattr(http, "ALL_OPERATIONS", [op, write])
     monkeypatch.setattr(http, "_emit_event", lambda *a, **kw: None)
-    monkeypatch.setattr(mcp_call, "_caller_defaults", AsyncMock())
+    monkeypatch.setattr(mcp_call, "_caller_defaults", AsyncMock(return_value=None))
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_code_files", op)
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_set", write)
     for mod in (mcp_call, mcp_outcome):
