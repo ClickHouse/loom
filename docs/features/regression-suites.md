@@ -151,7 +151,8 @@ suite's own page shows its keys, its prefixes and its cases; a case opens to its
 behaviour or rubric, its withdrawn statement and the origin runs the reader was served.
 
 **Retire…** in a suite's menu publishes the suite's current cases with nothing covered,
-as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. A suite
+as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. Its
+confirmation says that the results recorded for that revision stop counting. A suite
 published after the list was read is not retired, and the page reads the list again. The
 page does not create or edit a suite: publish it from a file.
 
@@ -296,7 +297,7 @@ the statement it withdraws, read from the revision the results name.
 Under the table the panel names each kind the suite holds no case of, and says what a
 pass does and does not say. Without a deciding set it says that a runner records
 results and links to [Record results from a runner](#record-results-from-a-runner). For
-a key no suite covers it says **No regression suite covers this key** and opens the
+a key no suite covers it says **No regression suite covers this key** and links to the
 Regression suites page.
 
 The panel decides nothing: both decisions work the same whatever it shows. When its

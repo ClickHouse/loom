@@ -4,7 +4,6 @@
 import { useId, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import type { Scope } from "../../api";
@@ -13,6 +12,7 @@ import type { SuiteCase } from "../../api/suites";
 import { NameBadge } from "../../components/AgentBadge";
 import { ExternalLink } from "../../components/ui/ExternalLink";
 import { ListTime } from "../../components/ui/ListTime";
+import { Loading } from "../../components/ui/Loading";
 import { SectionHeading } from "../../components/ui/SectionHeading";
 import { docsUrl } from "../../lib/docsLinks";
 import { errorLine } from "../../lib/errorWords";
@@ -23,18 +23,10 @@ import { useStore } from "../../lib/state";
 import { actorName } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
+import { CaseDetail, CaseToggle, KINDS, kindLabel, useOpenCases } from "./SuiteCase";
 
 /** The cases drawn before Show more. */
 const FIRST_SHOWN = 20;
-
-/** A case's kind in the words of the Regression suites page, in the order its counts are
- *  read. A kind this build does not hold shows under the server's name for it. */
-const KINDS: ReadonlyArray<[string, string]> = [
-  ["expect", "Expected answer"],
-  ["decline", "Should decline"],
-  ["must_not_state", "Must not state"],
-];
-const kindLabel = (kind: string) => KINDS.find(([k]) => k === kind)?.[1] ?? kind;
 
 /** How one arm of a case went; a word this build does not hold shows as the server sent it. */
 const OUTCOMES: Record<string, string> = { pass: "Passed", fail: "Failed", unavailable: "Could not run" };
@@ -118,11 +110,12 @@ export function ProposalChecks({
   if (reason || (read?.error != null && isOpAbsent(read.error))) return null;
   const results = read?.results ?? null;
   return (
-    <section aria-labelledby={heading} className="mt-4">
-      <SectionHeading id={heading} level={3} label="Suite checks" />
+    // The heading and the section's space come with the answer: until then nothing is
+    // drawn that a server without the read would take back.
+    <section aria-labelledby={read ? heading : undefined} className={read ? "mt-4" : undefined}>
+      {read && <SectionHeading id={heading} level={3} label="Suite checks" />}
       {/* Mounted before the read answers, so the state is announced when it does. */}
       <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-        {read === null && <span className="text-xs text-text-muted">Loading suite checks…</span>}
         {results && !results.covered && (
           <>
             <span>No regression suite covers this key.</span>
@@ -131,6 +124,8 @@ export function ProposalChecks({
         )}
         {results?.covered && <Headline results={results} />}
       </div>
+      {/* The loader takes its space when it shows, 300 ms into the wait. */}
+      {read === null && <Loading layout="inline" label="Loading suite checks" className="mt-4 empty:mt-0" />}
       {read?.error != null && (
         <p role="alert" className="m-0 text-sm">
           Couldn't load the suite checks: {errorLine(read.error, { read: true })}
@@ -184,13 +179,7 @@ const ROWS: ShowMoreRows<Row, HTMLDivElement> = {
  *  the suite does not check. Without a deciding set, who records one. */
 function Checks({ results, cases }: { results: SuiteResults; cases: SuiteCase[] }) {
   const ids = useId();
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const toggle = (id: string) =>
-    setOpen((was) => {
-      const next = new Set(was);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
+  const [open, toggle] = useOpenCases();
   const text = new Map(cases.map((c) => [c.case_id, c]));
   // A stable sort: cases of one rank keep the server's order, by id.
   const rows: Row[] = [...(results.cases ?? [])]
@@ -247,22 +236,7 @@ function Checks({ results, cases }: { results: SuiteResults; cases: SuiteCase[] 
                       label: (
                         <div className="min-w-0">
                           {c ? (
-                            <button
-                              type="button"
-                              data-case={result.case_id}
-                              aria-expanded={isOpen}
-                              aria-controls={isOpen ? panel : undefined}
-                              onClick={() => toggle(result.case_id)}
-                              className="flex min-h-6 min-w-0 cursor-pointer items-center gap-1 text-left font-mono text-xs text-text underline-offset-2 hover:underline pointer-coarse:min-h-11"
-                            >
-                              <Icon
-                                name={isOpen ? "chevron-down" : "chevron-right"}
-                                size="xs"
-                                aria-hidden="true"
-                                className="shrink-0"
-                              />
-                              <span className="min-w-0 break-all">{result.case_id}</span>
-                            </button>
+                            <CaseToggle caseId={result.case_id} open={isOpen} panel={panel} onToggle={toggle} />
                           ) : (
                             <span className="break-all font-mono text-xs">{result.case_id}</span>
                           )}
@@ -273,7 +247,7 @@ function Checks({ results, cases }: { results: SuiteResults; cases: SuiteCase[] 
                               {c.prompt}
                             </p>
                           )}
-                          {c && isOpen && <CaseText id={panel} suiteCase={c} />}
+                          {c && isOpen && <CaseDetail id={panel} suiteCase={c} />}
                         </div>
                       ),
                       overflowMode: "wrap" as const,
@@ -319,26 +293,5 @@ function Change({ change }: { change: string }) {
       Unchanged
       <span className="block text-xs text-text-muted">does not tell the two apart</span>
     </span>
-  );
-}
-
-/** What an open row adds under its prompt: what the answer must show, or the statement it
- *  must not make. */
-function CaseText({ id, suiteCase: c }: { id: string; suiteCase: SuiteCase }) {
-  return (
-    <div id={id} className="mt-2 space-y-2">
-      {c.expectation && <CaseField label="Expected behaviour or rubric">{c.expectation}</CaseField>}
-      {c.withdrawn && <CaseField label="Withdrawn statement">{c.withdrawn}</CaseField>}
-      {!c.expectation && !c.withdrawn && <p className={MUTED_LINE}>Nothing more is stored for this case.</p>}
-    </div>
-  );
-}
-
-function CaseField({ label, children }: { label: string; children: string }) {
-  return (
-    <div>
-      <div className="text-xs text-text-muted">{label}</div>
-      <p className="m-0 whitespace-pre-wrap text-sm wrap-anywhere">{children}</p>
-    </div>
   );
 }

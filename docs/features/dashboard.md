@@ -646,8 +646,10 @@ not-found state.
 
 **Retire…** in a row's menu asks first, then publishes the suite's cases with no key and
 no prefix, on the revision the row showed. The suite then covers nothing, and its cases
-stay stored until the namespace is erased. When the suite was published after the list
-was read, nothing is retired: the page says the suite changed and reads the list again.
+stay stored until the namespace is erased. The results recorded for the revision the row
+showed stop counting, and the confirmation says so. When the suite was published after
+the list was read, nothing is retired: the page says the suite changed and reads the list
+again.
 The page creates and edits no suite; that is done
 [from a file](regression-suites.md#maintain-a-suite-from-a-file).
 

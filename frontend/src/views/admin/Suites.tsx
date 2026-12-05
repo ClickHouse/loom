@@ -5,7 +5,7 @@ import { useId, useState } from "react";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
-import { getSuite, listSuites, retireSuite, type SuiteCase, type SuiteDetail, type SuiteHead } from "../../api/suites";
+import { getSuite, listSuites, retireSuite, type SuiteDetail, type SuiteHead } from "../../api/suites";
 import { NameBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -25,19 +25,11 @@ import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
+import { CaseDetail, CaseToggle, KINDS, kindLabel, useOpenCases } from "./SuiteCase";
 
 const PAGE = "Regression suites";
 /** The keys, or the prefixes, a list row names before it counts the rest. */
 const ROW_NAMES = 3;
-
-/** A case's kind in words, in the order the counts are read. A kind this build does not
- *  hold shows under the server's name for it. */
-const KINDS: ReadonlyArray<[string, string]> = [
-  ["expect", "Expected answer"],
-  ["decline", "Should decline"],
-  ["must_not_state", "Must not state"],
-];
-const kindLabel = (kind: string) => KINDS.find(([k]) => k === kind)?.[1] ?? kind;
 
 /** A suite that covers no key: retired. */
 const coversNothing = (s: Pick<SuiteHead, "memory_keys" | "memory_key_prefixes">) =>
@@ -131,7 +123,7 @@ function SuiteList() {
   const retire = async (row: SuiteHead) => {
     const ok = await confirmAction({
       title: `Retire ${row.suite}?`,
-      message: "This suite will cover no key. Its cases stay stored until the namespace is erased.",
+      message: `This suite will cover no key. Its cases stay stored until the namespace is erased. Results recorded for revision ${fmtInt(row.revision)} stop counting.`,
       confirmLabel: "Retire",
       danger: true,
     });
@@ -372,14 +364,8 @@ const CASE_HEADERS = [{ label: "Case" }, { label: "Kind", width: "150px" }, { la
 
 /** A suite's current revision: who wrote it, what it covers, and its cases. */
 function SuiteBody({ detail }: { detail: SuiteDetail }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [open, toggle] = useOpenCases();
   const panels = useId();
-  const toggle = (id: string) =>
-    setOpen((was) => {
-      const next = new Set(was);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
   return (
     <div className="space-y-5">
       <p className={MUTED_LINE}>
@@ -418,23 +404,7 @@ function SuiteBody({ detail }: { detail: SuiteDetail }) {
                 id: c.case_id,
                 items: [
                   {
-                    label: (
-                      <button
-                        type="button"
-                        aria-expanded={shown}
-                        aria-controls={shown ? panel : undefined}
-                        onClick={() => toggle(c.case_id)}
-                        className="flex min-h-6 min-w-0 cursor-pointer items-center gap-1 text-left font-mono text-xs text-text underline-offset-2 hover:underline pointer-coarse:min-h-11"
-                      >
-                        <Icon
-                          name={shown ? "chevron-down" : "chevron-right"}
-                          size="xs"
-                          aria-hidden="true"
-                          className="shrink-0"
-                        />
-                        <span className="min-w-0 break-all">{c.case_id}</span>
-                      </button>
-                    ),
+                    label: <CaseToggle caseId={c.case_id} open={shown} panel={panel} onToggle={toggle} />,
                     overflowMode: "wrap",
                   },
                   { label: kindLabel(c.kind) },
@@ -444,7 +414,7 @@ function SuiteBody({ detail }: { detail: SuiteDetail }) {
                         <p className={`m-0 whitespace-pre-wrap wrap-anywhere ${shown ? "" : "line-clamp-2"}`}>
                           {c.prompt}
                         </p>
-                        {shown && <CaseDetail id={panel} suiteCase={c} />}
+                        {shown && <CaseDetail id={panel} suiteCase={c} origin />}
                       </div>
                     ),
                     overflowMode: "wrap",
@@ -472,43 +442,6 @@ function Selection({ label, names }: { label: string; names: string[] }) {
           </li>
         ))}
       </ul>
-    </div>
-  );
-}
-
-/** What an open case row adds under its prompt: the expected behaviour or rubric, the
- *  withdrawn statement, and the origin runs the server served this caller, as text (a run
- *  of another namespace is not a link this page can promise opens). */
-function CaseDetail({ id, suiteCase: c }: { id: string; suiteCase: SuiteCase }) {
-  const origin = c.origin ?? [];
-  return (
-    <div id={id} className="mt-2 space-y-2">
-      {c.expectation && <CaseField label="Expected behaviour or rubric">{c.expectation}</CaseField>}
-      {c.withdrawn && <CaseField label="Withdrawn statement">{c.withdrawn}</CaseField>}
-      {origin.length > 0 && (
-        <div>
-          <div className="text-xs text-text-muted">Origin runs</div>
-          <ul aria-label="Origin runs" className="m-0 list-none p-0">
-            {origin.map((o) => (
-              <li key={`${o.namespace}/${o.run_id}`} className="break-all font-mono text-xs">
-                {o.namespace} / {o.run_id}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {!c.expectation && !c.withdrawn && origin.length === 0 && (
-        <p className="m-0 text-xs text-text-muted">Nothing more is stored for this case.</p>
-      )}
-    </div>
-  );
-}
-
-function CaseField({ label, children }: { label: string; children: string }) {
-  return (
-    <div>
-      <div className="text-xs text-text-muted">{label}</div>
-      <p className="m-0 whitespace-pre-wrap text-sm wrap-anywhere">{children}</p>
     </div>
   );
 }

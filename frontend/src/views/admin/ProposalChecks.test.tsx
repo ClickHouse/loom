@@ -39,7 +39,7 @@ const SUITE: SuiteDetail = {
       prompt: "How long does a customer have to ask for a refund?",
       expectation: "Thirty days from delivery.",
       withdrawn: "",
-      origin: [],
+      origin: [{ namespace: "team", run_id: "run-41" }],
     },
   ],
   written_by: "human:olga",
@@ -94,9 +94,24 @@ function show(answer: SuiteResults | Error) {
   return render(<ProposalChecks scope={SCOPE} memoryKey={KEY} contentSha256={HASH} />);
 }
 
+/** Renders the panel over a read that is still out; `answer` and `refuse` end it. */
+function showWaiting() {
+  let answer: (results: SuiteResults) => void = () => {};
+  let refuse: (error: Error) => void = () => {};
+  vi.mocked(readSuiteResults).mockReturnValue(
+    new Promise<SuiteResults>((resolve, reject) => {
+      answer = resolve;
+      refuse = reject;
+    }),
+  );
+  const { container } = render(<ProposalChecks scope={SCOPE} memoryKey={KEY} contentSha256={HASH} />);
+  return { container, answer, refuse };
+}
+
 /** The panel once its read has answered with a covering suite. */
 async function covered(): Promise<HTMLElement> {
-  const panel = screen.getByRole("region", { name: "Suite checks" });
+  // The heading that names the region is drawn with the answer.
+  const panel = await screen.findByRole("region", { name: "Suite checks" });
   await within(panel).findByText("finance");
   return panel;
 }
@@ -246,6 +261,8 @@ describe("ProposalChecks", () => {
     await userEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(within(row).getByText("Thirty days from delivery.")).toBeInTheDocument();
+    // The runs a case was written from are the Regression suites page's to show.
+    expect(within(row).queryByRole("list", { name: "Origin runs" })).toBeNull();
   });
 
   // Fails if a must_not_state case opens to nothing: its statement is what it checks.
@@ -273,12 +290,35 @@ describe("ProposalChecks", () => {
   });
 
   // Fails if a server a build behind, which does not serve the read, shows an error or a
-  // heading in the review.
+  // heading in the review, while the read is out or after it.
   it("draws no panel when the server lacks the read", async () => {
-    const { container } = show(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" }));
+    const { container, refuse } = showWaiting();
+    await waitFor(() => expect(readSuiteResults).toHaveBeenCalledTimes(1));
+    expect(container.textContent).toBe("");
+    expect(screen.queryByRole("heading")).toBeNull();
+    await act(async () => refuse(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" })));
     await waitFor(() => expect(container).toBeEmptyDOMElement());
-    expect(readSuiteResults).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if the heading or a line of the panel's own is drawn before the read answers, if
+  // a slow read shows no loader, or if the region that says the answer is mounted with it
+  // and so is not announced.
+  it("waits with nothing drawn, then a loader, and says the answer where it waited", async () => {
+    const { container, answer } = showWaiting();
+    expect(container.textContent).toBe("");
+    expect(screen.queryByRole("heading")).toBeNull();
+    const waiting = screen.getAllByRole("status");
+    // The loader holds back 300 ms, so a fast answer never flashes it.
+    const loader = await screen.findByText("Loading suite checks");
+    expect(loader.closest("[role='status']")).not.toBeNull();
+    expect(screen.queryByRole("heading")).toBeNull();
+
+    await act(async () => answer(NOT_COVERED));
+    const said = await screen.findByText("No regression suite covers this key.");
+    expect(waiting).toContain(said.closest("[role='status']"));
+    expect(screen.getByRole("heading", { name: "Suite checks" })).toBeInTheDocument();
+    expect(screen.queryByText("Loading suite checks")).toBeNull();
   });
 
   // Fails if a failed read looks like a key no suite covers, or like a pass.
@@ -302,7 +342,7 @@ describe("ProposalChecks", () => {
   // Fails if a key outside every suite reads as checked, or the panel reads case text for it.
   it("says that no suite covers the key, and links to the suites", async () => {
     show(NOT_COVERED);
-    const panel = screen.getByRole("region", { name: "Suite checks" });
+    const panel = await screen.findByRole("region", { name: "Suite checks" });
     expect(await within(panel).findByText("No regression suite covers this key.")).toBeInTheDocument();
     expect(within(panel).queryByText(PASS_SAYS)).toBeNull();
     expect(getSuiteAt).not.toHaveBeenCalled();
