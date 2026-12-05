@@ -479,7 +479,7 @@ async def handle_knowledge_reports_get(
     target = await _target_now(row, publish=True)
     readable = target is not None
     changed = _changed(row, target)
-    # A mirrored copy's access list changes with its revisions: reading it now proves
+    # A mirrored copy's access list can change with each revision: reading it now proves
     # access to the reported revision only while the copy still holds that revision.
     quotable = readable and not (row["target_copy"] and changed)
     # The reporter wrote the address; anyone else reads it only if they may know of it.

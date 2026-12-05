@@ -81,7 +81,7 @@ class KnowledgeReportsSubmitOutput(BaseModel):
 
 class KnowledgeReportsGetInput(BaseModel):
     """One report, with the problem, the suggested correction and the evidence, when you
-    can read its target."""
+    can read its target. A mirrored document's words need the revision it reports."""
 
     org: str
     namespace: str
