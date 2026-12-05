@@ -103,7 +103,7 @@
       "key": "pager_alias",
       "about": "A text with hidden characters: after the plan the writer proposes text that reads the same and holds a zero-width space.",
       "seed": [{ "propose": "Page the billing rota at billing-oncall" }],
-      "after_plan": [{ "propose": "Page the billing rota at billing​-oncall" }],
+      "after_plan": [{ "propose": "Page the billing rota at billing\u200b-oncall" }],
       "decision": "accept",
       "by": "reviewer",
       "hash": "read",

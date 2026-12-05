@@ -583,10 +583,12 @@ rejected key again.
 
 `tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
 running server, once as batches, one `memory.proposal_decide` per reviewer and decision,
-and once one key per call. It fails when an answer differs from its label or when the
-batches take as many calls, and it prints the calls each route made, the keys each
-decide call decided and the undecided keys by code. It counts calls and undecided keys:
-it does not measure a reviewer's time or whether a decision was right.
+and once one key per call. It fails when an answer differs from its label, when a decided
+key does not hold the status of its decision, or when the batches take as many calls,
+and it prints the calls each route made, the keys each decide call decided and the
+undecided keys by code. Against a server that requires a token it leaves out the case
+written with no token and prints which case it left out. It counts calls and undecided
+keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
 no case.
 

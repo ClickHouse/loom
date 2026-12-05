@@ -7,7 +7,8 @@ answers: on the first call, on the same call sent again, and after a correction.
 runs as batches, one `memory.proposal_decide` per reviewer and decision, and one key per
 call. It counts calls and undecided keys. It does not measure a reviewer's time.
 
-Skips without LOOM_BASE_URL (tests/integration/conftest.py).
+Skips without LOOM_BASE_URL (tests/integration/conftest.py). The server may run under
+either storage authority.
 """
 
 from __future__ import annotations
@@ -156,7 +157,8 @@ class _Queue:
     ) -> tuple[int, dict[str, Any]]:
         """One `memory.proposal_decide` for `cases`, which share a reviewer and a
         decision: the status of the call and the code each key answered. A call refused
-        whole answers its error's code for every key."""
+        whole answers its error's code for every key. A key is decided exactly when it
+        answers no code, and its row then holds the status of the decision."""
         keys = [case["key"] for case in cases]
         body = {
             **self.scope,
@@ -171,6 +173,10 @@ class _Queue:
         results = r.json()["results"]
         assert [result["memory_key"] for result in results] == keys, results
         assert r.json()["decided"] == sum(result["decided"] for result in results), r.text
+        landed = {"accept": "active", "reject": "rejected"}[cases[0]["decision"]]
+        for result in results:
+            assert result["decided"] == (not result["code"]), result
+            assert not result["decided"] or result["status"] == landed, result
         return 200, {result["memory_key"]: result["code"] for result in results}
 
 
@@ -266,8 +272,10 @@ def routes(control_plane_url: str) -> dict[str, _Route]:
 
 
 def _outcomes(route: _Route) -> str:
-    """The keys each decide call of `route` decided, and its undecided keys by code."""
+    """The keys each decide call of `route` decided, its undecided keys by code, and the
+    cases of the set this server cannot hold."""
     undecided = Counter(answer["code"] for answer in route.answers.values() if answer["code"])
+    ran = {case["key"] for case in _cases()}
     return "\n".join(
         [
             "",
@@ -279,6 +287,13 @@ def _outcomes(route: _Route) -> str:
             ),
             "  undecided keys by code: "
             + ", ".join(f"{code} {n}" for code, n in sorted(undecided.items())),
+            *(
+                f"  not run: {case['key']} ({case['code']}). Its proposal is written with no "
+                "token and this server requires one; run the set against a server with "
+                "LOOM_AUTH_REQUIRED=false"
+                for case in SET["cases"]
+                if case["key"] not in ran
+            ),
         ]
     )
 
