@@ -23,7 +23,7 @@ Under the Postgres authority (the server's `/v1/health` says so) a document's he
 row in Postgres, which only a write through the server makes, and a check reads the
 heads of what it cites. The 200 documents the scenarios cite are then written with
 `knowledge.add`, which also chunks them and embeds them with the server's embedder, and
-the rest directly: run it against a server on the fake or a local embedder. Their heads
+the rest directly. Run it against a server on the fake or a local embedder. Their heads
 and chunks stay when the run ends: use stores you will discard.
 
     PYTHONPATH=$PWD .venv/bin/python bench/knowledge_citations_cost.py \\
