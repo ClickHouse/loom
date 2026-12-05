@@ -500,14 +500,16 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` and
 `knowledge.citations.check` aside, and the admin reads `knowledge.suites.get` and
 `knowledge.suites.list`), `knowledge.citations.check`, `knowledge.add`,
-`code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete` and
-`default` (`server/core/ratelimit.py`, `DEFAULT_LIMITS`). Three tiers must all admit it:
+`code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
+`source.worker.poll` (`knowledge.source.worker.claim`), `source.worker.write`
+(`knowledge.source.worker.commit`) and `default` (`server/core/ratelimit.py`,
+`DEFAULT_LIMITS`). Three tiers must all admit it:
 
-| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                                                                                     |
-| --------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `default` 50 / 10 |
-| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget                                                                                                                                                                                                                       |
-| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                   |
+| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                  |
+| --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `default` 50 / 10 |
+| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget; `source.worker.poll` 200 / 40 and `source.worker.write` 200 / 20, since each agent polls its own namespace                                                                                                                                                                        |
+| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                |
 
 - The limits are deployment-wide targets: each process holds the limit divided by
   the live serving replicas in `loom.instances` (at least `LOOM_REPLICA_COUNT`, which
@@ -523,6 +525,9 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
+- `knowledge.source.worker.claim` names no namespace: it draws its buckets on the
+  calling agent's own namespace, and its 429 carries `Retry-After` and
+  `detail.retry_after_s` without the `X-RateLimit-*` headers.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).

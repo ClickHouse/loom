@@ -1064,6 +1064,14 @@
               "body",
               "options"
             ],
+            "source_worker_claim": [
+              "body",
+              "options"
+            ],
+            "source_worker_commit": [
+              "body",
+              "options"
+            ],
             "source_worker_enroll": [
               "body",
               "options"

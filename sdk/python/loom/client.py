@@ -1722,6 +1722,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.update", body, **options),
         )
 
+    async def source_worker_claim(
+        self, body: _ops.KnowledgeSourceWorkerClaimBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerClaimOutput:
+        """`knowledge.source.worker.claim`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerClaimOutput",
+            await self._agent.call("knowledge.source.worker.claim", body, **options),
+        )
+
+    async def source_worker_commit(
+        self, body: _ops.KnowledgeSourceWorkerCommitBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerCommitOutput:
+        """`knowledge.source.worker.commit`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerCommitOutput",
+            await self._agent.call("knowledge.source.worker.commit", body, **options),
+        )
+
     async def source_worker_accounts(
         self, body: _ops.KnowledgeSourceWorkerAccountsBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerAccountsOutput:

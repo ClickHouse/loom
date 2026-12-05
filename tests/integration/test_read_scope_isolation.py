@@ -314,6 +314,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
         "fingerprint": "a" * 64,
+        # A worker's claim: the gate refuses it before its handler runs, so no source
+        # need be assigned.
+        "readers": ["pages"],
+        "profile_digests": ["a" * 64],
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
