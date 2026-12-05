@@ -1776,7 +1776,11 @@ session's private state, by the file:
   no test runner, no `pytest` and nothing that ends the shell where a command fails
   (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and `set -u -e`),
   and `;` or a line's end stands before the run's own command, not `&&`, `||`, `&`, a
-  pipe or a parenthesis. A line's end after `&&`, `||`, `&` or a pipe joins the run to
+  pipe or a parenthesis. The `;` is one the shell reads: a run after `\;`, or after a
+  `#` that starts a word on its line ahead of the line's first quote, counts as neither
+  (`git diff --stat # then; pytest tests/test_big.py` holds a comment and no run). A
+  `#` after a quote may be an argument's, as in `sed -i '5a\  # note' src/parser.py`,
+  and decides nothing. A line's end after `&&`, `||`, `&` or a pipe joins the run to
   that command too, with or without a comment between them (`git diff --stat &&` on the
   line above the run), and so does one at the end of a line that holds `<<`:
   `git apply <<'P' &&` joins the run after the patch to `git apply`. Where a heredoc ends
@@ -1798,10 +1802,12 @@ printed it: `tail -5 out.txt; pytest tests/test_big.py` shows the summary of the
 that wrote `out.txt`, and where its own run outlives the call, the result file read with
 it is that earlier run's. That file was written before the command's own run began,
 and a run that ended in its call writes the file as the call returns. So where other
-commands than `cd`, `export`, `source` and `.` stand before the run, the result file is
-the command's only when it was written no more than 10 s before the hook read it. A
-command that is the run alone prints no summary line but its own, and its result file
-has no such bound.
+commands than `cd`, `export`, `source` and `.` stand before the run (a comment line
+counts as one), the result file is the command's only when it was written no more than
+10 s before the hook read it. A command that is the run alone prints no summary line but
+its own, and its result file has no such bound. Neither has the result file of a run
+with only `cd`, `export`, `source` and `.` before it, which is taken as the command's
+own.
 
 A case that a data-driven suite reads from a data file names that file in the result
 file, not the test file that collected it. Such a case is in the command's test file
@@ -1914,7 +1920,9 @@ What it does not do:
   unread, where a command prints that run's saved summary and its call returns within
   10 s of the time the file was written;
 - a run that never starts because the shell ends in a way the command's text does not
-  name, such as an `exec` before it, is kept as one that outlives its call;
+  name, such as an `exec` before it, is kept as one that outlives its call. So is a run
+  in a comment that starts after a quote on its line
+  (`echo 'done' # then; pytest tests/test_big.py`);
 - the session keeps one run that outlives its call. A later one of another test file
   takes its place, and the earlier run is not counted. A later one of the same file and
   the other kind, whole after `-k` or `-k` after whole, drops both, since the earlier

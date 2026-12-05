@@ -1366,25 +1366,35 @@ const onlySetsUp = (head) =>
 // <file>`). The text names nothing that ends the shell where a command
 // fails: `exit`, `errexit`, or a `set` with `-e` in any of its flag words
 // (`set -u -e`), read within 64 characters of the `set` so that a long line
-// costs time in proportion to its length. Nor does `tail`, the run and what
-// follows it, close a parenthesis or a quote it did not open: the run is
-// then in a group that may wait on an earlier command (`edit && (git diff;
-// pytest <file>)`), or is the text of a quoted argument (`git commit -m
-// "fix; pytest <file>"`). The text before the run is not read for either,
-// since an inline script holds quotes and parentheses of its own. A script
-// that starts pytest under another name is not told apart, nor is a shell
-// that ends another way (`exec`). The text is read once from the run
-// backwards and once line by line, so a long one (an inline script of blank
-// lines) costs time in proportion to its length.
+// costs time in proportion to its length. The shell reads the `;` before
+// the run: no backslash stands before it, and no `#` that starts a word
+// stands before the run on its line, where the run would be a comment's text
+// (`git diff --stat # then; pytest <file>`). Quotes are not read, so the
+// line is read up to its first one: a `#` after it may be an argument's
+// (`sed -i '5a\  # note' src/parser.py; pytest <file>`), and a comment that
+// starts there is not told apart. Nor does `tail`, the run and what follows
+// it, close a parenthesis or a quote it did not open: the run is then in a
+// group that may wait on an earlier command (`edit && (git diff; pytest
+// <file>)`), or is the text of a quoted argument (`git commit -m "fix;
+// pytest <file>"`). The text before the run is not read for an open
+// parenthesis or quote, since an inline script holds quotes and parentheses
+// of its own. A script that starts pytest under another name is not told
+// apart, nor is a shell that ends another way (`exec`). The text is read
+// once from the run backwards and once line by line, so a long one (an
+// inline script of blank lines) costs time in proportion to its length.
 const ENDS_SHELL = /\bset[ \t](?:[^;&|\n]{0,64}?[ \t])?-\w*e|errexit|\bexit\b/;
 // A line that ends in `&&`, `||`, `&` or a pipe, with or without a comment
 // after it: the command it holds goes on with the next one.
 const JOINS = /[&|][ \t]*(?:#[^\n]*)?$/;
+// A `#` that starts a word, and with it a comment to the line's end.
+const COMMENT = /(?:^|[\s;&|()])#/;
 const startsNoRun = (head, tail) => {
   // Where the run's simple command starts, and the last line before it that
   // is no comment, up to the end of its last command.
   const start = head.length - head.split(/[;&|(\n]/).pop().length;
   if (!/[;\n]/.test(head[start - 1] || "")) return false;
+  if (head[start - 2] === "\\" || COMMENT.test(head.slice(head.lastIndexOf("\n") + 1).split(/['"]/, 1)[0]))
+    return false;
   const before = head.slice(0, start).replace(/^[ \t]*#[^\n]*$/gm, "");
   let end = before.length;
   while (end > 0 && /[;\s]/.test(before[end - 1])) end -= 1;
@@ -1459,7 +1469,8 @@ const counted = (line, kinds) =>
  * the folder of the one `cd` before the run, "" for none. `whole` is false for
  * a run filtered with `-k`. `first` is false where a command that is no set-up
  * stands before the run (`startsNoRun`): it may have printed a line the output
- * shows. `seconds` is what pytest's last line in the visible
+ * shows. A comment line above the run is read as such a command
+ * (`onlySetsUp`). `seconds` is what pytest's last line in the visible
  * `output` shows (`LAST_LINE`), read without its colours. `cases` is the
  * cases that line counts, all but the deselected: the result file's `tests`,
  * but for a case whose teardown raised an error, which the line counts twice
@@ -1484,8 +1495,9 @@ const counted = (line, kinds) =>
  * line and the result file are then that command's. What may stand before
  * the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or commands
  * that name no test runner and nothing that ends the shell, and are followed
- * by `;` or a line's end, before a run that closes no parenthesis and no
- * quote of theirs (`startsNoRun`).
+ * by `;` or a line's end that the shell reads (no `;` after a backslash, or
+ * in a comment that starts before any quote of its line), before a run that
+ * closes no parenthesis and no quote of theirs (`startsNoRun`).
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run

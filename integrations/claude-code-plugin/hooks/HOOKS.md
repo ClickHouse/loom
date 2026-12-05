@@ -1488,7 +1488,13 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     shell where a command fails (`exit`, `errexit`, a `set` with `-e`
     among its flags, as `set -e` and `set -u -e`), with `;` or a line's
     end before the run's own command, not `&&`, `||`, `&`, a pipe or a
-    parenthesis, no `&&`, `||`, `&` or pipe at the end of the last line
+    parenthesis, that `;` one the shell reads (none after a backslash,
+    and no `#` that starts a word before the run on its line, ahead of
+    the line's first quote: `git diff --stat # then; pytest <file>` holds
+    a comment and no run; quotes are not read, so a `#` after one may be
+    an argument's, as in `sed -i '5a\  # note' src/parser.py`, and a
+    comment that starts there is not told apart), no `&&`, `||`, `&` or
+    pipe at the end of the last line
     before it that is no comment, a comment after the operator aside
     (`edit &&`, then `# check`, then the run), no line that holds `<<`
     and ends in one of those operators (`git apply <<'P' &&` joins the run
@@ -1536,11 +1542,14 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     read with it is that earlier run's too. That report was written
     before the command's own run began, and a run that ended in its call
     writes the report as the call returns. So for a run that a command
-    which is no set-up stands before, the report is the command's only
-    when it was written no more than 10 s before the hook read it
-    (`OWN_REPORT_MS` in lib/test-cost.mjs). A command that is the run
-    alone, or has only `cd`, `export`, `source` and `.` before it, prints
-    no line but its own, and its report has no such bound. The first case
+    which is no set-up stands before, or a comment line, which is read
+    as one, the report is the command's only when it was written no more
+    than 10 s before the hook read it (`OWN_REPORT_MS` in
+    lib/test-cost.mjs). A command that is the run alone prints no line
+    but its own, and its report has no such bound. Neither has the
+    report of a run with only `cd`, `export`, `source` and `.` before it:
+    it is taken as the command's own, whatever a file that `source` or
+    `.` read printed. The first case
     is in the file where its `file`
     attribute names it from pytest's root. A case that a data-driven suite
     reads from a data file names that file, which is no Python file: it is

@@ -263,8 +263,14 @@ test("a run that follows commands which name no test runner is a file run", () =
   assert.deepEqual(fileRun(`git diff --stat; # check the edit\npytest ${FILE}`), whole);
   // A comment line alone above the run is read as a command that is no set-up.
   assert.deepEqual(fileRun(`# check the parser\npytest ${FILE}`), whole);
-  // A `#` inside a word starts no comment.
+  // A `#` inside a word starts no comment, and one after a quote of the
+  // run's line may be an argument's: an edit that inserts a comment.
   assert.deepEqual(fileRun(`grep -c '^#' src/parser.py; echo $#; pytest ${FILE}`), whole);
+  const inserts = "sed -i '5a\\        # Keep the prefix.\\n        self.count = 0' src/parser.py";
+  assert.deepEqual(fileRun(`cd pkg; ${inserts}; git diff --stat; python -m pytest -q -n4 ${FILE} 2>&1 | tail -5`), {
+    ...whole,
+    dir: "pkg",
+  });
   // A long text before the run is read in time linear in its length: without
   // that, 80,000 blank lines cost seconds of CPU. Each filler stands after a
   // command that is no set-up, so the text is read as commands that start no
