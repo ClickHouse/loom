@@ -104,10 +104,10 @@ async def test_skill_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "not reviewed" in unserved.notice and NAMES in unserved.notice
     assert unserved.binding.writable is True
 
-    for missing in (
+    for unbound in (
         await _get(VIEWER, "no-such-skill"),
         await _get(VIEWER, "loom", kind="builtin"),
         await _get(ALICE, "loom-memory", kind="builtin"),
     ):
-        assert missing.binding == SkillBinding() == SkillBinding(namespace="", writable=False)
-        assert NAMESPACE_TOKEN not in missing.notice
+        assert unbound.binding == SkillBinding() == SkillBinding(namespace="", writable=False)
+        assert NAMESPACE_TOKEN not in unbound.notice

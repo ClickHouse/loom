@@ -37,8 +37,9 @@ async def _check(files: list[SkillFile], namespace: str = NAMESPACE) -> list[Ski
 
 
 async def test_skill_literal_namespace_finding(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the name inside a longer word is reported, a whole-word occurrence is
-    missed, the finding refuses a save, or a three-character name is searched."""
+    """Fails when the name inside a longer word or inside the token is reported, a
+    whole-word occurrence is missed, the finding refuses a save, or a three-character
+    name is searched."""
     assert len(NAMESPACE) == 4
     longer = _skill(
         f"The work{NAMESPACE} keeps {NAMESPACE}ping lists, a {NAMESPACE}-floor, "
@@ -66,6 +67,10 @@ async def test_skill_literal_namespace_finding(monkeypatch: pytest.MonkeyPatch) 
 
     # The token, and no name written out: nothing to report.
     assert await _check([_skill(f"Save the tag to {NAMESPACE_TOKEN}.\n")]) == []
+    # The token spells `loom` as a whole word. In the namespace of that name the token is
+    # no place, and the name written out beside it on the line is one.
+    in_loom = _skill(f"Save the tag to {NAMESPACE_TOKEN}.\nNot to loom, to {NAMESPACE_TOKEN}.\n")
+    assert _places(await _check([in_loom], namespace="loom")) == [("SKILL.md", 7)]
     # A name under four characters is too often a word of its own.
     assert _places(await _check([_skill("Ask ops before you deploy.\n")], namespace="ops")) == []
     # The rules alone name no namespace, so they report none.

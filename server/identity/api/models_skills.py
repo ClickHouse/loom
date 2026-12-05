@@ -292,8 +292,8 @@ class SkillGetOutput(BaseModel):
     # this server serves the skill (`mentor.guide`, the MCP skills extension, or not at
     # all while `mcp_skills_enabled` is off), never what a client loaded. For a
     # namespace's skill, the answered revision's state, and when its text holds
-    # `{{loom.skill_namespace}}`, the namespace that names and whether the caller may
-    # write there.
+    # `{{loom.skill_namespace}}`, the namespace the token names and whether the caller
+    # may write there.
     notice: str = ""
     # What `{{loom.skill_namespace}}` means for this caller, as `{namespace, writable}`.
     # The text below is served as stored, with the token in it.

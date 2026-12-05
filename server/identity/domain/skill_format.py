@@ -347,9 +347,10 @@ def _check_literal_namespace(
         if namespace not in text:
             continue
         # A line at a time: the cost stays in proportion to the text, however often a
-        # line holds the name.
+        # line holds the name. The token is blanked first: it spells `loom` as a whole
+        # word, which is a namespace's name too.
         for number, line in enumerate(text.split("\n"), start=1):
-            if not word.search(line):
+            if not word.search(line.replace(NAMESPACE_TOKEN, " ")):
                 continue
             notes.find(
                 "literal_namespace",
