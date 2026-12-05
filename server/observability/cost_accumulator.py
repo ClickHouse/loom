@@ -159,8 +159,8 @@ CACHE_READ_PER_1K_OVERRIDE: dict[str, float] = {
     "claude-mythos-5-1": 0.00025,
     "claude-opus-5-5": 0.0002,
     "claude-sonnet-5-5": 0.0001,
-    # The 4.1 family reads cached tokens at 0.25x and the 5.x family at 0.1x
-    # of the input rate (list page) — flat per-1k figures here.
+    # GPT-4.1 reads cached tokens at 0.25x and GPT-5.x at 0.1x of the input
+    # rate (list page) — flat per-1k figures here.
     "gpt-4.1": 0.0005,
     "gpt-4.1-mini": 0.0001,
     "gpt-4.1-nano": 0.000025,
