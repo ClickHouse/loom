@@ -216,6 +216,8 @@ OpName = Literal[
     "knowledge.source.update",
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
+    "knowledge.source.worker.put",
+    "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
@@ -636,6 +638,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.update",
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
+    "knowledge.source.worker.put",
+    "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
@@ -3001,6 +3005,30 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         1000,
         True,
+        False,
+    ),
+    "knowledge.source.worker.put": OpSpec(
+        "knowledge.source.worker.put",
+        "KnowledgeSourceWorkerPutInput",
+        "KnowledgeSourceWorkerPutBody",
+        "KnowledgeSourceWorkerPutOutput",
+        False,
+        "writer",
+        "experimental",
+        3000,
+        False,
+        False,
+    ),
+    "knowledge.source.worker.stored": OpSpec(
+        "knowledge.source.worker.stored",
+        "KnowledgeSourceWorkerStoredInput",
+        "KnowledgeSourceWorkerStoredBody",
+        "KnowledgeSourceWorkerStoredOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        False,
         False,
     ),
     "knowledge.source.worker_accounts": OpSpec(
@@ -13271,7 +13299,7 @@ class KnowledgeSourceRotateOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceSyncNowInput(TypedDict, total=False):
-    "Record a request to sync one document source in its sync state: the sync"
+    "Record a request to sync one document source in its sync state. Nothing is"
 
     org: Required[str]
     namespace: Required[str]
@@ -13280,7 +13308,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
-    "Record a request to sync one document source in its sync state: the sync"
+    "Record a request to sync one document source in its sync state. Nothing is"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13291,6 +13319,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
     name: Required[str]
     enabled: NotRequired[bool]
+    starts_after: NotRequired[str]
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
@@ -13401,6 +13430,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
 
 
 class KnowledgeSourceWorkerCounts(TypedDict, total=False):
@@ -13413,6 +13443,13 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     failed: NotRequired[int]
     over_cap: NotRequired[int]
     over_budget: NotRequired[int]
+
+
+class KnowledgeSourceWorkerObservation(TypedDict, total=False):
+    "One document the upstream no longer serves to the source's connection."
+
+    document_id: Required[str]
+    kind: Required[Literal["gone", "absent", "denied"]]
 
 
 class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
@@ -13428,12 +13465,89 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
 
 
 class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     status: Required[str]
     next_due_s: NotRequired[int]
     source_id: NotRequired[str]
+    retired: NotRequired[int]
+
+
+class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
+    "Upload one document of a claimed source: its text becomes the source's copy of"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    document_id: Required[str]
+    revision: Required[str]
+    text_sha256: Required[str]
+    title: Required[str]
+    source_link: NotRequired[str]
+    mime_type: Required[str]
+    modified_at: NotRequired[str]
+    payload: Required[str]
+    payload_encoding: NotRequired[Literal["identity", "gzip"]]
+
+
+class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
+    "Upload one document of a claimed source: its text becomes the source's copy of"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    document_id: Required[str]
+    revision: Required[str]
+    text_sha256: Required[str]
+    title: Required[str]
+    source_link: NotRequired[str]
+    mime_type: Required[str]
+    modified_at: NotRequired[str]
+    payload: Required[str]
+    payload_encoding: NotRequired[Literal["identity", "gzip"]]
+
+
+class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
+    status: Required[str]
+    source_uri: NotRequired[str]
+
+
+class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
+    "Read one page of what a claimed source holds: for each copy the host's document"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
+    "Read one page of what a claimed source holds: for each copy the host's document"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):
+    items: NotRequired[list["KnowledgeSourceWorkerStoredItem"]]
+    next: NotRequired[str]
+
+
+class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
+    document_id: Required[str]
+    revision: Required[str]
+    content_sha256: Required[str]
+    searchable: Required[bool]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):

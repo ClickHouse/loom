@@ -107,6 +107,46 @@ def mirror_latch_world(monkeypatch):
     yield world
 
 
+class RequestMarkers:
+    """The request markers of document sources, in memory: the latest value per (org,
+    namespace, source name), with every read and write in order."""
+
+    def __init__(self) -> None:
+        self.pending: dict[tuple[str, str, str], bool] = {}
+        self.reads: list[tuple[str, str, str]] = []
+        self.writes: list[tuple[str, str, str, bool]] = []
+        self.scans: list[tuple[str, str, str]] = []
+
+    async def read(self, org: str, namespace: str, name: str, **_: Any) -> bool:
+        self.reads.append((org, namespace, name))
+        return self.pending.get((org, namespace, name), False)
+
+    async def write(self, org: str, namespace: str, name: str, *, pending: bool, **_: Any) -> None:
+        self.writes.append((org, namespace, name, pending))
+        self.pending[(org, namespace, name)] = pending
+
+    async def page(self, after: tuple[str, str, str], **_: Any) -> list[tuple[str, str, str]]:
+        from server.knowledge.store import source_requests
+
+        self.scans.append(after)
+        waiting = sorted(k for k, pending in self.pending.items() if pending and k > after)
+        return waiting[: source_requests.PAGE_SIZE]
+
+
+@pytest.fixture(autouse=True)
+def request_markers(monkeypatch):
+    """A sync request and a sync turn read and write the source's request marker
+    (`server.knowledge.store.source_requests`) beside the registry and the sync state a
+    test's own fake holds: in memory here, so no test reaches a ClickHouse listening on
+    this host. A test of the statements calls the functions it imported itself."""
+    from server.knowledge.store import source_requests
+
+    markers = RequestMarkers()
+    for name in ("read", "write", "page"):
+        monkeypatch.setattr(source_requests, name, getattr(markers, name))
+    yield markers
+
+
 @pytest.fixture
 def stub_model_command(monkeypatch):
     """Isolate native CLI business/connection tests from provider policy/CH.

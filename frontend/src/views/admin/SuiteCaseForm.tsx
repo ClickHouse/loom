@@ -10,15 +10,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { ChoiceGroup, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { caseErrors, sameCase, type CaseErrors } from "../../lib/suiteChanges";
-
-/** A case's kind in words, in the order the counts are read. */
-export const KINDS: ReadonlyArray<[SuiteCaseKind, string]> = [
-  ["expect", "Expected answer"],
-  ["decline", "Should decline"],
-  ["must_not_state", "Must not state"],
-];
-/** A kind this build does not hold shows under the server's name for it. */
-export const kindLabel = (kind: string) => KINDS.find(([k]) => k === kind)?.[1] ?? kind;
+import { KINDS } from "./SuiteCase";
 
 const KIND_HINTS: Record<SuiteCaseKind, string> = {
   expect: "The answer must show the expected behaviour.",

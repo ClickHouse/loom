@@ -5080,6 +5080,8 @@ export interface KnowledgeSourceSyncNowInput {
 export interface KnowledgeSourceSyncNowOutput {
   name: string;
   enabled?: boolean;
+  /** The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shar */
+  starts_after?: string;
 }
 
 export interface KnowledgeSourceUpdateInput {
@@ -5172,8 +5174,15 @@ export interface KnowledgeSourceWorkerCounts {
   failed?: number;
   /** Documents not imported: the source is at its limit. */
   over_cap?: number;
-  /** Documents not imported: the namespace's document budget is spent. */
+  /** Documents not imported: the model gateway refused the embedding call for the namespace's identity. */
   over_budget?: number;
+}
+
+export interface KnowledgeSourceWorkerObservation {
+  /** The host's id of the document, as it was uploaded. */
+  document_id: string;
+  /** `gone`: the upstream said the id no longer exists; `denied`: it refused the document to the connection; `absent`: a listing did not return it. */
+  kind: "gone" | "absent" | "denied";
 }
 
 export interface KnowledgeSourceWorkerCommitInput {
@@ -5196,12 +5205,76 @@ export interface KnowledgeSourceWorkerCommitInput {
   listing?: "complete" | "partial";
   /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protoco */
   error?: string;
+  /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
+  observations?: KnowledgeSourceWorkerObservation[];
 }
 
 export interface KnowledgeSourceWorkerCommitOutput {
   status: string;
   next_due_s?: number;
   source_id?: string;
+  retired?: number;
+}
+
+export interface KnowledgeSourceWorkerPutInput {
+  /** The org. */
+  org: string;
+  /** The namespace of the claimed source. */
+  namespace: string;
+  /** The claimed source's name. */
+  name: string;
+  /** The claim the turn was answered with. */
+  claim: string;
+  /** The host's id of the document, at most 2048 bytes. */
+  document_id: string;
+  /** The host's revision of the document, at most 2048 bytes. */
+  revision: string;
+  /** The SHA-256 of the document's text as UTF-8, lower-case hex. */
+  text_sha256: string;
+  /** The document's title; stored without control characters, cut at 512 characters. */
+  title: string;
+  /** An https link to the document at the host, with no user name; '' for none. */
+  source_link?: string;
+  /** What the text is: text/plain or text/markdown. */
+  mime_type: string;
+  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown. */
+  modified_at?: string;
+  /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
+  payload: string;
+  /** How `payload` carries the text. */
+  payload_encoding?: "identity" | "gzip";
+}
+
+export interface KnowledgeSourceWorkerPutOutput {
+  status: string;
+  source_uri?: string;
+}
+
+export interface KnowledgeSourceWorkerStoredInput {
+  /** The org. */
+  org: string;
+  /** The namespace of the claimed source. */
+  namespace: string;
+  /** The claimed source's name. */
+  name: string;
+  /** The claim the turn was answered with. */
+  claim: string;
+  /** The `next` of the page before; '' for the first page. */
+  after?: string;
+  /** Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. */
+  limit?: number;
+}
+
+export interface KnowledgeSourceWorkerStoredItem {
+  document_id: string;
+  revision: string;
+  content_sha256: string;
+  searchable: boolean;
+}
+
+export interface KnowledgeSourceWorkerStoredOutput {
+  items?: KnowledgeSourceWorkerStoredItem[];
+  next?: string;
 }
 
 export interface WorkerProfileCursor {
@@ -12239,6 +12312,8 @@ export type OpName =
   | "knowledge.source.update"
   | "knowledge.source.worker.claim"
   | "knowledge.source.worker.commit"
+  | "knowledge.source.worker.put"
+  | "knowledge.source.worker.stored"
   | "knowledge.source.worker_accounts"
   | "knowledge.source.worker_approve"
   | "knowledge.source.worker_assign"
@@ -12659,6 +12734,8 @@ export interface OpMap {
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
   "knowledge.source.worker.claim": { input: KnowledgeSourceWorkerClaimInput; output: KnowledgeSourceWorkerClaimOutput };
   "knowledge.source.worker.commit": { input: KnowledgeSourceWorkerCommitInput; output: KnowledgeSourceWorkerCommitOutput };
+  "knowledge.source.worker.put": { input: KnowledgeSourceWorkerPutInput; output: KnowledgeSourceWorkerPutOutput };
+  "knowledge.source.worker.stored": { input: KnowledgeSourceWorkerStoredInput; output: KnowledgeSourceWorkerStoredOutput };
   "knowledge.source.worker_accounts": { input: KnowledgeSourceWorkerAccountsInput; output: KnowledgeSourceWorkerAccountsOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
   "knowledge.source.worker_assign": { input: KnowledgeSourceWorkerAssignInput; output: KnowledgeSourceWorkerAssignOutput };
@@ -13079,6 +13156,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
+  { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -13325,4 +13404,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 417;
+export const GENERATED_OP_COUNT = 419;

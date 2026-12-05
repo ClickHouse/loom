@@ -1275,6 +1275,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and `revoked`, and N-1 shows no worker row's `sync`. A rewrite of the row by N-1
     changes its version, which ends the turn in progress: its next commit answers
     `CLAIM_LOST`.
+    N also serves `knowledge.source.worker.stored` and `knowledge.source.worker.put`,
+    which N-1 answers as unknown. A copy a turn uploads is a document row and chunk
+    rows of the shape N-1 already reads, and a copy a turn retires is a tombstone N-1
+    honours. A retirement entry with `reason` `revoked` is filed as a removal's is, so
+    N-1's queue scan never reads it. A commit N-1 serves keeps the `retired` key of the
+    sync state it read, so `sync.removed` can include an earlier turn's count until N
+    serves the first commit of a turn.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
@@ -1490,7 +1497,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
 
-96. **Namespace invitations** (`loom.namespace_invites`, migration
+96. **A sync request's marker** (`knowledge_source_request:<name>` rows of
+    `loom.code_index_state`, no migration): build N writes a marker beside a sync request
+    and its `knowledge_source_requests` worker starts the source's turn from it; N-1
+    writes none, reads none (its reads of the table are by exact key or by another key
+    prefix) and runs no such worker. The request is `requested_at` in the source's sync
+    state on both builds, so a request N-1 recorded, or one whose marker no N worker
+    reads, is served by the sync worker's pass of either build, and a turn N-1 runs
+    leaves the marker for N's worker, which clears it once the request is gone. N-1's
+    `knowledge.source.sync_now` answers without `starts_after`, which a client reads as
+    empty, and its `/v1/admin/workers.status` rows carry no `max_pass_seconds`, where the
+    dashboard keeps three intervals as the bound. A namespace erasure of either build
+    purges the markers with the table's other rows. A rollback leaves markers no build
+    reads; they cost nothing and N settles them when it serves again. No gate holds the
+    rollout. `tests/unit/test_knowledge_source_requests.py` and
+    `tests/unit/test_knowledge_source_sync.py` check N's side, and the mixed-version gate
+    does not check this rule.
+
+97. **Namespace invitations** (`loom.namespace_invites`, migration
     `135_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1

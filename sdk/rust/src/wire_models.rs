@@ -704,6 +704,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker.stored",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.source.worker.put",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.list",
         true,
         true,
@@ -29151,6 +29165,8 @@ pub struct KnowledgeSourceSyncNowOutput {
     pub name: String,
     #[serde(default = "default_knowledge_source_sync_now_output_enabled")]
     pub enabled: bool,
+    #[serde(default = "default_knowledge_source_sync_now_output_starts_after")]
+    pub starts_after: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29450,6 +29466,8 @@ pub struct KnowledgeSourceWorkerCommitOutput {
     pub next_due_s: Integer,
     #[serde(default = "default_knowledge_source_worker_commit_output_source_id")]
     pub source_id: String,
+    #[serde(default = "default_knowledge_source_worker_commit_output_retired")]
+    pub retired: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29554,6 +29572,32 @@ pub enum KnowledgeSourceWorkerCommitInputListing {
     Partial,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerObservationKind {
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "absent")]
+    Absent,
+    #[serde(rename = "denied")]
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerObservation {
+    pub document_id: String,
+    pub kind: KnowledgeSourceWorkerObservationKind,
+}
+impl KnowledgeSourceWorkerObservation {
+    pub fn new(document_id: impl Into<String>, kind: KnowledgeSourceWorkerObservationKind) -> Self {
+        Self {
+            document_id: document_id.into(),
+            kind,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerCommitInput {
@@ -29602,6 +29646,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
         deserialize_with = "present_value"
     )]
     pub error: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub observations: Option<Vec<KnowledgeSourceWorkerObservation>>,
 }
 impl KnowledgeSourceWorkerCommitInput {
     pub fn new(name: impl Into<String>, claim: impl Into<String>, seq: impl Into<Integer>) -> Self {
@@ -29616,6 +29666,7 @@ impl KnowledgeSourceWorkerCommitInput {
             done: None,
             listing: None,
             error: None,
+            observations: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -29646,6 +29697,10 @@ impl KnowledgeSourceWorkerCommitInput {
         self.error = Some(error.into());
         self
     }
+    pub fn observations(mut self, observations: Vec<KnowledgeSourceWorkerObservation>) -> Self {
+        self.observations = Some(observations);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -29653,6 +29708,216 @@ impl KnowledgeSourceWorkerCommitInput {
     ) -> Result<crate::CallResult<KnowledgeSourceWorkerCommitOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker.commit", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerPutOutput {
+    pub status: String,
+    #[serde(default = "default_knowledge_source_worker_put_output_source_uri")]
+    pub source_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerPutInputPayloadEncoding {
+    #[serde(rename = "identity")]
+    Identity,
+    #[serde(rename = "gzip")]
+    Gzip,
+}
+
+/// Required fields for the request constructor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnowledgeSourceWorkerPutInputRequired {
+    pub name: String,
+    pub claim: String,
+    pub document_id: String,
+    pub revision: String,
+    pub text_sha256: String,
+    pub title: String,
+    pub mime_type: String,
+    pub payload: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerPutInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub claim: String,
+    pub document_id: String,
+    pub revision: String,
+    pub text_sha256: String,
+    pub title: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_link: Option<String>,
+    pub mime_type: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub modified_at: Option<String>,
+    pub payload: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub payload_encoding: Option<KnowledgeSourceWorkerPutInputPayloadEncoding>,
+}
+impl KnowledgeSourceWorkerPutInput {
+    pub fn new(required: KnowledgeSourceWorkerPutInputRequired) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: required.name,
+            claim: required.claim,
+            document_id: required.document_id,
+            revision: required.revision,
+            text_sha256: required.text_sha256,
+            title: required.title,
+            source_link: None,
+            mime_type: required.mime_type,
+            modified_at: None,
+            payload: required.payload,
+            payload_encoding: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(source_link.into());
+        self
+    }
+    pub fn modified_at(mut self, modified_at: impl Into<String>) -> Self {
+        self.modified_at = Some(modified_at.into());
+        self
+    }
+    pub fn payload_encoding(
+        mut self,
+        payload_encoding: KnowledgeSourceWorkerPutInputPayloadEncoding,
+    ) -> Self {
+        self.payload_encoding = Some(payload_encoding);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceWorkerPutOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker.put", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerStoredItem {
+    pub document_id: String,
+    pub revision: String,
+    pub content_sha256: String,
+    pub searchable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerStoredOutput {
+    #[serde(default = "default_knowledge_source_worker_stored_output_items")]
+    pub items: Vec<KnowledgeSourceWorkerStoredItem>,
+    #[serde(default = "default_knowledge_source_worker_stored_output_next")]
+    pub next: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerStoredInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub claim: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub after: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl KnowledgeSourceWorkerStoredInput {
+    pub fn new(name: impl Into<String>, claim: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            claim: claim.into(),
+            after: None,
+            limit: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn after(mut self, after: impl Into<String>) -> Self {
+        self.after = Some(after.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceWorkerStoredOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker.stored", &self, options)
             .await
     }
 }
@@ -70466,6 +70731,9 @@ fn default_knowledge_source_rotate_output_rotated_at() -> String {
 fn default_knowledge_source_sync_now_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_sync_now_output_starts_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_update_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -70522,6 +70790,18 @@ fn default_knowledge_source_worker_commit_output_next_due_s() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_worker_commit_output_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_commit_output_retired() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_put_output_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_stored_output_items() -> Vec<KnowledgeSourceWorkerStoredItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_stored_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worker_account_choice_connection_id() -> Option<String> {

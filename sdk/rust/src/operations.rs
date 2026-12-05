@@ -2020,6 +2020,45 @@ impl crate::Client {
         self.call("knowledge.source.worker.commit", &request, options)
             .await
     }
+    /// Call `knowledge.source.worker.stored`.
+    pub async fn knowledge_source_worker_stored(
+        &self,
+        request: crate::KnowledgeSourceWorkerStoredInput,
+    ) -> Result<crate::KnowledgeSourceWorkerStoredOutput, crate::Error> {
+        self.knowledge_source_worker_stored_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.stored` with per-request options and metadata.
+    pub async fn knowledge_source_worker_stored_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerStoredInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerStoredOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.stored", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker.put`.
+    pub async fn knowledge_source_worker_put(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutInput,
+    ) -> Result<crate::KnowledgeSourceWorkerPutOutput, crate::Error> {
+        self.knowledge_source_worker_put_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.put` with per-request options and metadata.
+    pub async fn knowledge_source_worker_put_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerPutOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker.put", &request, options)
+            .await
+    }
     /// Call `knowledge.source.list`.
     pub async fn knowledge_source_list(
         &self,

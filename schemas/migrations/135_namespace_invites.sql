@@ -5,7 +5,8 @@
 -- never outlasts its maker's admin. The link it hands out carries a random secret; the row
 -- is keyed by the secret's SHA-256 (`invite_id`), so a row read out of storage admits nobody.
 -- grants.accept_invite writes the row again with `state = 'accepted'` and who accepted
--- it, grants.cancel_invite with `state = 'cancelled'`. An invitation lives for
+-- it, grants.cancel_invite with `state = 'cancelled'`, and a user's erasure with
+-- `created_by = ''`, cancelled if it was open. An invitation lives for
 -- `expires_at` (Unix seconds); the TTL drops the rows a week after that. A build before
 -- this one never reads the table.
 CREATE TABLE IF NOT EXISTS loom.namespace_invites

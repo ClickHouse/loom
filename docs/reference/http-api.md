@@ -502,8 +502,9 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
 `knowledge.suites.list` and `knowledge.suites.results`), `knowledge.citations.check`,
 `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
-`source.worker.poll` (`knowledge.source.worker.claim`), `source.worker.write`
-(`knowledge.source.worker.commit`) and `default` (`server/core/ratelimit.py`,
+`source.worker.poll` (`knowledge.source.worker.claim` and
+`knowledge.source.worker.stored`), `source.worker.write`
+(`knowledge.source.worker.commit` and `knowledge.source.worker.put`) and `default` (`server/core/ratelimit.py`,
 `DEFAULT_LIMITS`). Three tiers must all admit it:
 
 | Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                  |
