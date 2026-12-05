@@ -16,7 +16,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Final, Literal
 
 import httpx
 
@@ -45,9 +45,11 @@ _LEARNED = "learned"
 # The provider's default lifetime of a cached prefix, asked for by sending no `ttl`.
 # A 400 naming a `ttl` that was sent refuses it for the model, like a field above:
 # the call is re-sent on the default.
-_DEFAULT_TTL = "5m"
+_DEFAULT_TTL: Final = "5m"
 _TTL = "cache_control.ttl"
-_cache_ttl: ContextVar[str] = ContextVar("loom_anthropic_cache_ttl", default=_DEFAULT_TTL)
+_cache_ttl: ContextVar[Literal["5m", "1h"]] = ContextVar(
+    "loom_anthropic_cache_ttl", default=_DEFAULT_TTL
+)
 
 _JSON_DIRECTIVE = (
     "Respond with exactly one valid JSON object and nothing else — "
@@ -82,11 +84,11 @@ def _json_request(
 
 
 @contextmanager
-def cache_ttl(ttl: str) -> Iterator[None]:
+def cache_ttl(ttl: Literal["5m", "1h"]) -> Iterator[None]:
     """Calls made inside ask the provider to keep their cached system prompt for
-    `ttl` (`1h`, or `5m`, the default). For a job whose calls share a prefix and
-    start more than five minutes apart: a 1-hour write costs 2x the input rate
-    against 1.25x, and each call that then reads the prefix pays 0.1x or less."""
+    `ttl` (`1h`, or `5m`, the default). For a job whose calls send the same system
+    prompt and start more than five minutes apart: a 1-hour write costs 2x the
+    input rate against 1.25x, and each call that then reads it pays 0.1x or less."""
     token = _cache_ttl.set(ttl)
     try:
         yield

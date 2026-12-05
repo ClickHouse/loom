@@ -701,14 +701,18 @@ spent, under the request's namespace, agent, user and session, whether the repla
 finished, failed or was cut short. It counts toward the namespace's and the user's
 [daily spend caps](../observability/cost-and-usage.md#daily-spend-caps).
 
-On an Anthropic model, a replay's calls ask the provider to keep their cached prompt
-prefix for one hour instead of its default five minutes
-(`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`). Replays of different sessions
-send the same instructions and start minutes apart, so with five minutes most of them
-write the prefix again. A one-hour write costs 2x the input rate against 1.25x, and a
-call that finds the prefix reads it at 0.1x or less: `1h` costs less once about four in
-ten of the calls that would write again find the prefix inside the hour. Set `5m` when
-replays start less than five minutes apart, or more than an hour apart. A model or
+On an Anthropic model, a replay's calls ask the provider to keep their cached system
+prompt for one hour instead of its default five minutes
+(`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`). The provider reads a cached
+system prompt only when all of it matches: the instructions, the namespace's categories,
+the request's `extraction_instructions` and the operator policy. Replays that send the
+same system prompt start minutes apart, so with five minutes most of them write it
+again. A one-hour write costs 2x the input rate against 1.25x, and a call that finds the
+prompt reads it at 0.1x or less: `1h` costs less once about four in ten of the calls
+that would write again find it inside the hour. Set `5m` when calls with the same system
+prompt start less than five minutes apart, or more than an hour apart: a namespace with
+its own categories or policy that is replayed less than once an hour, or requests that
+each send different `extraction_instructions`, write at 2x and read nothing. A model or
 gateway that refuses the lifetime is answered on the default: the call is re-sent
 without it, and the worker stops asking that model until the process restarts. Inline
 extraction and every other caller keep five minutes.

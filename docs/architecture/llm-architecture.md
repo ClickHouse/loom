@@ -416,7 +416,8 @@ reasoning effort and an output cap), and their providers' responses teach them o
 traits once per model per process:
 
 - a 400 naming a field the model does not take (`temperature`, `reasoning_effort` or
-  `reasoning`, an `output_config`, a cap field under its other name) drops that field:
+  `reasoning`, an `output_config`, a cap field under its other name, the prompt-cache
+  lifetime) drops that field:
   the call is re-sent without it, and later calls leave it out. An error `param` that
   names a field the request cannot go without (`input`, `messages`, the Responses
   `max_output_tokens`) drops nothing;

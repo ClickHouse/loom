@@ -275,7 +275,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
         # Serial inside the namespace: the linking dependency runs this way.
         async with sem:
             for row in group:
-                # Replays share their prompts' prefix and start minutes apart.
+                # Replays that send the same system prompts start minutes apart.
                 with _billed_to(row), cache_ttl(settings.extraction_queue_prompt_cache_ttl):
                     await _replay_one(row)
 

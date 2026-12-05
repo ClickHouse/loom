@@ -2343,9 +2343,8 @@ class ExtractionSettings(BaseModel):
     # Namespaces replayed concurrently per pass; batches inside one namespace
     # stay serial in session-date order. At least 1: none would hang the pass.
     extraction_queue_namespace_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
-    # How long an Anthropic model keeps the cached prompt prefix of a replay's calls:
-    # `1h` (a write costs 2x the input rate) for replays minutes apart, `5m` (1.25x)
-    # for replays under five minutes or over an hour apart.
+    # Cache lifetime an Anthropic model is asked for on a replay's system prompt: `1h` (a write
+    # costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x).
     extraction_queue_prompt_cache_ttl: Literal["1h", "5m"] = "1h"
     # --- operator extraction policy ---
     # Most namespaces of one org that may hold their own extraction policy;

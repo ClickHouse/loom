@@ -2850,9 +2850,9 @@ settings:
   # in session-date order. At least 1: none would hang the pass. [live]
   # extraction_queue_namespace_concurrency: 4
 
-  # How long an Anthropic model keeps the cached prompt prefix of a replay's calls: `1h`
-  # (a write costs 2x the input rate) for replays minutes apart, `5m` (1.25x) for
-  # replays under five minutes or over an hour apart. [restart]
+  # Cache lifetime an Anthropic model is asked for on a replay's system prompt: `1h` (a
+  # write costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m`
+  # (1.25x). [restart]
   # extraction_queue_prompt_cache_ttl: "1h"
 
   # --- operator extraction policy ---
