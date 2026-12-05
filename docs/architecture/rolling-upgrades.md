@@ -1455,6 +1455,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_skill_reads_published.py` and `tests/unit/test_skill_decide.py`
     check N's side; the mixed-version gate does not check this rule.
 
+94. **The mode a close applied** (`metadata.retain` on `loom.agent_runs`, no migration):
+    N's `run.complete` stores the retain mode it applied in `metadata.retain`, over a
+    value a client sent, and N's extraction worker applies a `demote` or `expire` it
+    reads there to the rows a deferred extraction writes under the closed run. N-1
+    stores no mode and leaves a client's `retain` key as sent; its worker reads no run.
+    So a run closed through N-1 reads as `keep` to N, and the rows a replay writes under
+    it keep their standing, as do the rows of a replay an N-1 worker makes, whichever
+    build closed the run. One case differs: a run closed through N-1 whose client sent
+    `retain` as its own metadata key with the value `demote` or `expire` reads to N as
+    closed with that mode. N-1 treats N's key as any other metadata, and nothing else
+    reads it, so a rollback leaves nothing behind. No gate holds the rollout.
+    `tests/unit/test_run_ledger.py` and `tests/unit/test_extraction_queue.py` check
+    N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
