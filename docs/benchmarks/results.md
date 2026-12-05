@@ -1342,8 +1342,8 @@ memory. No pass timed out, no run stopped early and none recorded a harness erro
 **Copy concurrency 1 and 2**, on the workflow defaults: 24 sources of 10 resources over 4
 collections, 8 passes 60 s apart, a 180 s pass bound (45 s for the mirrored phase), a 240 s
 stale window and 40 copies a pass. The worker allows 8 requests at once, 4 per org. Each
-pair ran both settings on one build, pair B on a later build than pair A; a column names the
-pair and the copy concurrency:
+pair ran both settings on one build, pair B on a later build than pair A (the file's
+`builds` names each run's commit); a column names the pair and the copy concurrency:
 
 | Over 8 passes              |        A, 1 |        A, 2 |        B, 1 |        B, 2 |
 | -------------------------- | ----------: | ----------: | ----------: | ----------: |
@@ -1389,15 +1389,16 @@ failed requests are the injected faults.
 bound, a 1,200 s stale window and 400 copies a pass. Every pass wrote 400 copies and stopped
 at the document bound (80, 60, 40 and 20 marked turns), so 80 sources were served after the
 fourth pass and 20 never were. No check fell due within the 429 s of passes, and the faults
-never went on. Copy latency was 304 ms p50 and 407 ms p99, higher than in the 2,000-resource
-run, on another runner and build; the cause was not isolated.
+went on only after the last pass, so no pass ran with them. Copy latency was 304 ms p50 and
+407 ms p99, higher than in the 2,000-resource run, on another runner and build; the cause
+was not isolated.
 
 Exclusions: a run on a build whose capacity driver did not yet wire the composition root; an
 earlier concurrency-1 run on a build that predated the copy concurrency setting and other
 sync-path changes, and the concurrency-2 run first compared with it, on the build that added
 the setting; and a concurrency-1 run on the defaults whose concurrency-2 partner ran on the
-next build, which leaves it without a same-build pair (its copy p50, 200 ms, lies between
-the two committed concurrency-1 runs). The same-build pairs above replace those comparisons.
+next build, which leaves it without a same-build pair. The same-build pairs above replace
+those comparisons.
 
 Limits: the errors and the lapse in every run come from the injected faults, and a lapse is
 the fail-closed result the [stored copies

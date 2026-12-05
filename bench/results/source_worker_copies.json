@@ -1,5 +1,5 @@
 {
- "description": "Six runs of bench/source_worker_copies.py in the MCP source worker copy capacity workflow, each on one GitHub-hosted ubuntu-24.04 runner: one Loom process from the checkout with its own ClickHouse and Postgres, the bundled source worker and two owned fixture MCP upstreams. runs[i] is the source-worker-copies.json that reproduce[i] wrote, unchanged except config.harness, which held the runner's absolute path and is cut to its basename; inputs a command leaves out are the workflow defaults. Runs 0 and 1 are copy concurrency 1 and 2 on the defaults on one build, runs 2 and 3 the same pair on a later build (pairs). Run 4 stops every pass at its document bound. Run 5 copies all 2,000 resources, one copy then retired by the injected upstream denial, and ends with 99 of 100 sources served, the lapse being the source whose upstream answers 503. No model, provider or external service was called.",
+ "description": "Six runs of bench/source_worker_copies.py in the MCP source worker copy capacity workflow, each on one GitHub-hosted ubuntu-24.04 runner: one Loom process from the checkout with its own ClickHouse and Postgres, the bundled source worker and two owned fixture MCP upstreams. runs[i] is the source-worker-copies.json that reproduce[i] wrote, unchanged except config.harness, which held the runner's absolute path and is cut to its basename; inputs a command leaves out are the workflow defaults. builds[i] is the commit runs[i] ran on; a command dispatches on the default branch's current head, so it reproduces the inputs, not that build. Runs 0 and 1 are copy concurrency 1 and 2 on the defaults on one build, runs 2 and 3 the same pair on a later build (pairs). Run 4 stops every pass at its document bound. Run 5 copies all 2,000 resources, one copy then retired by the injected upstream denial, and ends with 99 of 100 sources served, the lapse being the source whose upstream answers 503. No model, provider or external service was called.",
  "models": {
   "embedder": "fake-ngram-1024",
   "llm": "fake",
@@ -15,6 +15,14 @@
    2,
    3
   ]
+ ],
+ "builds": [
+  "7249a1de088d04a1fa7ff041cde3c44dc673e5fa",
+  "7249a1de088d04a1fa7ff041cde3c44dc673e5fa",
+  "b196860aa41c91553b747422e5c5eb1d349b40a5",
+  "b196860aa41c91553b747422e5c5eb1d349b40a5",
+  "9d0063c62afc27d86806ad6be5a05c0cda3fc3cb",
+  "2cfe0964ab8ca07cb3572a59a4fd29ffbdca8655"
  ],
  "reproduce": [
   "gh workflow run mcp-source-worker-capacity.yml -f copy_concurrency=1",
