@@ -328,28 +328,27 @@ platform authority (a third-party client's session, or a scoped, impersonated or
 delegated token): the rollups test the role alone (see the paragraph on platform
 authority below).
 
-**Why platform authority covers every namespace but a repository.** The role spans
-every org: the platform-admin routes, the org-wide rollups
-(`context.reads_every_namespace`) and the collection gate (`sharing.check`) admit it
-whatever its claims name. A person's sign-in claim names only their own namespaces
-(`login._identity_from_rows`), and a bot's or a minted token's claim is `*`, which
-covers only the token's own org. A gate that read the role only
-through the claim would refuse the person the namespace ops the role stands for, and
-refuse every platform administrator another org's namespaces. Covering by authority gives
-the person, the bot and the minted token the same platform reach; a `*` claim still adds
-what it covers as a claim, its own org's repositories at the token's role. At this gate,
-scoped, delegated and impersonated tokens keep their claims: their authority is what a
-principal handed on, not the principal's own. A restricted namespace (step 3), a
-repository's writes, a collection and a mirror or code store keep their own rules, which
-run before step 8 or exclude it. Every other namespace is in reach, a tracker namespace
-and its sources' administration included, as they are for a `*` claim in its own org.
-A third-party client's session gets none of it: such a session registers no
-platform-admin bot (`bots.create` with `platform_admin`), changes no person's sign-in
-(`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`) and passes no cell
-automation route (`/v1/admin/cell.*`, which take a cell's key-proof bot only), and an
-admin reach over every org would let it grant lasting access anywhere. That holds for
-this step and those routes only. Every other check that admits `platform_admin` by its
-role still admits such a session holding it. Examples:
+**Why platform authority covers every namespace but a repository.** The role spans every
+org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
+and the collection gate (`sharing.check`) admit it whatever its claims name. A person's
+sign-in claim names only their own namespaces (`login._identity_from_rows`), and a bot's
+or a minted token's claim is `*`, which covers only the token's own org. A gate that
+read the role only through the claim would refuse the person the namespace ops the role
+stands for, and refuse every platform administrator another org's namespaces. Covering
+by authority gives the person, the bot and the minted token the same platform reach; a
+`*` claim still adds what it covers as a claim, its own org's repositories at the
+token's role. At this gate, scoped, delegated and impersonated tokens keep their claims:
+their authority is what a principal handed on, not the principal's own. A restricted
+namespace (step 3), a repository's writes, a collection and a mirror or code store keep
+their own rules, which run before step 8 or exclude it. Every other namespace is in
+reach, a tracker namespace and its sources' administration included, as they are for a
+`*` claim in its own org. A third-party client's session gets none of it: such a session
+registers no platform-admin bot (`bots.create` with `platform_admin`), changes no
+person's sign-in (`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`) and passes
+no cell automation route (`/v1/admin/cell.*`, which take a cell's key-proof bot only),
+and an admin reach over every org would let it grant lasting access anywhere. That holds
+for this step and those routes only. Every other check that admits `platform_admin` by
+its role still admits such a session holding it. Examples:
 
 - the gate itself, for an op that names no namespace, in any org
   (`authz.may_act_in_org`), including `code.repo.add` and `tracker.source.add`, which
@@ -982,48 +981,47 @@ ClickHouse pool every route uses.
 
 ### What a new name may claim
 
-Self-signup and agent sign-up hand the caller an admin account on the name they claim (an
-agent's through its claim code), so a name already in use is refused with the same 409
-`NAMESPACE_CLAIMED` as a registered one, and the answer says no more than that; a sign-up
-made while another change to that account runs answers 409 `SIGNUP_IN_PROGRESS`, which
-says only that a change is running. In use means a `loom.namespaces` row, a configured
-code-plane repository or tracker namespace, any row in a table the erasure census counts
-by namespace (`census.namespace_tables`), tombstoned or not, a live row in a table whose
-rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants, webhooks, task
-inboxes, sources and the like), or, on the Postgres authority, a memory there
-(`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is exempt with a
-reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A namespace
-can hold such rows without a registry row when auto-registration failed or was off, for
-data older than it, and for a grant made before the first write. The ClickHouse read is
-one statement that stops at the first row in each table
+Self-signup and agent sign-up hand the caller an admin account on the name they claim
+(an agent's through its claim code), so a name already in use is refused with the same
+409 `NAMESPACE_CLAIMED` as a registered one, and the answer says no more than that; a
+sign-up made while another change to that account runs answers 409 `SIGNUP_IN_PROGRESS`,
+which says only that a change is running. In use means a `loom.namespaces` row, a
+configured code-plane repository or tracker namespace, any row in a table the erasure
+census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
+a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
+webhooks, task inboxes, sources and the like), or, on the Postgres authority, a memory
+there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is exempt
+with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
+namespace can hold such rows without a registry row when auto-registration failed or was
+off, for data older than it, and for a grant made before the first write. The ClickHouse
+read is one statement that stops at the first row in each table
 (`server/identity/store/namespace_census.py`, `in_use`), read under the name's claim and
 the account's (`account_change`, which `namespace.register` and `namespace.restore` hold
-too) with sequential consistency; when it cannot be read the sign-up fails and nothing is
-provisioned. The personal-namespace auto-claim passes over a name in use to its fallback
-name, a workload trust's exchange refuses an agent name in use, and a first write's
-auto-registration names no owner on a name in use (rows a read or a run leaves aside,
-`namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still counts), so
-only an admin of the name completes the registration, a writer that is one included. It
-names none either for a token of another org (a platform administrator's,
-`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to own. The
-exchange sets aside the rows a request writes about itself under the name it names
-(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
-lookup of an agent's name before its first exchange does not take the name from the
-agent; a run's ledger row counts there. Every
-other path that registers a name as new and makes its caller admin (`namespace.register`,
-`namespace.restore` into a fresh target, `collection.create`, a self-service code
-repository or tracker source, which checks again under the account's claim after its
-remote probe) refuses a name in use unless the caller passes the gate's ADMIN check on it,
-within its token's limit on the name (`registration.refused_as_in_use`; for a collection
-name outside the tree, a platform admin). The refusal is the one a registered name's
-non-admin gets; the time it takes may still differ, as a registered name is answered
-before the in-use read. With auth off nobody is refused. An operator gives such a
-namespace an owner: `loom namespaces-adopt` registers the ones holding live memory, and an
-admin grant covers the rest, an ownerless auto-registered row (`owner_email = ''`, tagged
-`auto-registered`) included. An auto-registered row written before first writes checked
-for use may name an owner of a name that held another identity's data; an operator reviews
-rows tagged `auto-registered` and not `adopted`, with an owner, and re-registers one as
-its admin.
+too) with sequential consistency; when it cannot be read the sign-up fails and nothing
+is provisioned. The personal-namespace auto-claim passes over a name in use to its
+fallback name, a workload trust's exchange refuses an agent name in use, and a first
+write's auto-registration names no owner on a name in use (rows a read or a run leaves
+aside, `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still
+counts), so only an admin of the name completes the registration, a writer that is one
+included. It names none either for a token of another org (a platform administrator's,
+`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to
+own. The exchange sets aside the rows a request writes about itself under the name it
+names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+trace), so a lookup of an agent's name before its first exchange does not take the name
+from the agent; a run's ledger row counts there. Every other path that registers a name
+as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
+fresh target, `collection.create`, a self-service code repository or tracker source,
+which checks again under the account's claim after its remote probe) refuses a name in
+use unless the caller passes the gate's ADMIN check on it, within its token's limit on
+the name (`registration.refused_as_in_use`; for a collection name outside the tree, a
+platform admin). The refusal is the one a registered name's non-admin gets; the time it
+takes may still differ, as a registered name is answered before the in-use read. With
+auth off nobody is refused. An operator gives such a namespace an owner: `loom
+namespaces-adopt` registers the ones holding live memory, and an admin grant covers the
+rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registered`)
+included. An auto-registered row written before first writes checked for use may name an
+owner of a name that held another identity's data; an operator reviews rows tagged
+`auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
 
 Two kinds of use leave nothing to find. A flat token minted for a name
 (`loom mint-token --namespaces <name>`) authorizes it without a row until its first
