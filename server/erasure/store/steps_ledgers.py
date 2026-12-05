@@ -580,12 +580,16 @@ async def delete_skills_by_namespace(
 async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every revision of the namespace's regression suites: their cases hold the expected
-    answers its administrators wrote. A mutation, whose rewrite costs the table's size: a
-    suite is a few rows."""
-    return await delete_scoped(
-        "loom.knowledge_suites", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-    )
+    """Every revision of the namespace's regression suites, whose cases hold the expected
+    answers its administrators wrote, and every result set recorded for them. Mutations,
+    whose rewrite costs each table's size: a suite is a few rows, and a result set is one
+    row a run."""
+    total = 0
+    for table in ("loom.knowledge_suites", "loom.knowledge_suite_results"):
+        total += await delete_scoped(
+            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
+    return total
 
 
 async def delete_delete_version_checks_by_namespace(

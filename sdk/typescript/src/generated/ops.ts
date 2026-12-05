@@ -1941,6 +1941,7 @@ export interface CodeTestGateOutput {
   touched_symbols?: Array<Record<string, unknown>>;
   obligations?: boolean;
   tests_total?: number;
+  must_run_total?: number;
   tests_unnamed?: number;
   untested_total?: number;
   unlinked_total?: number;
@@ -5515,6 +5516,62 @@ export interface KnowledgeSuitesPublishOutput {
   revision: number;
 }
 
+export interface KnowledgeSuitesResultsInput {
+  org: string;
+  namespace: string;
+  memory_key: string;
+  content_sha256: string;
+}
+
+export interface SuiteCaseResult {
+  case_id: string;
+  kind: "expect" | "decline" | "must_not_state";
+  baseline: "pass" | "fail" | "unavailable" | "";
+  candidate: "pass" | "fail" | "unavailable";
+  change: "fixed" | "regressed" | "same" | "unavailable" | "no_baseline";
+}
+
+export interface KnowledgeSuitesResultsOutput {
+  covered: boolean;
+  suite?: string;
+  revision?: number;
+  state?: "satisfied" | "failed" | "missing" | "outdated" | "";
+  passed?: number;
+  failed?: number;
+  unavailable?: number;
+  runner?: string;
+  config?: Record<string, string>;
+  recorded_at?: string | null;
+  earlier?: number;
+  earlier_failed?: number;
+  cases?: SuiteCaseResult[];
+  kinds?: Record<string, number>;
+}
+
+export interface SuiteCaseOutcome {
+  case_id: string;
+  candidate: "pass" | "fail" | "unavailable";
+  baseline?: "pass" | "fail" | "unavailable" | null;
+}
+
+export interface KnowledgeSuitesSubmitResultsInput {
+  org: string;
+  namespace: string;
+  suite: string;
+  revision: number;
+  memory_key: string;
+  content_sha256: string;
+  outcomes: SuiteCaseOutcome[];
+  config: Record<string, string>;
+}
+
+export interface KnowledgeSuitesSubmitResultsOutput {
+  state: "satisfied" | "failed" | "missing";
+  passed: number;
+  failed: number;
+  unavailable: number;
+}
+
 export interface KnowledgeSynthesizeInput {
   org: string;
   namespace: string;
@@ -7635,6 +7692,7 @@ export interface MemoryProposalsInput {
   memory_keys?: string[];
   only?: "" | "ready";
   limit?: number;
+  order?: "newest" | "oldest";
   count_only?: boolean;
 }
 
@@ -12091,6 +12149,8 @@ export type OpName =
   | "knowledge.suites.get"
   | "knowledge.suites.list"
   | "knowledge.suites.publish"
+  | "knowledge.suites.results"
+  | "knowledge.suites.submit_results"
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
@@ -12503,6 +12563,8 @@ export interface OpMap {
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
   "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
   "knowledge.suites.publish": { input: KnowledgeSuitesPublishInput; output: KnowledgeSuitesPublishOutput };
+  "knowledge.suites.results": { input: KnowledgeSuitesResultsInput; output: KnowledgeSuitesResultsOutput };
+  "knowledge.suites.submit_results": { input: KnowledgeSuitesSubmitResultsInput; output: KnowledgeSuitesSubmitResultsOutput };
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
@@ -12915,6 +12977,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -13145,4 +13209,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 409;
+export const GENERATED_OP_COUNT = 411;

@@ -190,6 +190,8 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
         "knowledge.suites.list",
         "knowledge.suites.publish",
+        "knowledge.suites.results",  # a result set carries no user either
+        "knowledge.suites.submit_results",
     ],
 )
 def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:
