@@ -6,9 +6,10 @@
     assert [r["revision"] for r in store.rows] == [1]
 
 `install` replaces the repository's statements with reads of `Skills.rows`, and the
-seams of a save or a delete that reach other stores: the fleet gate, the namespace
-kinds, the namespace's claim, the role gate and the audit log. The role gate answers
-from the token's role claims, as `tests/unit/test_reviewer_rule.py` does.
+seams of a save, a delete or a decision that reach other stores: the fleet gate, the
+namespace kinds, the namespace's claim, the role gate, the alias directory and the
+audit log. The role gate answers from the token's role claims, as
+`tests/unit/test_reviewer_rule.py` does.
 
 A removal a delete starts stays in `Skills.running` until `finish()` applies it, as
 ClickHouse finishes a mutation nobody waits for.
@@ -23,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import aliases, authz
 from server.auth.fanout import Split
 from server.identity.api.models_skills import SkillFile, SkillSaveInput
 from server.identity.app import skill_delete, skill_save, skills
@@ -95,6 +96,10 @@ class Skills:
         self.removals: list[dict[str, Any]] = []
         self.running: list[dict[str, Any]] = []
         self.removal_fails = False
+        # The other subjects the alias directory ties to a subject, and whether its
+        # read fails.
+        self.aliases: dict[str, list[str]] = {}
+        self.alias_read_fails = False
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -251,6 +256,12 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         store.audit.append({"event_type": event_type, **row})
         return "hash"
 
+    async def read_aliases(org: str, subject: str, ch: Any) -> list[str]:
+        if store.alias_read_fails:
+            raise RuntimeError("the alias read failed")
+        return list(store.aliases.get(subject, []))
+
+    monkeypatch.setattr(aliases, "read_aliases", read_aliases)
     monkeypatch.setattr(skill_delete.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(skill_save.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(skill_save, "get_client", lambda: None)

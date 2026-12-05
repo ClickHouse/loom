@@ -51,6 +51,12 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
+// The Stewardship tab's read, which no other tab makes.
+vi.mock("../../api/stewardship", () => ({
+  listStewardship: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
+  getStewardship: vi.fn(),
+  assignStewardship: vi.fn(),
+}));
 // The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
   listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
@@ -73,6 +79,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
+import { listStewardship } from "../../api/stewardship";
 import { curatorStatus } from "../../api/curator";
 import { listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 import {
@@ -467,6 +474,38 @@ describe("ReviewQueue", () => {
     resetNamespaceRoleCache();
     expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  // Fails when the page reads the register on mount, for another namespace, or for a role
+  // the server would refuse; or when the tab leaves its place before Curator.
+  it("the Stewardship tab reads only when opened", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    const user = userEvent.setup();
+    // An unknown role sees the tab and why it shows nothing, and nothing is read.
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+    expect(listStewardship).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    // After Definitions, before Curator.
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(tabs.slice(-3)).toEqual(["Definitions", "Stewardship", "Curator"]);
+    expect(listStewardship).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // The tab is in the address, so a reload opens it.
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
   });
 
   it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {

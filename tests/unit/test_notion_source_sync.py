@@ -690,6 +690,33 @@ def test_a_child_page_is_a_document_of_its_own(world: _Store) -> None:
     assert _detail(world)["child_pages"] == {}
 
 
+def test_a_poll_turn_keeps_a_child_page_written_after_the_pass_read(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn starts from the state its pass read: the child page another
+    copy's turn recorded since is written back as unknown and never listed again."""
+    _only_the_page(world)
+    _run()
+    world.pages[CHILD] = _page(
+        CHILD, "2026-01-04T00:00:00.000Z", title="Child", parent_of=_under(PAGE)
+    )
+    world.blocks[CHILD] = [_para("Child text.")]
+
+    @contextlib.asynccontextmanager
+    async def _then_recorded(name: str, **kw: Any) -> AsyncIterator[bool]:
+        # The turn's lease is taken after the pass read every state.
+        known = {**_detail(world), "child_pages": {CHILD: PAGE}}
+        world.states["wiki"] = {**world.states["wiki"], "detail": json.dumps(known)}
+        yield True
+
+    monkeypatch.setattr(leases, "cluster_lease", _then_recorded)
+    world.requests.clear()
+    _run()
+    assert _detail(world)["child_pages"] == {CHILD: PAGE}
+    assert f"/pages/{CHILD}" in _paths(world)
+    assert world.docs[_uri(world, CHILD)]["input"].content == "Child text."
+
+
 def test_a_trashed_child_page_is_retired_by_the_full_turn(world: _Store) -> None:
     _only_the_page(world)
     world.blocks[PAGE] = [_child_page(CHILD), _para("Parent.")]

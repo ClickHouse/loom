@@ -8,11 +8,13 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from server.auth import machines
 from server.auth.context import current_auth
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
@@ -29,7 +31,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import source_access, source_titles, sources
+from server.knowledge.app import connected_sources, source_access, source_titles, sources
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import mirrors, source_push, source_retirements
@@ -74,6 +76,9 @@ class _World(_AuthorityWorld):
         self.pause_native = False
         self.native_entered = asyncio.Event()
         self.native_release = asyncio.Event()
+        # The module binds the client at its import, so patching `ch.get_client` reaches it
+        # only when a test is the first to import it.
+        monkeypatch.setattr(connected_sources, "get_client", lambda: self)
         monkeypatch.setattr(accounts.leases, "holding", self.holding)
         monkeypatch.setattr(sources.store, "insert_source", self.insert_source)
         monkeypatch.setattr(sources.store, "read_states", self.read_states)
@@ -250,7 +255,9 @@ async def test_owner_update_probes_and_commits_only_the_selected_connected_sourc
     )
     assert saved.connection_id == state.rows[_KEY].connection_id and saved.credential_enc == ""
     assert state.state_writes[0]["detail"]["full"] is True
-    assert state.state_writes[0]["detail"]["requested_at"]
+    # To the microsecond: a request stamped to the second equals another made in it.
+    stamp = str(state.state_writes[0]["detail"]["requested_at"])
+    assert datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp
     assert len(state.refresh_requests) == len(state.native_requests) == 1
     assert state.native_callers == ["person@example.com"]
     assert answer["probe"]["documents"] == 0
@@ -460,6 +467,18 @@ async def _listed_and_inspected(name: str = "documents") -> tuple[Any, Any]:
         KnowledgeSourceInspectInput(org="team", namespace="shared-space", name=name)
     )
     return entry, seen
+
+
+async def test_a_connected_add_reads_live_processes_through_the_world(world) -> None:
+    """`connected_sources` binds `get_client` when it is imported, which this file does
+    before any world exists, as an earlier test of the process may. A world that patches
+    only `server.core.ch.get_client` leaves the add's fleet gate on the client the module
+    bound: it reads no live process and every connected add answers OverloadedError."""
+    state, _bag = world
+    assert connected_sources.get_client() is state
+    assert await machines.fleet_at(
+        connected_sources.get_client(), connected_sources._CONNECTIONS_MIGRATION
+    )
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

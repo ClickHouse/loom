@@ -952,8 +952,10 @@ another replica acknowledged a moment ago. Guarantees built on it include the si
 attempt recounts, the single signing-key retire, `task.create`'s idempotency key (a
 retry finds the task the first call stored), the single `code.coverage.ready` event, the
 document bucket's walk and user erasure, a skill save's compare-and-set and
-per-namespace bounds ([skill packages](skills.md#a-save)), a knowledge delete's read
-after a restore and,
+per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a skill
+fetch (an archive or a newer publish another replica acknowledged decides what
+`skill.get` serves; [skill packages](skills.md#reading-team-skills)), a knowledge
+delete's read after a restore and,
 under the Postgres authority, three more: the read that drops a knowledge head
 ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
 ([storage authority](storage-authority.md#knowledge-documents)) and the originals

@@ -13,9 +13,9 @@ export const ROLE_LOADING = "Your role on this namespace is still loading.";
 export const ACCESS_LOADING = "Your access is still loading.";
 
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
- *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions and
- *  Curator tabs, the Regression suites page, Health's Namespace tab, the Audit log's Exposure
- *  tab, Settings' Webhooks and Structure). Each has the registry's role
+ *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
+ *  Stewardship and Curator tabs, the Regression suites page, Health's Namespace tab, the Audit
+ *  log's Exposure tab, Settings' Webhooks and Structure). Each has the registry's role
  *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
  *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
@@ -63,6 +63,11 @@ export const PAGE_OP_MIN_ROLE = {
   // A proposal's review reads its suite checks when it opens.
   "knowledge.suites.results": "admin",
   "knowledge.suites.get": "admin",
+  // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
+  // an admin assigns from it.
+  "stewardship.list": "viewer",
+  "stewardship.get": "viewer",
+  "stewardship.assign": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

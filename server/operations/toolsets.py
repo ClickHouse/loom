@@ -120,9 +120,16 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # A copy rule feeds a namespace from another one under a person's name: a
+        # person saves and deletes it. memory.copy_rule.list stays callable.
+        "memory.copy_rule.set",
+        "memory.copy_rule.delete",
         # A session must not remove a team's reviewed text: an administrator deletes a
         # skill or a revision outside the chat.
         "skill.delete",
+        # A session that read a draft must not publish it: a decision on a skill is an
+        # administrator's, made outside the chat.
+        "skill.decide",
         # A regression suite holds the answers an agent is graded against: an agent on
         # its developer's admin token must not pull them into its context.
         "knowledge.suites.publish",
