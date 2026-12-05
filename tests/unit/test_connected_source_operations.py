@@ -496,6 +496,52 @@ async def test_every_source_answer_states_its_access_rule(
             assert answer.access_rule.model_dump() == _CHECKED
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_a_writer_through_a_parent_alone_is_refused_a_connected_add(
+    world, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """The gate admits a writer whose grant sits on a collection above the place. A
+    connected source's owner needs a grant in their own name on the place itself, so the
+    add is refused before the provider is asked and before a row is written."""
+    state, bag = world
+
+    async def free(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    for check in ("_require_source_namespace", "_require_no_erasure", "_require_free"):
+        monkeypatch.setattr(sources, check, free)
+    request = KnowledgeSourceAddInput(
+        **_SCOPE,
+        kind="gdrive",
+        credential_mode="connected",
+        items=[{"type": "file", "id": _FILE}],
+        include=["pdf"],
+        dry_run=dry_run,
+    )
+    state.source = None  # the name is free: the add registers it
+    with request_work.bind(bag), acting_as(_auth()):
+        # With the person's own grant on the place the same request is served: the refusal
+        # below comes from the missing grant, not from the request.
+        await sources.handle_knowledge_source_add(request)
+    served = (len(state.source_writes), len(state.native_requests))
+    assert served == (0 if dry_run else 1, 1)
+
+    answered = state.query_one
+
+    async def no_grant_on_the_place(query: str, params: dict[str, Any], **kw: Any):
+        if "SELECT role FROM loom.namespace_grants" in query:
+            assert params["ns"] == "shared-space"
+            return None  # the person's grant sits on a parent, not here
+        return await answered(query, params, **kw)
+
+    monkeypatch.setattr(state, "query_one", no_grant_on_the_place)
+    state.source = None
+    with request_work.bind(bag), acting_as(_auth()), pytest.raises(ValidationError) as refused:
+        await sources.handle_knowledge_source_add(request)
+    assert refused.value.to_detail()["code"] == "CONNECTION_UNAVAILABLE"
+    assert (len(state.source_writes), len(state.native_requests)) == served
+
+
 async def test_a_reader_of_anothers_connected_source_gets_the_rule_and_no_selection(
     world, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -90,6 +90,8 @@ are on `agent.account` and `agent.deployment`.
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                          | `agent.erasure.*`                                                                                                     |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                          | `agent.tasks.*`                                                                                                       |
 | Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                 | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                        |
+| Add a source to a collection      | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without          | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                            |
+| Who can see a collection          | `grants.list namespace=<collection>`, then for each `parent` above it that `collection.list` names                             | `agent.client.grants.list(...)`                                                                                       |
 | What sharing a collection opens   | `knowledge.source.list` on the collection (each source's `access_rule`), then `grants.list` on it                              | `agent.client.knowledge.source_list()`, `agent.grants.list()`                                                         |
 | Tracker sources                   | `tracker.source.add`, `tracker.source.list`, `tracker.item`, …                                                                 | `agent.tracker.*`                                                                                                     |
 | Graph (entities and facts)        | `facts.traverse`, `facts.*`                                                                                                    | `agent.facts.*`                                                                                                       |
@@ -104,6 +106,9 @@ are on `agent.account` and `agent.deployment`.
 
 The same roles apply as in the dashboard. Approving a join needs admin on
 that namespace. The admin views need an org or platform admin.
+
+Give a shared credential only what the collection's least-privileged reader may read:
+everyone who can see the collection reads the copies it imports.
 
 ## What a namespace needs from a person
 
