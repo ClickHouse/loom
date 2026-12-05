@@ -4208,7 +4208,7 @@
           "default": 60,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between passes of the always-on sweep that closes the runs of idle MCP sessions."
+          "description": "Seconds between passes of the always-on sweep that closes idle runs: an MCP session's, and a run its client opened and never completed."
         },
         "mcp_skills_enabled": {
           "default": true,
@@ -5283,7 +5283,7 @@
             "expire"
           ],
           "type": "string",
-          "description": "What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything an MCP session's implicit run wrote when the transport closes it."
+          "description": "What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything a run wrote when the server closes it: an MCP session's implicit run, and a run closed as idle."
         },
         "memory_scratchpad_max_chars": {
           "default": 2000,
@@ -6834,6 +6834,12 @@
           "default": "",
           "type": "string",
           "description": "Where the router forwards the shared host until a first cell registers, which copies it into its row; \"\" = 503 there and no first cell registers."
+        },
+        "run_idle_close_seconds": {
+          "default": 14400,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
         },
         "runtime_dir": {
           "default": "",

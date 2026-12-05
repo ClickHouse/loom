@@ -55,6 +55,13 @@ export const RAIL_GROUPS: NavGroup[] = [
         scope: "namespace",
         hint: "in the namespace picked above, or a collection you read",
       },
+      {
+        id: "skills",
+        label: "Skills",
+        icon: "puzzle-piece",
+        scope: "namespace",
+        hint: "in the namespace picked above and the others you read",
+      },
       { id: "profile", label: "Profile", icon: "cards", scope: "namespace" },
     ],
   },

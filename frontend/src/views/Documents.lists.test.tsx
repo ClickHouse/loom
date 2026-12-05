@@ -147,6 +147,17 @@ describe("Library list", () => {
     expect(screen.queryByText(/knowledge\.search/)).toBeNull();
   });
 
+  // Fails if someone looking for skills in an empty Library has no way to the page that
+  // lists them.
+  it("links the empty library to the Skills page", async () => {
+    api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null });
+    render(<Documents />);
+    const link = await screen.findByRole("link", { name: "See the skills this server holds" });
+    expect(link.getAttribute("href")).toMatch(/^\/skills(\?|$)/);
+    await userEvent.click(link);
+    expect(useStore.getState().view).toBe("skills");
+  });
+
   it("says a tag filter once, in the field, and a filter that matches nothing on one line", async () => {
     render(<Documents />);
     await screen.findByText("Refund escalation");

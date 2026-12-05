@@ -2885,6 +2885,11 @@ class McpSettings(BaseModel):
     # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window
     # would close runs a process still treats as open.
     mcp_session_run_idle_seconds: int = Field(default=1800, ge=60)
+    # Seconds without a request naming it after which the mcp_session_run_sweep worker
+    # closes a run a client opened with `run.begin` and never completed (outcome `none`,
+    # its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`:
+    # a closed session run re-opens on its next call, a client's does not.
+    run_idle_close_seconds: int = Field(default=14400, ge=0)
     # A rate-limited tool call waits out its Retry-After once and re-checks
     # before returning RATE_LIMITED (MCP clients don't retry). This is the
     # longest Retry-After, seconds, that one retry waits out; a longer hint is
@@ -6082,8 +6087,8 @@ class TaskSettings(BaseModel):
     task_webhook_deliver_idle_interval_seconds: int = 30
     # Events one notice carries at most.
     task_webhook_batch_limit: Annotated[int, LIVE] = Field(default=200, ge=1)
-    # Seconds between passes of the always-on sweep that closes the runs of
-    # idle MCP sessions.
+    # Seconds between passes of the always-on sweep that closes idle runs: an
+    # MCP session's, and a run its client opened and never completed.
     mcp_session_run_sweep_interval_seconds: int = Field(default=60, ge=1)
 
     # ---- run completion ----
@@ -6091,8 +6096,8 @@ class TaskSettings(BaseModel):
     # say: keep = nothing; demote = scale confidence by the expiry demote
     # factor now; expire = expires_at now + memory_run_complete_expire_days
     # with on_expire=demote. Pinned, verified, promoted, locked, episodic and
-    # reflection rows are always kept, and so is everything an MCP session's
-    # implicit run wrote when the transport closes it.
+    # reflection rows are always kept, and so is everything a run wrote when
+    # the server closes it: an MCP session's implicit run, and a run closed as idle.
     memory_run_complete_retain: Literal["keep", "demote", "expire"] = "keep"
     # Days until expiry for `memory_run_complete_retain = expire`.
     memory_run_complete_expire_days: int = 7

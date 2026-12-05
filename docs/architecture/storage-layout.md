@@ -385,7 +385,7 @@ republished by a `publish` job their commit inserts, and a task transition owes 
 `task_events` row the same way. `agent_runs`' projection keeps today's nanosecond
 version, strictly increasing per head, so rows written before the flip never outrank a
 later commit and the readers that compare `version` with the clock (`idle_session_runs`
-in `server/tasks/store/runs.py`) keep working.
+and `idle_client_runs` in `server/tasks/store/runs.py`) keep working.
 
 `pg_delivery` itself claims `publish` jobs under the delivery fencing
 (`server/core/pg_lease.py`), so each cell has one publication path per journal.

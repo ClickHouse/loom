@@ -12,6 +12,7 @@ export const PAGE_NAMES: Record<View, string> = {
   recall: "Recall",
   profile: "Profile",
   knowledge: "Library",
+  skills: "Skills",
   sharing: "Flow",
   sessions: "Conversations",
   runs: "Runs",

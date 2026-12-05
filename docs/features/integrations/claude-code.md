@@ -1140,6 +1140,13 @@ The plugin names the oldest Loom server its hooks support (`MIN_SERVER_VERSION` 
 whether it succeeded, and it never guesses which memories the agent relied on. An agent
 that knows its outcome calls `run.complete` itself.
 
+**A session that never ends.** A closed terminal or a killed host fires no SessionEnd,
+so the hook sends no `run.complete`. The server closes that run once no request has
+named it for `LOOM_RUN_IDLE_CLOSE_SECONDS` (4 hours by default): `completed`,
+`outcome: none`, its memories kept, `metadata.closed_by` set to `idle`. A SessionEnd
+that arrives later replaces that close
+([a run its client never completes](../runs.md#a-run-its-client-never-completes)).
+
 **What is stored where.**
 
 - Conversation turns are stored only when the namespace has conversation logging on
