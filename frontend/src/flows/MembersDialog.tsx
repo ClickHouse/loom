@@ -31,8 +31,9 @@ import { isCollectionName } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
-import { grantSpellings, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
+import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { PlaceLink } from "../components/ui/PlaceLink";
+import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
  *  every request, so it says only that the grant is revoked. */
@@ -52,6 +53,9 @@ function removeConfirm(o: {
   noParents: boolean;
   /** A collection; a namespace's Remove keeps its own words. */
   collection: boolean;
+  /** A person's grant where a connected source is listed, or the sources are not known:
+   *  the server stops a connected source whose owner no longer holds writer there. */
+  sourceMayStop: boolean;
 }): { title: string; message: string } {
   if (o.toEveryone) {
     const title = `Stop sharing ${o.name} with everyone in ${o.org}?`;
@@ -69,20 +73,22 @@ function removeConfirm(o: {
     };
   }
   const title = `Remove ${o.who} from ${o.name}?`;
+  // The dashboard is not shown who owns a connected source, so the sentence is conditional.
+  const stops = o.sourceMayStop ? " If they own a connected source here, it stops and its copies are deleted." : "";
   // A namespace keeps its own words: no parent, and a token's roles may still let them in.
   if (!o.collection) {
     return {
       title,
-      message:
-        "Their JWT keeps any org-level roles, but the namespace-specific grant is revoked. They can re-request access later.",
+      message: `Their JWT keeps any org-level roles, but the namespace-specific grant is revoked. They can re-request access later.${stops}`,
     };
   }
   const revoked = "Their grant here is revoked.";
-  if (o.signInOff) return { title, message: revoked };
-  if (o.everyoneHere) return { title, message: `${revoked} Everyone in ${o.org} can still see it.` };
-  if (o.through.length) return { title, message: `${revoked} They can still see it through ${andList(o.through)}.` };
-  if (o.unknownAbove) return { title, message: `${revoked} A collection it sits in may still let them in.` };
-  return { title, message: revoked };
+  if (o.signInOff) return { title, message: revoked + stops };
+  if (o.everyoneHere) return { title, message: `${revoked} Everyone in ${o.org} can still see it.${stops}` };
+  if (o.through.length)
+    return { title, message: `${revoked} They can still see it through ${andList(o.through)}.${stops}` };
+  if (o.unknownAbove) return { title, message: `${revoked} A collection it sits in may still let them in.${stops}` };
+  return { title, message: revoked + stops };
 }
 
 /** A row's Remove: the grant to everyone is no member, so removing it stops sharing. */
@@ -294,6 +300,9 @@ export function MembersDialog({
       whoami,
       rows?.find((r) => namesMe(r, me)),
     );
+  // What a change of members does to the documents imported here, read at each open for
+  // whoever can make one.
+  const copies = useImportedCopies(org, namespace, open && canManage);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
   const name = label ?? namespace;
@@ -377,6 +386,9 @@ export function MembersDialog({
           unknownAbove,
           noParents: inherited !== null && inherited.length === 0,
           collection: isCollection,
+          // Only a signed-in person owns a connected source, never a group, an agent or a
+          // service account; the grant to everyone has its own words.
+          sourceMayStop: !subject.startsWith("group:") && !isAgentSubject(subject) && connectedSourceMayStop(copies),
         }),
         confirmLabel: toEveryone ? "Stop sharing" : "Remove",
         danger: true,
@@ -668,6 +680,16 @@ export function MembersDialog({
           inherited.map((p) => <InheritedSection key={p.namespace} access={p} me={me} org={org} />)
         )}
       </div>
+
+      {/* Under the rows and above the add controls, so nothing above it moves when it arrives. */}
+      {canManage && (
+        <ImportedCopiesNote
+          copies={copies}
+          who="Anyone you add"
+          noun={isCollection ? "collection" : isCode ? "repository" : "namespace"}
+          removal
+        />
+      )}
 
       {canManage && adding && (
         <div className="mt-4 space-y-2 border-t border-border pt-4">

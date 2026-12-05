@@ -142,6 +142,20 @@ Until then the grant is kept as typed and reaches nobody. With sign-in on, **Set
 **Tokens** links to Namespaces in your org for giving a person access: a token is for a tool,
 agent or script.
 
+A collection's **Share**, and the members of a namespace or a repository, tell whoever can
+change the members what a change does to the documents imported there, one sentence per
+[rule its sources state](knowledge.md#who-reads-a-sources-copies). Anyone added reads every
+copy of the sources named, whatever the provider permits, and a copy of a permission-checked
+source only where the provider also admits them; a source that states no rule is counted as
+one the change may open. Anyone added also reaches the collections inside and what their
+sources imported. Where a connected source is listed, the dialog says that removing a
+person, or lowering them below writer, stops a connected source they own there and deletes
+its copies, and **Remove** on a person asks with the same warning. Moving a collection
+under another says the same of everyone who reaches the new parent; a move to the top
+level, which lets nobody in, says nothing. The sources are read each time the dialog opens.
+When they cannot be read, the dialog says the change may open imported documents and
+offers **Retry**, and its other controls stay available.
+
 **Settings** on a namespace you manage changes its description, visibility, spend caps,
 join rule and capture consent. On a memory namespace it also sets the
 [proposal policy](memory/writing.md#proposals): the counts of passed and failed graded

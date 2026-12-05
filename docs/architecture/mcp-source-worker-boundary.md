@@ -471,7 +471,9 @@ stored copy belongs to a selected resource.
 Capacity: within the mirrored phase of each `knowledge_source_sync` pass, which native
 mirrored sources share, a process runs up to `knowledge_source_worker_turn_concurrency`
 worker sources' turns at once, in the order they were last synced, and each turn sends up to
-`knowledge_source_worker_copy_concurrency` copies and checks at once. A native mirrored
+`knowledge_source_worker_copy_concurrency` copies and checks at once. Among sources last
+synced at the same time, such as those never synced, the orgs take turns, and within an org
+its namespaces, so one tenant's many sources never starve another's. A native mirrored
 source's turn runs alone: the phase waits for the worker turns in flight to finish before it
 starts one, and starts none beside it; one past the document bound is skipped without that
 wait. Once the phase is out of time or stopped, or a turn raised, no new turn starts; those
