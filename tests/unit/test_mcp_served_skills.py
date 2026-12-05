@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 
 import server.transport.mcp as mcp
 from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.core import served_skills
 from server.settings import settings
 from server.transport import mcp_skills
 from server.transport.mcp_config import INVALID_PARAMS, METHOD_NOT_FOUND
@@ -188,7 +189,7 @@ def test_a_read_of_a_file_no_skill_has_is_an_unknown_resource() -> None:
 
 
 def test_no_served_file_is_a_script_or_tenant_data() -> None:
-    entries, texts = mcp_skills._shipped()
+    entries, texts = served_skills.shipped()
     assert {uri.rsplit(".", 1)[1] for uri in texts} == {"md"}
     assert set(texts) == {r["uri"] for e in entries for r in e["resources"]}
 
@@ -205,7 +206,7 @@ def test_a_skill_is_served_where_the_connection_lists_the_tool_it_routes_to() ->
 
 
 def test_every_shipped_skill_names_the_tool_it_routes_to() -> None:
-    shipped = {e["frontmatter"]["name"] for e in mcp_skills._shipped()[0]}
+    shipped = {e["frontmatter"]["name"] for e in served_skills.shipped()[0]}
     assert shipped == set(mcp_skills._ROUTES_TO)
 
 
