@@ -12,9 +12,6 @@ from __future__ import annotations
 from server.identity.domain import skill_format as sf
 from tests.unit.tracked_files import ROOT, tracked
 
-# `metadata: {internal: true}` holds a boolean, and the format's `metadata` is a map of
-# string to string: the development skills carry it for the installer that reads it.
-_UNQUOTED_METADATA = {"frontmatter_value"}
 _PLUGIN_SKILLS = (
     "improve-loom-for-my-repo",
     "loom-code",
@@ -26,8 +23,10 @@ _PLUGIN_SKILLS = (
 )
 
 EXPECTED: dict[str, set[str]] = {
+    # The development skills carry `metadata: {internal: true}` for the installer that
+    # reads it: a boolean, which the rules accept as a `metadata` value.
     **{
-        f".claude/skills/{name}": set(_UNQUOTED_METADATA)
+        f".claude/skills/{name}": set()
         for name in (
             "loom-address-review",
             "loom-bench",
@@ -43,9 +42,9 @@ EXPECTED: dict[str, set[str]] = {
         )
     },
     # `agents/openai.yaml`: a host's configuration beside the skill.
-    ".claude/skills/loom-deploy": {"path_host_dir", *_UNQUOTED_METADATA},
+    ".claude/skills/loom-deploy": {"path_host_dir"},
     # `scripts/check_prose.py`: a script.
-    ".claude/skills/loom-writing": {"file_type", *_UNQUOTED_METADATA},
+    ".claude/skills/loom-writing": {"file_type"},
     **{f"integrations/claude-code-plugin/skills/{name}": set() for name in _PLUGIN_SKILLS},
     **{f"integrations/codex-plugin/skills/{name}": set() for name in _PLUGIN_SKILLS},
     # `scripts/ensure-node.sh`: a script.
