@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -262,6 +262,27 @@ def test_the_barriers_refusal_fails_the_call_before_any_read(
     with pytest.raises(ProjectionBehindError):
         _run()
     assert ch.calls == []
+
+
+def test_computed_at_is_read_once_the_barrier_let_the_reads_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [datetime(2026, 3, 10, 23, 59, 59)]
+
+    async def admit(org: str, namespaces: Any) -> bool:
+        # The wait for the projection crosses 00:00 UTC.
+        now[0] = datetime(2026, 3, 11, 0, 0, 1)
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(namespace_worklist, "naive_utc_now_seconds", lambda: now[0])
+    monkeypatch.setattr(worklist_app, "naive_utc_now", lambda: now[0])
+    ch = _ch([_row("conflict", 1)]).install(monkeypatch)
+    out = _run(window_days=7)
+    assert out.computed_at == datetime(2026, 3, 11, 0, 0, 1)
+    # The window counts back from the day of `computed_at`.
+    since = ch.statements(RANKING)[0].params["since"]
+    assert since == out.computed_at.date() - timedelta(days=7)
 
 
 def test_window_and_limit_bounds() -> None:

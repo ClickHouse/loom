@@ -289,7 +289,7 @@ label, or the `*` / `-` agent with no named consumer), a key lookup (`memory.get
 search for its own use (`decision.precedents`, `memory.apply`, the workers' passes), or the
 code plane's reads that annotate code with the memories naming it (`code.review_brief`, the
 lesson notes on code results). The table is a `SummingMergeTree` per memory, agent and day;
-nothing ranks on it and `usage_fold` never reads it.
+no retrieval ranks on it and `usage_fold` never reads it.
 
 A read lands on the newest live row of the key inside the reading request's scope: for a
 namespace-wide reader, whichever user or session wrote it; for a token narrowed to one user
@@ -298,7 +298,8 @@ live rows inside the same scope and answers `served_count` and `last_served_at` 
 below `recall_count`, which a bulk import can seed with no reads behind it); the
 inspector's **Last recalled** shows them. `memory.health` counts a row as recalled, not
 silent, on its own recall credit or a served row on any live copy of its key within
-`silent_after_days`.
+`silent_after_days`. `namespace.worklist` orders the memories that wait for a decision by
+their key's served reads ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
 **A team on the coding plugins** sees `recall_count` stay at 0 unless its tokens name a
 consumer. The session primer and prompt recall are `context.pack` calls, whose memory

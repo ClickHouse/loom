@@ -20,7 +20,7 @@ from server.memory.api.models_proposals import (
     MemoryProposalsOutput,
 )
 from server.memory.app.conflicts_ops import forget_review_counts
-from server.memory.store import usage
+from server.memory.store.usage import used_harm_totals
 from server.observability import degradations
 from server.settings import settings
 
@@ -153,7 +153,7 @@ async def _usage_counts(
     """(used, harm) per memory id from the usage totals; {} when unreadable
     (the listing never fails on a counter)."""
     try:
-        return await usage.used_harm_totals(org, namespace, memory_ids, ch=ch)
+        return await used_harm_totals(org, namespace, memory_ids, ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)

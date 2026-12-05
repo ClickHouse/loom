@@ -3,7 +3,7 @@ worklist lists them, and what one worklist read found."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 
 
@@ -78,5 +78,5 @@ class Waiting:
     kind order, and whether the namespace recorded a served read in the window."""
 
     totals: dict[str, int]
-    items: list[Listed] = field(default_factory=list)
-    served_recorded: bool = False
+    items: list[Listed]
+    served_recorded: bool

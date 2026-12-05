@@ -26,8 +26,8 @@ from server.memory.domain.worklist import KINDS, SERVED_COVERS
 async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceWorklistOutput:
     """List the memories of one namespace that wait for a person's decision, by kind, the
     most served first."""
-    computed_at = naive_utc_now_seconds()
     async with pg_validation.published_reads(input.org, [input.namespace]):
+        computed_at = naive_utc_now_seconds()
         found = await worklist.waiting(
             input.org, input.namespace, input.window_days, input.limit, request_scope()
         )
