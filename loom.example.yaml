@@ -143,13 +143,13 @@ settings:
 
   # --- caller-shaped read ceilings ---
   # Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
-  # globs, memory.aggregate, memory.record.query). A ceiling only lowers the statement's
-  # own value, so no request can widen it; 0 = none. The shipped loom_reader profile
-  # (nlp_user_settings.xml) caps these three at their defaults, with a floor no
-  # statement can go under (time: 0.05 s, code.grep's statement floor), so none can be
-  # set to 0 even in the SQL. Raising a setting above its cap needs the profile raised
-  # too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is
-  # then clamped to ch_timeout_read_s, which the profile's cap matches).
+  # globs, memory.aggregate, memory.record.query, run.reliance). A ceiling only lowers
+  # the statement's own value, so no request can widen it; 0 = none. The shipped
+  # loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with
+  # a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so
+  # none can be set to 0 even in the SQL. Raising a setting above its cap needs the
+  # profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's
+  # deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
 
   # Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so
   # the loom_reader profile's cap applies. [restart]
@@ -670,8 +670,8 @@ settings:
 
   # Comma-separated login handles and emails promoted to platform_admin (org-wide
   # visibility). A handle matches a password account's subject; an email matches only an
-  # IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no
-  # platform admins. [restart]
+  # IdP-verified (OIDC) email, never the unverified self-signup address. Empty names
+  # nobody here; `oidc_platform_admin_group` also confers the role. [restart]
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
@@ -739,6 +739,11 @@ settings:
   # Comma-separated email domains JIT provisioning admits; empty admits any verified
   # email. [restart]
   # oidc_jit_email_domains: ""
+
+  # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
+  # verified ID token); a refresh keeps the role while listed, never adds it. Empty =
+  # none. [restart]
+  # oidc_platform_admin_group: ""
 
   # Seconds one call to an identity provider may take: OIDC discovery, the token and
   # revocation endpoints, its signing keys, a machine issuer's discovery, and an
@@ -825,8 +830,8 @@ settings:
   # `jwt_public_keys_json`. Loom's own tokens (iss = jwt_issuer) pass. [restart]
   # jwt_trusted_issuers: ""
 
-  # Clock-skew tolerance on iat/exp, seconds; small enough to give replay no useful
-  # post-exp window. [restart]
+  # Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID
+  # tokens, seconds; small enough to give replay no useful post-exp window. [restart]
   # jwt_leeway_seconds: 30
 
   # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
@@ -3211,6 +3216,11 @@ settings:
   # that has it. [restart]
   # knowledge_source_worker_copies_enabled: false
 
+  # Copies and access checks a process's copy turn sends at once; 1 sends one at a time.
+  # Raise it only with each worker's `concurrent_per_org` at least this plus room for
+  # live reads. [restart]
+  # knowledge_source_worker_copy_concurrency: 1
+
   # Mirrored reads require a complete listing and group observation within this many
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
@@ -3792,6 +3802,15 @@ settings:
   # were not about the same thing. [restart]
   # reflection_distill_min_pair_similarity: 0.55
 
+  # Hours the labeller waits on a session whose run is still active, so the label reads
+  # how the run ended; a run active longer is judged as it stands, and 0 never waits.
+  # [restart]
+  # reflection_distill_active_run_wait_hours: 24
+
+  # Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads
+  # at most; a session waiting on its run is read but takes no judged slot. [restart]
+  # reflection_distill_max_pages_per_pass: 5
+
   # --- entity extraction ---
 
   # Async LLM entity tagging of memory rows (fills `entities` for search's entity
@@ -4112,7 +4131,7 @@ settings:
   # memory_proposals_policy_ttl_s: 60.0
 
   # A listing reads at most this many proposals before `only` / `limit` — the graded
-  # counts are one statement over them; a namespace holding more on trial than this is a
+  # counts are read for all of them; a namespace holding more on trial than this is a
   # queue nobody is deciding, not a page. [live]
   # memory_proposals_scan_cap: 2000
 
@@ -5031,8 +5050,9 @@ settings:
   # above it that check is skipped and says so. [live]
   # namespace_audit_index_row_scan_cap: 20000
 
-  # Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read to
-  # cite a row's content hash; a larger row is cited with none. 0 = cite no hash. [live]
+  # Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and
+  # curator.status read to cite a row's content hash; a larger row gets none. 0 = no
+  # hash. [live]
   # namespace_report_hash_max_bytes: 65536
 
   # Most live documents namespace.tune re-chunks in process to judge the chunk size and

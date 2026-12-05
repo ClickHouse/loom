@@ -4,9 +4,10 @@
 the token and revocation endpoints, the IdP callback and the dashboard's SSO
 sign-in; `connect_router` adds MCP one-click connect when
 `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
-`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP only authenticates (oidc.py). State
-lives in oauth_store.py. The flows, sessions and threat model are in
-docs/architecture/security.md ("OIDC and OAuth").
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py),
+and members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as
+platform_admin. State lives in oauth_store.py. The flows, sessions and threat
+model are in docs/architecture/security.md ("OIDC and OAuth").
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from server.observability import audit
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.auth import oidc
     from server.auth.login import Identity
 
 log = logging.getLogger(__name__)
@@ -671,9 +673,8 @@ async def _exchange_at_idp(
     """The IdP's tokens and verified id_token claims for `code`. A code it
     refuses raises _StartAgain and counts against `address`; a fault on its
     side (its outage, a rejected client secret) answers 502 and counts not.
-    Its keys away once the code is spent raise _Spent: a reload cannot finish."""
-    import jwt
-
+    Its discovery or keys away once the code is spent raise _Spent: a reload
+    cannot finish."""
     from server.auth import oidc
 
     try:
@@ -703,8 +704,8 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
-    except jwt.PyJWKClientConnectionError as e:
-        log.warning("oidc callback: the identity provider's keys are away: %s", e)
+    except oidc.PROVIDER_AWAY as e:
+        log.warning("oidc callback: the identity provider's discovery or keys are away: %s", e)
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
     except Exception as e:  # any other verify failure refuses the login (re-raised)
@@ -753,6 +754,10 @@ async def _finish_oidc_login(request: Request) -> Response:
         return _sign_in_unavailable(_restart_url(pending))
     finally:
         _exchanging.discard(state)
+    # Set here, from the verified ID token, whatever the sealed round trip carried: an account
+    # link finishes from the stored sign-in, without the token.
+    matched = oidc.in_platform_admin_group(id_claims)
+    pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -842,6 +847,11 @@ async def _signed_in_as(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
         return refused
+    # The group the callback matched, while it is still the one named: a link page can be
+    # finished after the operator changed or cleared the setting.
+    matched = pending.get("matched_admin_group")
+    if matched and matched == settings.oidc_platform_admin_group:
+        identity = (identity[0], identity[1], identity[2], ["platform_admin"])
     if verified_claims is not None:
         try:
             await sso_links.attest_domain(email, identity[1], identity[0], verified_claims)
@@ -1179,7 +1189,11 @@ async def _decide_connect(f: dict[str, str]) -> Response:
         org=org,
         namespace="-",
         actor=subject,
-        subject={"client_id": pending["client_id"], "redirect_uri": pending["redirect_uri"]},
+        subject={
+            "client_id": pending["client_id"],
+            "redirect_uri": pending["redirect_uri"],
+            **({"roles": roles} if approved else {}),  # what the approval minted
+        },
     )
     if answer is not None:
         return answer
@@ -1420,10 +1434,10 @@ async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
         raise _unavailable() from e
 
 
-async def _ask_identity_provider(grant: Grant, refresh_token: str) -> str:
+async def _ask_identity_provider(grant: Grant, refresh_token: str) -> oidc.Refreshed:
     """Spend the session's IdP refresh token; the IdP refusing means the user
     is gone there (deactivated, signed out everywhere), so the session ends.
-    Returns the IdP refresh token to keep."""
+    Returns the IdP refresh token to keep and the ID token issued with it."""
     from server.auth import oidc
 
     if not grant["upstream_refresh"]:
@@ -1502,7 +1516,7 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     except asyncio.CancelledError:  # cancelled at shutdown: the token is the client's again
         await put_back(store.save_refresh(refresh_token, grant))
         raise
-    except Exception as e:  # Loom's own failure (or too slow): unspend the token for the retry
+    except Exception as e:  # Loom's failure, too slow, or the group check's provider away: retry
         log.warning("oauth: refreshing a session failed: %r", e)
         await put_back(store.save_refresh(refresh_token, grant))  # with the IdP token it rotated
         raise _unavailable() from e
@@ -1522,8 +1536,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
+    id_token = ""
     if settings.oauth_login_provider == "oidc":
-        grant["upstream_refresh"] = await _ask_identity_provider(grant, refresh_token)
+        grant["upstream_refresh"], id_token = await _ask_identity_provider(grant, refresh_token)
     elif grant["upstream_refresh"]:
         # Signed in through SSO, now off: nothing vouches for the user any more.
         raise _invalid_grant("single sign-on is off here; sign in again")
@@ -1534,12 +1549,42 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if roles is None:
         await end_session(grant, "account no longer active")
         raise _invalid_grant()
+    # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
+    if roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
+        if await _still_in_admin_group(grant, id_token):
+            roles = ["platform_admin"]
+        else:
+            log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
     return await issue_tokens(
         {**grant, "roles": roles},
         grant["client_id"],
         since=issued_at,
         generation=grant.get("generation", 0) + 1,
     )
+
+
+async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
+    """Whether the ID token the IdP issued with this refresh still puts the session's person
+    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Asked only of a session that held platform_admin
+    (`_refresh_session`), so it never promotes. A missing token, one that fails verification
+    or one for another verified email answers no: the role ends. Discovery or the provider's
+    keys away raise `oidc.PROVIDER_AWAY`, and the refresh is retried."""
+    from server.auth import oidc
+
+    if not settings.oidc_platform_admin_group:
+        return False
+    email = scim.normalized(str(grant.get("verified_email") or ""))
+    if not id_token or not email:
+        return False
+    try:
+        id_claims = await oidc.verify_id_token_without_nonce(id_token)
+    except oidc.PROVIDER_AWAY:
+        raise  # the refresh is retried with its token put back
+    except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
+        log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)
+        return False
+    same = scim.normalized(oidc.verified_email(id_claims)) == email
+    return same and oidc.in_platform_admin_group(id_claims)
 
 
 def _refused(e: machines.Refused) -> OAuthError:

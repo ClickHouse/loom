@@ -625,6 +625,78 @@ def mirror_synced(src: KnowledgeSource) -> bool:
     )
 
 
+# `AccessRule.reader_policy`: who reads the copies a source stores
+# (docs/features/knowledge.md, Who reads a source's copies).
+POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
+POLICY_SOURCE_PERMISSION_CHECKED = "source_permission_checked"  # a reader the provider admits
+POLICY_OWNER_ONLY = "owner_only"  # the source's owner
+POLICY_UNAVAILABLE = "unavailable"  # nobody, for `reason`
+POLICY_NOT_STATED = "not_stated"  # the answer does not say; never "nobody"
+# `AccessRule.reason`: the switch that stops every read of an `unavailable` source.
+REASON_AUTH_OFF = "auth_off"
+REASON_MIRRORED_SOURCES_OFF = "mirrored_sources_off"
+# `AccessRule.limits`: the provider's shares the permission check does not follow.
+LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
+LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
+LIMIT_LINK_SHARES_NOT_READ = "link_shares_not_read"
+
+
+@dataclass(frozen=True)
+class AccessRule:
+    """Who reads the copies a source stores, as `list`, `inspect` and `add` answer it."""
+
+    reader_policy: str
+    reason: str = ""
+    # Whether the source's mode stores copies; None when the rule is not stated.
+    stores_copy: bool | None = None
+    limits: tuple[str, ...] = ()
+
+
+def owner_only(src: KnowledgeSource) -> bool:
+    """Whether only the source's owner reads its copies: a connected page-store source,
+    whose turn reads no share list, so its documents are written with the owner alone."""
+    return src.credential_mode == "connected" and src.kind == "notion"
+
+
+def takes_later_matches(kind: str, items: list[dict[str, Any]]) -> bool:
+    """Whether a later pass may bring in documents the items do not name now: false only
+    when every item of a `gdrive` source is one `file`. A folder, drive, filter, page,
+    database or project, and a recording source, list a set on each pass."""
+    return not (kind == "gdrive" and items and all(i.get("type") == "file" for i in items))
+
+
+def access_rule(src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool) -> AccessRule:
+    """The rule of `src`, the first that matches. `auth_on`: the deployment requires
+    sign-in; `mirrors_on`: it serves connected and crawl sources. A worker row, and an
+    `access` or mode this build does not write, state no rule, never `collection_wide`;
+    a switch that stops every read answers `unavailable`."""
+    if is_worker_source(src):
+        return AccessRule(POLICY_NOT_STATED)
+    if served(src):
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+    if not mirror_synced(src):
+        return AccessRule(POLICY_NOT_STATED)
+    if not auth_on:
+        return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+    if src.credential_mode in ("connected", "crawl") and not mirrors_on:
+        return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
+    if owner_only(src):
+        return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
+    if src.kind == "linear":
+        return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True)
+    if src.kind == "gdrive":
+        # Only a crawl reads group members, and only of the groups it selects.
+        crawl = src.credential_mode == "crawl"
+        groups = LIMIT_SELECTED_GROUPS_ONLY if crawl else LIMIT_GROUPS_NOT_EXPANDED
+        return AccessRule(
+            POLICY_SOURCE_PERMISSION_CHECKED,
+            stores_copy=True,
+            limits=(groups, LIMIT_LINK_SHARES_NOT_READ),
+        )
+    # A kind the sync gains states no rule until a row above names it.
+    return AccessRule(POLICY_NOT_STATED)
+
+
 def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     """The config a build without items reads for `src`, or None when that build must
     not read it, so `src` is stored with `kind` empty: a source it cannot express, or
@@ -700,7 +772,9 @@ __all__ = [
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
-    "KnowledgeSource",
+    "LIMIT_GROUPS_NOT_EXPANDED",
+    "LIMIT_LINK_SHARES_NOT_READ",
+    "LIMIT_SELECTED_GROUPS_ONLY",
     "MAX_DEPTH",
     "MAX_FOLDERS",
     "MAX_ITEMS",
@@ -710,12 +784,22 @@ __all__ = [
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "POLICY_COLLECTION_WIDE",
+    "POLICY_NOT_STATED",
+    "POLICY_OWNER_ONLY",
+    "POLICY_SOURCE_PERMISSION_CHECKED",
+    "POLICY_UNAVAILABLE",
+    "REASON_AUTH_OFF",
+    "REASON_MIRRORED_SOURCES_OFF",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_WORKER_ACTOR",
+    "AccessRule",
+    "KnowledgeSource",
     "WorkerSourceHistory",
+    "access_rule",
     "check_filters",
     "config_from_items",
     "fits_id_list",
@@ -734,6 +818,7 @@ __all__ = [
     "mirror_uri_suffix",
     "normalize_name",
     "options_in",
+    "owner_only",
     "parse_config",
     "parse_include",
     "parse_items",
@@ -746,6 +831,7 @@ __all__ = [
     "stored_config",
     "sync_of",
     "sync_shown",
+    "takes_later_matches",
     "unique_items",
     "unknown_keys",
     "unread_file_note",

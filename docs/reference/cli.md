@@ -261,7 +261,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server-url`, `--token` |
-| `loom knowledge source add` | Register a source from links or items, probed with the credential before anything is stored (knowledge.source.add). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--credential-file`, `--dry-run` |
+| `loom knowledge source add` | Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--credential-file`, `--dry-run` |
 | `loom knowledge source update` | Add and remove a source's items or change its file kinds, the added items probed with the stored credential (knowledge.source.update). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json` |
 | `loom knowledge source worker-profiles` | List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
 | `loom knowledge source worker-approve` | Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--mode`, `--revoke`, `--team-access`, `--expected-generation` |
@@ -376,6 +376,7 @@ python scripts/codegen/docs_reference.py
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. |  |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
+| `loom curator` | Report what in a namespace needs a person (`loom curator --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

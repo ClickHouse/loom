@@ -3,6 +3,7 @@ refusals it answers on its own, before any request."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -153,6 +154,26 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
+
+
+def test_list_prints_the_rule_the_server_answered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rule = {
+        "reader_policy": "source_permission_checked",
+        "reason": "",
+        "stores_copy": True,
+        "later_matches": None,
+        "limits": ["groups_not_expanded", "link_shares_not_read"],
+    }
+    answer = {"sources": [{"name": "decks", "kind": "gdrive", "access_rule": rule}]}
+    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
+    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    assert cli._cmd_list(args) == 0
+    # The answer is printed whole, so the rule shows with every code the server sent.
+    assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
 
 
 def test_add_with_nothing_to_read_is_refused_before_reading_the_credential(

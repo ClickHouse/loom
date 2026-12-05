@@ -127,23 +127,28 @@ Every run writes `bench/out/skill_eval_<task>_<runner>_<ts>.json` (`--out-dir` m
 
 ```bash
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish \
-  --case 'loom-memory/*' --runs 3 --threshold 1.0 --json evals-result.json
+  --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
 ```
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock with
-fixed replies (`evals/mocks/loom/`), so nothing is written. Graders use only documented
+fixed replies (`evals/mocks/loom/`), so nothing is written. A mocked tool the MCP transport
+lists carries the description and input schema of that listing (`_tools.json` there,
+written by `python scripts/codegen/plugin_eval_tools.py`). Graders use only documented
 grader types:
 
-- `tool_used` with `max: 0` on memory writes whose input has a hash key, a
+- `tool_used` with `min: 0` and `max: 0` on memory writes whose input has a hash key, a
   JSON-string-of-JSON value, a value over about 2 KB, a lease or lock key, or a versioned
-  revision key: the shapes `namespace.audit` grades critical or warning;
+  revision key: the shapes `namespace.audit` grades critical or warning. Both bounds are
+  given because `min` is 1 when a grader gives none;
 - `tool_used: Skill` matching `loom-memory`, the plugin-fired indicator;
 - positive minimums for working memory and per-item claims.
 
-There are no `llm` graders: a rubric read of the prose is not a gate. Cases filter by
-name glob (`--case sre_alert_investigation`). `--ablation with-without`, the default when
-the plugin resolves, reports how often the same prompt without the plugin trips the same
-graders.
+There are no `llm` graders: a rubric read of the prose is not a gate. `--tag loom-memory`
+keeps the cases whose `prompt.md` front matter carries that tag, and `--case` filters by
+name glob (`--case sre_alert_investigation`); the `loom-memory/` folder is not part of a
+case's name. A filter that matches no case prints `No eval cases found`: that run graded
+nothing. `--ablation with-without`, the default when the plugin resolves, reports how
+often the same prompt without the plugin trips the same graders.
 
 The framework has no script grader, so the namespace-level grade is a second command.
 With `--mocks off --allow-real-servers --allow-tools "mcp__plugin_loom_loom__*"` and a
@@ -170,7 +175,8 @@ where search cannot reach it. Read the shape line, not only the verdict.
 
 A new brief needs front matter, a `skill-eval-…` namespace named in its body, and the
 closing sentence that the namespace will be audited; a matching plugin eval case with a
-byte-identical body; and an update to the task list `tests/unit/test_skill_eval.py` pins.
+byte-identical body and `tags: [loom-memory]` in its front matter; and an update to the
+task list `tests/unit/test_skill_eval.py` pins.
 See [adding a case](./adding-a-case.md#skill-eval-tasks).
 
 ## What this does not measure

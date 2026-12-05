@@ -696,6 +696,15 @@
             ]
           }
         },
+        "curator": {
+          "class": "CuratorOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "decision": {
           "class": "DecisionOps",
           "methods": {
@@ -876,6 +885,10 @@
               "options"
             ],
             "bulk_delete": [
+              "body",
+              "options"
+            ],
+            "citations_check": [
               "body",
               "options"
             ],
@@ -1543,6 +1556,10 @@
             "validate": [
               "body",
               "options"
+            ],
+            "worklist": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1729,6 +1746,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "reliance": [
               "body",
               "options"
             ],
@@ -3296,7 +3317,8 @@
           "revoke",
           "actor",
           "user_id",
-          "session_id"
+          "session_id",
+          "if_match_sha256"
         ]
       },
       "nested": {
@@ -3623,6 +3645,9 @@
           "offset",
           "order_by",
           "q"
+        ],
+        "reliance": [
+          "run_id"
         ],
         "retract_credit": [
           "run_id",

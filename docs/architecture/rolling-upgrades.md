@@ -179,7 +179,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     behind another memory, and the `relations` of `memory.set`, `memory.update` and
     `memory.update_by_id` are dropped there, so that write graphs none of the facts it
     names. `memory.get_by_id`'s `omit_high_value` does not hold there either: N-1 answers
-    a `high` row with its value and hash, and audits that read as a sensitive one. N's
+    a `high` row with its value and hash, and audits that read as a sensitive one.
+    `memory.verify`'s `if_match_sha256` does not hold on an N-1 replica, which attests or
+    revokes the row it reads. N's
     conflict resolver does not read the `memory.unsupersede` record of an Undo
     made on an N-1 replica, or before the upgrade: it carries neither the restored hash
     nor the restore version. The restored row then reads as a statement made at the Undo,
@@ -1191,6 +1193,41 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     [lapsing rule](mcp-source-worker-boundary.md#stored-copies-and-refresh) with either
     worker build. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
     checks N's side, and the mixed-version gate does not check this rule.
+
+78. **The session run's caller and the run on an op ledger row** (no migration): over
+    MCP, N takes the caller of a session's run from the keys the op's input declares,
+    as the read scope gate does, so a call joins the run exactly when the gate resolves
+    its read scope. N-1 reads every argument. A call N-1 serves that names a `user_id`,
+    `session_id` or `read_scope` on an op with no such field, where that key resolves no
+    scope (a token pinned to a user names another user, a `read_scope` needs a user or
+    session nobody supplies), begins no run and is filed under no run in every ledger
+    N-1 writes, and a write among them carries no `run_id`; N labels or stamps it like
+    the same call without the key. N-1 begins the session's run on a `knowledge.get`
+    that names the session of an `own_session` token, or the user of an `own_user`
+    token with no pin, and files the run's row under that session or user; N begins
+    none there, since the gate binds no scope for that read. Over both transports,
+    N-1's row in `loom.agent_events` names a `run_id` the request names on an op whose
+    input has no such field, where N's names the run bound to the request, as the
+    request's receipts do. Both builds make the same id for a session's run, so a run
+    either build began is joined by the other, and the rows N-1 wrote stay as they are.
+    No gate holds the rollout. `tests/unit/test_mcp_session_runs.py` and
+    `tests/unit/test_ledger_invariants.py` check N's side, and the mixed-version gate
+    does not check this rule.
+
+79. **The `other_namespaces` section of a pack** (`context.pack`, no migration): N
+    renders the section and takes its name in `only_sections`, `section_token_budgets`
+    and `block_order`. N-1 renders no such section, refuses a request that names it in
+    `only_sections` with a 422 (its list of section names does not hold the value) and
+    ignores the name in the other two fields. So a pack N-1 serves lacks the section
+    and is otherwise what N serves, and a session whose packs alternate between the
+    builds sees the section come and go, which moves its stable prefix. No shipped
+    client names the section, and none may name it in `only_sections` before the
+    release that serves it is on every replica. The section reads existing tables
+    through existing statements and writes only the read receipts and served counters
+    a pack already writes, under each row's own namespace, so a rollback leaves nothing
+    behind. No gate holds the rollout.
+    `tests/unit/test_context_pack_other_namespaces.py` checks N's side, and the
+    mixed-version gate does not check this rule.
 
 ## What checks them
 

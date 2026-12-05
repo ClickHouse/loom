@@ -458,6 +458,15 @@ A source's `access`:
 - `mirrored`: a document is shown only to a reader the store says may read it. Required
   for every `crawl` and every `connected` source.
 
+`knowledge.source.list`, `inspect` and `add` state who reads a source's copies in
+`access_rule` ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)).
+Its policy, reason, limits and `stores_copy` are a function of the source's kind,
+credential mode and `access`, which every reader of the namespace is shown, and of the
+two deployment switches named below; `later_matches` follows from the items and goes
+only to a caller who is shown them. The rule reads nothing a mirror holds. One
+function computes it (`access_rule` in `server/knowledge/domain/sources.py`), and the
+sync writer asks the same predicate (`owner_only`) when it stores a document's list.
+
 The model has four parts: mirrored documents live in a companion namespace no grant
 opens; each document carries its permission list; every read through that namespace
 checks the list and fails closed; and every complete listing reads the lists again. One
@@ -636,9 +645,11 @@ the public fallback. No reranking provider receives the provisional pools.
   source's status, a worker's pass notes, logs, spans and metrics, the extractor
   service's logs and traces) carries codes only (exceptions 3 and 4 apart).
   Worker pass summaries exclude mirrored turns' completed-source counts, document
-  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED`, for
-  every cause; returned turn details remain private. Mirrored per-file failures emit
-  no log record, since the number of records would disclose a document figure.
+  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED` and
+  counts as failed in the pass's per-org tally of turns, for every cause, a refused
+  credential included; returned turn details remain private. `ops.incidents`'
+  `sources` counts no mirrored source. Mirrored per-file failures emit no log record,
+  since the number of records would disclose a document figure.
   A sync turn enters its private diagnostic scope before taking its source lease or
   listing files; retirement enters it before reading its queue. That scope suppresses
   client and provider instrumentation, database
@@ -1199,7 +1210,9 @@ requests. That design has to answer what this page found:
   verified owner; a namespace admin sees neither but can still check, sync and remove
   it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
   as "a connected account", not its items, `config` or `created_by`; its error text
-  carries codes only, for every viewer. Python and TypeScript SDKs are regenerated.
+  carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
+  the codes for who reads the source's copies. Python and TypeScript SDKs are
+  regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
@@ -1585,6 +1598,12 @@ Each implementing pull request lists its own; these pin the model:
     - An erased namespace's name registered again with a new mirror.
     - N reporting a below-schema heartbeat while a mirror holds rows.
   - The list and who may read:
+    - The access rule of each kind, mode and `access` under both switches, a worker row
+      and an `access` this build does not write stating no rule, and no rule naming a
+      reader the access check refuses (`tests/unit/test_source_access_rule.py`).
+    - A reader who is not a connected source's owner getting the rule without
+      `later_matches`, and two sources that differ only in hidden fields answering that
+      reader one rule.
     - The access check on fresh and stale listings, `unread`, group, stale group,
       domain, link-only, anyone and unknown permissions, and for a delegated token, a
       bot and an end-user token.
