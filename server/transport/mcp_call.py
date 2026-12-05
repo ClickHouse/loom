@@ -192,10 +192,12 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
     set is memory-kind only, so a caller whose saved default is a code
     namespace lands on its first memory namespace. A search in another org has
     no default there, so it addresses the caller's home among that org's fan-out,
-    else its first, whatever its scope, and none when it reaches none; a fan-out
-    that cannot be read then answers a 503, ledgered as the server's, as there is
-    no default to fall back to. An explicit namespace is never rewritten (the gate
-    refuses it if it must); a blank or "-" one names none, as the gates read it."""
+    else its first, whatever its scope, and none when it reaches none. A fan-out it
+    cannot read there is ledgered and raised, as there is no default to fall back to:
+    a server fault, or any error that is not Loom's, answers a 503; the caller's own
+    (an org another cell holds, a name past the limit) a tool error, as the gate's.
+    An explicit namespace is never rewritten (the gate refuses it if it must); a
+    blank or "-" one names none, as the gates read it."""
     addressed = present(arguments.get("namespace"))
     if arguments.get("namespace_scope") != "all_mine" and addressed:
         return
@@ -207,13 +209,14 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
         if addressed:
             log.warning("loom_search namespace resolution failed (non-fatal): %s", log_value(e))
             return
-        # Nothing to fall back to: the failure is the server's, not the caller's.
-        log.warning("loom_search namespaces could not be read: %s", log_value(e))
+        # Nothing to fall back to: the error is answered as raised, any not Loom's a 503.
         err = (
             e
             if isinstance(e, LoomServerError)
             else BackendUnavailableError("namespaces could not be read", operation="fanout")
         )
+        if err.status_code >= 500:
+            log.warning("loom_search namespaces could not be read: %s", log_value(e))
         emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
         if err is e:
             raise
@@ -228,15 +231,13 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
             note_default_namespace(True, arguments["namespace"], auth)
 
 
-def _in_home_org(arguments: dict[str, Any], defaults: dict[str, str] | None) -> bool:
+def _in_home_org(arguments: dict[str, Any], defaults: dict[str, str] | None, auth: Any) -> bool:
     """Whether the call acts in the caller's own org: it names none, or the defaults'.
-    The default namespace is one of that org's, so a call naming another org gets none,
-    and a blank or "-" one it sent is dropped: an op that requires a namespace then fails
-    validation naming it, one with an optional namespace runs org-wide there."""
-    home = present(arguments.get("org")) in (None, (defaults or {}).get("org"))
-    if not home and not present(arguments.get("namespace")):
-        arguments.pop("namespace", None)
-    return home
+    The default namespace is one of that org's, so a call naming another org gets none.
+    A call with no token (a single-user server) is always home: no platform authority
+    reaches another org's namesake, and HTTP fills the install's namespace whatever org
+    the call names (`gates.with_single_user_identity`)."""
+    return auth is None or present(arguments.get("org")) in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -324,7 +325,12 @@ async def _call_tool(
     if refused is not None:
         return refused
     explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
-    request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
+    try:
+        request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
+    except (WrongCellError, LoomValidationError) as e:
+        # The caller's to fix, as the gate answers it (a search's fan-out in another
+        # org, `_address_home`, ledgered it).
+        return _ok(req_id, refusal_result(e))
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
 
@@ -686,7 +692,11 @@ async def _bind_caller_identity(
     explicit_agent = bool(arguments.get("agent"))
     # A call takes the default namespace when it names none (a blank or "-" names none,
     # as the gates read it) and acts in the caller's own org.
-    in_home_org = _in_home_org(arguments, defaults)
+    in_home_org = _in_home_org(arguments, defaults, auth)
+    if not in_home_org and not present(arguments.get("namespace")):
+        # No default fills it there: a required namespace fails validation naming it, an
+        # optional one runs org-wide.
+        arguments.pop("namespace", None)
     takes_default_ns = not present(arguments.get("namespace")) and in_home_org
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.

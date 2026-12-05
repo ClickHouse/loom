@@ -328,6 +328,20 @@ def _bind(
     return arguments
 
 
+@pytest.mark.parametrize("namespace", [None, "-"])
+def test_a_call_with_no_token_takes_the_installs_namespace_whatever_org_it_names(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """A single-user server with no token has no platform authority to reach another
+    org's namesake, and HTTP fills the install's namespace whatever org the call
+    names (`gates.with_single_user_identity`): MCP does the same."""
+    args: dict[str, Any] = {"org": "acme", "memory_key": "k", "value": "v"}
+    if namespace is not None:
+        args["namespace"] = namespace
+    bound = _bind(monkeypatch, "memory.set", args, None)  # type: ignore[arg-type]
+    assert bound["namespace"] == "alice"
+
+
 @pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
 @pytest.mark.parametrize(("org", "namespace"), [(None, "alice"), ("o", "alice"), ("acme", None)])
 def test_the_default_namespace_is_filled_only_in_the_callers_org(
@@ -491,6 +505,60 @@ def test_a_search_naming_another_org_raises_when_its_fanout_cannot_be_read(
     # In the caller's org the default stands: the search runs on it, and nothing is ledgered.
     bound = _bind(monkeypatch, "search.query", {"query": "q"}, _platform_admin())
     assert (bound["org"], bound["namespace"], len(rows)) == ("o", "alice", 1)
+
+
+@pytest.mark.parametrize("error", ["wrong_cell", "too_long"])
+def test_the_callers_own_fanout_error_in_another_org_answers_as_a_tool_error(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """An org another cell holds, or a name past the limit, is the caller's to fix: the
+    search answers it as a tool error with its code, as the gate would, never an
+    unframed exception that loses a batch's other answers."""
+    import dataclasses
+
+    import server.auth.fanout as fanout_mod
+    import server.transport.mcp_call as mcp_call
+    from server.core.errors import ValidationError, WrongCellError
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    raised = WrongCellError("acme") if error == "wrong_cell" else ValidationError("org too long")
+    ran: list[Any] = []
+    rows: list[str] = []
+
+    async def _refused(org: str, *a: Any, **k: Any) -> Any:
+        raise raised
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_search"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _refused)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **k: rows.append(error_code),
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "query": "q"}
+    answer = asyncio.run(
+        mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    result = answer["result"]
+    assert result["isError"] and not ran
+    assert result["structuredContent"]["code"] == raised.code
+    assert rows == [raised.code]
 
 
 @pytest.mark.parametrize("namespace", [None, "-", ""])

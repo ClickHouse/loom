@@ -112,13 +112,17 @@ def _not_accessible_result(
             )
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
-    omit = "" if away else "Omit the namespace argument to use your default namespace"
+    omit = "Omit the namespace argument to use your default namespace"
+    # A call naming another org gets no default namespace there: omitting it is no step.
     if assistant:
-        msg += (
-            f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
-            if collection
-            else (f" {omit}, or request {grant}." if omit else f" Request {grant}.")
-        )
+        if collection:
+            msg += (
+                f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
+            )
+        elif away:
+            msg += f" Request {grant}."
+        else:
+            msg += f" {omit}, or request {grant}."
     elif collection:
         # Never "omit the namespace": a write meant for the collection would land in the
         # default namespace instead.
@@ -127,13 +131,16 @@ def _not_accessible_result(
             f"collection.list (through loom_op) lists the collections you can read.{creator}"
         )
     else:
-        reads = (
-            "your namespaces and the collections you can read"
-            if knowledge_search_reads_collections()
-            else "your namespaces"
-        )
-        step = f"{omit} (loom_search reads {reads}), or request" if omit else "Request"
-        msg += f" Next: {NAMESPACE_NEXT}. {step} {grant}.{creator}"
+        msg += f" Next: {NAMESPACE_NEXT}."
+        if away:
+            msg += f" Request {grant}.{creator}"
+        else:
+            reads = (
+                "your namespaces and the collections you can read"
+                if knowledge_search_reads_collections()
+                else "your namespaces"
+            )
+            msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
         return _refusal_body(msg, ns, next=NAMESPACE_NEXT)
     return _refusal_body(msg, ns)
 
