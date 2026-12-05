@@ -322,7 +322,7 @@ dependency (`@mastra/core` 1.83.x, which needs Node 22.13 or later).
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
 Combine it with `MastraCompositeStore({ id, domains: { memory: storage } })` and
-`@mastra/memory` with semantic recall and observational memory disabled. `storeId`
+`@mastra/memory@1.41.2` with semantic recall and observational memory disabled. `storeId`
 defaults to `default` and separates applications under one Loom agent and user.
 Lists scan all matching scoped rows; partial updates use hash preconditions. First
 resource updates require server support for `memory.set.if_match_sha256="absent"`;
