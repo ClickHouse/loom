@@ -111,12 +111,10 @@ async def _account(
     )
 
 
-async def _link(ch: Any, org: str, name: str, email: str, linked: bool) -> None:
-    row = {"email": email, "org": org, "namespace": name, "linked": int(linked)}
+async def _link(ch: Any, org: str, name: str, email: str) -> None:
+    row = {"email": email, "org": org, "namespace": name, "linked": 1}
     row |= {"linked_by": "test-suite", "linked_at": datetime.now(UTC), "hosted_domain": ""}
-    await ch.insert(
-        "loom.sso_links", [row | {"version": 1 if linked else 2, "issuer": "https://idp.test"}]
-    )
+    await ch.insert("loom.sso_links", [row | {"version": 1, "issuer": "https://idp.test"}])
 
 
 class _Api:
@@ -603,7 +601,7 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     # Single sign-on made fay on the source, with a link.
     fay, email = f"u-fay-{secrets.token_hex(4)}", f"fay@{src_org}.test"
     await _account(ch, src_org, fay, email, sso=True)
-    await _link(ch, src_org, fay, email, linked=True)
+    await _link(ch, src_org, fay, email)
     src.op("namespace.register", namespace="team", owner_email="dana")
     src.op("grants.create", namespace="team", subject="dana", role="writer")
     # Landed claimable by the first bundle, then revoked on the source. It has no email: on

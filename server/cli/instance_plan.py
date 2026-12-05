@@ -335,14 +335,13 @@ class _Org:
         return True
 
 
-def _signs_in_elsewhere(o: _Org, name: str, handle: str, emails: Iterable[str]) -> str:
+def _signs_in_elsewhere(o: _Org, name: str, handle: str, email: str) -> str:
     """The first target account other than this source's landing of `name` as `handle`,
-    while it is still the import's, that one of `emails` signs in to; '' when none."""
+    while it is still the import's, that `email` signs in to; '' when none."""
     landed = f"{o.source}/{o.org}/{name}"
-    for email in emails:
-        for h in o.signs_in.get(email, []):
-            if h != f"{o.target_org}/{handle}" or not o.target.holds(handle, landed):
-                return h
+    for h in o.signs_in.get(email, []):
+        if h != f"{o.target_org}/{handle}" or not o.target.holds(handle, landed):
+            return h
     return ""
 
 
@@ -408,8 +407,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     handle = rule.target if rule is not None and rule.target else name
     if o.rules.namespaces.get(key) is not None:
         o.problem(f"namespaces.{key}: an account's namespace follows its subjects entry")
-    emails = {email} - {""}
-    if holder := _signs_in_elsewhere(o, name, handle, sorted(emails)):
+    if email and (holder := _signs_in_elsewhere(o, name, handle, email)):
         # Nothing proves that account's contact email: the proposal hands it nothing.
         o.problem(
             f"account {name!r}: its email already signs in to {holder!r} on the target; map "
@@ -419,7 +417,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             "drop",
         )
         return
-    if other := next((o.emails[e] for e in sorted(emails) if e in o.emails), ""):
+    if email and (other := o.emails.get(email)):
         o.problem(
             f"account {name!r}: its email is also {other!r}'s, which this bundle brings too, "
             "and single sign-on refuses an email two accounts hold: drop one",
@@ -454,7 +452,8 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         return
     if not o.claim_name(handle, name):
         return
-    o.emails.update(dict.fromkeys(emails, f"{o.org}/{name}"))
+    if email:
+        o.emails[email] = f"{o.org}/{name}"
     note = "revoked on the source: lands with no way to sign in" if revoked else email
     o.subject(SubjectDecision(o.org, name, "claim", handle, note=note))
     o.plan.namespaces.append(
@@ -587,6 +586,23 @@ def _plan_subject(o: _Org, subject: str) -> None:
             note = "revoked on the source: its grants stay behind" if revoked else ""
             o.subject(SubjectDecision(o.org, subject, "keep", subject, note=note))
         return
+    # Before the email test: a token's name, and so its `sa:` subject, may hold an `@`.
+    if subject.startswith(DROPPED_PREFIXES):
+        if action == "keep":
+            o.problem(
+                f"{subject!r} is a service account, whose credentials do not move: its owner "
+                "makes a new one on the target, so drop it",
+                key,
+                "subjects",
+                "drop",
+            )
+        else:
+            o.subject(
+                SubjectDecision(
+                    o.org, subject, "drop", note="service account: its owner makes a new one"
+                )
+            )
+        return
     if "@" in subject:
         if subject.lower() in o.revoked:
             # Single sign-on on the source refuses the address; on the target nothing would.
@@ -605,22 +621,6 @@ def _plan_subject(o: _Org, subject: str) -> None:
         # An email grant admits whoever proves the address at sign-in, on the target as on
         # the source; it is never tied to an account whose email the source did not verify.
         o.subject(SubjectDecision(o.org, subject, "keep", subject, note="email"))
-        return
-    if subject.startswith(DROPPED_PREFIXES):
-        if action == "keep":
-            o.problem(
-                f"{subject!r} is a service account, whose credentials do not move: its owner "
-                "makes a new one on the target, so drop it",
-                key,
-                "subjects",
-                "drop",
-            )
-        else:
-            o.subject(
-                SubjectDecision(
-                    o.org, subject, "drop", note="service account: its owner makes a new one"
-                )
-            )
         return
     o.problem(
         f"subject {subject!r} holds grants or owns a namespace but is no account of the "
@@ -754,9 +754,10 @@ def plan(
                     fix = "keep or drop it"
                 else:
                     fix = "drop it"
-                done = "refuses sign-in by" if "@" in s.subject else "revoked"
+                email = "@" in s.subject and not s.subject.startswith((USER, *DROPPED_PREFIXES))
+                verb = "refuses sign-in by" if email else "revoked"
                 o.problem(
-                    f"subjects.{org}/{s.subject}: the source {done} {s.subject!r}; mapping it "
+                    f"subjects.{org}/{s.subject}: the source {verb} {s.subject!r}; mapping it "
                     f"gives its content to {s.target!r}, whose access stays: {fix}"
                 )
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.

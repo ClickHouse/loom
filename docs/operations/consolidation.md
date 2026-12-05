@@ -179,14 +179,14 @@ subjects: # "<org>/<subject>": rule
   - **Revoked accounts.** An account the source revoked, by an operator or by SCIM,
     lands with no password, email or links, and its grants stay behind; nobody signs in
     to it, so the plan checks none of its emails. The grants to an address the source's
-    single sign-on refuses stay behind too, in any org of the bundle, and the plan
-    refuses a map entry that keeps or maps one: an address SCIM deactivated, whatever
-    account it reaches; one whose active account (the row naming it as its contact) is
-    revoked by its name or owner; and, where no active row names it, one a revoked row
-    names, deleted rows too, in any org of the source, as the export cannot tell which
-    org single sign-on makes accounts in there. An enforced cell with SCIM on also
-    refuses an address SCIM never provisioned; the bundle does not carry that rule, so
-    the target's own provisioning decides.
+    single sign-on refuses for a revocation or a SCIM deactivation stay behind too, in
+    any org of the bundle, and the plan refuses a map entry that keeps or maps one: an
+    address SCIM deactivated, whatever account it reaches; one whose active account (the
+    row naming it as its contact) is revoked by its name or owner; and, where no active
+    row names it, one a revoked row names, deleted rows too, in any org of the source,
+    as the export cannot tell which org single sign-on makes accounts in there. An
+    enforced cell with SCIM on also refuses an address SCIM never provisioned; the
+    bundle does not carry that rule, so the target's own provisioning decides.
   - **Revoked after a landing.** When the source revoked an account after an earlier
     bundle landed it as one that signs in, the plan refuses, whatever the map now does
     with it, until the target revokes that account

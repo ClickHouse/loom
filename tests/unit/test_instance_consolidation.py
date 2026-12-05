@@ -149,7 +149,8 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
 def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     rows = [_ns("acme", "team", "ci-bot"), _ns("acme", "u-ann-ab12cd34", "x")]
     target = TargetOrg({"team": {"kind": "memory"}}, frozenset())
-    subjects = {"ci-bot", "group:eng", "agent:helper", "everyone", "sa:ci", "bob@x"}
+    sa = ("sa:ci", "sa:ci@x-1a2b3c")  # a token's name may hold an `@`
+    subjects = {"ci-bot", "group:eng", "agent:helper", "everyone", *sa, "bob@x"}
     p = _plan(rows, subjects=subjects, target=target)
     assert p.proposals["namespaces"]["acme/team"] == {"rename": "team-legacy"}
     assert "acme/u-ann-ab12cd34" in p.proposals["namespaces"]  # the form JIT gives a person
@@ -158,14 +159,16 @@ def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
         ("acme/ci-bot", "acme/group:eng", "acme/agent:helper", "acme/everyone"), "drop"
     )
     decided = {s.subject: s.action for s in p.subjects}
-    assert decided == {"sa:ci": "drop", "bob@x": "keep"}
+    assert decided == {**dict.fromkeys(sa, "drop"), "bob@x": "keep"}
     # `keep` passes the same checks, and refuses a service account, whose token stays.
-    keep = {"subjects": dict.fromkeys([*p.proposals["subjects"], "acme/sa:ci"], "keep")}
+    kept = [f"acme/{s}" for s in sa]
+    keep = {"subjects": dict.fromkeys([*p.proposals["subjects"], *kept], "keep")}
     again = _plan(rows, subjects=subjects, target=target, rules=keep)
-    assert set(again.proposals["subjects"]) == {*p.proposals["subjects"], "acme/sa:ci"}
-    assert again.proposals["subjects"]["acme/sa:ci"] == "drop"
-    assert any("'sa:ci' is a service account" in x for x in again.problems), again.problems
-    assert "sa:ci" not in {s.subject for s in again.subjects}
+    assert set(again.proposals["subjects"]) == {*p.proposals["subjects"], *kept}
+    for s in sa:
+        assert again.proposals["subjects"][f"acme/{s}"] == "drop"
+        assert any(f"{s!r} is a service account" in x for x in again.problems), again.problems
+    assert not set(sa) & {s.subject for s in again.subjects}
 
 
 def test_end_users_of_a_shared_target_org_need_the_map() -> None:
@@ -324,7 +327,7 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_an_email_single_sign_on_refuses_for_a_revocation_is_revoked() -> None:
+async def test_an_email_the_source_refuses_for_a_revocation_or_scim_is_revoked() -> None:
     """Single sign-on on the source refuses an address SCIM deactivated, and takes any
     other to the active account naming it as its contact; with none, it makes one unless
     a row naming it, deleted ones too, is revoked by its name or owner. An email the
@@ -365,6 +368,23 @@ async def test_an_email_single_sign_on_refuses_for_a_revocation_is_revoked() -> 
         {"subject": "p@x", "reason": "deactivated by SCIM"},
         {"subject": "team@x", "reason": "the contact of a revoked row"},
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_email_signs_in_to_active_accounts_only() -> None:
+    """The target's sign-in map holds the active accounts by contact email: not a deleted
+    account, whose link stays linked, nor a namespace that is no account."""
+    from server.cli.instance_import import SIGNS_IN
+
+    setup = [
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active) "
+        "VALUES ('t', 'alice', 'alice', 'A@x', true), ('t', 'alice2', 'alice2', 'a@x', false), "
+        "('t', 'team', 'alice', 'a@x', true)",
+        ddl("sso_links"),
+        "INSERT INTO loom.sso_links (email, org, namespace, linked) VALUES ('a@x', 't', 'alice2', 1)",
+    ]
+    assert run(setup, SIGNS_IN, {}) == [{"email": "a@x", "org": "t", "namespace": "alice"}]
 
 
 async def test_the_lists_a_statement_binds_fit_one_form_field_each(
@@ -788,7 +808,6 @@ async def test_the_export_refuses_before_it_writes(
         ddl("namespaces"),
         "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES ('acme', 'team', 'al')",
         ddl("namespace_grants"),
-        ddl("sso_links"),
     ]
 
     class Local:
