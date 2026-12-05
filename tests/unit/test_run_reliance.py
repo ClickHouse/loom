@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,9 +30,18 @@ from server.tasks.domain.reliance import (
     revisions_of,
 )
 from server.tasks.store import runs as runs_store
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 from tests.unit.test_run_ledger import T0, _FakeCH, _run_row
+from tests.unit.test_run_reads_statement_sql import (
+    SESSION_RUN,
+    _opened,
+    statement_for_a_run_opened_over_mcp,
+)
+from tests.unit.test_run_reads_statement_sql import _run_row as _ledger_row
 
 ROOT = Path(__file__).resolve().parents[2]
+# The session's window is a rule of the statement, so its tests run the statement.
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 V1 = 1_780_000_000_000_000_001
 V2 = 1_780_000_000_000_000_002
@@ -390,9 +400,24 @@ def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> Non
     assert shaped == [("one", False), ("all", True)]
 
 
-def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(env) -> None:
+@pytest.mark.parametrize(
+    ("metadata", "narrow"),
+    [
+        ('{"k": 1}', "one run id for each run"),
+        (
+            json.dumps({"session_run": SESSION_RUN}),
+            "close the run, and open the next one in a new MCP session",
+        ),
+    ],
+    ids=["own_id", "session_run"],
+)
+def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
+    env, metadata: str, narrow: str
+) -> None:
+    """A run opened in an MCP session has an id of its own, and its read grows with the
+    receipts of the session's run: the refusal names what bounds those, not a run id."""
     fake, h = env
-    fake.one.append(_run_row(memories_used=["k1"]))
+    fake.one.append(_run_row(memories_used=["k1"], metadata=metadata))
     over = RuntimeError(
         "Code: 241. DB::Exception: Query memory limit exceeded: would use 3.74 GiB "
         "(attempt to allocate chunk of 4.00 MiB), maximum: 3.73 GiB: While executing "
@@ -406,8 +431,9 @@ def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(env)
 
     fake.query_all = capped
 
-    with pytest.raises(ValidationError, match=r"narrow it \(one run id for each run\)"):
+    with pytest.raises(ValidationError) as refused:
         _reliance(h)
+    assert str(refused.value).endswith(f"narrow it ({narrow})")
 
 
 def test_a_closed_run_with_no_report_lists_no_reported_item(env) -> None:
@@ -420,6 +446,220 @@ def test_a_closed_run_with_no_report_lists_no_reported_item(env) -> None:
 
     assert [(i.key, i.state) for i in out.items] == [("k1", "returned")]
     assert fake.calls[-1][2]["reported"] == []
+
+
+# ------------------------------------------------------------------ the session's reads
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    ['{"k": 1}', "", '{"session_run": "r2"}', json.dumps({"session_run": SESSION_RUN.upper()})],
+    ids=["no_key", "no_metadata", "another_runs_id", "upper_case"],
+)
+def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None:
+    """A row that names no session run, or holds a value of another form under the key,
+    is read by its own id with no time bound. Read raw, such a value would list the
+    receipts of whatever run it names."""
+    fake, h = env
+    fake.one.append(_run_row(metadata=metadata))
+
+    _reliance(h)
+
+    _, sql, params = fake.calls[-1]
+    assert "AND run_id = {rid:String}\n" in sql
+    assert " IN " not in sql and "ts >=" not in sql and "ts <=" not in sql
+    assert set(params) == {"org", "ns", "rid", "reported", "memory", "pairs", "lim"}
+
+
+def test_the_session_label_is_read_in_the_addressed_namespace_inside_the_runs_window(env) -> None:
+    """The stored value chooses which receipts and never whose: the session's label is
+    read under the org and namespace the caller addressed, from the run's start to its
+    close. Without the namespace the answer would name another namespace's items."""
+    fake, h = env
+    closed = T0 + timedelta(seconds=5, milliseconds=750)
+    fake.one.append(
+        _run_row(
+            org="o",
+            namespace="n",
+            status="completed",
+            completed_at=closed,
+            metadata=json.dumps({"session_run": SESSION_RUN}),
+        )
+    )
+
+    _reliance(h, "r1", org="o", namespace="n")
+
+    _, sql, params = fake.calls[-1]
+    assert (
+        "WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND run_id IN ({rid:String}, {session:String})"
+    ) in sql
+    assert (params["org"], params["ns"], params["rid"]) == ("o", "n", "r1")
+    assert (params["session"], params["opened"], params["closed"]) == (SESSION_RUN, T0, closed)
+
+
+def test_an_open_runs_session_label_is_read_up_to_now(env) -> None:
+    fake, h = env
+    now = T0 + timedelta(minutes=3)
+    fake.one.append(_run_row(metadata=json.dumps({"session_run": SESSION_RUN})))
+
+    with patch.object(h, "_now", return_value=now):
+        _reliance(h)
+
+    params = fake.calls[-1][2]
+    assert (params["opened"], params["closed"]) == (T0, now)
+
+
+def _receipt(
+    opened: datetime,
+    second: int,
+    key: str,
+    run_id: str,
+    *,
+    namespace: str = "n",
+    version: int = 0,
+    sha256: str = "",
+) -> str:
+    """A receipt of memory `key`, stamped `second` whole seconds after the run's."""
+    ts = (opened + timedelta(seconds=second)).isoformat(sep=" ", timespec="seconds")
+    return (
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" content_sha256, operation, run_id) VALUES ('{ts}', 'o', '{namespace}', 'memory',"
+        f" '{key}', {version}, '{sha256}', 'memory.get', '{run_id}')"
+    )
+
+
+def _stored(tmp_path: Path, *rows: str) -> KeptCH:
+    ch = KeptCH(tmp_path, ddl("agent_runs"), ddl("read_receipts"))
+    ch.create(*rows)
+    return ch
+
+
+def _keys_listed(ch: KeptCH) -> list[str]:
+    """The keys `run.reliance` lists for run `r1` of `o/n`, in the answer's order."""
+    from server.tasks.app import run as h
+
+    with patch.object(h, "get_client", return_value=ch):
+        return [item.key for item in _reliance(h, "r1").items]
+
+
+@needs_clickhouse
+def test_a_session_read_inside_the_window_is_listed(tmp_path: Path) -> None:
+    """The run of the page's fixture opens a quarter of a second into its second and
+    closes three quarters into the fifth after it. A receipt's `ts` has no fraction, so
+    the session's reads of the opening and the closing second are the run's, whichever
+    side of the open or the close they were made on. A window cut to the fraction would
+    drop both."""
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _ledger_row(opened, {"session_run": SESSION_RUN}),
+        _receipt(opened, 0, "the_opening_second", SESSION_RUN),
+        _receipt(opened, 2, "labelled", SESSION_RUN),
+        _receipt(opened, 3, "named", "r1"),
+        _receipt(opened, 5, "the_closing_second", SESSION_RUN),
+    )
+
+    # Last served first.
+    assert _keys_listed(ch) == ["the_closing_second", "named", "labelled", "the_opening_second"]
+
+
+@needs_clickhouse
+def test_an_open_runs_session_reads_are_listed_up_to_now(tmp_path: Path) -> None:
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _ledger_row(opened, {"session_run": SESSION_RUN}, closed=False),
+        _receipt(opened, -1, "the_second_before", SESSION_RUN),
+        _receipt(opened, 60, "a_minute_in", SESSION_RUN),
+    )
+
+    assert _keys_listed(ch) == ["a_minute_in"]
+
+
+@needs_clickhouse
+def test_a_session_read_outside_the_window_is_not_listed(tmp_path: Path) -> None:
+    """The session's label is bounded by the run's window and by the namespace: its
+    reads before the run opened, after it closed and of another namespace's items are
+    not the run's, nor is a read under another session's label. The run's own label has
+    no bound: a read can name the run before its row is written and after it closes."""
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _ledger_row(opened, {"session_run": SESSION_RUN}),
+        _receipt(opened, -1, "the_second_before", SESSION_RUN),
+        _receipt(opened, 6, "the_second_after", SESSION_RUN),
+        _receipt(opened, 2, "another_namespace", SESSION_RUN, namespace="m"),
+        _receipt(opened, 2, "another_session", "mcp-" + "6f" * 20),
+        _receipt(opened, 2, "no_run", "-"),
+        _receipt(opened, -60, "named_before_the_begin", "r1"),
+        _receipt(opened, 60, "named_after_the_close", "r1"),
+    )
+
+    assert _keys_listed(ch) == ["named_after_the_close", "named_before_the_begin"]
+
+
+@needs_clickhouse
+def test_the_op_lists_what_the_pages_statement_returns_for_the_namespace(tmp_path: Path) -> None:
+    """The op and the statement docs/architecture/read-receipts.md prints read the
+    session's label by one window. A change to either window alone leaves a boundary
+    read in one answer only."""
+    opened = _opened()
+    rows = (
+        _ledger_row(opened, {"session_run": SESSION_RUN}),
+        _receipt(opened, -1, "the_second_before", SESSION_RUN),
+        _receipt(opened, 0, "the_opening_second", SESSION_RUN),
+        _receipt(opened, 3, "named", "r1"),
+        _receipt(opened, 5, "the_closing_second", SESSION_RUN),
+        _receipt(opened, 6, "the_second_after", SESSION_RUN),
+    )
+    page = run(
+        [ddl("agent_runs"), ddl("read_receipts"), *rows],
+        statement_for_a_run_opened_over_mcp(),
+        {"org": "o", "namespace": "n", "run": "r1"},
+    )
+
+    assert sorted(_keys_listed(_stored(tmp_path, *rows))) == sorted(r["item_key"] for r in page)
+
+
+@needs_clickhouse
+def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads(
+    tmp_path: Path,
+) -> None:
+    """One statement reads both labels. An item read under each is one row that holds
+    the pairs and the newest time of both reads: two statements merged in the handler
+    would have to do the same, and a statement that kept one label's rows would drop the
+    other's revision."""
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _receipt(opened, 1, "own_only", "r1", version=V1, sha256=H1),
+        _receipt(opened, 2, "session_only", SESSION_RUN, version=V2, sha256=H2),
+        _receipt(opened, 3, "both", "r1", version=V1, sha256=H1),
+        _receipt(opened, 4, "both", SESSION_RUN, version=V2, sha256=H2),
+        _receipt(opened, 4, "both", SESSION_RUN, version=V1, sha256=H1),
+    )
+    window = (opened, opened + timedelta(seconds=5))
+
+    def read(run_id: str, session_run: str = "") -> dict[str, Served]:
+        session = (session_run, *window) if session_run else None
+        served, cut = asyncio.run(
+            runs_store.receipted_items(ch, "o", "n", run_id, [], session=session)
+        )
+        assert cut is False
+        return {item.key: item for item in served}
+
+    own, session, both = read("r1"), read(SESSION_RUN), read("r1", SESSION_RUN)
+
+    assert set(own) == {"own_only", "both"} and set(session) == {"session_only", "both"}
+    assert set(both) == set(own) | set(session)
+    for key, item in both.items():
+        parts = [label[key] for label in (own, session) if key in label]
+        pairs = {(sha256, version) for part in parts for sha256, version in part.seen}
+        assert {(sha256, version) for sha256, version in item.seen} == pairs, key
+        assert len(item.seen) == len(pairs), key
+        assert item.last_served == max(part.last_served for part in parts), key
+    assert [key for key in both] == ["both", "session_only", "own_only"]
 
 
 # ------------------------------------------------------------------ the contract

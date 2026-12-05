@@ -379,6 +379,13 @@ adds nothing. For a run whose row names no session run, the statement returns th
 filed under the run's own id: those that named it in `run_id` and, over HTTP, those sent
 with it in `X-Loom-Run-Id`.
 
+`run.reliance` reads the session's run by the same form rule and the same window, in
+the one namespace its caller names ([the op that reads a run](#the-op-that-reads-a-run)).
+The two differ on the run's own id: this statement bounds it by the window too, which
+keeps it to the parts of the run's months, and the op reads it with no time bound. For
+a run whose reads under its own id fall inside its window, the op lists the items this
+statement returns for the namespace.
+
 The answer is the session's reads filed under either id, which is not always what the
 run read. A session read filed under neither is not in it: one filed under `-`, or
 under another run it names (the rule on MCP reads below lists the calls). Five cases
@@ -432,7 +439,8 @@ When writing a statement over the table:
   under `-` too (`run_id_for`). A `run.begin` in that minute still records the
   session's run: the id is the same on every process, and the reads after the minute,
   or on another process, carry it. A run opened with `run.begin` is read through its
-  own id and the session's run its row names, as the statement above does.
+  own id and the session's run its row names, as the statement above and `run.reliance`
+  do.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
@@ -455,15 +463,32 @@ gives the answer's states and limits.
 - **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
   version. An aggregate that stops at the first pairs it meets can keep a different set
   from one run of the statement to the next, and can drop the newest revision.
-- **No time bound**, although a statement written by hand should carry one. A run's
-  labels can be older than its row: a header names any id, and `run.begin` can take that
-  id later. A lower bound from the run's start would answer "not recorded" for a record
-  that exists, and an upper bound at its close would drop the reads a resumed session
-  labels after the close. The read takes the `(org, namespace)` prefix of the key and
-  then tests the bloom filter on every granule of the namespace, so its cost grows with
-  the receipts the namespace keeps, not with the deployment's. The statement reads and
-  groups every receipt under the label before its `LIMIT`, so its cost also grows with
-  the receipts that carry the run's id.
+- **No time bound on the run's own id**, although a statement written by hand should
+  carry one. A run's labels can be older than its row: a header names any id, and
+  `run.begin` can take that id later. A lower bound from the run's start would answer
+  "not recorded" for a record that exists, and an upper bound at its close would drop
+  the reads a resumed session labels after the close. The read takes the
+  `(org, namespace)` prefix of the key and then tests the bloom filter on every granule
+  of the namespace, so its cost grows with the receipts the namespace keeps, not with
+  the deployment's. The statement reads and groups every receipt under the label before
+  its `LIMIT`, so its cost also grows with the receipts that carry the run's id.
+- **The session's run, inside the run's window.** For a run whose row names a session's
+  run (`session_run_of`), the same statement also reads the receipts under that id
+  stamped from `toStartOfSecond(started_at)` to the run's close, or to now while the run
+  is open: the window of the statement in [reading the table](#reading-the-table). The
+  session's run is on every read of the session, so without the window a run would list
+  the session's whole history. The condition is
+  `run_id IN (<the run>, <the session's run>)` with the window on the second id alone:
+  one statement, so an item read under both ids is one row that holds the pairs of
+  both, and the `IN` is what the bloom filter prunes by. The window bounds what is
+  grouped, not what is read: it is under `OR` with the run's own id, which has no bound,
+  so neither the month partition nor the sort key can use `ts`. The statement reads
+  every granule of the namespace that holds a receipt of the session's run, whenever it
+  was stamped. A run whose row names no session run is read by the one-id statement.
+- **The session's run never widens the read.** A stored `session_run` can be a client's
+  ([the receipt row](#the-receipt-row)), so it is read under the `(org, namespace)` the
+  caller named and was authorized on, as the run's own id is. At most it lists another
+  session's reads of that namespace's items, which a run id on a read already allows.
 - **What the read costs.** Measured on a local ClickHouse, warm, for one run of 20 items
   with two threads: in a namespace of 4 million receipts the filter test takes 3 to 7 ms
   and the statement 36 to 55 ms; in one of 16 million, 14 to 38 ms and 49 to 111 ms. At
@@ -471,7 +496,13 @@ gives the answer's states and limits.
   300 ms budget at 125 to 340 million receipts in one namespace. A `budget.violated`
   event for `run.reliance` is the sign that a namespace has reached that size. A run id
   on 2 million receipts of distinct revisions makes one call use about 600 MB and take
-  over a second.
+  over a second. With the session's run the filter keeps the granules of both ids: in a
+  namespace of 4 million receipts in 493 granules, 12 where the one-id statement keeps 7.
+  The granules kept for the session's run are those of any time, not of the window. In a
+  second namespace of that size, in three monthly parts, the two-id statement keeps 24
+  of 492 granules and reads 0.19 million rows. With the session's run on 2,000 more
+  receipts of distinct items, stamped in the 40 days before the run opened, it keeps 242
+  of 494, in all three parts, and reads 1.96 million rows for the same 20 items.
 - **No hash in the answer.** A receipt written before a row was redacted or labelled
   high-sensitivity keeps that read's hash for the receipt's lifetime, and the hash of a
   short secret names it as well as the value does. The op groups and matches on the hash
@@ -481,8 +512,10 @@ gives the answer's states and limits.
 - **A failed read fails the op.** A partial list would print "not recorded" for a
   receipt that was not read. A run id on a read is client input, so the receipt read is
   the caller's to shape and runs under the caller-shaped ceilings
-  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. One
-  past the read deadline (`LOOM_CH_TIMEOUT_READ_S`,
+  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
+  refusal names what narrows the read: one run id for each run, or, for a run that names
+  a session's run, the run's close and a new MCP session. A read past the read deadline
+  (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
   fails the op.
 
@@ -691,6 +724,13 @@ drops the server's on a begin sent again, and its truncation marker drops the ke
 gate holds the rollout for this: a run opened through an older replica is read by its
 own id alone.
 
+An older build's `run.reliance` reads the run's own id alone (rule 88). While both
+builds serve, the answer for a run that names a session's run holds the session's reads
+when this build serves the call and lacks them when an older replica does, and a
+reported key the session read then reads `not_recorded`. The dashboard's line under the
+list comes from the run's row, not from the answer, so it shows on either. Nothing is
+stored, and no gate holds the rollout.
+
 An older build also takes the caller of the session's run from every argument a call
 names, where this build reads the keys the op's input declares (rule 78). Through an
 older replica, a read that names a `user_id`, `session_id` or `read_scope` its op has no
@@ -714,8 +754,9 @@ and the rows an older build wrote stay as they are.
   read scope from the op's input: an argument the input does not declare changes
   neither.
 - An op that serves a run's receipts by `metadata.session_run` must scope them to what
-  its caller may read itself: the value chooses which receipts, never whose. No op serves
-  receipts by it.
+  its caller may read itself: the value chooses which receipts, never whose.
+  `run.reliance` is the one op that serves receipts by it: under the `(org, namespace)`
+  its caller named, inside the run's window, for a value of the session-run form.
 - A receipt never fails the read it describes, and receipts hold one connection of the
   process and send at most two inserts a second, so they do not take connections from
   reads.

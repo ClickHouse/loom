@@ -940,7 +940,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
-        "before repeating its work."
+        "before repeating its work; run.reliance lists what the run read, by revision."
     ),
     "procedure.record_run": (
         "Report one execution of a procedure so loom can learn which path "
