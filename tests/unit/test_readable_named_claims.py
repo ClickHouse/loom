@@ -295,9 +295,8 @@ def test_a_role_only_platform_admin_rollup_in_another_org_hides_no_namesake(
 ) -> None:
     """A token holding `platform_admin` that step 8 gives no platform authority reads
     another org whole by the role (`reads_every_namespace`), and the gate refuses it
-    there by name.
-    Its claim names namespaces of its own org, so that org's rollup hides none of the
-    namespaces that only share a claimed name."""
+    there by name. Its claim names namespaces of its own org, so that org's rollup hides
+    none of the namespaces that only share a claimed name."""
     from server.auth import context
 
     admin = _token("alice", ("board", "home"), org="other", roles=(Role.PLATFORM_ADMIN,), **extra)
