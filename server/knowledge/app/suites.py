@@ -47,9 +47,9 @@ from server.operations.base import Role
 from server.settings import settings
 from server.tasks.app.run import existing_run_ids
 
-# 125_knowledge_suites.sql made the table: a build below it serves no suite op and its
+# 130_knowledge_suites.sql made the table: a build below it serves no suite op and its
 # namespace erasure leaves the rows.
-SUITES_MIGRATION = 125  # tests/unit/test_knowledge_suites.py ties it to the file
+SUITES_MIGRATION = 130  # tests/unit/test_knowledge_suites.py ties it to the file
 
 
 async def handle_knowledge_suites_publish(

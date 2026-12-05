@@ -1,6 +1,6 @@
 """Repository for loom.knowledge_suites: one row per published revision of a
 namespace's regression suite, the highest revision current
-(schemas/migrations/125_knowledge_suites.sql).
+(schemas/migrations/130_knowledge_suites.sql).
 
 A suite's current revision is read as one aggregate: the columns are taken together,
 as a tuple, from the row of the highest revision, so no read mixes two rows. Only

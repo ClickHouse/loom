@@ -1327,10 +1327,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     mixed-version gate does not check this rule.
 
 86. **Regression suites** (`loom.knowledge_suites`, migration
-    `125_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
+    `130_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
     namespace erasure it runs has no step for the table. So `knowledge.suites.publish`
     answers 503 `OVERLOADED` while any live replica of any deployment on the store is
-    below schema version 125, or no heartbeat has been read (`machines.fleet_at`): no
+    below schema version 130, or no heartbeat has been read (`machines.fleet_at`): no
     suite is written until every replica can erase one. `knowledge.suites.get` and
     `knowledge.suites.list` are not held. A rollback after suites exist leaves the rows
     in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that
