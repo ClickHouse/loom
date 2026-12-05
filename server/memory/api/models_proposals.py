@@ -4,8 +4,9 @@ evidence, and accept or reject them.
 A proposal is written with `memory.set(proposed=true)`; the read path serves
 it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
-relied on it (from `run.grade`), the self-reported usage counters, and what
-the namespace owner's policy thresholds say (`ready`). `memory.proposal_decide`
+relied on it (from `run.grade`), the self-reported usage counters, what the
+namespace owner's policy thresholds say (`ready`), and `advice` with the reasons
+for it: advice, not a decision. `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
 of the proposer. An automatic policy may reject, but cannot accept.
 """
@@ -42,6 +43,15 @@ class MemoryProposalsInput(BaseModel):
     count_only: bool = False
 
 
+class ProposalAdviceReason(BaseModel):
+    # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
+    # `harm_reported`, `usage_unread`, `sensitive`, `policy_unmet`, `untested` or `stale`.
+    # A client shows a code it does not know by its title.
+    code: str
+    # The words for it, at most 30 characters.
+    title: str
+
+
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
@@ -73,6 +83,13 @@ class MemoryProposal(BaseModel):
     ready: Literal["", "accept", "reject"] = ""
     # A contradiction recorded on trial (surfaced when accepted).
     conflict_with: list[str] = Field(default_factory=list)
+    # `ready`, with `accept` emptied by a recorded conflict, a harm report, unread usage
+    # counters or a `high` row; `reject` only at the policy's fail limit. Advice, not a
+    # decision: it changes nothing `memory.proposal_decide` allows.
+    advice: Literal["", "accept", "reject"] = ""
+    # Why, in a fixed order: what decides, what blocks an acceptance, what informs. Never
+    # empty on a listed proposal.
+    advice_reasons: list[ProposalAdviceReason] = Field(default_factory=list)
 
 
 class MemoryProposalsOutput(BaseModel):

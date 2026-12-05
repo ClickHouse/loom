@@ -379,6 +379,7 @@ OpName = Literal[
     "session.brief_get",
     "session.brief_list",
     "session.brief_save",
+    "skill.check",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -773,6 +774,7 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_get",
     "session.brief_list",
     "session.brief_save",
+    "skill.check",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -4906,6 +4908,18 @@ OPS: dict[str, OpSpec] = {
         800,
         True,
         False,
+    ),
+    "skill.check": OpSpec(
+        "skill.check",
+        "SkillCheckInput",
+        "SkillCheckBody",
+        "SkillCheckOutput",
+        True,
+        "viewer",
+        "experimental",
+        150,
+        False,
+        True,
     ),
     "task.accept": OpSpec(
         "task.accept",
@@ -16034,6 +16048,13 @@ class MemoryProposal(TypedDict, total=False):
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
     conflict_with: NotRequired[list[str]]
+    advice: NotRequired[Literal["", "accept", "reject"]]
+    advice_reasons: NotRequired[list["ProposalAdviceReason"]]
+
+
+class ProposalAdviceReason(TypedDict, total=False):
+    code: Required[str]
+    title: Required[str]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -20624,6 +20645,57 @@ class SessionBriefStats(TypedDict, total=False):
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
     llm_model: NotRequired[str]
+
+
+class SkillCheckInput(TypedDict, total=False):
+    "Report whether a skill folder passes the package rules (not whether its text is"
+
+    org: Required[str]
+    namespace: Required[str]
+    files: Required[list["SkillFile"]]
+
+
+class SkillFile(TypedDict, total=False):
+    path: Required[str]
+    text: Required[str]
+
+
+class SkillCheckBody(TypedDict, total=False):
+    "Report whether a skill folder passes the package rules (not whether its text is"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    files: Required[list["SkillFile"]]
+
+
+class SkillCheckOutput(TypedDict, total=False):
+    ok: Required[bool]
+    refusals: NotRequired[list["SkillNote"]]
+    findings: NotRequired[list["SkillNote"]]
+    name: NotRequired[str]
+    description: NotRequired[str]
+    content_sha256: NotRequired[str]
+    bytes: NotRequired[int]
+    file_count: NotRequired[int]
+    operations: NotRequired[list["SkillOperation"]]
+
+
+class SkillNote(TypedDict, total=False):
+    code: Required[str]
+    path: NotRequired[str]
+    line: NotRequired[int]
+    message: Required[str]
+
+
+class SkillOperation(TypedDict, total=False):
+    name: Required[str]
+    kind: Required[Literal["op", "tool"]]
+    known: Required[bool]
+    required_role: NotRequired[str]
+    mcp: NotRequired[Literal["", "tool", "loom_op", "none"]]
+    toolsets: NotRequired[list[str]]
+    path: Required[str]
+    line: Required[int]
 
 
 class TaskAcceptInput(TypedDict, total=False):

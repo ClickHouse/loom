@@ -1789,6 +1789,15 @@
             ]
           }
         },
+        "skill": {
+          "class": "SkillOps",
+          "methods": {
+            "check": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "task": {
           "class": "TaskOps",
           "methods": {

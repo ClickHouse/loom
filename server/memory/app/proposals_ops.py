@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from server.core import ch_params
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now as _now
+from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
@@ -17,8 +20,10 @@ from server.memory.api.models_proposals import (
     MemoryProposalDecision,
     MemoryProposalsInput,
     MemoryProposalsOutput,
+    ProposalAdviceReason,
 )
 from server.memory.app.conflicts_ops import forget_review_counts
+from server.memory.domain import proposal_advice
 from server.memory.store import proposals as proposals_repo
 from server.memory.store.usage import used_harm_totals
 from server.observability import degradations
@@ -80,7 +85,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         ready = _p.policy_verdict(policy, c) or ""
         if input.only == "ready" and not ready:
             continue
-        used, harm = usage.get(mid, (0, 0))
+        used, harm = (usage or {}).get(mid, (0, 0))
         sensitivity = str(r.get("sensitivity") or "")
         proposal = MemoryProposal(
             memory_key=key,
@@ -123,20 +128,42 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         )
         for p in page:
             p.conflict_with = [i for i in p.conflict_with if i in visible]
+    # Last, from the fields this answer serves: a conflict outside the caller's scope
+    # gives no reason, and a row beyond the page is not advised.
+    now = _now()
+    for p in page:
+        _advise(p, usage_read=usage is not None, now=now)
     return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
+
+
+def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
+    """Sets the advice on `p` and the reasons for it, from the fields `p` serves."""
+    p.advice, reasons = proposal_advice.advise(
+        ready=p.ready,
+        graded_passes=p.graded_passes,
+        graded_fails=p.graded_fails,
+        conflict_with=p.conflict_with,
+        harm_count=p.harm_count,
+        used_count=p.used_count,
+        sensitivity=p.sensitivity,
+        usage_read=usage_read,
+        created_at=parse_iso_dt(p.created_at),
+        now=now,
+    )
+    p.advice_reasons = [ProposalAdviceReason(code=r.code, title=r.title) for r in reasons]
 
 
 async def _usage_counts(
     ch: Any, org: str, namespace: str, memory_ids: list[str]
-) -> dict[str, tuple[int, int]]:
-    """(used, harm) per memory id from the usage totals; {} when unreadable
-    (the listing never fails on a counter)."""
+) -> dict[str, tuple[int, int]] | None:
+    """(used, harm) per memory id from the usage totals; None when unreadable (the
+    listing never fails on a counter, and an unread counter is not a zero)."""
     try:
         return await used_harm_totals(org, namespace, memory_ids, ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)
-        return {}
+        return None
 
 
 async def handle_memory_proposal_decide(

@@ -34,7 +34,12 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import ACL_OPS, acl_change_adopted, wait_until
+from tests.integration._eventually import (
+    ACL_OPS,
+    acl_change_adopted,
+    overrides_adopted_sync,
+    wait_until,
+)
 from tests.integration._resources import unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2359,7 +2364,8 @@ def _set_default_scope(base: str, operator: str, body: dict[str, Any]) -> None:
     assert r.status_code == 200, r.text
 
 
-# Each web process answers some of the calls; the count covers them.
+# The lookups each assertion repeats, so that more than one web process answers. They
+# say nothing of a process that answered none: `file_row` waits the override bound out.
 _FILE_LOOKUPS = 6
 
 
@@ -2373,9 +2379,10 @@ def file_row(control_plane_url: str, mint_test_token) -> typing.Iterator[_FileRo
     """A canary the owner wrote about a file of a repository, in a namespace beside the
     one their file lookups address, on a deployment whose default scope is `all_mine`
     for the length of the test: the setting is deployment-wide, so a platform admin
-    sets it and clears it afterwards. Yields once every server process serves the owner
-    the canary (the setting is adopted, the row is readable), and returns once none
-    does."""
+    sets it and clears it afterwards. Every server process holds a change of the
+    setting one override refresh after it (`overrides_adopted_sync`), so the fixture
+    waits that bound out after the set and after the clear. It yields once the owner's
+    lookups serve the canary (the row is readable), and returns once none does."""
     org, tail = unique_org("leak-file"), uuid.uuid4().hex[:6]
     row = _FileRow(
         org=org,
@@ -2408,20 +2415,22 @@ def file_row(control_plane_url: str, mint_test_token) -> typing.Iterator[_FileRo
     operator = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
     _set_default_scope(control_plane_url, operator, {"value": "all_mine"})
     try:
+        overrides_adopted_sync()
         wait_until(
             lambda: all(_owner_is_served(control_plane_url, row)),
             max_wait=30.0,
             interval=0.5,
-            description="every server process to serve the owner the canary",
+            description="the owner's lookups to serve the canary",
         )
         yield row
     finally:
         _set_default_scope(control_plane_url, operator, {"clear": True})
+        overrides_adopted_sync()
         wait_until(
             lambda: not any(_owner_is_served(control_plane_url, row)),
             max_wait=30.0,
             interval=0.5,
-            description="every server process to read the shipped scope again",
+            description="no lookup of the owner's to serve the canary",
         )
 
 

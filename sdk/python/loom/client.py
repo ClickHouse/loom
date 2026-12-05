@@ -3251,6 +3251,22 @@ class SessionOps:
         )
 
 
+class SkillOps:
+    """The `skill.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def check(
+        self, body: _ops.SkillCheckBody | None = None, /, **options: Any
+    ) -> _ops.SkillCheckOutput:
+        """`skill.check`."""
+        return cast("_ops.SkillCheckOutput", await self._agent.call("skill.check", body, **options))
+
+
 class TaskOps:
     """The `task.*` operations."""
 
@@ -3731,6 +3747,7 @@ class OpsClient:
         self.run = RunOps(agent)
         self.search = SearchOps(agent)
         self.session = SessionOps(agent)
+        self.skill = SkillOps(agent)
         self.task = TaskOps(agent)
         self.tracker = TrackerOps(agent)
         self.ui = UiOps(agent)
