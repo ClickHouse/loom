@@ -4017,6 +4017,74 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::GrantsUnshareAgentOutput>, crate::CallFailure> {
         self.call("grants.unshare_agent", &request, options)
     }
+    /// Call `grants.invite`.
+    pub fn grants_invite(
+        &self,
+        request: crate::GrantsInviteInput,
+    ) -> Result<crate::GrantsInviteOutput, crate::Error> {
+        self.grants_invite_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `grants.invite` with per-request options and metadata.
+    pub fn grants_invite_with_options(
+        &self,
+        request: crate::GrantsInviteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GrantsInviteOutput>, crate::CallFailure> {
+        self.call("grants.invite", &request, options)
+    }
+    /// Call `grants.list_invites`.
+    pub fn grants_list_invites(
+        &self,
+        request: crate::GrantsListInvitesInput,
+    ) -> Result<crate::GrantsListInvitesOutput, crate::Error> {
+        self.grants_list_invites_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `grants.list_invites` with per-request options and metadata.
+    pub fn grants_list_invites_with_options(
+        &self,
+        request: crate::GrantsListInvitesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GrantsListInvitesOutput>, crate::CallFailure> {
+        self.call("grants.list_invites", &request, options)
+    }
+    /// Call `grants.cancel_invite`.
+    pub fn grants_cancel_invite(
+        &self,
+        request: crate::GrantsCancelInviteInput,
+    ) -> Result<crate::GrantsCancelInviteOutput, crate::Error> {
+        self.grants_cancel_invite_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `grants.cancel_invite` with per-request options and metadata.
+    pub fn grants_cancel_invite_with_options(
+        &self,
+        request: crate::GrantsCancelInviteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GrantsCancelInviteOutput>, crate::CallFailure> {
+        self.call("grants.cancel_invite", &request, options)
+    }
+    /// Call `grants.accept_invite`.
+    pub fn grants_accept_invite(
+        &self,
+        request: crate::GrantsAcceptInviteInput,
+    ) -> Result<crate::GrantsAcceptInviteOutput, crate::Error> {
+        self.grants_accept_invite_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `grants.accept_invite` with per-request options and metadata.
+    pub fn grants_accept_invite_with_options(
+        &self,
+        request: crate::GrantsAcceptInviteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GrantsAcceptInviteOutput>, crate::CallFailure> {
+        self.call("grants.accept_invite", &request, options)
+    }
     /// Call `collection.budget_set`.
     pub fn collection_budget_set(
         &self,

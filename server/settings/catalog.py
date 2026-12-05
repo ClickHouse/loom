@@ -21,6 +21,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from email.message import EmailMessage
+from email.utils import getaddresses
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -145,6 +147,27 @@ class EndUserIssuer:
     def signs_for(self, org: str) -> bool:
         """Whether this issuer's tokens may name `org`: listed, or under a `prefix*`."""
         return any(org_patterns.matches(o, org) for o in self.orgs)
+
+
+def _one_mailbox(raw: str) -> str:
+    """`raw` when an email's From header and its SMTP envelope both read it as the same
+    one address with a domain: an unquoted `,` or `;` in a display name makes two. The
+    address in ASCII, which a relay without SMTPUTF8 takes."""
+    if raw:
+        header = EmailMessage()
+        header["From"] = raw  # refuses a line break
+        boxes = [a.addr_spec for a in header["From"].addresses]
+        if (
+            len(boxes) != 1
+            or "@" not in boxes[0]
+            or not boxes[0].isascii()
+            or [a for _, a in getaddresses([raw])] != boxes
+        ):
+            raise ValueError(
+                "name one ASCII address, as `Loom <loom@example.com>` (an international "
+                "domain in its xn-- form); quote a display name that holds `,` or `;`"
+            )
+    return raw
 
 
 class AuthSettings(BaseModel):
@@ -463,6 +486,18 @@ class AuthSettings(BaseModel):
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
+
+    # The mail server invitations go through: `smtps://user:password@host:465`, or `smtp://`
+    # on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on.
+    smtp_url: Annotated[str, Field(pattern=r"^(?:smtps?://.+)?$")] = ""
+    # The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII address
+    # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
+    mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
+    # Seconds an invitation email's whole send may take; past it the email is reported
+    # not sent and the link is shown to pass on, inside the dashboard's 60 s request.
+    smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
+    # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.
+    invite_ttl_seconds: int = Field(default=7 * 86400, ge=3600, le=30 * 86400)
 
     # How callers authenticate: "single-user" (no auth, one anonymous identity),
     # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
@@ -6617,9 +6652,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "facts.related": 60,
     # One frontier query per hop, up to max_hops.
     "facts.traverse": 200,
+    "grants.accept_invite": 150,
     "grants.approve": 80,
+    "grants.cancel_invite": 80,
     "grants.create": 50,
+    # A mail server's round trip when the invitation is emailed.
+    "grants.invite": 3000,
     "grants.list": 80,
+    "grants.list_invites": 80,
     "grants.pending_for_me": 150,
     "grants.revoke": 80,
     "grants.share_agent": 80,

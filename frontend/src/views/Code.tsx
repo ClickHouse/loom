@@ -34,6 +34,8 @@ import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { SubjectHelp } from "../components/SubjectHelp";
+import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
+import { InviteSent, OpenInvitations } from "../components/Invitations";
 import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -3043,6 +3045,10 @@ export function AccessTab({
   // grants.list refused the caller (a viewer read): not a reader, so not a maintainer.
   const [refused, setRefused] = useState(false);
   const [subject, setSubject] = useState("");
+  // The invitation an add just made, with its link to copy; and how many, which reads the
+  // open invitations again.
+  const [sent, setSent] = useState<{ email: string; result: InviteResult } | null>(null);
+  const [invited, setInvited] = useState(0);
   const [role, setRole] = useState<GrantRole>("viewer");
   const [busy, setBusy] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -3188,8 +3194,21 @@ export function AccessTab({
     if (!s || !canManage) return;
     setBusy("add");
     try {
-      await createGrant(id, s, role);
-      toast(`${s} is now a ${roleWord(role)}`, "ok");
+      // A person by handle or email is invited: an account is granted at once, any other
+      // email gets a link to copy. Any other principal goes to grants.create as typed.
+      let granted = s;
+      if (isPersonSpelling(s)) {
+        const out = await invite(id, s, role);
+        if (out.outcome === "invited") {
+          setSent({ email: s, result: out });
+          setInvited((n) => n + 1);
+          setSubject("");
+          return;
+        }
+        granted = out.subject; // the handle the server granted, which may differ from what was typed
+      } else await createGrant(id, s, role);
+      toast(`${granted} is now a ${roleWord(role)}`, "ok");
+      setSent(null);
       setSubject("");
       load();
     } catch (err) {
@@ -3592,8 +3611,14 @@ export function AccessTab({
                   Adding someone by name works under every rule. Agents read with a token that names this repository.
                 </p>
               </div>
+              {sent && (
+                <div className="basis-full">
+                  <InviteSent email={sent.email} result={sent.result} />
+                </div>
+              )}
             </form>
           )}
+          {canManage && <OpenInvitations scope={id} version={invited} onJoined={() => load()} />}
         </section>
       )}
 

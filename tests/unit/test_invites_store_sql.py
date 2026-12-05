@@ -1,0 +1,91 @@
+"""The invitation store's reads, and the two reads that say a person is held, on
+clickhouse-local against the real tables: the newest state of an invitation wins, the
+open list and an erasure's read find what they promise, and a held handle comes back in
+the spelling it is stored under."""
+
+from __future__ import annotations
+
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from server.identity.domain.invites import Invite
+from server.identity.store import grants as grants_repo
+from server.identity.store import invites as invites_repo
+from server.identity.store import namespaces as namespaces_repo
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+MADE = datetime(2026, 1, 1, tzinfo=UTC)
+LATER = int(time.time()) + 30 * 86400
+
+
+def _invite(
+    invite_id: str,
+    maker: str = "ann",
+    namespace: str = "team",
+    expires_at: int = LATER,
+    created_at: datetime = MADE,
+) -> Invite:
+    return Invite(
+        org="acme",
+        namespace=namespace,
+        invite_id=invite_id,
+        email="m@example.com",
+        role="writer",
+        created_by=maker,
+        created_at=created_at,
+        expires_at=expires_at,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_newest_state_wins_and_each_read_finds_what_it_promises(
+    tmp_path: Path,
+) -> None:
+    ch = KeptCH(tmp_path, ddl("namespace_invites"))
+    await invites_repo.put(_invite("a"), ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(_invite("a").accepted("lee"), ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(_invite("b"), ch=ch)  # type: ignore[arg-type]
+    soon = int(time.time()) + 3600  # past it for the open list, short of the table's TTL
+    await invites_repo.put(_invite("c", expires_at=soon), ch=ch)  # type: ignore[arg-type]
+    await invites_repo.put(_invite("d", maker="bea", namespace="other"), ch=ch)  # type: ignore[arg-type]
+    newer = _invite("e", created_at=datetime(2026, 1, 2, tzinfo=UTC))
+    await invites_repo.put(newer, ch=ch)  # type: ignore[arg-type]
+
+    got = await invites_repo.get("acme", "team", "a", ch=ch)  # type: ignore[arg-type]
+    assert got == _invite("a").accepted("lee")
+    assert await invites_repo.get("acme", "other", "a", ch=ch) is None  # type: ignore[arg-type]
+    listed = await invites_repo.open_on("acme", "team", soon + 1, 10, ch=ch)  # type: ignore[arg-type]
+    assert [i.invite_id for i in listed] == ["e", "b"]  # newest first
+    made = await invites_repo.made_by("acme", "ann", ch=ch)  # type: ignore[arg-type]
+    assert sorted(i.invite_id for i in made) == ["a", "b", "c", "e"]
+    assert [i.invite_id for i in await invites_repo.made_by("acme", "bea", ch=ch)] == ["d"]  # type: ignore[arg-type]
+    assert await invites_repo.made_by("other-org", "ann", ch=ch) == []  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_held_handle_comes_back_as_stored(tmp_path: Path) -> None:
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, active, created_at,"
+        " updated_at) VALUES ('acme', 'robin', 'Robin', 1, now(), now()),"
+        " ('acme', 'gone', 'Gone', 0, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by,"
+        " version) VALUES ('acme', 'team', 'Carol', 'writer', 'active', 'op', 1),"
+        " ('acme', 'team', 'dan', 'writer', 'pending', 'op', 1)",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by,"
+        " revoked_at, version) VALUES ('acme', 'team', 'eve', 'writer', 'active', 'op',"
+        " now(), 1)",
+    )
+    assert await namespaces_repo.account_handle("acme", "robin", ch=ch) == "Robin"  # type: ignore[arg-type]
+    assert await namespaces_repo.account_handle("acme", "gone", ch=ch) is None  # type: ignore[arg-type]
+    assert await namespaces_repo.account_handle("other", "robin", ch=ch) is None  # type: ignore[arg-type]
+    assert await grants_repo.granted_spelling("acme", "carol", ch=ch) == "Carol"  # type: ignore[arg-type]
+    assert await grants_repo.granted_spelling("acme", "dan", ch=ch) is None  # type: ignore[arg-type]
+    assert await grants_repo.granted_spelling("acme", "eve", ch=ch) is None  # type: ignore[arg-type]

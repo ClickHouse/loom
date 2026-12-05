@@ -1076,11 +1076,23 @@ type FindingEvidence = wire.FindingEvidence
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
 
+// GrantsAcceptInviteInput is the request to grants.accept_invite.
+type GrantsAcceptInviteInput = wire.GrantsAcceptInviteInput
+
+// GrantsAcceptInviteOutput is the response from grants.accept_invite.
+type GrantsAcceptInviteOutput = wire.GrantsAcceptInviteOutput
+
 // GrantsApproveInput is the request to grants.approve.
 type GrantsApproveInput = wire.GrantsApproveInput
 
 // GrantsApproveOutput is the response from grants.approve.
 type GrantsApproveOutput = wire.GrantsApproveOutput
+
+// GrantsCancelInviteInput is the request to grants.cancel_invite.
+type GrantsCancelInviteInput = wire.GrantsCancelInviteInput
+
+// GrantsCancelInviteOutput is the response from grants.cancel_invite.
+type GrantsCancelInviteOutput = wire.GrantsCancelInviteOutput
 
 // GrantsCreateInput is the request to grants.create.
 type GrantsCreateInput = wire.GrantsCreateInput
@@ -1088,8 +1100,20 @@ type GrantsCreateInput = wire.GrantsCreateInput
 // GrantsCreateOutput is the response from grants.create.
 type GrantsCreateOutput = wire.GrantsCreateOutput
 
+// GrantsInviteInput is the request to grants.invite.
+type GrantsInviteInput = wire.GrantsInviteInput
+
+// GrantsInviteOutput is the response from grants.invite.
+type GrantsInviteOutput = wire.GrantsInviteOutput
+
 // GrantsListInput is the request to grants.list.
 type GrantsListInput = wire.GrantsListInput
+
+// GrantsListInvitesInput is the request to grants.list_invites.
+type GrantsListInvitesInput = wire.GrantsListInvitesInput
+
+// GrantsListInvitesOutput is the response from grants.list_invites.
+type GrantsListInvitesOutput = wire.GrantsListInvitesOutput
 
 // GrantsListOutput is the response from grants.list.
 type GrantsListOutput = wire.GrantsListOutput
@@ -1234,6 +1258,9 @@ type InventoryScope = wire.InventoryScope
 
 // InventorySection is a model used by Loom operations.
 type InventorySection = wire.InventorySection
+
+// InviteEntry is a model used by Loom operations.
+type InviteEntry = wire.InviteEntry
 
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
@@ -5475,6 +5502,20 @@ func (s FactsService) Traverse(ctx context.Context, seedEntity string, opts ...O
 	return callOperation[FactsTraverseOutput](s.client, ctx, "facts.traverse", in)
 }
 
+// AcceptInvite calls grants.accept_invite.
+// Use WithInput to supply additional request fields.
+func (s GrantsService) AcceptInvite(ctx context.Context, secret string, opts ...Option[GrantsAcceptInviteInput]) (*GrantsAcceptInviteOutput, error) {
+	in := applyOptions(opts)
+	in.Secret = secret
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[GrantsAcceptInviteOutput](s.client, ctx, "grants.accept_invite", in)
+}
+
 // Approve calls grants.approve.
 // Use WithInput to supply additional request fields.
 func (s GrantsService) Approve(ctx context.Context, subject string, opts ...Option[GrantsApproveInput]) (*GrantsApproveOutput, error) {
@@ -5489,6 +5530,20 @@ func (s GrantsService) Approve(ctx context.Context, subject string, opts ...Opti
 	return callOperation[GrantsApproveOutput](s.client, ctx, "grants.approve", in)
 }
 
+// CancelInvite calls grants.cancel_invite.
+// Use WithInput to supply additional request fields.
+func (s GrantsService) CancelInvite(ctx context.Context, inviteID string, opts ...Option[GrantsCancelInviteInput]) (*GrantsCancelInviteOutput, error) {
+	in := applyOptions(opts)
+	in.InviteID = inviteID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[GrantsCancelInviteOutput](s.client, ctx, "grants.cancel_invite", in)
+}
+
 // Create calls grants.create.
 func (s GrantsService) Create(ctx context.Context, in GrantsCreateInput) (*GrantsCreateOutput, error) {
 	if in.Namespace == "" {
@@ -5498,6 +5553,17 @@ func (s GrantsService) Create(ctx context.Context, in GrantsCreateInput) (*Grant
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[GrantsCreateOutput](s.client, ctx, "grants.create", in)
+}
+
+// Invite calls grants.invite.
+func (s GrantsService) Invite(ctx context.Context, in GrantsInviteInput) (*GrantsInviteOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[GrantsInviteOutput](s.client, ctx, "grants.invite", in)
 }
 
 // List calls grants.list.
@@ -5511,6 +5577,19 @@ func (s GrantsService) List(ctx context.Context, opts ...Option[GrantsListInput]
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[GrantsListOutput](s.client, ctx, "grants.list", in)
+}
+
+// ListInvites calls grants.list_invites.
+// Use WithInput to supply additional request fields.
+func (s GrantsService) ListInvites(ctx context.Context, opts ...Option[GrantsListInvitesInput]) (*GrantsListInvitesOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[GrantsListInvitesOutput](s.client, ctx, "grants.list_invites", in)
 }
 
 // PendingForMe calls grants.pending_for_me.

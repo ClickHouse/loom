@@ -209,7 +209,8 @@ async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> Se
         return await _claim_checked(input, org, namespace, subject, ch)
 
 
-def _valid_signup_email(email: str) -> bool:
+def valid_signup_email(email: str) -> bool:
+    """One plain address: a dot-atom local part and a domain IDNA encodes."""
     local, _, domain = email.rpartition("@")
     if not local.isprintable() or not domain.isprintable():
         return False
@@ -248,7 +249,7 @@ async def _claim_checked(
     await _refuse_empowered(ch, org, namespace)
 
     contact_email = input.email.strip().lower()
-    if not _valid_signup_email(contact_email):
+    if not valid_signup_email(contact_email):
         raise HTTPException(
             status_code=400,
             detail={

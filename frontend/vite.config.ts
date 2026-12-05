@@ -71,6 +71,9 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "es2020",
+    // The browsers Tailwind 4 styles preload modules themselves, but for Safari 16.4 to 16.6,
+    // which fetches a chunk when it is imported instead: the index chunk carries no polyfill.
+    modulePreload: { polyfill: false },
     // Views split by React.lazy in App.tsx.
     rollupOptions: {
       output: {

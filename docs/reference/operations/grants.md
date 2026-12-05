@@ -8,6 +8,23 @@ Every op is `POST /v1/<op>` over HTTP and the MCP tool `loom_<op>`. The identity
 
 <!-- prettier-ignore-start -->
 
+## `grants.accept_invite`
+
+Accept an invitation link as the signed-in person.
+
+`POST /v1/grants.accept_invite` · MCP `loom_grants_accept_invite` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the link names. |
+| `secret` | `str` | required | The secret from the link's fragment. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role on the namespace now: the invitation's or a higher one they held; to its accepter opening the link again, the role they hold. |
+
 ## `grants.approve`
 
 Approve (or reject) a pending grant request.
@@ -29,6 +46,22 @@ Approve (or reject) a pending grant request.
 | `decision` | `Literal['approve', 'reject']` | The decision applied (echoes the request). |
 | `role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role approved (for `reject`, the role the request would have had); None when no grant row existed for the subject. |
 | `decided_at` | `datetime` | When the decision was written (UTC). |
+
+## `grants.cancel_invite`
+
+Cancel an open invitation, so its link admits nobody.
+
+`POST /v1/grants.cancel_invite` · MCP `loom_grants_cancel_invite` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `invite_id` | `str` | required | The invitation, as grants.invite and grants.list_invites return it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `cancelled` | `bool` | True when an open invitation was cancelled; false when none was open under the id. |
 
 ## `grants.create`
 
@@ -53,6 +86,30 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `role` | `Literal['viewer', 'writer', 'admin']` | The role now active for the subject. |
 | `granted_at` | `datetime` | When the grant row was written (UTC). |
 
+## `grants.invite`
+
+Give a person a role on a namespace by login handle or email.
+
+`POST /v1/grants.invite` · MCP `loom_grants_invite` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `to` | `str` | required | The person to give `role`: a login handle an account or live grant holds (any other is refused), or an email, granted at once when verified for an account or under single sign-on only, and otherwise sent an invitation link. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `outcome` | `Literal['granted', 'invited']` | "granted": the grant is written under `subject`; "invited": no account holds the email, and `link_path` opens the invitation. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The role given, as asked. |
+| `subject` | `str` | On "granted", the subject the grant is written under: the person's handle as stored (an account's, or a grant's), or, where sign-in is single sign-on only or the request has no token, `to` as typed. |
+| `invite_id` | `str` | On "invited": the invitation, for grants.cancel_invite. |
+| `link_path` | `str` | On "invited": the dashboard path that accepts it, its secret in the fragment. |
+| `url` | `str` | `link_path` on the server's public_base_url; "" when that is unset. |
+| `expires_at` | `datetime \| None` | On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made. |
+| `emailed` | `bool` | On "invited": true when the mail server took the email to `to`; false when the server sends no mail, a mail limit was reached or the send failed. |
+
 ## `grants.list`
 
 List active grants on a namespace — who has access, at which role.
@@ -72,6 +129,22 @@ List active grants on a namespace — who has access, at which role.
 | `rows` | `list[_GrantEntry]` | Live grants on the namespace, active and pending (revoked ones excluded), newest first; one row per person, their other spellings in `also`. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more people follow this page (`next_cursor` is set). |
+
+## `grants.list_invites`
+
+List a namespace's open invitations.
+
+`POST /v1/grants.list_invites` · MCP `loom_grants_list_invites` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[_InviteEntry]` | The namespace's open links (not accepted, cancelled or expired), newest first, from the newest 200 read. |
+| `truncated` | `bool` | True when more than 200 links are open: the older ones were not read. |
 
 ## `grants.pending_for_me`
 

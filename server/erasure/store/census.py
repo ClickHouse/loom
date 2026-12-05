@@ -603,7 +603,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "agent_runs.delete": ("loom.agent_run_claims",),
     # What a grant, a group and the collection tree say about a user as a
     # principal: identifiers, no memory content; rewritten, not counted.
-    "grants.revoke": ("loom.namespace_grants",),
+    "grants.revoke": ("loom.namespace_grants", "loom.namespace_invites"),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's

@@ -200,6 +200,95 @@ admin. The group lands in that org; a member is a user id, held as `user:<id>`.
 Membership is read by Loom on every request, never claimed by a token, so removing a
 member takes effect within the consistency window below.
 
+## Invitations
+
+`grants.invite` gives a person a role by what an admin knows of them. An email verified
+for an account (an SSO account or an `sso_links` row) is granted at once through
+`grants.create`, under that account's handle. So is a login handle an account's row is
+owned under, or a live grant in the org is stored under (a person whose tokens Loom did
+not mint at sign-in has no account row), under the spelling stored for it. The answer
+names the subject as `grants.create` writes it: a handle that is itself another
+account's verified email moves onto that account's handle. Only a verified tie counts
+for an email: a row's `owner_email` and a grant's subject are whatever their writer
+typed, and `namespace.register` takes any owner. A request with no token, which only a
+server with auth off serves, grants every person as typed: no one signs in there to
+accept a link. Any other email, one plain address as sign-up checks it (a dot-atom local
+part and a domain IDNA encodes, so no list, display name or comment), gets an
+invitation: a `loom.namespace_invites` row and the link
+`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the
+secret's SHA-256 is stored, as the row's `invite_id`, and the link works once, for seven
+days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`,
+`mail_from` and `public_base_url` are set; otherwise, or when the send fails, the answer
+carries the link for the admin to pass on. An invitation is made only on an active
+namespace, where its link can be accepted. A handle no account holds is refused with
+404, so a typo is never kept as a grant for whoever signs up under that handle later.
+
+Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
+provider verifies every account's email, so an email no account holds is granted as typed
+through `grants.create` instead, and reaches that person at their first sign-in. There is
+no link to pass on. The address is checked as for a link: a list, a display name or a
+domain without a dot is refused, since no identity provider signs anyone in as it.
+
+For a person whose tokens Loom does not mint at sign-in (an upstream gateway's,
+`loom mint-token`'s, or a trusted caller's on their behalf), an email gets a link too,
+accepted by whoever opens it signed in, and a handle Loom has not seen yet is refused.
+`grants.create` grants either as typed, for a subject the token's minter names. The
+`gateway` identity provider does not mark such a server: a password server with sign-up
+off infers it too, and there a grant by email would reach nobody.
+
+The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
+at most 100 invitations an hour per org, which more sign-ups do not multiply, 20 an hour
+per inviter and 3 a day per mailbox (an address with its `+tag` and the dots of its local
+part dropped and its domain in IDNA's ASCII form, since a provider may ignore them; two
+people whose addresses differ only so share one limit), counted in `loom.auth_attempts`
+across the deployment (`server.auth.attempts`). Past any limit the invitation is still
+made, and its link is the inviter's to pass on.
+
+`grants.accept_invite` gives the invitation's role to the signed-in caller, under the
+handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
+token accepts: a service account, a grant principal, a trusted caller acting for someone
+(the person opens the link signed in themselves) or a token of another org is refused. A
+namespace-scoped token (one with `ns_roles`) is answered 400 `IDENTITY_INCOMPLETE` at the
+gate, as for every op that checks no namespace role there: the person accepts signed in,
+or with a token that carries no namespace roles. Under a lease per invitation
+(`grant_claims.invite_change`) it checks that the link is open, the namespace active and
+the maker still an admin, and marks the invitation accepted. It grants after leaving the
+lease, so the grant's own claims, and an admin grant's fan-out to a repository's branches,
+are never taken under it. One link never admits two people: after a failed grant the link
+opens again only when no grant at or above its role stands, so a failure after the grant
+row landed (a lost reply, a step after the write) leaves it used. A higher role the caller
+holds already stands. Its accepter opening the link again, as after a reply that was lost,
+is answered the role they hold now and writes nothing, even after an admin cancelled the
+used link; once that grant is gone, the link is answered as used. So is a retry that lands
+while the first accept's grant is still being written, as the grant runs in that request
+right after the spend: the server has no request deadline to tell a grant still running
+from one that is gone.
+
+An invitation never outlasts its maker's admin. Its maker is the account the admin
+rests on: the caller, or a delegated token's creator, whose live grant holds the token to
+it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
+reads them (`authz.subject_grant_role`): on a collection its own, its groups' and
+everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
+account's creator's. The maker's account must also be active and their subject not
+revoked, as for a token they delegated (`delegation.creator_account_active`,
+`revocation.is_revoked` at the time the link was made). Short of any of these, the link is
+not made, or admits nobody; a failed read answers 503, so the dashboard keeps the link. An
+admin whose token alone makes them one (a platform admin, an operator's token) holds no
+grant that a later read could tell from a revoked one, so they cannot make a link: an
+admin through a grant invites the person. The open invitations name each maker, and
+`grants.list_invites` marks a link whose maker no longer stands `stopped`: it admits
+nobody, and still holds the name until it is cancelled or expires.
+
+Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
+namespace of another org is accepted by an account an operator made there.
+
+A password account's email is never verified, which is why an email reaches one only
+through an invitation: the link went to that address, and opening it proves the reader
+got it. The whole link is a fragment, which a browser never sends to a server or puts in a
+Referer. Namespaces in your org moves it out of the address into the tab's session
+storage, where it waits until the person accepts it or closes the card, or the server
+refuses it; where the browser refuses that storage, the page holds it until it reloads.
+
 ## Consistency
 
 Every change to a grant, a group or the tree writes a row to `loom.acl_versions` for its
@@ -288,22 +377,25 @@ replaced, so none reads as live again. It deletes their uploaded originals that 
 writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
 merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
-id as the issuer of the grants they gave others (those grants stay), removes them from
-every group, blanks their id as the creator of the collections they made (the collections
-stay), and retires their personal collection's directory row (`namespace.delete` and
-`collection.delete` refuse a personal collection: it goes only with its user's erasure).
-The request ledger keeps the user's calls for cost with their `user:<id>` subject
-scrubbed, and the user's newest-call row is deleted. Deleting a SCIM group revokes the
-grants that named it, so a group made later under the same id starts with none.
-Collections that hold other writers' documents stay: Loom deletes only what its writer
-asked to delete. `collection.delete` purges what its collection held (a namespace erasure
-that takes the rows off disk) before the collection leaves the tree. A user-scope
-`erasure.export` returns the chunks and the conversation rows (transcript turns, saved
-messages and threads) that user owns in the collections its caller may read, and in the
-user's own personal collection. An org admin may erase a collection's rows without
-reading them; a platform admin sees every collection. Each section's read leaves out what
-the caller may not see before its limit, so a hidden row never takes a visible row's place
-on the page.
+id as the issuer of the grants they gave others (those grants stay) and as the maker of
+their invitations, closing the open ones, removes them from every group, blanks their id
+as the creator of the collections they made (the collections stay), and retires their
+personal collection's directory row (`namespace.delete` and `collection.delete` refuse a
+personal collection: it goes only with its user's erasure). An accept or an invitation
+already past its maker check as that step runs can still write their id, as a grant's
+issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
+nobody, since the step revokes the user's grants first. The request ledger keeps the
+user's calls for cost with their `user:<id>` subject scrubbed, and the user's newest-call
+row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
+later under the same id starts with none. Collections that hold other writers' documents
+stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
+its collection held (a namespace erasure that takes the rows off disk) before the
+collection leaves the tree. A user-scope `erasure.export` returns the chunks and the
+conversation rows (transcript turns, saved messages and threads) that user owns in the
+collections its caller may read, and in the user's own personal collection. An org admin
+may erase a collection's rows without reading them; a platform admin sees every
+collection. Each section's read leaves out what the caller may not see before its limit,
+so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 
@@ -376,6 +468,18 @@ One text serves agents and people, so there is no second copy to drift.
   principals and differs per user; no one sort order clusters every user's union.
 - **Group membership in a token claim.** A claim is fixed until the token expires, so a
   removed member keeps access for the token's life.
+- **A confirmation email for every password account.** Verified emails would let a grant
+  by email bind at sign-in, but every server would need mail to sign anyone up; an
+  invitation works with or without mail.
+- **A pending grant by email, bound at the first sign-in under that email.** A password
+  sign-up names any email it likes, so whoever registered the address first would take
+  the grant.
+- **The invitation's secret in the query string.** It would reach access logs and Referer
+  headers.
+- **Binding acceptance to the invited address.** A password account has no verified email
+  to compare, so only the link can prove the address was reached.
+- **Cancelling a maker's invitations when their grant is revoked.** A best-effort cascade
+  would leave a link open when it fails; reading the grant at acceptance fails closed.
 - **Inheritance resolved at write time.** Moving a collection would rewrite the grants of
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
