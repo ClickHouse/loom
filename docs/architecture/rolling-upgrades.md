@@ -1354,7 +1354,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
     not.
 
-88. **A skill's decisions and its published reads** (no migration): `skill.decide`
+88. **An unknown key inside `memory.apply`'s `target` or an action block** (no
+    migration): N refuses it at validation with 422 `VALIDATION_FAILED` naming the
+    key's path, and the call does not run
+    ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
+    N-1 drops the key and runs the call on what is left: a filter that lost a predicate
+    selects more rows than the caller wrote, and a block that lost a key acts on its
+    defaults. While both builds serve, the same call is refused by one replica and run
+    by another, so a client sends only the documented keys of `target`,
+    `target.filter`, `target.search`, `expire`, `lock`, `label` and `demote`. Rule 12
+    does not hold inside these objects: a field a later build adds to one of them is
+    refused by the build before, not ignored. A field removed from one of them is
+    refused from then on, not served and named in `ignored_args`. No gate holds the
+    rollout, and a rollback leaves nothing behind. `tests/unit/test_memory_apply.py`
+    checks N's side, and the mixed-version gate does not check this rule.
+
+89. **A skill's decisions and its published reads** (no migration): `skill.decide`
     writes `publish`, `reject` and `archive` rows to `loom.skills`, acts the fold of N-1
     already reads. N-1 serves no `skill.decide`, answers the decided rows to the writers
     of the namespace, and serves no team skill below `writer`. While both builds serve,

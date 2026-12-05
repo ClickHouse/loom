@@ -270,8 +270,8 @@ policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
 
 ## Unknown and removed fields
 
-Input models ignore keys they have no field for, so Loom names them instead of
-dropping them silently (`server/transport/arg_check.py`):
+An op's input model ignores a top-level key it has no field for, so Loom names
+the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 - A successful response carries `ignored_args` (the top-level keys the op did
   not apply) and, when one is a near miss for a real field, `did_you_mean`
@@ -282,8 +282,17 @@ dropping them silently (`server/transport/arg_check.py`):
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
+- The nested objects of `memory.apply` (`target`, `target.filter`,
+  `target.search` and the `expire`, `lock`, `label` and `demote` blocks) refuse
+  a key they have no field for with `422 VALIDATION_FAILED`: a filter the
+  caller did not write must not select rows. The key's entry in
+  `detail.errors` has the type `extra_forbidden` and the key's path as `loc`
+  (`["target", "filter", "tag_any"]`). The call is refused before it runs, with
+  `dry_run` on or off. Over MCP the refusal also names the field a near miss
+  most likely meant ([MCP errors](./mcp.md#errors)).
 - A field removed from the wire is treated as unknown: served, and named in
-  `ignored_args`, so an older client keeps running without the feature.
+  `ignored_args`, so an older client keeps running without the feature. A field
+  removed from one of `memory.apply`'s nested objects is refused instead.
 - An op may report a field it reads but did not apply. That field is listed
   first in `ignored_args` and in the header, before the unread keys.
   `memory.set_from_messages` does this for `agent_learnings=true` while
