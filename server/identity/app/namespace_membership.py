@@ -521,6 +521,7 @@ async def handle_namespace_list_mine(
     load, so the personal namespace lazily-creates on first visit.
     """
     from server.auth.aliases import subject_aliases
+    from server.code.domain.index.repos import derived_once
     from server.identity.app.namespace_kinds import configured_kinds
 
     ch = get_client()
@@ -539,77 +540,79 @@ async def handle_namespace_list_mine(
     # the server serves.
     subjects = await subject_aliases(input.org, caller, ch=ch)
     grant_rows = _one_per_namespace(await _membership_rows(ch, input.org, subjects))
-    configured = configured_kinds(input.org)
-    seen = {r["namespace"] for r in grant_rows}
-    # Only resolve admins for rows with a pending_role.
-    needs_admins = {r["namespace"] for r in grant_rows if r.get("pending_role")}
-    admins_by_ns: dict[str, list[str]] = {}
-    for ns in needs_admins:
-        admins_by_ns[ns] = await _list_namespace_admins(ch, input.org, ns)
+    # each grant a token inherits is asked whether its entry is restricted
+    with derived_once():
+        configured = configured_kinds(input.org)
+        seen = {r["namespace"] for r in grant_rows}
+        # Only resolve admins for rows with a pending_role.
+        needs_admins = {r["namespace"] for r in grant_rows if r.get("pending_role")}
+        admins_by_ns: dict[str, list[str]] = {}
+        for ns in needs_admins:
+            admins_by_ns[ns] = await _list_namespace_admins(ch, input.org, ns)
 
-    out_rows: list[_MineEntry] = [
-        _MineEntry(
-            namespace=r["namespace"],
-            role=r["role"],
-            status=(r.get("status") or "active"),
-            pending_role=r.get("pending_role") or None,
-            pending_since=r.get("pending_since"),
-            pending_admins=admins_by_ns.get(r["namespace"], []),
-            visibility=r.get("visibility") or "private",
-            kind=_kind(configured, r["namespace"], r.get("kind")),
-            title=r.get("title") or "",
-            description=r.get("description") or "",
-            joined_at=r["joined_at"],
-            is_new=bool(r.get("is_new")),
-        )
-        for r in grant_rows
-    ]
-
-    from server.auth.authz import live_claims
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    if auth is not None:
-        jwt_only = await live_claims(
-            auth, input.org, [ns for ns in auth.namespaces if ns not in seen]
-        )
-        # Claim-only namespaces have no grant row to JOIN through, so look up
-        # kind/visibility directly — otherwise a code namespace named in a
-        # token's claim would masquerade as a memory namespace and the header
-        # picker would happily default to it.
-        meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
-        for ns in jwt_only:
-            m = meta.get(ns) or {}
-            out_rows.append(
-                _MineEntry(
-                    namespace=ns,
-                    role="jwt",
-                    visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
-                    kind=_kind(configured, ns, m.get("kind")),
-                    title=m.get("title") or "",
-                    description=m.get("description") or "",
-                )
-            )
-
-    # What a client token reads through its creator.
-    seen_all = seen | {r.namespace for r in out_rows}
-    for r in await _inherited_rows(ch, input.org, caller, seen_all):
-        out_rows.append(
+        out_rows: list[_MineEntry] = [
             _MineEntry(
                 namespace=r["namespace"],
                 role=r["role"],
-                status="active",
+                status=(r.get("status") or "active"),
+                pending_role=r.get("pending_role") or None,
+                pending_since=r.get("pending_since"),
+                pending_admins=admins_by_ns.get(r["namespace"], []),
                 visibility=r.get("visibility") or "private",
                 kind=_kind(configured, r["namespace"], r.get("kind")),
                 title=r.get("title") or "",
                 description=r.get("description") or "",
-                joined_at=r.get("joined_at"),
-                is_new=False,
-                inherited=True,
+                joined_at=r["joined_at"],
+                is_new=bool(r.get("is_new")),
             )
-        )
+            for r in grant_rows
+        ]
 
-    return NamespaceListMineOutput(rows=out_rows)
+        from server.auth.authz import live_claims
+        from server.auth.context import current_auth
+
+        auth = current_auth()
+        if auth is not None:
+            jwt_only = await live_claims(
+                auth, input.org, [ns for ns in auth.namespaces if ns not in seen]
+            )
+            # Claim-only namespaces have no grant row to JOIN through, so look up
+            # kind/visibility directly — otherwise a code namespace named in a
+            # token's claim would masquerade as a memory namespace and the header
+            # picker would happily default to it.
+            meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
+            for ns in jwt_only:
+                m = meta.get(ns) or {}
+                out_rows.append(
+                    _MineEntry(
+                        namespace=ns,
+                        role="jwt",
+                        visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
+                        kind=_kind(configured, ns, m.get("kind")),
+                        title=m.get("title") or "",
+                        description=m.get("description") or "",
+                    )
+                )
+
+        # What a client token reads through its creator.
+        seen_all = seen | {r.namespace for r in out_rows}
+        for r in await _inherited_rows(ch, input.org, caller, seen_all):
+            out_rows.append(
+                _MineEntry(
+                    namespace=r["namespace"],
+                    role=r["role"],
+                    status="active",
+                    visibility=r.get("visibility") or "private",
+                    kind=_kind(configured, r["namespace"], r.get("kind")),
+                    title=r.get("title") or "",
+                    description=r.get("description") or "",
+                    joined_at=r.get("joined_at"),
+                    is_new=False,
+                    inherited=True,
+                )
+            )
+
+        return NamespaceListMineOutput(rows=out_rows)
 
 
 async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str, dict[str, str]]:

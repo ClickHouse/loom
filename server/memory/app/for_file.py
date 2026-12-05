@@ -1071,13 +1071,17 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
+    from server.code.domain.index.repos import derived_once
+
     path = repo_relative(input.path)
     # The rows the caller wrote in their other namespaces are read beside the request's
     # own and take the places `top_k` leaves after them: a wider read never costs a row
     # the narrower one served.
-    (rows, _skipped), others = await asyncio.gather(
-        _merged_rows(input, path), _own_rows(input, path)
-    )
+    # each extra namespace, each link and each trunk is asked for its entry and its gate
+    with derived_once():
+        (rows, _skipped), others = await asyncio.gather(
+            _merged_rows(input, path), _own_rows(input, path)
+        )
     if others is not None:
         note_budget_shape("own_namespaces")
         rows = rows + others[: max(int(input.top_k) - len(rows), 0)]

@@ -865,6 +865,7 @@ async def admin_token_mint(
     from server.auth.delegation import DEFAULT_TTL_DAYS, NEVER, Delegated, delegable_role, delegate
     from server.auth.grant_claims import service_account_change
     from server.auth.jwt import new_jti
+    from server.code.domain.index.repos import derived_once
     from server.core.datetimes import naive_utc_now_seconds
     from server.identity.app import me_service_accounts as tokens
     from server.identity.app import token_grants
@@ -901,57 +902,61 @@ async def admin_token_mint(
     asked = asked_saves_to(input.saves_to, everything="*" in requested)
 
     jti = new_jti()
-    async with service_account_change(input.org, name):
-        await tokens.refuse_taken_name(input.org, name, creator)
-        if info is not None:
-            delegated = await delegate(
-                info,
-                org=input.org,
-                requested=requested,
-                scoped=bool(input.ns_roles),
-                ttl_seconds=input.ttl_seconds,
-                is_service_account=True,
+    # each namespace is asked whether it is restricted and whether it is a repository
+    with derived_once():
+        async with service_account_change(input.org, name):
+            await tokens.refuse_taken_name(input.org, name, creator)
+            if info is not None:
+                delegated = await delegate(
+                    info,
+                    org=input.org,
+                    requested=requested,
+                    scoped=bool(input.ns_roles),
+                    ttl_seconds=input.ttl_seconds,
+                    is_service_account=True,
+                )
+                # Capped at the caller's own grant there; read before anything is saved.
+                roles_on = await token_grants.restricted_roles(
+                    input.org, creator, delegated, requested
+                )
+            else:
+                # Auth off: nothing to delegate from.
+                ttl = DEFAULT_TTL_DAYS * 86400 if input.ttl_seconds is None else input.ttl_seconds
+                delegated = Delegated(
+                    org=input.org,
+                    namespaces=list(input.namespaces),
+                    roles=[] if input.ns_roles else list(input.roles),
+                    ns_roles=dict(input.ns_roles) if input.ns_roles else None,
+                    write_namespaces=None,
+                    read_scope="",
+                    read_user_id="",
+                    ttl_seconds=None if ttl == NEVER else ttl,
+                    parents=[],
+                    parent_subjects=[],
+                    parent_iats=[],
+                    creator="",
+                    is_service_account=True,
+                )
+                # Every namespace of the token; the grant below keeps only the restricted ones.
+                flat_role = (delegated.roles or ["viewer"])[0]
+                roles_on = delegated.ns_roles or dict.fromkeys(delegated.namespaces, flat_role)
+            delegated = await saves_to_target(
+                input.org, delegated, asked, before_star=star_home(input.namespaces)
             )
-            # Capped at the caller's own grant there; read before anything is saved.
-            roles_on = await token_grants.restricted_roles(input.org, creator, delegated, requested)
-        else:
-            # Auth off: nothing to delegate from.
-            ttl = DEFAULT_TTL_DAYS * 86400 if input.ttl_seconds is None else input.ttl_seconds
-            delegated = Delegated(
-                org=input.org,
-                namespaces=list(input.namespaces),
-                roles=[] if input.ns_roles else list(input.roles),
-                ns_roles=dict(input.ns_roles) if input.ns_roles else None,
-                write_namespaces=None,
-                read_scope="",
-                read_user_id="",
-                ttl_seconds=None if ttl == NEVER else ttl,
-                parents=[],
-                parent_subjects=[],
-                parent_iats=[],
-                creator="",
-                is_service_account=True,
+            # Before the token is saved: a refusal (an unread code registry) strands nothing.
+            is_code = await token_grants.code_namespace_predicate(input.org, list(roles_on))
+            sa_subject = tokens.new_token_subject(input.org, name, creator)
+            minted = delegated.mint(sa_subject, jti=jti, consumer=input.consumer or None)
+            await tokens.save_token(
+                name, sa_subject, delegated, created_by=creator, now=naive_utc_now_seconds()
             )
-            # Every namespace of the token; the grant below keeps only the restricted ones.
-            flat_role = (delegated.roles or ["viewer"])[0]
-            roles_on = delegated.ns_roles or dict.fromkeys(delegated.namespaces, flat_role)
-        delegated = await saves_to_target(
-            input.org, delegated, asked, before_star=star_home(input.namespaces)
+        # A restricted namespace is read only by a subject with a direct grant there.
+        granted = await token_grants.grant_restricted_to_token(
+            input.org, sa_subject, creator, roles_on, is_code_namespace=is_code
         )
-        # Before the token is saved: a refusal (an unread code registry) strands nothing.
-        is_code = await token_grants.code_namespace_predicate(input.org, list(roles_on))
-        sa_subject = tokens.new_token_subject(input.org, name, creator)
-        minted = delegated.mint(sa_subject, jti=jti, consumer=input.consumer or None)
-        await tokens.save_token(
-            name, sa_subject, delegated, created_by=creator, now=naive_utc_now_seconds()
+        await note_restricted_grants(
+            info, op="admin.token.mint", org=input.org, namespaces=granted, granted_to=sa_subject
         )
-    # A restricted namespace is read only by a subject with a direct grant there.
-    granted = await token_grants.grant_restricted_to_token(
-        input.org, sa_subject, creator, roles_on, is_code_namespace=is_code
-    )
-    await note_restricted_grants(
-        info, op="admin.token.mint", org=input.org, namespaces=granted, granted_to=sa_subject
-    )
     if info is not None:
         await _audit_mint(info, input, delegated, sa_subject, jti)
     # Retired: the token's subject is its own, and it is always a service account.
