@@ -4,6 +4,7 @@
 import { useId, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import type { Scope } from "../../api";
@@ -23,7 +24,7 @@ import { useStore } from "../../lib/state";
 import { actorName } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
-import { CaseDetail, CaseToggle, KINDS, kindLabel, useOpenCases } from "./SuiteCase";
+import { KINDS, kindLabel } from "./SuiteCase";
 
 /** The cases drawn before Show more. */
 const FIRST_SHOWN = 20;
@@ -293,5 +294,66 @@ function Change({ change }: { change: string }) {
       Unchanged
       <span className="block text-xs text-text-muted">does not tell the two apart</span>
     </span>
+  );
+}
+
+/** The ids of the cases whose rows are open, and what opens or closes one. */
+function useOpenCases(): [ReadonlySet<string>, (id: string) => void] {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  return [open, toggle];
+}
+
+/** A case's id as the button that opens its row. `panel` is the id of what the open row
+ *  adds, and `data-case` is how the list finds the toggle of a row. */
+function CaseToggle({
+  caseId,
+  open,
+  panel,
+  onToggle,
+}: {
+  caseId: string;
+  open: boolean;
+  panel: string;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-case={caseId}
+      aria-expanded={open}
+      aria-controls={open ? panel : undefined}
+      onClick={() => onToggle(caseId)}
+      className="flex min-h-6 min-w-0 cursor-pointer items-center gap-1 text-left font-mono text-xs text-text underline-offset-2 hover:underline pointer-coarse:min-h-11"
+    >
+      <Icon name={open ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" className="shrink-0" />
+      <span className="min-w-0 break-all">{caseId}</span>
+    </button>
+  );
+}
+
+/** What an open row adds under its prompt: the expected behaviour or rubric and the
+ *  withdrawn statement. */
+function CaseDetail({ id, suiteCase: c }: { id: string; suiteCase: SuiteCase }) {
+  return (
+    <div id={id} className="mt-2 space-y-2">
+      {c.expectation && <CaseField label="Expected behaviour or rubric">{c.expectation}</CaseField>}
+      {c.withdrawn && <CaseField label="Withdrawn statement">{c.withdrawn}</CaseField>}
+      {!c.expectation && !c.withdrawn && <p className={MUTED_LINE}>Nothing more is stored for this case.</p>}
+    </div>
+  );
+}
+
+function CaseField({ label, children }: { label: string; children: string }) {
+  return (
+    <div>
+      <div className="text-xs text-text-muted">{label}</div>
+      <p className="m-0 whitespace-pre-wrap text-sm wrap-anywhere">{children}</p>
+    </div>
   );
 }
