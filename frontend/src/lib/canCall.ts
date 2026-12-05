@@ -67,7 +67,6 @@ export const OP_MIN_ROLE = {
   "blacklist.list": VIEWER,
   "blacklist.add": WRITER,
   "blacklist.remove": ADMIN,
-  "blacklist.sweep": WRITER,
   "memory.auto_retirements": VIEWER,
   "memory.list": VIEWER,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,

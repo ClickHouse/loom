@@ -103,6 +103,8 @@ export const PAGE_OP_MIN_ROLE = {
   // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
   "memory.exposure_summary": "admin",
   "memory.clear": "admin",
+  // Setup's "Don't save these" panel: a pattern's Delete matches.
+  "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.
   "webhook.list": "admin",
   // A Conversations thread row's Rename and Delete.
