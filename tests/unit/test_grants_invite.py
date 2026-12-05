@@ -579,6 +579,10 @@ async def test_a_cancel_while_a_failing_accept_is_in_flight_keeps_the_link_close
     world: World,
 ) -> None:
     out = await invite("robin@example.com")
+    # A lower role robin holds already, which the link's retry must not answer.
+    world.grants.append(
+        (GrantsCreateInput(org="o", namespace="ns", subject="robin", role="viewer"), None)
+    )
     answers: list[bool] = []
 
     async def cancel() -> None:
@@ -593,6 +597,10 @@ async def test_a_cancel_while_a_failing_accept_is_in_flight_keeps_the_link_close
         await accept(secret_of(out.link_path))
     # Not open when the cancel came, so not cancelled by it; and not reopened after it.
     assert answers == [False] and world.invites[out.invite_id].state == "cancelled"
+    # Its grant never landed, so robin's retry finds the link closed.
+    world.during_grant, world.grant_error = None, None
+    with pytest.raises(NotFoundError, match="used, cancelled or expired"):
+        await accept(secret_of(out.link_path))
 
 
 @pytest.mark.asyncio
@@ -1026,8 +1034,8 @@ def test_a_from_value_that_names_no_single_address_is_refused_at_load() -> None:
         "Lööm <l@x.example>",
     ):
         assert Settings(_env_file=None, mail_from=sender).mail_from == sender  # type: ignore[call-arg]
-    # Each of the next four reads as two mailboxes, or as another one, when it is sent; a
-    # relay without SMTPUTF8 refuses the last.
+    # The four before the last read as two mailboxes, or as another one, when it is sent;
+    # a relay without SMTPUTF8 refuses the last.
     for sender in (
         "Loom",
         "Loom <loom>",
