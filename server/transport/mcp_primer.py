@@ -37,6 +37,7 @@ from server.transport.mcp_identity import (
     _caller_default_context,
     _caller_defaults,
     no_default_namespace_line,
+    other_orgs_note,
 )
 from server.transport.mcp_op import keep_first_marks
 from server.transport.mcp_op import reachable as loom_op_reachable
@@ -504,7 +505,7 @@ def _assistant_defaults(defaults: dict[str, Any] | None) -> str:
     if defaults["namespace"]:
         return (
             f"A call that names no namespace reads `{defaults['namespace']}`, the person's "
-            "default; name another to read it."
+            f"default; name another to read it.{other_orgs_note(defaults)}"
         )
     readable = defaults.get("readable") or []
     if not readable:
@@ -521,7 +522,7 @@ def _defaults_clause(defaults: dict[str, Any] | None) -> str:
         return (
             f"My default Loom namespace is **`{defaults['namespace']}`** "
             "— use it unless I explicitly name another. Don't ask which namespace; "
-            "trust the default."
+            f"trust the default.{other_orgs_note(defaults)}"
         )
     return (
         "Use whatever Loom workspace the tool descriptions declare as default. "
@@ -671,7 +672,9 @@ def _coding_workspace_line(defaults: dict[str, Any] | None) -> str:
         return ""
     if not defaults["namespace"]:
         return f" {no_default_namespace_line(defaults)} loom_code_* calls use the code scope."
-    return " The default memory namespace is filled in when a call names none."
+    return " The default memory namespace is filled in when a call names none." + other_orgs_note(
+        defaults
+    )
 
 
 def _coding_instructions(

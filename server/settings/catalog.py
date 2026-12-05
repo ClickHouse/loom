@@ -150,8 +150,11 @@ class EndUserIssuer:
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
-    # Comma-separated login handles and emails promoted to platform_admin
-    # (org-wide visibility). A handle matches a password account's subject; an
+    # Comma-separated login handles and emails promoted to platform_admin: a
+    # person listed reads, writes and administers every standard namespace of
+    # every org (not restricted namespaces, nor repository writes) with no grant
+    # there, and passes the platform-admin routes (the cell automation routes take
+    # only a cell's key-proof bot). A handle matches a password account's subject; an
     # email matches only an IdP-verified (OIDC) email, never the unverified
     # self-signup address. Empty names nobody here; `oidc_platform_admin_group`
     # also confers the role.
@@ -269,8 +272,9 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
-    # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
-    # verified ID token); a refresh keeps the role while listed, never adds it. Empty = none.
+    # IdP group (exact `groups` entry, verified ID token) whose members sign in as
+    # platform_admin, with the reach `platform_admins` describes; a refresh keeps the role
+    # while listed, never adds it. Empty = none.
     oidc_platform_admin_group: str = ""
     # Seconds one call to an identity provider may take: OIDC discovery, the token and
     # revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user
@@ -4426,9 +4430,9 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use),
-    # `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a
-    # TTL). No ALTER.
+    # inserts one: owner = token subject (none on a name already in use or from
+    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),
@@ -6694,6 +6698,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.publish": 800,
     "knowledge.suites.get": 400,
     "knowledge.suites.list": 400,
+    # A submit reads one suite's current selection and case ids and inserts one row; a
+    # results read is the namespace's suite heads and one aggregate over the sets of
+    # one memory key.
+    "knowledge.suites.submit_results": 800,
+    "knowledge.suites.results": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,

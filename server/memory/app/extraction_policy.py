@@ -22,7 +22,7 @@ from server.auth.authz import row_in_scope
 from server.auth.sharing import PERSONAL_ALIAS
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.polled_copy import PolledCopy
 from server.identity.app.org_admin import caller, one_org
 from server.llm import customer
@@ -80,19 +80,26 @@ class CallerPolicy(NamedTuple):
 async def for_caller(org: str, namespace: str) -> CallerPolicy:
     """The policy extractions in (org, namespace) run under, read for the caller of a
     report: an org admin reads it, anyone else is told why not. A grant read that fails
-    refuses (fails closed) and is reported as unreadable, not as a non-admin's refusal;
-    a process copy too old to trust withholds the policy."""
+    refuses (fails closed) and is reported as unreadable, not as a non-admin's refusal,
+    as is a check that answers a retry (a registry a platform admin's check needs); a
+    process copy too old to trust withholds the policy."""
+    unreadable = CallerPolicy(
+        None, "the caller's access could not be read", "the caller's access was unreadable"
+    )
     # Cleared first: a clean refusal restores a note an earlier check in the request left.
     fail_closed.reset()
-    if await row_in_scope(org, namespace, Role.ORG_ADMIN):
+    try:
+        admin = await row_in_scope(org, namespace, Role.ORG_ADMIN)
+    except BackendUnavailableError:
+        fail_closed.note_answered_unverified()  # answered as unread: the request is the server's
+        return unreadable
+    if admin:
         try:
             return CallerPolicy(await effective(org, namespace), "", "")
         except customer.SwitchUnread as exc:
             return CallerPolicy(None, "the policy could not be read", type(exc).__name__)
     if fail_closed.unreadable():
-        return CallerPolicy(
-            None, "the caller's access could not be read", "the caller's access was unreadable"
-        )
+        return unreadable
     return CallerPolicy(None, "only an org admin reads the operator extraction policy", "")
 
 
