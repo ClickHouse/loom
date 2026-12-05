@@ -2204,6 +2204,44 @@ impl crate::Client {
         self.call("knowledge.source.worker_enroll", &request, options)
             .await
     }
+    /// Call `knowledge.source.worker_preview`.
+    pub async fn knowledge_source_worker_preview(
+        &self,
+        request: crate::WorkerPreviewInput,
+    ) -> Result<crate::WorkerPreviewOutput, crate::Error> {
+        self.knowledge_source_worker_preview_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_preview` with per-request options and metadata.
+    pub async fn knowledge_source_worker_preview_with_options(
+        &self,
+        request: crate::WorkerPreviewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerPreviewOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_preview", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker_register`.
+    pub async fn knowledge_source_worker_register(
+        &self,
+        request: crate::WorkerRegisterInput,
+    ) -> Result<crate::WorkerRegisterOutput, crate::Error> {
+        self.knowledge_source_worker_register_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_register` with per-request options and metadata.
+    pub async fn knowledge_source_worker_register_with_options(
+        &self,
+        request: crate::WorkerRegisterInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerRegisterOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_register", &request, options)
+            .await
+    }
     /// Call `connection.list`.
     pub async fn connection_list(
         &self,
@@ -2332,6 +2370,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeGapsDraftOutput>, crate::CallFailure> {
         self.call("knowledge.gaps.draft", &request, options).await
+    }
+    /// Call `knowledge.citations.check`.
+    pub async fn knowledge_citations_check(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+    ) -> Result<crate::KnowledgeCitationsCheckOutput, crate::Error> {
+        self.knowledge_citations_check_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.citations.check` with per-request options and metadata.
+    pub async fn knowledge_citations_check_with_options(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCitationsCheckOutput>, crate::CallFailure> {
+        self.call("knowledge.citations.check", &request, options)
+            .await
     }
     /// Call `knowledge.query_history.add`.
     pub async fn knowledge_query_history_add(
@@ -3903,6 +3960,24 @@ impl crate::Client {
         self.call("namespace.guide_history", &request, options)
             .await
     }
+    /// Call `namespace.worklist`.
+    pub async fn namespace_worklist(
+        &self,
+        request: crate::NamespaceWorklistInput,
+    ) -> Result<crate::NamespaceWorklistOutput, crate::Error> {
+        self.namespace_worklist_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.worklist` with per-request options and metadata.
+    pub async fn namespace_worklist_with_options(
+        &self,
+        request: crate::NamespaceWorklistInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceWorklistOutput>, crate::CallFailure> {
+        self.call("namespace.worklist", &request, options).await
+    }
     /// Call `mentor.brief`.
     pub async fn mentor_brief(
         &self,
@@ -5022,6 +5097,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunGetOutput>, crate::CallFailure> {
         self.call("run.get", &request, options).await
+    }
+    /// Call `run.reliance`.
+    pub async fn run_reliance(
+        &self,
+        request: crate::RunRelianceInput,
+    ) -> Result<crate::RunRelianceOutput, crate::Error> {
+        self.run_reliance_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.reliance` with per-request options and metadata.
+    pub async fn run_reliance_with_options(
+        &self,
+        request: crate::RunRelianceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunRelianceOutput>, crate::CallFailure> {
+        self.call("run.reliance", &request, options).await
     }
     /// Call `run.list`.
     pub async fn run_list(
@@ -6987,5 +7080,23 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::UiVitalsOutput>, crate::CallFailure> {
         self.call("ui.vitals", &request, options).await
+    }
+    /// Call `curator.status`.
+    pub async fn curator_status(
+        &self,
+        request: crate::CuratorStatusInput,
+    ) -> Result<crate::CuratorStatusOutput, crate::Error> {
+        self.curator_status_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `curator.status` with per-request options and metadata.
+    pub async fn curator_status_with_options(
+        &self,
+        request: crate::CuratorStatusInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CuratorStatusOutput>, crate::CallFailure> {
+        self.call("curator.status", &request, options).await
     }
 }

@@ -69,6 +69,8 @@ _WRONG_HOST = "other-worker.invalid"
 _LOOPBACK = "127.0.0.1"
 _ACCOUNTS = ("alice", "bob")
 _REFUSALS = {"expired": 401, "forbidden": 403}
+# An account whose session opens as alice's and whose read the upstream refuses with 403.
+_READ_REFUSED = "readrefused"
 
 
 def _schema(*fields: str) -> dict[str, Any]:
@@ -264,6 +266,23 @@ async def _service(
                 status = _REFUSALS[account]
                 fixture.refusals.append((account, status))
                 await Response(status_code=status)(scope, receive, send)
+                return
+            if account == _READ_REFUSED:
+                body = await request.body()
+                if request.method == "POST" and json.loads(body)["method"] == "resources/read":
+                    fixture.refusals.append((account, 403))
+                    await Response(status_code=403)(scope, receive, send)
+                    return
+                replayed = False
+
+                async def replay() -> Message:
+                    nonlocal replayed
+                    if replayed:
+                        return await receive()
+                    replayed = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+
+                await managers["alice"].handle_request(scope, replay, send)
                 return
             if account == "stall":
                 assert request.method == "POST"
@@ -475,6 +494,18 @@ async def test_tls_http_refusal(
         assert fixture.refusals == [(account, status)]
         assert fixture.requests == [(account, "POST")]
         assert not fixture.sessions
+
+
+async def test_tls_read_refusal_is_the_upstreams_word_on_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The session opens; the upstream's 403 to the read itself is its access refusal.
+    async with _service(tmp_path, monkeypatch) as fixture:
+        with _trust_fixture_ca(tmp_path, fixture.root, monkeypatch):
+            async with _client(fixture.endpoint(), _READ_REFUSED) as client:
+                with pytest.raises(MCPSourceError, match="^MCP source forbidden$"):
+                    await client.read(_identity("alice"))
+        assert fixture.refusals == [(_READ_REFUSED, 403)]
 
 
 async def test_deadline_closes_tls_socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

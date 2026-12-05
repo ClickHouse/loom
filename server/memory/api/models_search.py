@@ -145,8 +145,8 @@ class MemorySearchInput(BaseModel):
     # "why did it change" can be answered from the chain. `retrieval_work`
     # counts `superseded_served` when any were.
     include_superseded: bool = False
-    # `status='proposed'` rows (facts written for trial,
-    # accepted or rejected on graded run outcomes) are served only here, when
+    # `status='proposed'` rows (facts on trial; a human
+    # administrator accepts one, no policy does) are served only here, when
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
@@ -560,7 +560,11 @@ class _MemorySearchHit(BaseModel):
     _row_identity: tuple[str, str, str] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
-    # The stored version when the wire's is 0.
+    # Private: the version of the stored row the hit's text came from, where that is not
+    # the row `version` names: a tier row (whose wire version is 0), a governed
+    # definition's shared copy, a whole body read after the search. A read receipt records
+    # it before `version`. `pg_validation` checks the search document `version` names and
+    # reads this one only where the wire's is 0.
     _row_version: int = 0
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False

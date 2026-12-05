@@ -394,7 +394,7 @@ async def _signed(token: str, m: Machine) -> dict[str, Any]:
             options={"require": ["exp", "iat", "iss", "aud", "sub"]},
             leeway=_LEEWAY_S,
         )
-    except (httpx.HTTPError, jwt.PyJWKClientConnectionError, _Undiscovered) as e:
+    except (*oidc.PROVIDER_AWAY, _Undiscovered) as e:
         # The answer is unauthenticated: the keys' URL and the network error are logged.
         log.warning(
             "workload token: the issuer's keys could not be read: %s: %s", type(e).__name__, e

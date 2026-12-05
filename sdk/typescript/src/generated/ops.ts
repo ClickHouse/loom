@@ -2894,6 +2894,52 @@ export interface CostSummaryOutput {
   cache_saved_usd?: number;
 }
 
+export interface CuratorStatusInput {
+  org: string;
+  namespace: string;
+  sections?: Array<"proposals" | "flagged" | "stale">;
+  limit?: number;
+}
+
+export interface CuratorProposals {
+  pending?: number;
+  oldest_days?: number;
+  filed_7d?: number;
+  decided_7d?: number;
+  over_scan_cap?: boolean;
+  unavailable?: string;
+}
+
+export interface CuratorFindings {
+  items?: CuratorFinding[];
+  unavailable?: string;
+}
+
+export interface CuratorFinding {
+  memory_id: string;
+  memory_key: string;
+  code: string;
+  title: string;
+  count?: number;
+  ref?: string;
+  apply?: TuneApply | null;
+}
+
+export interface TuneApply {
+  op: string;
+  via?: "op" | "admin_route" | "environment";
+  args: Record<string, unknown>;
+  args_complete?: boolean;
+  required_role: string;
+  guard: string;
+}
+
+export interface CuratorStatusOutput {
+  proposals?: CuratorProposals | null;
+  flagged?: CuratorFindings | null;
+  stale?: CuratorFindings | null;
+}
+
 export interface DecisionChainInput {
   org: string;
   namespace: string;
@@ -3684,6 +3730,58 @@ export interface KnowledgeBulkDeleteResult {
 export interface KnowledgeBulkDeleteOutput {
   deleted: KnowledgeBulkDeleteResult[];
   total_chunks_tombstoned: number;
+}
+
+export interface Citation {
+  /** The document revision the citation names. */
+  ref: CitationRef;
+  /** The quoted words, at least 12 characters, matched exactly and on whole words at their edges; send this or `recheck`, not both. */
+  quote?: string;
+  /** The `recheck` value an earlier `found` answer returned, sent back unchanged to check the same passage again without the quote. */
+  recheck?: string;
+}
+
+export interface CitationRef {
+  /** What the citation points at; only `document` is checked, any other kind answers `unchecked`. */
+  kind?: string;
+  /** The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's; `@me` is the caller's personal namespace. */
+  namespace?: string;
+  /** The document's address: a knowledge hit's `source_uri`. */
+  key: string;
+  /** The revision the quote was read from: a knowledge hit's `revision`; 0 means not recorded. */
+  version?: number;
+  /** The `text_sha256` an earlier `found` answer returned for this document; when set, it alone decides whether the cited text is still the live text. */
+  sha256?: string;
+}
+
+export interface KnowledgeCitationsCheckInput {
+  org: string;
+  /** The request's namespace; it holds a reference that names none. */
+  namespace: string;
+  /** The citations to check, 1 to 50; each answers at the same position. */
+  citations: Citation[];
+}
+
+export interface CitationAnswer {
+  /** `found` (the cited text holds the words, on whole words), `not_in_cited_revision` (it was compared and does not) or `unchecked` (nothing was compared). */
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  /** Why: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget`, `kind_not_checked` or `partial_word`. */
+  reason?: string;
+  /** Opaque; empty unless `found`. Store it and send it back unchanged to check this passage again without the quote. It is not a position in any text an op serves. */
+  recheck?: string;
+  /** Hash of the document text the check compared; empty unless `found`. Store it as `ref.sha256`. */
+  text_sha256?: string;
+}
+
+export interface KnowledgeCitationsCheckOutput {
+  /** One answer per input citation, in the same order. */
+  citations: CitationAnswer[];
+  /** How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. */
+  verdict_counts: Record<string, number>;
+  /** How many citations got each reason that occurred; empty when no answer carries one. */
+  reason_counts?: Record<string, number>;
+  /** What the verdicts mean and do not mean; fixed text. */
+  note: string;
 }
 
 export interface KnowledgeDatasetApproveInput {
@@ -4553,6 +4651,14 @@ export interface KnowledgeSourceProbe {
   sampled?: boolean;
 }
 
+export interface KnowledgeSourceAccessRule {
+  reader_policy: string;
+  reason?: string;
+  stores_copy?: boolean | null;
+  later_matches?: boolean | null;
+  limits?: string[];
+}
+
 export interface KnowledgeSourceAddOutput {
   crawl_proof?: KnowledgeSourceCrawlProof | null;
   name: string;
@@ -4563,6 +4669,7 @@ export interface KnowledgeSourceAddOutput {
   config?: Record<string, unknown>;
   probe?: KnowledgeSourceProbe;
   dry_run?: boolean;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -4636,6 +4743,7 @@ export interface KnowledgeSourceInspectOutput {
   created_at?: string;
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -4659,6 +4767,7 @@ export interface KnowledgeSourceEntry {
   created_by?: string;
   created_at?: string;
   sync?: KnowledgeSourceSync;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListOutput {
@@ -4915,6 +5024,55 @@ export interface KnowledgeSourceWorkerEnrollOutput {
   connection_generation?: string | null;
 }
 
+export interface ResourceIdentity {
+  type: "resource";
+  id: string;
+}
+
+export interface KnowledgeSourceWorkerPreviewInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the source is registered in. */
+  namespace: string;
+  /** Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. */
+  name: string;
+  /** Worker of the approved profile. */
+  worker_id: string;
+  /** Digest of the approved profile. */
+  profile_digest: string;
+  /** Opaque ID of the caller's worker account linked in this collection. */
+  connection_id: string;
+  /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
+  mode: "live" | "snapshot" | "selected_refresh";
+  /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. */
+  interval_seconds?: number | null;
+  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
+  team_access?: boolean;
+  /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
+  selection: ResourceIdentity[];
+}
+
+export type ReaderPolicy = "owner_only" | "current_team_access";
+
+export interface KnowledgeSourceWorkerPreviewOutput {
+  /** `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overlo */
+  status: "ok" | "denied" | "name_taken" | "overloaded" | "timeout" | "unavailable";
+  /** Who reads through the source: `owner_only`, the caller. */
+  reader_policy?: ReaderPolicy | null;
+  /** Whether Loom stores a copy. */
+  stores_copy?: boolean | null;
+  /** What the mode reads and keeps. */
+  disclosure?: string | null;
+  /** Resources the selection names. */
+  selected?: number | null;
+  /** What the registration will be; send it to register. */
+  fingerprint?: string | null;
+  /** Opaque proof of the selection check; send it to register. */
+  evidence?: string | null;
+  /** Unix seconds when the evidence expires; register before. */
+  expires_at?: number | null;
+}
+
 export interface WorkerProfileCursor {
   /** Worker of the last profile on the previous page. */
   worker_id: string;
@@ -4961,6 +5119,42 @@ export interface KnowledgeSourceWorkerProfilesOutput {
   profiles?: WorkerProfileChoice[];
   /** Cursor of the next page; none on the last. */
   next_page?: WorkerProfileCursor | null;
+}
+
+export interface KnowledgeSourceWorkerRegisterInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the source is registered in. */
+  namespace: string;
+  /** Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. */
+  name: string;
+  /** Worker of the approved profile. */
+  worker_id: string;
+  /** Digest of the approved profile. */
+  profile_digest: string;
+  /** Opaque ID of the caller's worker account linked in this collection. */
+  connection_id: string;
+  /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
+  mode: "live" | "snapshot" | "selected_refresh";
+  /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. */
+  interval_seconds?: number | null;
+  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
+  team_access?: boolean;
+  /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
+  selection: ResourceIdentity[];
+  /** The preview's `fingerprint`. */
+  fingerprint: string;
+  /** The preview's `evidence`. */
+  evidence: string;
+}
+
+export interface KnowledgeSourceWorkerRegisterOutput {
+  /** `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded` */
+  status: "ok" | "denied" | "name_taken" | "stale" | "overloaded" | "unavailable";
+  /** The new source's ID on `ok`. */
+  source_id?: string | null;
+  /** The new source's name on `ok`. */
+  name?: string | null;
 }
 
 export interface KnowledgeSynthesizeInput {
@@ -7049,6 +7243,7 @@ export interface MemoryProposalsInput {
   namespace: string;
   prefix?: string;
   tags?: string[];
+  memory_keys?: string[];
   only?: "" | "ready";
   limit?: number;
   count_only?: boolean;
@@ -7059,6 +7254,7 @@ export interface MemoryProposal {
   memory_id: string;
   content_sha256?: string;
   agent?: string;
+  actor?: string;
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
@@ -7970,6 +8166,7 @@ export interface MemoryVerifyInput {
   session_id?: string;
   memory_key?: string;
   revoke?: boolean;
+  if_match_sha256?: string;
   actor?: string;
 }
 
@@ -8874,15 +9071,6 @@ export interface TuneEvidence {
   documents?: string[];
 }
 
-export interface TuneApply {
-  op: string;
-  via?: "op" | "admin_route" | "environment";
-  args: Record<string, unknown>;
-  args_complete?: boolean;
-  required_role: string;
-  guard: string;
-}
-
 export interface ChunkingPreview {
   before: ChunkStats;
   after: ChunkStats;
@@ -8969,6 +9157,51 @@ export interface NamespaceValidateOutput {
   keys_scoped?: number;
   coverage: ReportCoverage;
   checked_at: string; // date-time
+}
+
+export interface NamespaceWorklistInput {
+  org: string;
+  namespace: string;
+  window_days?: number;
+  limit?: number;
+}
+
+export interface WorklistKind {
+  kind: string;
+  total: number;
+  truncated: boolean;
+  reason: string;
+  settle_op: string;
+  settle_role: string;
+}
+
+export interface WorklistItem {
+  kind: string;
+  memory_key: string;
+  memory_id: string;
+  version: number;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  source_class: string;
+  sensitivity: string;
+  updated_at: string; // date-time
+  served_count: number;
+  served_agents: number;
+  last_served_at: string | null;
+  used_count: number;
+  harm_count: number;
+}
+
+export interface NamespaceWorklistOutput {
+  org: string;
+  namespace: string;
+  computed_at: string; // date-time
+  window_days: number;
+  kinds: WorklistKind[];
+  items: WorklistItem[];
+  served_recorded: boolean;
+  served_covers: string;
 }
 
 export interface ObserveCrystallizeInput {
@@ -9074,11 +9307,24 @@ export interface OpsIncident {
   age_s?: number | null;
 }
 
+export interface OpsIncidentSources {
+  failing?: number;
+  sample?: OpsFailingSource[];
+  read?: "read" | "not_permitted" | "unread";
+}
+
+export interface OpsFailingSource {
+  namespace: string;
+  name: string;
+  status: string;
+}
+
 export interface OpsIncidentsOutput {
   status: "ok" | "degraded";
   incidents?: OpsIncident[];
   window_minutes: number;
   requests: "read" | "not_permitted" | "unread";
+  sources?: OpsIncidentSources;
 }
 
 export interface OpsProjectionFailuresListInput {
@@ -9809,6 +10055,30 @@ export interface RunListInput {
 export interface RunListOutput {
   runs: RunRow[];
   total?: number | null;
+}
+
+export interface RunRelianceInput {
+  org: string;
+  namespace: string;
+  run_id: string;
+}
+
+export interface RunRelianceItem {
+  kind: string;
+  key: string;
+  state: "returned" | "reported" | "reported_and_served" | "not_recorded";
+  revisions?: RunRelianceRevision[];
+  last_served_at?: string;
+}
+
+export interface RunRelianceRevision {
+  versions?: string[];
+}
+
+export interface RunRelianceOutput {
+  found: boolean;
+  items?: RunRelianceItem[];
+  truncated?: boolean;
 }
 
 export interface RunRetractCreditInput {
@@ -11063,6 +11333,7 @@ export type OpName =
   | "cost.budget_status"
   | "cost.record_turns"
   | "cost.summary"
+  | "curator.status"
   | "decision.chain"
   | "decision.outcome"
   | "decision.precedents"
@@ -11098,6 +11369,7 @@ export type OpName =
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
+  | "knowledge.citations.check"
   | "knowledge.dataset_approve"
   | "knowledge.dataset_get"
   | "knowledge.dedup_list"
@@ -11136,7 +11408,9 @@ export type OpName =
   | "knowledge.source.update"
   | "knowledge.source.worker_approve"
   | "knowledge.source.worker_enroll"
+  | "knowledge.source.worker_preview"
   | "knowledge.source.worker_profiles"
+  | "knowledge.source.worker_register"
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
@@ -11256,6 +11530,7 @@ export type OpName =
   | "namespace.taxonomy"
   | "namespace.tune"
   | "namespace.validate"
+  | "namespace.worklist"
   | "observe.crystallize"
   | "observe.record"
   | "ops.capabilities"
@@ -11293,6 +11568,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.reliance"
   | "run.retract_credit"
   | "search.query"
   | "session.brief_delete"
@@ -11451,6 +11727,7 @@ export interface OpMap {
   "cost.budget_status": { input: CostBudgetStatusInput; output: CostBudgetStatusOutput };
   "cost.record_turns": { input: CostRecordTurnsInput; output: CostRecordTurnsOutput };
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
+  "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
   "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
@@ -11486,6 +11763,7 @@ export interface OpMap {
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
+  "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
   "knowledge.dataset_approve": { input: KnowledgeDatasetApproveInput; output: KnowledgeDatasetApproveOutput };
   "knowledge.dataset_get": { input: KnowledgeDatasetGetInput; output: KnowledgeDatasetGetOutput };
   "knowledge.dedup_list": { input: KnowledgeDedupListInput; output: KnowledgeDedupListOutput };
@@ -11524,7 +11802,9 @@ export interface OpMap {
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
   "knowledge.source.worker_enroll": { input: KnowledgeSourceWorkerEnrollInput; output: KnowledgeSourceWorkerEnrollOutput };
+  "knowledge.source.worker_preview": { input: KnowledgeSourceWorkerPreviewInput; output: KnowledgeSourceWorkerPreviewOutput };
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
+  "knowledge.source.worker_register": { input: KnowledgeSourceWorkerRegisterInput; output: KnowledgeSourceWorkerRegisterOutput };
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
@@ -11644,6 +11924,7 @@ export interface OpMap {
   "namespace.taxonomy": { input: NamespaceTaxonomyInput; output: NamespaceTaxonomyOutput };
   "namespace.tune": { input: NamespaceTuneInput; output: NamespaceTuneOutput };
   "namespace.validate": { input: NamespaceValidateInput; output: NamespaceValidateOutput };
+  "namespace.worklist": { input: NamespaceWorklistInput; output: NamespaceWorklistOutput };
   "observe.crystallize": { input: ObserveCrystallizeInput; output: ObserveCrystallizeOutput };
   "observe.record": { input: ObserveRecordInput; output: ObserveRecordOutput };
   "ops.capabilities": { input: OpsCapabilitiesInput; output: OpsCapabilitiesOutput };
@@ -11681,6 +11962,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.reliance": { input: RunRelianceInput; output: RunRelianceOutput };
   "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
@@ -11839,6 +12121,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
@@ -11874,6 +12157,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.dataset_approve", group: "knowledge", method: "datasetApprove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -11912,7 +12196,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_preview", group: "knowledge", method: "sourceWorkerPreview", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.source.worker_register", group: "knowledge", method: "sourceWorkerRegister", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -12032,6 +12318,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "namespace.validate", group: "namespace", method: "validate", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "observe.crystallize", group: "observe", method: "crystallize", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
@@ -12069,6 +12356,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
@@ -12132,4 +12420,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 385;
+export const GENERATED_OP_COUNT = 391;

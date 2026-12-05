@@ -78,13 +78,17 @@ are on `agent.account` and `agent.deployment`.
 | Join a namespace                  | `namespace.browse`, `namespace.join`, `namespace.leave`                                                                        | `agent.client.namespace.join(...)`                                                                                    |
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                            | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                            |
 | Members and grants                | `grants.list`, `grants.create`, `grants.revoke`                                                                                | `agent.grants.*`                                                                                                      |
+| Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))              | `agent.client.namespace.worklist(...)`                                                                                |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                      | `agent.conflicts.list()`, `.resolve(...)`                                                                             |
+| Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                            | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                         |
+| Review queue (definitions)        | `memory.definitions.list`                                                                                                      | `agent.client.memory.definitions_list()`                                                                              |
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`         | `agent.audit.list(...)`, `agent.profile.*`                                                                            |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                           | `agent.cost.summary(...)`                                                                                             |
-| Runs                              | `run.list`, `run.get`                                                                                                          | `agent.run.*`                                                                                                         |
+| Runs                              | `run.list`, `run.get`, `run.reliance`                                                                                          | `agent.run.*`                                                                                                         |
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                        | `agent.code.*`                                                                                                        |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                          | `agent.erasure.*`                                                                                                     |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                          | `agent.tasks.*`                                                                                                       |
+| Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                 | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                        |
 | Tracker sources                   | `tracker.source.add`, `tracker.source.list`, `tracker.item`, …                                                                 | `agent.tracker.*`                                                                                                     |
 | Graph (entities and facts)        | `facts.traverse`, `facts.*`                                                                                                    | `agent.facts.*`                                                                                                       |
 | Conversations and session briefs  | `conversation.*`, `session.brief_*`                                                                                            | `agent.conversations.*`, `agent.briefs.*`                                                                             |
@@ -98,3 +102,31 @@ are on `agent.account` and `agent.deployment`.
 
 The same roles apply as in the dashboard. Approving a join needs admin on
 that namespace. The admin views need an org or platform admin.
+
+## What a namespace needs from a person
+
+`loom curator status` reports, for a namespace you administer, its proposal queue and the
+facts that need a second look. The dashboard has no page for this report.
+
+```console
+$ loom curator status --namespace support
+proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
+flagged: 1
+  Reported harmful (4): refund-window  fix with memory.update_by_id
+stale: 1
+  Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
+`loom curator status --namespace support --json` prints each write's arguments.
+```
+
+It prints one line per section and one per finding: why the fact is listed, its key and
+the operation that fixes it. No fact's value is printed. `--json` prints the
+`curator.status` answer, where each finding's `apply.args` holds the fact's `memory_id`
+and the content hash the report read. Pass them to the operation with the new value:
+
+```console
+$ loom call memory.update_by_id memory_id=<memory_id> if_match_sha256=<hash> value="Refunds are accepted for 14 days."
+```
+
+The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
+report. In Python the report is `await agent.client.curator.status()`.
+[Curator status](../architecture/curator.md) describes what each section reads.

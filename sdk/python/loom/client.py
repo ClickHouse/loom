@@ -970,6 +970,24 @@ class CostOps:
         )
 
 
+class CuratorOps:
+    """The `curator.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def status(
+        self, body: _ops.CuratorStatusBody | None = None, /, **options: Any
+    ) -> _ops.CuratorStatusOutput:
+        """`curator.status`."""
+        return cast(
+            "_ops.CuratorStatusOutput", await self._agent.call("curator.status", body, **options)
+        )
+
+
 class DecisionOps:
     """The `decision.*` operations."""
 
@@ -1341,6 +1359,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.bulk_delete", body, **options),
         )
 
+    async def citations_check(
+        self, body: _ops.KnowledgeCitationsCheckBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCitationsCheckOutput:
+        """`knowledge.citations.check`."""
+        return cast(
+            "_ops.KnowledgeCitationsCheckOutput",
+            await self._agent.call("knowledge.citations.check", body, **options),
+        )
+
     async def dataset_approve(
         self, body: _ops.KnowledgeDatasetApproveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeDatasetApproveOutput:
@@ -1678,6 +1705,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_enroll", body, **options),
         )
 
+    async def source_worker_preview(
+        self, body: _ops.KnowledgeSourceWorkerPreviewBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPreviewOutput:
+        """`knowledge.source.worker_preview`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPreviewOutput",
+            await self._agent.call("knowledge.source.worker_preview", body, **options),
+        )
+
     async def source_worker_profiles(
         self, body: _ops.KnowledgeSourceWorkerProfilesBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerProfilesOutput:
@@ -1685,6 +1721,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerProfilesOutput",
             await self._agent.call("knowledge.source.worker_profiles", body, **options),
+        )
+
+    async def source_worker_register(
+        self, body: _ops.KnowledgeSourceWorkerRegisterBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerRegisterOutput:
+        """`knowledge.source.worker_register`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerRegisterOutput",
+            await self._agent.call("knowledge.source.worker_register", body, **options),
         )
 
     async def synthesize(
@@ -2737,6 +2782,15 @@ class NamespaceOps:
             await self._agent.call("namespace.validate", body, **options),
         )
 
+    async def worklist(
+        self, body: _ops.NamespaceWorklistBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceWorklistOutput:
+        """`namespace.worklist`."""
+        return cast(
+            "_ops.NamespaceWorklistOutput",
+            await self._agent.call("namespace.worklist", body, **options),
+        )
+
 
 class ObserveOps:
     """The `observe.*` operations."""
@@ -3114,6 +3168,14 @@ class RunOps:
     ) -> _ops.RunListOutput:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
+
+    async def reliance(
+        self, body: _ops.RunRelianceBody | None = None, /, **options: Any
+    ) -> _ops.RunRelianceOutput:
+        """`run.reliance`."""
+        return cast(
+            "_ops.RunRelianceOutput", await self._agent.call("run.reliance", body, **options)
+        )
 
     async def retract_credit(
         self, body: _ops.RunRetractCreditBody | None = None, /, **options: Any
@@ -3644,6 +3706,7 @@ class OpsClient:
         self.context = ContextOps(agent)
         self.conversation = ConversationOps(agent)
         self.cost = CostOps(agent)
+        self.curator = CuratorOps(agent)
         self.decision = DecisionOps(agent)
         self.erasure = ErasureOps(agent)
         self.extraction_policy = ExtractionPolicyOps(agent)

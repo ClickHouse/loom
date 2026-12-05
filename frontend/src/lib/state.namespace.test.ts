@@ -116,6 +116,12 @@ describe("writing the address", () => {
     expect(history.length).toBe(before);
   });
 
+  it("a switch drops a proposal's key", () => {
+    at("/admin/review_queue?namespace=team&tab=proposals&key=deploy_window");
+    useStore.getState().setIdentity({ ...team, namespace: "other" });
+    expect(address()).toBe("/admin/review_queue?namespace=other&tab=proposals");
+  });
+
   it.each([
     ["tasks", "/tasks", "task"],
     ["knowledge", "/library", "doc"],

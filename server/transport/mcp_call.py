@@ -346,7 +346,7 @@ async def _call_tool(
     # tenant's tags for erasure, and the handler's provider spans read this identity.
     try:
         span_identity = _span_identity(
-            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+            op, input_obj, auth, request_id, mcp_session_id, arguments, org=rl_org, namespace=rl_ns
         )
         otel.set_loom_attributes(**span_identity, capture_level="off")
     except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
@@ -368,7 +368,7 @@ async def _call_tool(
         op_name=op.name,
         identity=ledger_identity(arguments),
         request_id=request_id,
-        run_id=run_id_of(arguments),
+        run_id=run_id_of(arguments, op.input_model.model_fields),
         **sli_columns(op.name, "mcp"),
     ):
         start = time.perf_counter()
@@ -421,7 +421,8 @@ def _stamp_session_run(
     """Phase 3 of `_call_tool`: stamp the session run's id into a write that names
     no run, before validation; the run itself begins only once the call is
     admitted (`_bind_session_run`). Returns the caller the run is filed under
-    (None when the op takes no run) and whether `run_id` was stamped."""
+    (None when the op takes no run, and when the read scope the gate reads from
+    the op's input does not resolve) and whether `run_id` was stamped."""
     # A read is never stamped: its `run_id` field filters to the run's own rows, so
     # it is only labelled through the ledger ContextVar.
     try:
@@ -435,7 +436,7 @@ def _stamp_session_run(
             return None, False
         # The run row lives in the caller's org and default namespace, whatever
         # namespace a call names, so every web process files it under one key.
-        caller = _mcp_runs.Caller.of_call(current_auth(), arguments)
+        caller = _mcp_runs.Caller.of_call(current_auth(), op, arguments)
         run_id = _mcp_runs.run_id_for(mcp_session_id, defaults, caller)
         if run_id and _mcp_runs.stamps_run(op) and not named(str(arguments.get("run_id") or "")):
             arguments["run_id"] = run_id
@@ -453,10 +454,14 @@ async def _bind_session_run(
     caller: _mcp_runs.Caller | None,
 ) -> None:
     """Begin (or join) the session's implicit run for an admitted call and bind it
-    for the ledger, so a refused call never writes a run row."""
+    for the ledger, so a refused call never writes a run row. Every admitted call but an
+    assistant's also carries the id of its session's run, whether or not it takes that
+    label itself: `run.begin` records it on the run it opens. An assistant call's session
+    has no run, so it binds none."""
     session_run_id = ""
     try:
-        from server.observability.run_context import set_ledger_run
+        from server.auth.context import current_auth
+        from server.observability.run_context import set_ledger_run, set_session_run
 
         if caller is not None:
             run = await _mcp_runs.ensure(mcp_session_id, defaults, caller)
@@ -465,6 +470,9 @@ async def _bind_session_run(
         if assistant_call():
             # An assistant call opens no session run: it is labelled with its answer's id.
             session_run_id = answer_run()
+        else:
+            subject = _mcp_runs.subject_of(current_auth())
+            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject))
         set_ledger_run(session_run_id)
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)

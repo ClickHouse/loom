@@ -1190,6 +1190,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ hits: conversationHitsFixture(options.threadRows, Number(body.top_k ?? 50)) });
       case "/v1/run.get":
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
+      case "/v1/run.reliance":
+        return json(RUN_RELIANCE_FIXTURE);
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1445,6 +1447,50 @@ function runRowsFixture(n: number, namespace: string): Record<string, unknown>[]
     org: "acme",
   }));
 }
+
+/** What a run read, one row of each state: a memory recalled and reported, a document only
+ *  recalled, a memory reported at a revision the run was served, and a report with no record. */
+const RUN_RELIANCE_FIXTURE = {
+  found: true,
+  truncated: false,
+  items: [
+    {
+      kind: "memory",
+      key: "runbooks/ingest-lag",
+      state: "reported",
+      revisions: [{ versions: ["1789891200000000000", "1789891260000000000"] }, { versions: [] }],
+      last_served_at: "2026-09-20T08:01:00.000Z",
+    },
+    {
+      kind: "memory",
+      key: "oncall/escalation-policy",
+      state: "reported_and_served",
+      revisions: [{ versions: ["1789804800000000000"] }],
+      last_served_at: "2026-09-20T08:00:30.000Z",
+    },
+    {
+      kind: "memory",
+      key: "alerts/known-noisy",
+      state: "not_recorded",
+      revisions: [],
+      last_served_at: "",
+    },
+    {
+      kind: "document",
+      key: "https://docs.example.com/runbooks/ingest-lag.md",
+      state: "returned",
+      revisions: [{ versions: ["3"] }],
+      last_served_at: "2026-09-20T08:00:10.000Z",
+    },
+    {
+      kind: "memory",
+      key: "services/ingest-owner",
+      state: "returned",
+      revisions: [],
+      last_served_at: "2026-09-20T08:00:05.000Z",
+    },
+  ],
+};
 
 /** `run.get` for one of `runs` (RunGetOutput in server/tasks/api/models_run.py): the
  *  row and what the server derives live — the keys recalled and written, the session's

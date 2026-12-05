@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
@@ -39,6 +39,7 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
 import {
@@ -132,17 +133,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
 }));
-// A stale chunk the reload handler (lib/staleChunk.ts) takes resolves to nothing: no card.
-const SessionExpiredBar = lazy<() => ReactElement | null>(() =>
-  sessionCard.then((m) => ({ default: m?.default ?? (() => null) })),
+const SessionExpiredBar = optionalLazy(
+  () => sessionCard,
+  (m) => m.default,
 );
-// The health problems banner shows on a degraded deployment only: its own chunk, and none
-// (it is best-effort) when that chunk cannot load.
-const ProblemsBanner = lazy<() => ReactElement | null>(() =>
-  import("./components/ProblemsBanner").then(
-    (m) => ({ default: m?.ProblemsBanner ?? (() => null) }),
-    () => ({ default: () => null }),
-  ),
+// The health problems banner shows on a degraded deployment only, from its own chunk.
+const ProblemsBanner = optionalLazy(
+  () => import("./components/ProblemsBanner"),
+  (m) => m.ProblemsBanner,
 );
 
 // The skip controls, shown on focus.

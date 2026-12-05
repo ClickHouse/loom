@@ -146,10 +146,12 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 ```
 
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
-precondition. The Python SDK coalesces a burst of `set` calls from one identity into one
-`memory.bulk_set` (from the third set inside 200 ms); a coalesced result carries
-`coalesced: true` and no `content_sha256`. A set with `if_match_sha256` is never
-coalesced.
+precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
+accepts it for the row being attested or revoked, and takes the hash a `memory.get` or
+`memory.get_by_id` read returned. The Python SDK coalesces a burst of `set` calls from
+one identity into one `memory.bulk_set` (from the third set inside 200 ms); a coalesced
+result carries `coalesced: true` and no `content_sha256`. A set with `if_match_sha256`
+is never coalesced.
 
 A `memory.set` or `memory.update` that carries the precondition holds a lock on its key
 from the check to the insert, so of two writers holding the same hash only one succeeds.
@@ -220,7 +222,14 @@ source (a path, document id or URL). The values are in
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
   fills them later.
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
-  before an edit. Unset, files are detected from the value.
+  before an edit. Unset, files are detected from the value. The coding plugins' file block
+  asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
+  (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
+  without that tag is not in the block. The plugins' own captures carry the tag, and a
+  `memory.set` over an MCP connection bound to an indexed repository takes it when the call
+  names no `repo:` tag; any other writer passes the tag itself. A row in the repository's
+  primary code namespace, which the block reads beside the session's, needs none
+  ([what the file block asks for](../integrations/claude-code.md#hook-context-does-not-appear)).
 
 ## Expiry on a write
 
@@ -334,13 +343,28 @@ listed on no MCP toolset: an MCP client calls `loom_memory_import` by name. Fiel
 
 `memory.set(proposed=true)` writes a fact on trial (`status='proposed'`). It is served only
 to reads that pass `include_proposed`, and never retires, supersedes or flags an established
-fact. The `relations` it names stay out of the fact graph, and accepting it does not add
-them: state them again once it is established. A key that already holds a fact answers 409
+fact. A proposal waits for review whatever its type or sensitivity: an `episodic` or
+`profile` row and a `high` value are stored `proposed` too, and stay out of the profile
+render, the context pack and every search until they are accepted. The `relations` a
+proposal names stay out of the fact graph, and accepting it does not add them: state them
+again once it is established. A key that already holds a fact answers 409
 `KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
 each. A run in the proposal's namespace counts toward its trial when it names the key in
 `run.complete(memories_used=…)` and is graded with `run.grade`. Pass thresholds mark a
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
+
+Each listed proposal names who proposed it: `actor` is the identity the server recorded
+for the write, `human:<subject>` or `process:<subject>` from the writer's token, or a
+pipeline's own actor (such as `process:session_contrast`) for a proposal the server wrote,
+beside `agent`, the label the writing client sent. `memory_keys` (at most 500 keys that
+together fit one 64 KiB parameter; a longer list is refused with a 422) lists only the
+pending proposals under those keys; `limit` still applies, and `total` and `count_only`
+count the matching rows. A key outside the caller's reach answers as a key with no
+proposal. A token narrowed below the namespace (`read_scope`) gets in `conflict_with` only
+the ids of rows inside its read scope, and its graded counts, `last_graded_at` and `ready`
+come from the runs inside that scope alone. A `high` row lists no `content_sha256`: its
+hash comes with its value from `memory.get_by_id`.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -350,12 +374,44 @@ read. Missing hashes or changed content leave that key undecided. The approved r
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
-at `/admin/review_queue` supplies the displayed hashes when an administrator accepts.
+at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it. A
+proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
+opens the pending proposal under that key. The review shows the key, the proposer, the
+agent, when the fact was first proposed and its graded runs above the complete text, and
+holds both decisions: the tab supplies the displayed hash when an administrator accepts,
+and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
+proposed again.
 A decision names a key and decides its newest row, so the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
+
+## Facts that need a second look
+
+`curator.status` tells a namespace admin what waits for a person: how many proposals are
+pending and how long the oldest has waited, the accepted facts with a harm report or a
+failed graded run (`flagged`), and the served facts whose linked code or source document
+changed (`stale`). It answers with counts, ids and keys, never a value, and changes
+nothing.
+
+Each finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
+the `content_sha256` that `memory.get` serves for it. Add the new `value` and run it:
+the write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
+report. A high-sensitivity fact is listed with no write, because a report cites no hash
+of one.
+
+```console
+$ loom curator status --namespace support
+proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
+flagged: 1
+  Reported harmful (4): refund-window  fix with memory.update_by_id
+stale: 0
+`loom curator status --namespace support --json` prints each write's arguments.
+```
+
+[Curator status](../../architecture/curator.md) describes what each section reads, its
+bounds and its codes.
 
 ## Typed records
 

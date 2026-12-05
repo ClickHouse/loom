@@ -86,7 +86,7 @@ def test_one_jwk_client_per_jwks_uri(monkeypatch: pytest.MonkeyPatch) -> None:
     built: list[str] = []
 
     class _Client:
-        def __init__(self, uri: str, timeout: int, headers: dict[str, str]) -> None:
+        def __init__(self, uri: str, timeout: int, headers: dict[str, str], **_: Any) -> None:
             built.append(uri)
             assert headers == {}  # no back-channel base set: the issuer's own address
 
@@ -390,14 +390,24 @@ async def test_only_a_callback_refused_before_the_idp_exchange_keeps_its_cookie(
     assert page.status_code == 503 and "Max-Age=0" in page.headers["set-cookie"]
     assert b'href="/oauth/authorize?' in page.body
 
-    async def keys_away(token: str, *, nonce: str) -> dict[str, Any]:
-        raise jwt.PyJWKClientConnectionError("jwks down")
+    # Past the exchange too: the IdP's discovery or keys being away is no reason to reload,
+    # and no failed sign-in of the person's (one counted would refuse the next with a 429).
+    monkeypatch.setattr(
+        oauth, "_failed_callbacks_by_address", oauth.Attempts("oidc.failed_callback", 1, 900)
+    )
+    for away_error in (
+        jwt.PyJWKClientConnectionError("jwks down"),
+        httpx.ConnectError("discovery down"),
+        ConnectionResetError("reading the keys"),
+    ):
 
-    monkeypatch.setattr(oidc, "verify_id_token", keys_away)
-    page = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
-    # Past the exchange too: the IdP's keys being away is no reason to reload.
-    assert page.status_code == 503 and "Max-Age=0" in page.headers["set-cookie"]
-    assert b'href="/oauth/authorize?' in page.body
+        async def keys_away(token: str, *, nonce: str, error: Exception = away_error) -> Any:
+            raise error
+
+        monkeypatch.setattr(oidc, "verify_id_token", keys_away)
+        page = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
+        assert page.status_code == 503 and "Max-Age=0" in page.headers["set-cookie"]
+        assert b'href="/oauth/authorize?' in page.body
 
 
 def test_a_restart_begins_each_sign_in_where_it_began() -> None:

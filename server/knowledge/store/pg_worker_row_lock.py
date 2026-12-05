@@ -44,6 +44,14 @@ async def scope_transaction(
         yield conn
 
 
+async def allow_idle(conn: Connection, seconds: float) -> None:
+    """Let the caller's authority transaction sit idle for `seconds`, never less than the
+    pool's own limit, before Postgres ends it and releases its locks."""
+    require_authority_transaction(conn)
+    idle_ms = max(int(pg.idle_timeout_ms()), int(seconds * 1000))
+    await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
+
+
 class WorkerRowBusy(Exception):
     """Another transaction holds the worker authority row."""
 
