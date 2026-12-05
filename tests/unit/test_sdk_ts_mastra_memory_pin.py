@@ -1,4 +1,4 @@
-"""Install commands name the @mastra/memory version the TypeScript SDK tests against."""
+"""Each @mastra/memory mention outside an import names the version the TypeScript SDK tests."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ PAGES = (
 )
 
 
-def test_every_install_mention_names_the_tested_mastra_memory() -> None:
+def test_every_mastra_memory_mention_names_the_tested_version() -> None:
     package = json.loads((ROOT / "sdk/typescript/package.json").read_text())
     tested = package["devDependencies"]["@mastra/memory"]
     for page in PAGES:
