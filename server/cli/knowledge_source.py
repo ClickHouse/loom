@@ -34,7 +34,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_add = ssub.add_parser(
         "add",
         help="Register a source from links or items, probed with the credential before "
-        "anything is stored (knowledge.source.add).",
+        "anything is stored; a source added with a credential file is read by every reader "
+        "of the namespace (knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
