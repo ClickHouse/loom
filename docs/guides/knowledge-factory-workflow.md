@@ -209,8 +209,9 @@ With the names and ids of the result file, each read as the token named:
    names.
 9. `memory.search` for the same question with `scope: "shared"` and `min_body_chars: 1`
    (any): `term_leg` is `off`, and the hit of `definition/active-account` carries the
-   `version` of the copy the correction's promotion wrote, the one run 2's stage and
-   the `copy` of the `publication` stage name.
+   `version` the correction's promotion wrote, the one run 2's stage and the `copy` of
+   the `publication` stage name. The version is a number above 2^53: read it with a
+   client that keeps integers whole, such as Python.
 
 ## The result document
 
@@ -249,8 +250,11 @@ reviewer reads it after each promotion with a `memory.search` of the shared scop
 whose term leg is off: `scope: "shared"` and `min_body_chars: 1`, a floor that drops
 no row with a text and
 [turns the leg off](../concepts/identities-and-namespaces.md#governed-definitions-in-search).
-The copy is then served as the stored row it is, and the hit carries its `version`.
-The read is repeated until the hit holds the approved text, and the `setup` and
+The hit is then the copy's search document. Its `version` is that document's, which a
+promotion writes at the copy's version, and its text is the copy's under the
+`bodies: "unit"` every search of the example sends. A promotion writes the copy and
+then its search document, so the read is repeated until the hit holds the approved
+text at a version other than the `copy` of the promotion before, and the `setup` and
 `publication` stages keep the version as `copy`. A search hit holds the version as a
 number, which the Python client reads whole; the result holds it as decimal text.
 `memory_type` does not select the copy: `memory.search` takes no `definition` type.
@@ -380,7 +384,9 @@ them runs in the agent host. In the example a script plays every part.
   answer no version of the shared copy, and `memory.get` serves the source row. The
   example reads the copy with a `memory.search` of the shared scope, so the read
   depends on the ordinary legs returning the definition for the question that names
-  its term.
+  its term. The hit's version is its search document's. A search document the
+  embedding worker filled after a promotion's inline embedding failed sits one
+  version above its copy, and the run then fails `served_the_published_copy`.
 - **A run with no receipt fails.** The example needs a deployment that writes read
   receipts: a report that lists no version for the definition ends the run `failed`.
 - **Run 1's fail grade stays with the key.** Grades are counted against each key a run

@@ -145,6 +145,9 @@ class ScriptedLoom:
         self.receipts_late = 0
         # The version of the shared copy each promotion wrote, in order.
         self.copies: list[int] = []
+        # A promotion writes the copy, then its search document: this many searches of
+        # the shared scope still read the search document of the promotion before.
+        self.search_documents_late = 0
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "erasures")
         self.state: dict[str, Any] = {name: {} for name in tables} | {"audit": []}
@@ -355,14 +358,17 @@ class ScriptedLoom:
 
     def on_memory_search(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         if body.get("scope") == "shared" and body.get("min_body_chars"):
-            # A body floor turns the term leg off: a shared copy is served as the stored
-            # row it is, with its version, which the answer holds as a number.
+            # A body floor turns the term leg off: the hit is the copy's search document,
+            # which a promotion writes at the copy's version. Its text is the copy's, and
+            # the answer holds its version as a number.
+            late = self.search_documents_late > 0
+            self.search_documents_late -= int(late)
             copies = self.state["shared"].values()
             hits = [
                 {
                     "memory_key": shared["memory_key"],
                     "agent": "_shared",
-                    "version": shared["version"],
+                    "version": self.copies[-2] if late else shared["version"],
                     "content_excerpt": json.dumps(shared["value"]),
                 }
                 for shared in copies
@@ -1310,6 +1316,26 @@ async def test_a_copy_the_reviewer_never_reads_stops_the_stage(
     assert publication["detail"] == "not_visible_in_time: the shared copy as the reviewer reads it"
     assert "copy" not in publication and stage(result, "run_2")["status"] == "not_run"
     assert len(server.ops("memory.search", REVIEWER)) == 1 + kf.VISIBILITY_READS
+
+
+def search_document_lags(loom: ScriptedLoom) -> None:
+    """Scripted after a promotion: one search reads its copy and not its search document."""
+    loom.search_documents_late = 1
+
+
+async def test_a_copys_version_is_not_the_search_document_of_an_earlier_promotion(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The reviewer's first search after the correction's promotion reads the copy it
+    # wrote and the search document of the first promotion: the amended text at the
+    # first copy's version, which does not end the wait.
+    server.script[("memory.promote", 5)] = search_document_lags
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and all(checks(result).values()), checks(result)
+    assert server.search_documents_late == 0
+    first, second = (stage(result, name)["copy"]["version"] for name in ("setup", "publication"))
+    assert (first, second) == (str(server.copies[0]), str(server.copies[1]))
+    assert len(server.ops("memory.search", REVIEWER)) == 3
 
 
 def test_a_copys_version_is_read_only_from_a_stored_row_with_the_approved_text(

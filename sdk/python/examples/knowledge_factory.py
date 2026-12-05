@@ -91,8 +91,10 @@ SEARCH: dict[str, Any] = {
     "retrieval_budget": "fast",
 }
 # The read of the shared copy a promotion wrote. A governed hit carries no version, and
-# a body floor turns the term leg off: the copy is then served as the stored row it is,
-# with its version. A floor of one character drops no row that holds a text.
+# a body floor turns the term leg off: the hit is then the copy's search document. Its
+# version is the search document's, which a promotion writes at the copy's version, and
+# under `bodies: "unit"` its text is the copy's. A floor of one character drops no row
+# that holds a text.
 COPY: dict[str, Any] = {**SEARCH, "scope": "shared", "min_body_chars": 1}
 # A read that must show an earlier write may reach a replica that does not hold the
 # write yet: it is repeated for up to 10 s. An erasure is awaited for up to 120 s.
@@ -404,10 +406,12 @@ def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, 
 
 
 def copy_version(found: dict[str, Any], approved: dict[str, Any]) -> str:
-    """The version of the definition's shared copy, from a search of the shared scope
-    with the term leg off: the hit is the stored row, and its version, a number in the
-    answer, is kept as decimal text. Empty when no hit holds the approved text at a
-    version: the search served nothing, or the copy of an earlier promotion."""
+    """The version of the definition's hit in a search of the shared scope with the term
+    leg off, where the hit holds the approved text: a number in the answer, kept as
+    decimal text. The version is the hit's search document's, which a promotion writes
+    at the copy's version, and the text is the copy's. The two are read apart, so the
+    approved text can come with the version of an earlier promotion's search document.
+    Empty when no hit holds the approved text at a version."""
     for hit in found.get("results") or []:
         if hit.get("memory_key") != DEFINITION_KEY or not hit.get("version"):
             continue
@@ -680,12 +684,14 @@ class Factory:
     async def shared_copy(self, approved: dict[str, Any]) -> dict[str, Any]:
         """The shared copy the promotion of `approved` wrote, as the reviewer's search
         of the shared scope serves it: the row a governed hit is served from, at a
-        version of its own. The read is repeated until the copy holds the approved
-        text, and the run stops when the wait is spent: no version is taken from the
-        copy of an earlier promotion."""
+        version of its own. A promotion writes the copy and then its search document,
+        so a hit can hold the approved text at the version of the promotion before.
+        The read is repeated until the hit holds that text at another version, which
+        a later promotion always writes, and the run stops when the wait is spent."""
+        earlier = self.held.copy
         got, _, seen = await self.until(
             lambda: self.call(REVIEWER, "memory.search", query=QUESTION, **COPY),
-            lambda got: bool(copy_version(got, approved)),
+            lambda got: copy_version(got, approved) not in ("", earlier),
         )
         if not seen:
             raise Stop("failed", "not_visible_in_time: the shared copy as the reviewer reads it")

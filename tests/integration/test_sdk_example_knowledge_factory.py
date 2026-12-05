@@ -282,7 +282,8 @@ async def test_the_fresh_run_is_served_the_published_revision(
     assert json.loads(value) == example.load_fixture()[0]["curation.json"]["amended"]
     assert served["run_2"]["version"] == copies["run_2"]["version"] == published
     assert int(served["run_1"]["version"]) < int(published)
-    # The same search, sent again, answers the stored row and its version.
+    # The same search, sent again, answers the copy's text at its search document's
+    # version, which the promotion wrote at the copy's.
     search = {**example.COPY, "query": example.QUESTION}
     found = await first.call("reviewer", "memory.search", **search)
     assert found["term_leg"] == "off"
