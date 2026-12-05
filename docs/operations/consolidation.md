@@ -162,9 +162,12 @@ subjects: # "<org>/<subject>": rule
   so the target refuses a later write of such a value as the source does
   (`forgotten`). A namespace's refusals, and those of its users there, land with it
   under the mapped user; a user erasure's apply to the mapped user across the target
-  org. A dropped user's do not land. A merge stores its users' refusals but not a
-  namespace erasure's, nor those of rows with no user: the target namespace is not the source's to refuse for. A
-  source row that a later deletion's fingerprint matches lands as the source served it.
+  org. A dropped user's do not land. A merge stores only a named user's refusals, not
+  a namespace erasure's nor those of rows with no user: the target namespace is not the
+  source's to refuse for. A source row that a later deletion's fingerprint matches lands
+  as the source served it. The receipt counts each source refusal as landed
+  (`deletion_refusals`), held by the target already
+  (`deletion_refusals_the_target_holds`) or left out (`deletion_refusals_left_out`).
 - **Documents.** A document whose `source_uri` the target namespace holds or has held is
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a
@@ -209,21 +212,25 @@ subjects: # "<org>/<subject>": rule
     run did not finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
   grants, owner and end users; a merged one's end users, and its grant subjects when it
-  carries its grants; none of a skipped one's. A grant to an email admits whoever proves
-  the address at sign-in on the target, as on the source; it lands under the account
-  that verified the address there, if one did (see Grants). A `user:` subject is kept in
-  a target org only the import lands in. In one that serves others, or that two source
-  orgs land in, it may name another person, so it needs `keep`, a mapping to another
-  `user:` subject (an id: `user:-` and `user:` name no user), or `drop`. Its decision
-  moves that end user's memories too; two end users of one source org may not land as
-  one. `group:`, `agent:` and `everyone` hold grants on collections only, so the plan
-  refuses one on a moved namespace until the map drops it or maps it to a person's
-  subject, and refuses a mapping onto one. `sa:` subjects are dropped, and `keep` on one
-  is refused. Any other subject needs a mapping or `drop`. No grant of a subject the
-  source revoked outright lands (an end user's revocation is `<org>/user:<id>`), and the
-  plan refuses mapping one onto a target subject, who would gain its content. The target
-  does not carry the revocation, so an end user the source revoked needs `keep` or
-  `drop`: under `keep` the target's end-user tokens for its id read its rows again.
+  carries its grants; none of a skipped one's. It also decides each end user a deletion
+  refusal names: a point deletion's where its namespace needs its users, and a user
+  erasure's in any case, since the erasure applies across the org, so a `--namespace`
+  bundle asks about every user erased anywhere in the org. A grant to an email admits
+  whoever proves the address at sign-in on the target, as on the source; it lands under
+  the account that verified the address there, if one did (see Grants). A `user:`
+  subject is kept in a target org only the import lands in. In one that serves others,
+  or that two source orgs land in, it may name another person, so it needs `keep`, a
+  mapping to another `user:` subject (an id: `user:-` and `user:` name no user), or
+  `drop`. Its decision moves that end user's memories and deletion refusals too; two end
+  users of one source org may not land as one. `group:`, `agent:` and `everyone` hold grants on collections
+  only, so the plan refuses one on a moved namespace until the map drops it or maps it
+  to a person's subject, and refuses a mapping onto one. `sa:` subjects are dropped, and
+  `keep` on one is refused. Any other subject needs a mapping or `drop`. No grant of a
+  subject the source revoked outright lands (an end user's revocation is
+  `<org>/user:<id>`), and the plan refuses mapping one onto a target subject, who would
+  gain its content. The target does not carry the revocation, so an end user the source
+  revoked needs `keep` or `drop`: under `keep` the target's end-user tokens for its id
+  read its rows again.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there

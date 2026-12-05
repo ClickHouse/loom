@@ -1155,7 +1155,9 @@ def _deletion_refusal(
         d = firsts.get(org)
     if d is None:
         return None
-    if d.action == "merge" and (kind == "namespace" or is_anonymous_user(str(r["user_id"]))):
+    # The user it binds: a user erasure's is its scope, not the erased row's writer.
+    bound = str(r["scope_value" if org_wide else "user_id"])
+    if d.action == "merge" and (kind == "namespace" or is_anonymous_user(bound)):
         return d, None
     user = run.user_id(org, str(r["user_id"]))
     scope = run.user_id(org, str(r["scope_value"])) if org_wide else d.target
@@ -1171,26 +1173,35 @@ async def _deletion_refusals(run: _Run) -> None:
     """The source's deletion refusals (`_deletion_refusal`), written once the content is:
     a source row a later deletion's fingerprint matches lands as the source served it,
     and every write after the import is refused as on the source. A refusal the target
-    holds is not written again."""
+    holds is not written again, nor one the bundle holds twice (a ClickHouse source keeps
+    repeats) or two source rows land as. The receipt counts each source row once: as
+    landed (`deletion_refusals`), as one the target held before the run, or as left out."""
     firsts: dict[str, NsDecision] = {}
     for (org, _), d in run.by_source.items():
         firsts.setdefault(org, d)
+    # Hashes of the refusals this run wrote, for the counts only: a collision miscounts one.
+    # ponytail: grows with the refusals a run lands, about 70 bytes each.
+    written: set[int] = set()
     taken = (_deletion_refusal(run, firsts, r) for r in run.bundle.records("memory_refusals"))
     for part in batched((t for t in taken if t is not None), _BATCH):
-        by_org: dict[str, dict[tuple[str, ...], tuple[NsDecision, dict[str, Any]]]] = {}
+        fresh: dict[str, dict[tuple[str, ...], dict[str, Any]]] = {}
+        landed: list[tuple[NsDecision, tuple[str, ...]]] = []
         for d, row in part:
             if row is None:
                 run.count(d, "deletion_refusals_left_out")
-            else:
-                by_org.setdefault(d.target_org, {})[_refusal_key(row)] = (d, row)
-        for org, rows in by_org.items():
-            held = await _held_refusals(run.ch, org, list(rows))
-            new = [v for k, v in rows.items() if k not in held]
-            await _write_refusals(run.ch, [row for _, row in new])
-            for d, _ in new:
-                run.count(d, "deletion_refusals")
-            for k in held & rows.keys():
-                run.count(rows[k][0], "deletion_refusals_the_target_holds")
+                continue
+            key = (d.target_org, *_refusal_key(row))
+            fresh.setdefault(d.target_org, {}).setdefault(key[1:], row)
+            landed.append((d, key))
+        held: set[tuple[str, ...]] = set()
+        for org, rows in fresh.items():
+            there = await _held_refusals(run.ch, org, list(rows))
+            await _write_refusals(run.ch, [row for k, row in rows.items() if k not in there])
+            held |= {(org, *k) for k in there}
+        for d, key in landed:
+            ours = key not in held or hash(key) in written
+            run.count(d, "deletion_refusals" if ours else "deletion_refusals_the_target_holds")
+        written |= {hash(key) for _, key in landed if key not in held}
 
 
 def _refusal_key(row: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1206,18 +1217,16 @@ async def _held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[
     from server.core.ch_params import chunks
 
     if pg.enabled():
-        async with pg.connection() as conn:
-            rows = await conn.fetch(
-                "SELECT scope_kind, scope_value, user_id, kind, units, digest "
-                "FROM loom.memory_refusals WHERE org = $1 AND "
-                "(scope_kind, scope_value, user_id, kind, units, digest) IN (SELECT * FROM "
-                "unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], "
-                "$7::text[]))",
-                org,
-                *([k[i] for k in keys] for i in range(4)),
-                [int(k[4]) for k in keys],
-                [k[5] for k in keys],
-            )
+        rows = await pg.fetch(
+            "SELECT scope_kind, scope_value, user_id, kind, units, digest "
+            "FROM loom.memory_refusals WHERE org = $1 AND "
+            "(scope_kind, scope_value, user_id, kind, units, digest) IN (SELECT * FROM "
+            "unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], $7::text[]))",
+            org,
+            *([k[i] for k in keys] for i in range(4)),
+            [int(k[4]) for k in keys],
+            [k[5] for k in keys],
+        )
         return {_refusal_key(r) for r in rows}
     held: set[tuple[str, ...]] = set()
     typed = [(*k[:4], int(k[4]), k[5]) for k in keys]

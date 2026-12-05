@@ -1035,8 +1035,10 @@ def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -
             ("team", "-", "identity", "team"),
         ):
             sink.write(
-                {"org": "acme", "namespace": ns, "user_id": user}
-                | {
+                {
+                    "org": "acme",
+                    "namespace": ns,
+                    "user_id": user,
                     "scope_kind": kind,
                     "scope_value": value,
                 }
@@ -1047,6 +1049,113 @@ def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -
     assert p.problems == []
     users = [(s.subject, s.action) for s in p.subjects if s.subject.startswith("user:")]
     assert users == [("user:u1", "keep"), ("user:u2", "keep")]
+
+
+async def test_each_deletion_refusal_is_written_once_and_counted_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal the bundle holds twice, in one batch or in two, is written once, and the
+    receipt counts each source row once: landed, held by the target before the run, or
+    left out."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.cli.instance_export import REFUSAL_COLUMNS
+
+    def refusal(digest: str, user: str = "-") -> dict[str, Any]:
+        return dict.fromkeys(REFUSAL_COLUMNS, "") | {
+            "org": "o",
+            "namespace": "team",
+            "user_id": user,
+            "scope_kind": "identity",
+            "scope_value": "team",
+            "kind": "literal",
+            "units": 3,
+            "digest": digest * 64,
+        }
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("memory_refusals") as sink:
+        for digest, user in (
+            ("a", "-"),
+            ("a", "-"),
+            ("b", "-"),
+            ("a", "-"),
+            ("c", "-"),
+            ("d", "gone"),
+        ):
+            sink.write(refusal(digest, user))
+    w.finish({"source": {"deployment_id": SOURCE}})
+    stored = {("identity", "t", "-", "literal", "3", "c" * 64)}  # the target's before the run
+    wrote: list[str] = []
+
+    async def held(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
+        return {k for k in keys if k in stored}
+
+    async def write(ch: Any, rows: list[dict[str, Any]]) -> None:
+        wrote.extend(r["digest"][0] for r in rows)
+        stored.update(imp._refusal_key(r) for r in rows)
+
+    monkeypatch.setattr(imp, "_held_refusals", held)
+    monkeypatch.setattr(imp, "_write_refusals", write)
+    monkeypatch.setattr(imp, "_BATCH", 2)  # [a, a] [b, a] [c, d]
+    counts: dict[str, int] = {}
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        by_source={("o", "team"): NsDecision("o", "team", "o", "t", "create")},
+        user_id=lambda org, u: None if u == "gone" else u,
+        actor="process:cli:instance",
+        ch=None,
+        count=lambda d, what, n=1: counts.__setitem__(what, counts.get(what, 0) + n),
+    )
+    await imp._deletion_refusals(run)
+    assert wrote == ["a", "b"]
+    assert counts == {
+        "deletion_refusals": 4,
+        "deletion_refusals_the_target_holds": 1,
+        "deletion_refusals_left_out": 1,
+    }
+
+
+async def test_the_refusal_reads_bind_lists_in_parts_one_form_field_carries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The held-refusal read and the export's namespaces each go in parts that fit one
+    form field, every value asked for once, and every answer kept."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_export as exp
+    from server.cli import instance_import as imp
+    from server.core import pg
+    from server.core.ch_params import fits
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    parts: list[list[Any]] = []
+    columns = ("scope_kind", "scope_value", "user_id", "kind", "units", "digest")
+
+    async def query_all(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        parts.append(params["keys"])
+        return [dict(zip(columns, params["keys"][0], strict=True))]
+
+    keys = [("identity", f"namespace-{i:05d}", "-", "literal", "3", "a" * 64) for i in range(2000)]
+    got = await imp._held_refusals(SimpleNamespace(query_all=query_all), "o", keys)
+    assert len(parts) > 1 and all(fits(part) for part in parts)
+    assert [tuple(map(str, k)) for part in parts for k in part] == keys
+    assert len(got) == len(parts)
+
+    names: list[list[str]] = []
+
+    async def stream_rows(ch: Any, sql: str, params: dict[str, Any], **_: Any) -> Any:
+        if "names" in params:
+            names.append(params["names"])
+        for r in ():
+            yield r
+
+    monkeypatch.setattr(exp, "stream_rows", stream_rows)
+    many = [f"namespace-{i:05d}-" + "n" * 40 for i in range(5000)]
+    await exp._deletion_refusals(BundleWriter(tmp_path / "b"), None, {"o": many})
+    assert len(names) > 1 and all(fits(part) for part in names)
+    assert [n for part in names for n in part] == many
 
 
 def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
@@ -1068,16 +1177,15 @@ def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
     firsts = {"o": team}
 
     def refusal(ns: str, user: str, kind: str, value: str) -> dict[str, Any]:
-        r = dict.fromkeys(REFUSAL_COLUMNS, "")
-        return (
-            r
-            | {"org": "o", "namespace": ns, "user_id": user, "scope_kind": kind}
-            | {
-                "scope_value": value,
-                "actor": "human:a",
-                "source_class": "derived",
-            }
-        )
+        return dict.fromkeys(REFUSAL_COLUMNS, "") | {
+            "org": "o",
+            "namespace": ns,
+            "user_id": user,
+            "scope_kind": kind,
+            "scope_value": value,
+            "actor": "human:a",
+            "source_class": "derived",
+        }
 
     def lands(r: dict[str, Any]) -> tuple[str, str, str, str] | str | None:
         got = imp._deletion_refusal(run, firsts, r)
@@ -1119,6 +1227,8 @@ def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
     # A user erasure: org-wide under the mapped user, with its namespace's landing, else
     # the org's first.
     assert lands(refusal("notes", "u7", "user_id", "u7")) == ("team", "team", "v7", "v7")
+    # A user erasure's row of a summary or chunk with no user still binds its user.
+    assert lands(refusal("notes", "-", "user_id", "u7")) == ("team", "team", "v7", "-")
     assert lands(refusal("elsewhere", "gone", "user_id", "u7")) == (
         "team-legacy",
         "team-legacy",

@@ -42,7 +42,7 @@ _NAMING = (
 # The SCIM users among {ids} (`scim.user_id` of an email) it deactivated, deleted ones too,
 # as `scim.any_deactivated` reads them.
 _DEACTIVATED = "SELECT id FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)} AND active = 0"
-PG_PAGE = 5000  # Postgres heads per read, export and import alike
+PG_PAGE = 5000  # not a setting: rows per Postgres read; every size reads the same rows
 # A knowledge source's copy that a source registered there writes again, or one removed
 # with its copies retires: it keeps only its own copies, those its `source:<name>` tag
 # (`source_tag`) marks (`source_sync.ours`), of a source of {orgs} that is registered or
@@ -515,7 +515,7 @@ _LEFT_BEHIND = (
     ("tasks", "loom.tasks FINAL", "is_deleted = 0"),
     ("shared", "loom.shared FINAL", "tombstoned_at IS NULL"),
     ("memory_records", "loom.memory_records FINAL", "tombstoned_at IS NULL"),
-    ("memory_evidence", "loom.memory_evidence FINAL", "tombstoned_at IS NULL"),
+    ("memory_evidence", "loom.memory_evidence", "tombstoned_at IS NULL"),  # a key per insert
     ("working_memory", "loom.working_memory FINAL", "tombstoned_at IS NULL"),
     ("memory_links", "loom.operator_edges FINAL", "tombstoned_at IS NULL"),
     ("memory_categories", "loom.memory_categories FINAL", "tombstoned_at IS NULL"),
