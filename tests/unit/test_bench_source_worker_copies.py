@@ -348,6 +348,16 @@ def test_an_unreadable_harness_file_is_a_recorded_harness_error(tmp_path, capsys
     assert "harness error" in capsys.readouterr().err
 
 
+@pytest.fixture(autouse=True)
+def _fixture_routes(tmp_path, monkeypatch) -> None:
+    # The driver refuses to run on any routes file but the fixture's.
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings, "knowledge_source_worker_routes_file", str(tmp_path / "routes.json")
+    )
+
+
 def _harness(tmp_path) -> None:
     (tmp_path / "harness.json").write_text(
         json.dumps(
@@ -355,6 +365,7 @@ def _harness(tmp_path) -> None:
                 "org": "o",
                 "collections": 1,
                 "faults_file": str(tmp_path / "faults.json"),
+                "routes_file": str(tmp_path / "routes.json"),
                 "worker": {},
             }
         )
@@ -767,3 +778,15 @@ def test_totals_sum_the_pass_counts():
         "totals"
     ]
     assert totals["errors"] == 3
+
+
+def test_a_routes_file_other_than_the_fixtures_is_a_harness_error(tmp_path, monkeypatch) -> None:
+    # Every turn would answer unavailable, which would read as a figure.
+    from server.settings import settings
+
+    _harness(tmp_path)
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "")
+    metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
+    assert validate_metrics(metrics) == []
+    assert any("ROUTES_FILE" in e for e in metrics["harness_errors"])

@@ -376,9 +376,10 @@ def _worker_429(counts: dict[str, dict[str, int]]) -> int:
 
 
 def not_reached(record: PassRecord) -> int:
-    """Sources the mirrored phase's time ran out before: every source is mirrored, and the
-    phase stops starting turns once its budget is spent, which `PassResult.cut` does not
-    record. A turn that raised was reached and recorded."""
+    """Sources whose turn never started: the mirrored phase's time ran out before them (it
+    stops starting turns once its budget is spent, which `PassResult.cut` does not record),
+    or the source's lease could not be taken, which also counts in `errors`. A turn that
+    raised was reached and recorded."""
     return max(0, record.sources - len({t.source for t in record.turns}))
 
 
@@ -544,6 +545,15 @@ _RUN: dict[str, type | tuple[type, ...]] = {
 }
 
 
+def _is(item: object, kind: type) -> bool:
+    """`item` is a `kind`: a whole number is a valid float, and a bool is never a number."""
+    if isinstance(item, bool):
+        return kind is bool
+    if kind is float:
+        return isinstance(item, (int, float))
+    return isinstance(item, kind)
+
+
 def _check_fields(where: str, value: Any, fields: dict[str, Any]) -> list[str]:
     if not isinstance(value, dict):
         return [f"{where}: not an object"]
@@ -555,14 +565,7 @@ def _check_fields(where: str, value: Any, fields: dict[str, Any]) -> list[str]:
             continue
         item = value[name]
         kinds = kind if isinstance(kind, tuple) else (kind,)
-        # A whole number is a valid float; a bool is never an int here.
-        ok = any(
-            isinstance(item, (int, float)) and not isinstance(item, bool)
-            if one is float
-            else isinstance(item, one) and not (one is int and isinstance(item, bool))
-            for one in kinds
-        )
-        if not ok:
+        if not any(_is(item, one) for one in kinds):
             names = " or ".join(one.__name__ for one in kinds)
             problems.append(f"{where}.{name}: expected {names}")
     return problems
@@ -1053,6 +1056,13 @@ async def _run(config: Config) -> dict[str, Any]:
         environment = _environment(harness)
         if not environment["loom"]["knowledge_source_worker_copies_enabled"]:
             raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off")
+        from server.settings import settings
+
+        # Without the fixture's routes every turn answers unavailable, which would read as
+        # a figure, not as a run that measured nothing.
+        routes = str(settings.knowledge_source_worker_routes_file or "")
+        if Path(routes).resolve() != Path(harness["routes_file"]).resolve():
+            raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_ROUTES_FILE is not the fixture's")
         plans = plan_sources(config.sources, config.resources, int(harness["collections"]))
         write_metrics(config.out, snapshot())  # a run stopped in setup still leaves a document
         async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:

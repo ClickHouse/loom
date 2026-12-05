@@ -408,8 +408,9 @@ step's limit keeps what it finished. Each pass carries:
   counts with the status `raised:<ExceptionName>` in `turn_statuses`.
 - `pass_bound_marks`: turns that reached a pass bound. A turn is marked when the pass's
   time is spent, and stops there, or when the pass's document bound is spent while a copy
-  is due, and goes on checking its stored copies. `sources_not_reached`: sources with no
-  turn in the pass, which the mirrored phase's time ran out before. `cut`: a pass with a
+  is due, and goes on checking its stored copies. `sources_not_reached`: sources whose
+  turn never started, because the mirrored phase's time ran out first or the source's
+  lease could not be taken (which also counts in `errors`). `cut`: a pass with a
   source not reached or a marked turn.
 - `listing`: sources whose recorded listing is younger than the stale window at the end of
   the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
