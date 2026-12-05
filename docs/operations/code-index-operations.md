@@ -403,9 +403,9 @@ Then:
   without its own calibration (`calibration.get` reads `source: cluster`) reads code
   on the embedder's boot calibration, which is derived from prose. On an embedding
   model that scores a right code hit lower than a right prose answer, answerable
-  searches then read `medium` or `high`, and the coding-agent plugins send one search
-  pointer there, the first pick, only for a bug report whose answer the pick model words
-  `high` or `medium`
+  searches then read `medium` or `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the
+  coding-agent plugins send one search pointer there, the first pick, only for a bug
+  report whose answer the pick model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
