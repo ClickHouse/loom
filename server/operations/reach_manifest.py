@@ -1112,6 +1112,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "skill.check": ("sdk_method",),
+    "skill.delete": ("sdk_method",),
     "skill.get": ("sdk_method",),
     "skill.list": ("sdk_method",),
     "skill.save": ("sdk_method",),

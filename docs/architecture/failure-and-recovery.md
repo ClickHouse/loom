@@ -313,6 +313,7 @@ pass every bucket, and a refusal decrements none.
 | `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                              | 60       | 10         |
 | `insights.query`            | `insights.query`                                                                                                                         | 20       | 3          |
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                           | 10       | 1          |
+| `skill.delete`              | `skill.delete`: each one queues a rewrite of the skills table                                                                            | 10       | 1 / 60     |
 | `default`                   | Everything else                                                                                                                          | 50       | 10         |
 
 These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):

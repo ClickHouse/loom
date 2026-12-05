@@ -32,6 +32,25 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | `file_count` | `int` | How many files the package holds. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names in code spans, each at its first mention; empty for a package over its byte or file limit, whose text is not read. |
 
+## `skill.delete`
+
+Delete one revision of a namespace's skill, or the whole skill.
+
+`POST /v1/skill.delete` · MCP `loom_skill_delete` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The skill's name, as `skill.list` answers it. |
+| `revision` | `int` | `0` | The revision to delete; 0 (the default) deletes the whole skill. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted_revisions` | `int` | How many revisions this call deleted: 1 for a revision, every revision the skill held for the whole skill, and 0 when there was none or an earlier call deleted it. |
+| `archived` | `bool` | True when this call stopped the skill being served. |
+| `text_removed` | `bool` | Whether the table holds no row this delete removes. |
+
 ## `skill.get`
 
 Read one skill: its `SKILL.md`, its frontmatter and the files beside it.

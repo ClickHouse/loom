@@ -13698,3 +13698,16 @@ fn skill_save() {
         "skill.save:current"
     );
 }
+#[test]
+fn skill_delete() {
+    let value: clickhouse_loom::SkillDeleteInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillDeleteOutput =
+        serde_json::from_str("{\"deleted_revisions\":1,\"archived\":false,\"text_removed\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}

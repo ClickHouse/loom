@@ -208,7 +208,7 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
         )
         if refusal is not None:
             return seen(refusals=[SkillNote(code=refusal.code, message=refusal.message)])
-        await repo.insert_row(_row(input, report, operations, state, author, auth))
+        await repo.insert_rows([_row(input, report, operations, state, author, auth)])
     return answer(written=True, revision=state.next_revision, revision_state=DRAFT)
 
 

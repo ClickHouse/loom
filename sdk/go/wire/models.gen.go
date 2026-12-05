@@ -12236,6 +12236,25 @@ type SkillCurrent struct {
 	ContentSHA256 string `json:"content_sha256"`
 }
 
+// SkillDeleteInput is the request to skill.delete.
+type SkillDeleteInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Revision  *int64 `json:"revision,omitempty"`
+}
+
+// SkillDeleteOutput is the response from skill.delete.
+type SkillDeleteOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	DeletedRevisions int64              `json:"deleted_revisions"`
+	Archived         bool               `json:"archived"`
+	TextRemoved      bool               `json:"text_removed"`
+}
+
 // SkillFile is a model used by Loom operations.
 type SkillFile struct {
 	Path string `json:"path"`

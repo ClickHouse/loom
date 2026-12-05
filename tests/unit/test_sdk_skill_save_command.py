@@ -1,10 +1,12 @@
-"""`loom skill save`, and the draft flags of `list` and `show`, against the handlers.
+"""`loom skill save` and `loom skill delete`, and the draft flags of `list` and `show`,
+against the handlers.
 
-Without `--apply` the command only reads. With it, the `expected_revision` sent is the
-one given on the command line, 0 when none is. These tests fail when a run without
-`--apply` saves, when `--apply` fills `expected_revision` from a read, when a conflict or
-a refusal exits 0, or when the text of a draft is printed without the line that says it
-was not reviewed.
+Without `--apply` either command only reads. With it, the `expected_revision` a save
+sends is the one given on the command line, 0 when none is. These tests fail when a run
+without `--apply` saves or deletes, when `--apply` fills `expected_revision` from a read,
+when a conflict or a refusal exits 0, when the text of a draft is printed without the
+line that says it was not reviewed, or when a delete says the text is gone while its
+removal is running.
 """
 
 from __future__ import annotations
@@ -19,10 +21,12 @@ from loom import cli, cli_skill
 
 from server.identity.api.models_skills import (
     SkillCheckInput,
+    SkillDeleteInput,
     SkillGetInput,
     SkillListInput,
     SkillSaveInput,
 )
+from server.identity.app.skill_delete import handle_skill_delete
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from server.identity.domain import skill_drafts
@@ -35,6 +39,7 @@ HANDLERS = {
     "skill.list": (SkillListInput, handle_skill_list),
     "skill.get": (SkillGetInput, handle_skill_get),
     "skill.save": (SkillSaveInput, handle_skill_save),
+    "skill.delete": (SkillDeleteInput, handle_skill_delete),
 }
 ALICE = principal(
     "writer", org="dev", namespaces=("team",), subject="alice@example.com", service_account=False
@@ -292,3 +297,125 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
         "Revision 1 is an open draft: --revision shows it.\n"
     )
     assert not {"revision", "history"} & set(server.calls[-1][1])
+
+
+def _delete(*flags: str) -> int:
+    return cli.main(["skill", "delete", "team/deploy-notes", *flags])
+
+
+def _two_revisions(server: _Server, folder: Path) -> None:
+    assert _save(folder, "--apply") == 0
+    (folder / "SKILL.md").write_text(SKILL_MD.format(body="A second cut."))
+    assert _save(folder, "--apply", "--expected-revision", "1") == 0
+    server.calls.clear()
+
+
+def test_delete_without_apply_only_reads_and_names_what_would_go(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _two_revisions(server, folder)
+    before = [dict(r) for r in server.store.rows]
+    capsys.readouterr()
+    assert _delete() == 0
+    assert capsys.readouterr().out == (
+        "would delete: every revision of team/deploy-notes (1, 2), and the skill\n"
+        "the published revision is not among them\n"
+        "the audit rows stay\n"
+        "nothing was deleted. To delete:\n"
+        "  loom skill delete team/deploy-notes --apply\n"
+    )
+    assert _delete("--revision", "2") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("would delete: revision 2 of team/deploy-notes\n")
+    assert out.endswith("  loom skill delete team/deploy-notes --apply --revision 2\n")
+    # One read each, and nothing written, recorded or removed.
+    assert server.ops() == ["skill.get", "skill.get"]
+    assert all(sent["history"] is True for _, sent in server.calls)
+    assert server.store.rows == before
+    assert server.store.audit == [] and server.store.removals == []
+
+
+def test_the_delete_plan_says_when_the_published_revision_goes(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _two_revisions(server, folder)
+    sha = server.store.rows[0]["content_sha256"]
+    server.store.add("deploy-notes", 3, "publish", 1, sha, org="dev", namespace="team")
+    capsys.readouterr()
+    served = (
+        "revision 1 is the published one: the skill stops being served, and no older "
+        "revision is served in its place\n"
+    )
+    assert _delete() == 0
+    assert served in capsys.readouterr().out
+    assert _delete("--revision", "1") == 0
+    assert served in capsys.readouterr().out
+    assert _delete("--revision", "2", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == {"revisions": [2], "published_revision": 1}
+
+
+def test_a_delete_plan_for_nothing_exits_1(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _delete() == 1
+    assert "loom skill delete: there is no team/deploy-notes\n" in capsys.readouterr().err
+    _two_revisions(server, folder)
+    assert _delete("--revision", "7") == 1
+    assert "there is no revision 7 of team/deploy-notes\n" in capsys.readouterr().err
+    assert server.store.audit == []
+
+
+def test_delete_apply_says_whether_the_text_has_left_the_table(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _two_revisions(server, folder)
+    sha = server.store.rows[0]["content_sha256"]
+    server.store.add("deploy-notes", 3, "publish", 1, sha, org="dev", namespace="team")
+    capsys.readouterr()
+    assert _delete("--apply", "--revision", "2") == 0
+    assert capsys.readouterr().out == (
+        "deleted revision 2 of team/deploy-notes\n"
+        "removal started; run the command again to confirm\n"
+    )
+    ((op, sent),) = server.calls
+    assert (op, sent["name"], sent["revision"], sent["namespace"]) == (
+        "skill.delete",
+        "deploy-notes",
+        2,
+        "team",
+    )
+    # The repeat while the removal runs, then after it.
+    again = (
+        "nothing was deleted: there is no revision 2 of team/deploy-notes, or it was "
+        "deleted before\n"
+    )
+    assert _delete("--apply", "--revision", "2") == 0
+    assert capsys.readouterr().out == again + "removal started; run the command again to confirm\n"
+    server.store.finish()
+    assert _delete("--apply", "--revision", "2") == 0
+    assert capsys.readouterr().out == again + "no text of this revision is left in the table\n"
+    # The whole skill, whose revision 1 is served.
+    assert _delete("--apply") == 0
+    assert capsys.readouterr().out == (
+        "deleted team/deploy-notes: 1 revisions\n"
+        "the skill is archived: no revision is served\n"
+        "removal started; run the command again to confirm\n"
+    )
+    server.store.finish()
+    assert _delete("--apply", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "deleted_revisions": 0,
+        "archived": False,
+        "text_removed": True,
+    }
+
+
+def test_a_delete_the_server_cannot_run_exits_2(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["skill", "delete", "deploy-notes", "--apply"]) == 2
+    assert "name the skill <namespace>/<name>" in capsys.readouterr().err
+    server.serves.discard("skill.delete")
+    assert _delete("--apply") == 2
+    assert "this server does not serve skill.delete" in capsys.readouterr().err
+    assert server.calls == []

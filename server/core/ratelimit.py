@@ -63,6 +63,10 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # namespace's whatever its references name, so checks never spend the budget of the
     # namespace's other knowledge reads.
     "knowledge.citations.check": "knowledge.citations.check",
+    # One call can queue a mutation that rewrites every part of `loom.skills` holding a
+    # row of the skill, and a part holds every org's skills: its own bucket, sized by
+    # that rewrite and not by the request.
+    "skill.delete": "skill.delete",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -160,6 +164,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min
+    # One mutation per delete. The burst covers an administrator who removes several
+    # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
+    "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
     "default": Limit(capacity=50, rate=10),
 }
 

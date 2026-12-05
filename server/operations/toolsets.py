@@ -120,6 +120,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # A session must not remove a team's reviewed text: an administrator deletes a
+        # skill or a revision outside the chat.
+        "skill.delete",
     }
 )
 

@@ -24,7 +24,7 @@ A coding-agent plugin ships its own copies of some of these skills, and others b
 
 ## A namespace's skills
 
-A memory namespace holds skills of its own, saved with `skill.save`. Each save is a numbered revision of the skill the folder's frontmatter names, and a saved revision is a **draft**: the writers of the namespace list and read it, and no session is served it. No operation publishes, rejects or deletes a revision, so every revision a namespace holds is a draft and every skill is `unpublished`.
+A memory namespace holds skills of its own, saved with `skill.save`. Each save is a numbered revision of the skill the folder's frontmatter names, and a saved revision is a **draft**: the writers of the namespace list and read it, and no session is served it. No operation publishes or rejects a revision, so every revision a namespace holds is a draft and every skill is `unpublished`. An administrator of the namespace deletes a revision or a whole skill with `skill.delete`.
 
 A skill has a state, and each of its revisions has one:
 
@@ -44,23 +44,25 @@ A skill has a state, and each of its revisions has one:
 
 What a caller reads follows its role on the namespace that holds the skill:
 
-| Role on the namespace | Built-in skills | The namespace's drafts                          | `skill.save` |
-| --------------------- | --------------- | ----------------------------------------------- | ------------ |
-| `viewer`              | Lists and reads | No row, no count, and `found=false` from a read | Refused      |
-| `writer` or above     | Lists and reads | Lists and reads                                 | Saves        |
+| Role on the namespace | Built-in skills | The namespace's drafts                          | `skill.save` | `skill.delete` |
+| --------------------- | --------------- | ----------------------------------------------- | ------------ | -------------- |
+| `viewer`              | Lists and reads | No row, no count, and `found=false` from a read | Refused      | Refused        |
+| `writer`              | Lists and reads | Lists and reads                                 | Saves        | Refused        |
+| `admin`               | Lists and reads | Lists and reads                                 | Saves        | Deletes        |
 
 A collection holds no skill: `skill.save` refuses one.
 
 ## Operations by surface
 
-| Operation                                                    | What it does                               | HTTP                   | MCP                                | SDKs                 | CLI                      | Dashboard |
-| ------------------------------------------------------------ | ------------------------------------------ | ---------------------- | ---------------------------------- | -------------------- | ------------------------ | --------- |
-| [`skill.list`](../reference/operations/skill.md#skilllist)   | Lists the skills the server holds          | `POST /v1/skill.list`  | `loom_op` with `op: "skill.list"`  | `skill.list` method  | `loom skill list`        | None      |
-| [`skill.get`](../reference/operations/skill.md#skillget)     | Reads one skill: its text and its files    | `POST /v1/skill.get`   | `loom_op` with `op: "skill.get"`   | `skill.get` method   | `loom skill show`        | None      |
-| [`skill.check`](../reference/operations/skill.md#skillcheck) | Checks a folder against the package rules  | `POST /v1/skill.check` | `loom_op` with `op: "skill.check"` | `skill.check` method | `loom skill check <dir>` | None      |
-| [`skill.save`](../reference/operations/skill.md#skillsave)   | Saves a folder as a namespace's next draft | `POST /v1/skill.save`  | `loom_op` with `op: "skill.save"`  | `skill.save` method  | `loom skill save <dir>`  | None      |
+| Operation                                                      | What it does                               | HTTP                    | MCP                                | SDKs                  | CLI                                    | Dashboard |
+| -------------------------------------------------------------- | ------------------------------------------ | ----------------------- | ---------------------------------- | --------------------- | -------------------------------------- | --------- |
+| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`                      | None      |
+| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`                      | None      |
+| [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules  | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`               | None      |
+| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                | None      |
+| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>` | None      |
 
-The three reads need `viewer` on the namespace the call names, also for a built-in skill, and `skill.save` needs `writer`: a caller outside the namespace is refused as on any op. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the four as tools; `loom_op` calls them by name. Every generated SDK carries them, at the same names. The dashboard has no skill page. The [status page](../reference/status.md) gives their maturity.
+The three reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer` and `skill.delete` needs `admin`: a caller outside the namespace is refused as on any op. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads and the save as tools; `loom_op` calls them by name. MCP does not serve `skill.delete`: a session must not remove a team's reviewed text, so `loom_op` refuses it and names no other operation. Every generated SDK carries the five, at the same names. The dashboard has no skill page. The [status page](../reference/status.md) gives their maturity.
 
 ## List the skills
 
@@ -250,6 +252,30 @@ loom skill show team/deploy-notes --revision 1 --history
 `skill.list` keeps published skills unless `state` says otherwise, so a namespace's drafts are listed with `state: "all"` or `state: "unpublished"`. `skill.get` with no `revision` answers the served revision; for a skill with none it answers the skill's state and its open draft, and no text.
 
 The text of a revision that is not published is never in `content`. `skill.get` answers it in `unserved_content` and `unserved_files`, under a `notice` that says the revision was not reviewed: read it to review it, never to follow it. `loom skill show` prints that notice before the text.
+
+## Delete a revision or a skill
+
+```bash
+loom skill delete team/deploy-notes --revision 2
+loom skill delete team/deploy-notes --revision 2 --apply
+loom skill delete team/deploy-notes --apply
+```
+
+Without `--apply` the command deletes nothing. It reads the skill, then prints what a delete would remove, whether the published revision is among it, and the command that deletes. With `--apply` it calls `skill.delete`. Without `--revision` the delete covers every revision and the skill.
+
+A delete needs `admin` on the namespace. No read answers a deleted revision from the moment the call answers, and no later save is given its number. A delete that takes the published revision away archives the skill: nothing is served, and no older revision is served in its place.
+
+| Answer              | Meaning                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------- |
+| `deleted_revisions` | The revisions this call deleted; 0 for a name or a revision that is not there         |
+| `archived`          | This call took the served revision away                                               |
+| `text_removed`      | The table holds no row of the deleted text; `false` while the removal is still to run |
+
+The text leaves the table in the background, in a rewrite ClickHouse runs after the call answers. Run the command again to confirm it: a repeat deletes nothing more and answers `text_removed`. A delete does not reach a backup taken before it, a folder someone already pulled, or a session that already loaded the skill.
+
+The audit log gets a row for each delete, written before it. When that row cannot be written, the delete answers 503 and nothing changes: retry it. A namespace deletes 10 times in a burst and once a minute after that, and a call past the limit answers 429 with `Retry-After`. [Skill packages](../architecture/skills.md#a-delete) gives the order of a delete and what it costs.
+
+`loom skill delete` exits 0 when it printed a plan or the delete was answered, 1 when there is nothing to delete, and 2 when the name lacks its namespace or the server does not serve `skill.delete`.
 
 ## Check a folder
 

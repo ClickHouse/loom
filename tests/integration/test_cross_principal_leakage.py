@@ -2582,7 +2582,9 @@ def test_a_draft_skill_is_read_only_by_the_writers_of_its_namespace(
     """A skill draft seeded as a canary: its name, description, text, file and note
     each hold a nonce. A viewer of the namespace gets no draft from `skill.get` or
     `skill.list` and no count of one, addressed there or from another namespace; a
-    principal outside the namespace is refused by the gate; no answer holds a nonce."""
+    principal outside the namespace is refused by the gate; no answer holds a nonce.
+    `skill.delete` is refused to everyone below ADMIN on the namespace, with one answer
+    for the name that exists and for a name that does not."""
     org, ns, other = unique_org("skill-leak"), f"skills-{uuid.uuid4().hex[:8]}", "elsewhere"
     nonce, name = _canary(), f"notes-{uuid.uuid4().hex[:8]}"
     at = {"org": org, "namespace": ns}
@@ -2664,6 +2666,24 @@ def test_a_draft_skill_is_read_only_by_the_writers_of_its_namespace(
             r = _post(control_plane_url, token, op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
             assert not any(s in r.text for s in (nonce, secrets[2])), f"{who} {op}"
-    # The refused saves wrote nothing.
+    # A delete is an administrator's. A writer or a viewer of the namespace and a
+    # principal outside it get the gate's refusal, the same for the skill that exists
+    # and for one that does not, for a revision and for the whole skill.
+    callers = (("writer", writer), ("viewer", viewer), ("outsider", outsider), ("foreign", foreign))
+    for who, token in callers:
+        for revision in (0, 1):
+            held = _post(
+                control_plane_url, token, "skill.delete", {**at, "name": name, "revision": revision}
+            )
+            absent = _post(
+                control_plane_url,
+                token,
+                "skill.delete",
+                {**at, "name": "no-such-skill", "revision": revision},
+            )
+            assert held.status_code == 403, f"{who}: {held.status_code} {held.text[:200]}"
+            assert (absent.status_code, absent.json()) == (403, held.json()), who
+            assert not any(s in held.text for s in secrets), who
+    # The refused saves and deletes wrote nothing.
     after = _post(control_plane_url, writer, "skill.list", {**every, "count_only": True})
     assert after.json()["total"] == 1
