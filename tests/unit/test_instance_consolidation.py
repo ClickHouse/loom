@@ -718,6 +718,23 @@ def test_names_and_flags_the_map_refuses() -> None:
             parse_map(entry)
 
 
+def test_an_accounts_namespace_follows_its_subjects_entry() -> None:
+    """A claimed or dropped account's namespace goes with it: a namespaces entry for it
+    refuses the plan. A mapped one is no longer an account, so its entry decides."""
+    rows = [_account("acme", "alice", "alice@x")]
+    entry = {"acme/alice": {"rename": "notes"}}
+    problem = "acme: namespaces.acme/alice: an account's namespace follows its subjects entry"
+    for rule in (None, "drop", {"claim": "al"}):
+        subjects = {"subjects": {"acme/alice": rule}} if rule else {}
+        assert problem in _plan(rows, rules={"namespaces": entry, **subjects}).problems, rule
+    rules = {"namespaces": entry, "subjects": {"acme/alice": "al"}}
+    mapped = _plan(rows, target=TargetOrg({}, frozenset({"al"})), rules=rules)
+    assert problem not in mapped.problems
+    assert [(d.source, d.target, d.action) for d in mapped.namespaces] == [
+        ("alice", "notes", "create")
+    ]
+
+
 def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     rows = [
         _account("acme", "alice", "a@x"),
@@ -1214,8 +1231,9 @@ async def test_each_deletion_refusal_is_written_once_and_counted_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A refusal the bundle holds twice, in one batch or in two, is written once, and the
-    receipt counts each source row once: landed, held by the target before the run, or
-    left out."""
+    receipt counts each source row of a landing the run writes once: landed, held by the
+    target before the run, or left out. One of a namespace the run does not land is
+    counted nowhere."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -1244,6 +1262,7 @@ async def test_each_deletion_refusal_is_written_once_and_counted_once(
             ("d", "gone"),
         ):
             sink.write(refusal(digest, user))
+        sink.write(refusal("e") | {"namespace": "scratch", "scope_value": "scratch"})
     _finish(w, {"source": {"deployment_id": SOURCE}})
     stored = {("identity", "t", "-", "literal", "3", "c" * 64)}  # the target's before the run
     wrote: list[str] = []
@@ -1251,7 +1270,7 @@ async def test_each_deletion_refusal_is_written_once_and_counted_once(
     async def held(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
         return {k for k in keys if k in stored}
 
-    async def write(ch: Any, rows: list[dict[str, Any]]) -> None:
+    async def write(run: Any, rows: list[dict[str, Any]]) -> None:
         wrote.extend(r["digest"][0] for r in rows)
         stored.update(imp._refusal_key(r) for r in rows)
 
@@ -1538,7 +1557,7 @@ async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_
     async def nothing(*_: Any, **__: Any) -> Any:
         return False
 
-    async def typed(ch: Any, table: str, rows: list[Any]) -> Any:
+    async def typed(run: Any, table: str, rows: list[Any]) -> Any:
         return rows
 
     async def insert(table: str, rows: list[Any], **_: Any) -> None:

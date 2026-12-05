@@ -423,6 +423,9 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             "deployment), then plan again"
         )
         return
+    # A claimed or dropped account's namespace goes with it; a mapped one's has its own rule.
+    if o.rules.namespaces.get(key) is not None and (rule is None or rule.action != "map"):
+        o.problem(f"namespaces.{key}: an account's namespace follows its subjects entry")
     if rule is not None and rule.action == "drop":
         o.subject(SubjectDecision(o.org, name, "drop", note="account and namespace left out"))
         o.plan.namespaces.append(NsDecision(o.org, name, o.target_org, "", "skip"))
@@ -442,8 +445,6 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         o.problem(f"subjects.{key}: an account is claimed, mapped or dropped, not kept")
         return
     handle = rule.target if rule is not None and rule.target else name
-    if o.rules.namespaces.get(key) is not None:
-        o.problem(f"namespaces.{key}: an account's namespace follows its subjects entry")
     if email and (holder := _signs_in_elsewhere(o, name, handle, email)):
         # Nothing proves that account's contact email: the proposal hands it nothing.
         o.problem(

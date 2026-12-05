@@ -164,17 +164,18 @@ subjects: # "<org>/<subject>": rule
   answer for each is lost.
 - **Deletion refusals.** The source's record of the values its users and erasures
   deleted (fingerprints, no text) lands once a namespace's memories and documents have,
-  so the target refuses a later write of such a value as the source does
-  (`forgotten`). A namespace's refusals, and those of its users there, land with it
-  under the mapped user; a user erasure's apply to the mapped user across the target
-  org. A dropped user's do not land. A merge stores only a named user's refusals, not
-  a namespace erasure's nor those of rows with no user: the target namespace is not the
-  source's to refuse for. A source row that a later deletion's fingerprint matches lands
-  as the source served it. The receipt counts each source refusal as landed
-  (`deletion_refusals`), held by the target already
-  (`deletion_refusals_the_target_holds`) or left out (`deletion_refusals_left_out`).
-  A source memory whose value the target's writers deleted is left out, since the
-  deletion is theirs, and the receipt counts it as `memories_forgotten`.
+  so the target refuses a later write of such a value as the source does (`forgotten`).
+  A namespace's refusals, and those of its users there, land with it under the mapped
+  user; a user erasure's apply to the mapped user across the target org. A dropped
+  user's do not land. A merge stores only a named user's refusals, not a namespace
+  erasure's nor those of rows with no user: the target namespace is not the source's to
+  refuse for. A source row that a later deletion's fingerprint matches lands as the
+  source served it. The receipt counts each source refusal of a namespace the run lands,
+  and each of a user erasure in an org it lands in, as landed (`deletion_refusals`),
+  held by the target already (`deletion_refusals_the_target_holds`) or left out
+  (`deletion_refusals_left_out`). A source memory whose value the target's writers
+  deleted is left out, since the deletion is theirs, and the receipt counts it as
+  `memories_forgotten`.
 - **Documents.** A document whose `source_uri` the target namespace holds or has held is
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a

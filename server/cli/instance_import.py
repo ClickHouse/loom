@@ -470,17 +470,18 @@ def merge_patterns(patterns: Iterable[Mapping[str, Any]], d: NsDecision) -> list
     ]
 
 
-async def _typed(ch: Any, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def _typed(run: _Run, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Bundle rows (JSON values) as the typed insert takes them: the columns this
-    deployment's table has, each DateTime read back from its ISO text."""
+    deployment's table has, read once a run, each DateTime read back from its ISO text."""
     from server.core import ch_names
 
-    cols = await ch.query_all(
-        "SELECT name, type FROM system.columns WHERE database = {db:String} "
-        "AND table = {t:String} AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
-        params={"db": ch_names.database(), "t": table},
-    )
-    types = {str(r["name"]): str(r["type"]) for r in cols}
+    if (types := run.types.get(table)) is None:
+        cols = await run.ch.query_all(
+            "SELECT name, type FROM system.columns WHERE database = {db:String} "
+            "AND table = {t:String} AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
+            params={"db": ch_names.database(), "t": table},
+        )
+        types = run.types[table] = {str(r["name"]): str(r["type"]) for r in cols}
     out = []
     for r in rows:
         row = {}
@@ -510,6 +511,7 @@ class _Run:
         self.digests = {"bundle": bundle.digest, "plan": p.digest}
         self.counts: dict[str, dict[str, int]] = {}
         self.by_source: dict[tuple[str, str], NsDecision] = {}  # the landings this run writes
+        self.types: dict[str, dict[str, str]] = {}  # table → column → type (`_typed`)
         # Per merge: the source refusals. Per target namespace: its rows of the bundle's
         # keys, each with whether it is a namespace definition, and under newest_wins each
         # (user, key) a same-key write retires a row of, None for any user.
@@ -632,7 +634,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             # Revoked on the source: no password, email or link signs anyone in to it.
             new.update(password_hash="", contact_email="")
         with _identity():
-            await run.ch.insert("loom.namespaces", await _typed(run.ch, "namespaces", [new]))
+            await run.ch.insert("loom.namespaces", await _typed(run, "namespaces", [new]))
     await grant_cache.changed(d.target_org)
     run.count(d, "namespace")
 
@@ -689,7 +691,7 @@ async def _carry(run: _Run, d: NsDecision) -> None:
         if rows:
             await run.ch.insert(
                 f"loom.{table}",
-                await _typed(run.ch, table, rows),
+                await _typed(run, table, rows),
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
             run.count(d, table, len(rows))
@@ -847,7 +849,7 @@ async def _links(run: _Run) -> None:
         run.count(d, "sso_links")
     if links:
         with _identity():
-            await run.ch.insert("loom.sso_links", await _typed(run.ch, "sso_links", links))
+            await run.ch.insert("loom.sso_links", await _typed(run, "sso_links", links))
 
 
 async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[str]:
@@ -1249,8 +1251,9 @@ async def _deletion_refusals(run: _Run) -> None:
     a source row a later deletion's fingerprint matches lands as the source served it,
     and every write after the import is refused as on the source. A refusal the target
     holds is not written again, nor one the bundle holds twice (a ClickHouse source keeps
-    repeats) or two source rows land as. The receipt counts each source row once: as
-    landed (`deletion_refusals`), as one the target held before the run, or as left out."""
+    repeats) or two source rows land as. The receipt counts each source row of a landing
+    this run writes once: as landed (`deletion_refusals`), as one the target held before
+    the run, or as left out. One of a namespace the run does not land is not counted."""
     firsts: dict[str, NsDecision] = {}
     for (org, _), d in run.by_source.items():
         firsts.setdefault(org, d)
@@ -1271,7 +1274,7 @@ async def _deletion_refusals(run: _Run) -> None:
         held: set[tuple[str, ...]] = set()
         for org, rows in fresh.items():
             there = await _held_refusals(run.ch, org, list(rows))
-            await _write_refusals(run.ch, [row for k, row in rows.items() if k not in there])
+            await _write_refusals(run, [row for k, row in rows.items() if k not in there])
             held |= {(org, *k) for k in there}
         for d, key in landed:
             ours = key not in held or hash(key) in written
@@ -1317,7 +1320,7 @@ async def _held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[
     return held
 
 
-async def _write_refusals(ch: Any, rows: list[dict[str, Any]]) -> None:
+async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
     from server.core import pg
     from server.memory.store import refusals
 
@@ -1329,9 +1332,9 @@ async def _write_refusals(ch: Any, rows: list[dict[str, Any]]) -> None:
         async with pg.transaction() as conn:
             await refusals.insert_postgres(conn, rows)
         return
-    await ch.insert(
+    await run.ch.insert(
         "loom.memory_refusals",
-        await _typed(ch, "memory_refusals", rows),
+        await _typed(run, "memory_refusals", rows),
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 
