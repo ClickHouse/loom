@@ -38,4 +38,13 @@ describe("registerNamespace", () => {
     await registerNamespace(id, { owner_email: "owner@example.com" });
     expect("proposal_policy" in sent()).toBe(false);
   });
+
+  it("sends the curator mode when set and omits it when not", async () => {
+    await registerNamespace(id, { owner_email: "owner@example.com", curator_mode: "off" });
+    expect(sent()["curator_mode"]).toBe("off");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com" });
+    expect("curator_mode" in sent()).toBe(false);
+  });
 });

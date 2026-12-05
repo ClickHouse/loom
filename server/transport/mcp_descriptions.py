@@ -327,7 +327,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`retrieval_defaults` ({search_mode, top_k, auto_touch, "
         "include_tags, bodies, reinforcement_weight}) sets what a search "
         "that leaves those fields unset runs on this namespace; an "
-        "explicit field on the call always wins."
+        "explicit field on the call always wins. `curator_mode` (`off` or "
+        "`findings`) records whether the curator's scheduled pass reads "
+        "the namespace; a person's own namespace takes only `off`."
     ),
     "namespace.list": (
         "Enumerate every namespace the caller can see (own + granted + "

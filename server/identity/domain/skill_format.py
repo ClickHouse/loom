@@ -72,6 +72,10 @@ PATH_CODES = ("path_invalid", "path_duplicate", "path_hidden", "path_host_dir")
 _STRING_KEYS = ("name", "description", "license", "compatibility", "when_to_use", "argument-hint")
 _LIST_KEYS = ("arguments", "paths")
 _FLAG_KEYS = ("disable-model-invocation", "user-invocable")
+# What a `metadata` value may be, as YAML types it. The open format says a string; the
+# hosts that load a skill also read a number and a boolean, so refusing those refuses
+# packages they accept. A null, a date, a list and a map are none of these.
+_METADATA_VALUES = (str, bool, int, float)
 _STR_TAG = "tag:yaml.org,2002:str"
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PRINTABLE_KEY = re.compile(r"[\x21-\x7e]{1,64}")
@@ -423,8 +427,10 @@ def _value_fault(key: str, value: Any, node: yaml.Node) -> str:
         if not (isinstance(value, str) or strings):
             return "is neither a string nor a list of strings; quote each value"
     elif key == "metadata":
-        if not (isinstance(value, dict) and all(isinstance(v, str) for v in value.values())):
-            return "is not a map of string to string; quote each value"
+        if not (
+            isinstance(value, dict) and all(isinstance(v, _METADATA_VALUES) for v in value.values())
+        ):
+            return "is not a map of string to a string, number or boolean; quote any other value"
     elif key in _FLAG_KEYS:
         # As written, not as loaded: YAML also reads `yes`, `on` and `True` as a boolean,
         # and another reader of the same file does not.
