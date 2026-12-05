@@ -1454,14 +1454,15 @@ reads, and the third confirmed 158 checks. Sources served after each pass, by or
 | Pass 2       |   250 |   250 |   247 |   250 |   997 |
 | Pass 3       |   250 |   250 |   250 |   250 | 1,000 |
 
-In the first pass two orgs were fully served and the fourth got none: in this run, sources
-that had never synced ran in registry order, grouped by org. Copy latency was 360 ms p50 and
-513 ms p99, check latency 486 ms p50 and 646 ms p99, the turn 0.675 s p50 and 1.112 s p99.
-The first pass wrote 580 copies, against 695 in the one-org run at turn concurrency 4, and
-over the run the copy p50 was 360 ms against 297 ms; the two runs differ in org count, build
-and runner, and the cause was not isolated. The injected faults failed one turn (the 503
-source) and retired one copy (the upstream denial), both in the third pass, with no
-`overloaded` refusal, worker 429 or lapse.
+In the first pass two orgs were fully served and the fourth got none: on that build, sources
+that had never synced ran in registry order, grouped by org. The mirrored phase now takes
+such tied sources in turn across orgs, which this run does not measure. Copy latency was 360
+ms p50 and 513 ms p99, check latency 486 ms p50 and 646 ms p99, the turn 0.675 s p50 and
+1.112 s p99. The first pass wrote 580 copies, against 695 in the one-org run at turn
+concurrency 4, and over the run the copy p50 was 360 ms against 297 ms; the two runs differ
+in org count, build and runner, and the cause was not isolated. The injected faults failed
+one turn (the 503 source) and retired one copy (the upstream denial), both in the third
+pass, with no `overloaded` refusal, worker 429 or lapse.
 
 Exclusions: a run on a build whose capacity driver did not yet wire the composition root; an
 earlier concurrency-1 run on a build that predated the copy concurrency setting and other
