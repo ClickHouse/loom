@@ -21,6 +21,7 @@ import { useAbortableEffect } from "../lib/hooks";
 import {
   actorScope,
   detailsHidden,
+  isAssignedSource,
   isWorkerSource,
   kindLabel,
   SYNC_OFF,
@@ -32,6 +33,7 @@ import {
 } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/trackerSources";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
+import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -77,6 +79,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, and a worker source's to nobody.
   const worker = isWorkerSource(s);
+  const assigned = isAssignedSource(s);
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
@@ -89,7 +92,13 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
-          {privateSync ? (
+          {assigned ? (
+            // The account host assigned it and is the only place it is changed.
+            <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
+              Synced by <NameBadge name={s.worker_subject ?? ""} quiet />. Managed by{" "}
+              <NameBadge name={s.managed_by ?? ""} quiet />.
+            </span>
+          ) : privateSync ? (
             <span className="text-xs text-text-muted">
               {worker
                 ? "Sync state is not shown for worker sources"
@@ -261,7 +270,8 @@ function ScopedSourcesList({
   );
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
-    // The server serves only removal for a worker source; the dashboard offers none.
+    // The server serves only removal for a worker source; the dashboard offers none. An
+    // assigned one is changed and removed where it was assigned, never here.
     if (isWorkerSource(s)) return [];
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;

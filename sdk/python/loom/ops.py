@@ -211,6 +211,7 @@ OpName = Literal[
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
@@ -609,6 +610,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
@@ -2896,6 +2898,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         400,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_assign": OpSpec(
+        "knowledge.source.worker_assign",
+        "KnowledgeSourceWorkerAssignInput",
+        "KnowledgeSourceWorkerAssignBody",
+        "KnowledgeSourceWorkerAssignOutput",
+        False,
+        "admin",
+        "experimental",
+        1000,
         True,
         False,
     ),
@@ -6958,6 +6972,7 @@ class CodeGrepInput(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepBody(TypedDict, total=False):
@@ -6993,6 +7008,7 @@ class CodeGrepBody(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepOutput(TypedDict, total=False):
@@ -8281,6 +8297,7 @@ class CodeSymbolInput(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolBody(TypedDict, total=False):
@@ -8311,6 +8328,7 @@ class CodeSymbolBody(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolHistoryInput(TypedDict, total=False):
@@ -12500,6 +12518,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    worker_subject: NotRequired[str]
+    reader: NotRequired[str]
+    managed_by: NotRequired[str]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -12566,6 +12587,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     created_at: NotRequired[str]
     sync: NotRequired["KnowledgeSourceSync"]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    worker_subject: NotRequired[str]
+    reader: NotRequired[str]
+    managed_by: NotRequired[str]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -12852,6 +12876,53 @@ class KnowledgeSourceWorkerApproveBody(TypedDict, total=False):
 class KnowledgeSourceWorkerApproveOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "stale", "unavailable"]]
     approval_generation: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
+    "Assign a document source to a worker subject, or change that assignment: the"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceAssignedItem(TypedDict, total=False):
+    id: Required[str]
+
+
+class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
+    "Assign a document source to a worker subject, or change that assignment: the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
+    name: Required[str]
+    source_id: Required[str]
+    created: NotRequired[bool]
+    changed: NotRequired[bool]
 
 
 class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):

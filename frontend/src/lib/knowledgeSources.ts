@@ -50,6 +50,10 @@ export interface KnowledgeSource {
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
+  /** Only on a source assigned to a worker subject: the subject whose token syncs it and
+   *  the subject that assigned it, which alone changes it. Absent or "" on any other. */
+  worker_subject?: string;
+  managed_by?: string;
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -629,6 +633,12 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
  *  details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
+}
+
+/** A worker row an administrator assigned to a worker subject: the server names who syncs
+ *  it and who manages it, and it is changed only where it was assigned. */
+export function isAssignedSource(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): boolean {
+  return isWorkerSource(s) && !!s.worker_subject && !!s.managed_by;
 }
 
 /** Whether the server withheld a source's private details from this caller: every source

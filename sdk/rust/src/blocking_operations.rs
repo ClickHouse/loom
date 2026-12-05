@@ -1991,6 +1991,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSyncNowOutput>, crate::CallFailure> {
         self.call("knowledge.source.sync_now", &request, options)
     }
+    /// Call `knowledge.source.worker_assign`.
+    pub fn knowledge_source_worker_assign(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignInput,
+    ) -> Result<crate::KnowledgeSourceWorkerAssignOutput, crate::Error> {
+        self.knowledge_source_worker_assign_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_assign` with per-request options and metadata.
+    pub fn knowledge_source_worker_assign_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerAssignOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker_assign", &request, options)
+    }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
         &self,
