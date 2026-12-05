@@ -366,8 +366,8 @@ async def _call_tool(
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (WrongCellError, LoomValidationError, PermissionError) as e:
-        # `_address_away` ledgered these: a refused subject answers as the gate's
-        # refusal, the rest as the caller's tool error.
+        # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
+        # answers as the gate's refusal, the rest as the caller's tool error.
         return _ok(
             req_id,
             _forbidden_result(op, e, auth, arguments.get("org"), None)
