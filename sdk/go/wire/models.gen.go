@@ -5913,6 +5913,7 @@ type KnowledgeSourceEntry struct {
 	WorkerSubject  *string                             `json:"worker_subject,omitempty"`
 	Reader         *string                             `json:"reader,omitempty"`
 	ManagedBy      *string                             `json:"managed_by,omitempty"`
+	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
@@ -5946,6 +5947,7 @@ type KnowledgeSourceInspectOutput struct {
 	WorkerSubject  *string                             `json:"worker_subject,omitempty"`
 	Reader         *string                             `json:"reader,omitempty"`
 	ManagedBy      *string                             `json:"managed_by,omitempty"`
+	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -6151,6 +6153,17 @@ type KnowledgeSourceUpdateOutput struct {
 	Added       *[]map[string]json.RawMessage       `json:"added,omitempty"`
 	Removed     *[]map[string]json.RawMessage       `json:"removed,omitempty"`
 	Probe       *KnowledgeSourceProbe               `json:"probe,omitempty"`
+}
+
+// KnowledgeSourceWorker is a model used by Loom operations.
+type KnowledgeSourceWorker struct {
+	Mode                 WorkerMode       `json:"mode"`
+	IntervalSeconds      Optional[int64]  `json:"interval_seconds,omitempty"`
+	ResourceCount        *int64           `json:"resource_count,omitempty"`
+	WorkerID             Optional[string] `json:"worker_id,omitempty"`
+	ProfileDigest        *string          `json:"profile_digest,omitempty"`
+	ConnectionID         Optional[string] `json:"connection_id,omitempty"`
+	ConnectionGeneration *string          `json:"connection_generation,omitempty"`
 }
 
 // KnowledgeSourceWorkerAccountsInput is the request to knowledge.source.worker_accounts.
