@@ -81,7 +81,7 @@ def build_fixture() -> str:
         + SUPPORT
         + "\n".join(em.declarations.values())
         + "\n"
-        + "\n".join(em.defaults)
+        + "\n".join(em.defaults.values())
         + TESTS
     )
     return rustfmt(text)
