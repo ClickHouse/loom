@@ -624,7 +624,7 @@ that had already landed before the read began is caught too; the files are compa
 way, with the blobs
 the head's tree holds at exactly the manifest's paths, so a row whose blob is not the head's
 is another commit's file while a file the index declines to hold — a binary, a path outside
-the configured prefixes — is not, and a deleted file is asked of the same tree: one the tree
+the configured prefixes — is not, and a path the diff reports as missing on a side because the file was deleted is asked of the same tree: one the tree
 still holds, with the blob the deletion retired, was deleted by a commit the head does not
 name yet. Without the repository's mirror on the serving process,
 the tree comparison is left out and the definition capture and head checks stand.

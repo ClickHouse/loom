@@ -614,36 +614,48 @@ async def test_a_tombstone_that_did_not_retire_the_trees_file_is_left_alone(
     assert "same.py" in out.files_removed and out.heads_stable
 
 
+def test_only_the_paths_the_diff_reports_as_missing_can_be_a_deletion_that_matters() -> None:
+    """A side's deletion changes the answer only where the other manifest holds the path
+    and this one lacks it; for an overlap's sibling it is the wanted set it lacks."""
+    here, there = {"a.py": blob("a"), "b.py": blob("b")}, {"b.py": blob("b"), "c.py": blob("c")}
+    both = {"x": here, "y": there}
+    assert branch_diff._missing("x", both, None) == {"c.py"}
+    assert branch_diff._missing("y", both, None) == {"a.py"}
+    assert branch_diff._missing("x", {"x": here}, {"a.py", "z.py"}) == {"z.py"}
+
+
 @pytest.mark.asyncio
-async def test_the_deleted_paths_are_asked_of_the_tree_and_bounded_like_the_manifest(
+async def test_a_tombstone_neither_manifest_holds_is_not_read_and_does_not_matter(
     world, monkeypatch
 ) -> None:
-    """One listing of the head's tree answers for the live files and the deleted ones. The
-    deleted paths are read to the manifest's cap: past it they cannot all be asked of the
-    tree, which reads as unstable; with no tree to ask, as before, nothing is left out."""
-    from types import SimpleNamespace
-
+    """Tombstones accumulate over a repository's whole history. One at a path neither
+    side's manifest holds cannot change the diff, so it is not read, even where the head's
+    tree still holds the blob it retired, while a deletion the other side's manifest shows
+    is asked of the tree."""
     fake, _ = world
+    trees = _trees(fake)
     asked: list[list[str]] = []
-    trees: dict[str, dict[str, str]] = {H[FEATURE]: {}}
+    original = fake.file_manifest
+
+    async def file_manifest(org, ns, *, prefix="", paths=None, limit=0, deleted=False):
+        if deleted:
+            asked.append(sorted(paths))
+        return await original(org, ns, prefix=prefix, paths=paths, limit=limit, deleted=deleted)
 
     async def tree(org: str, ns: str, head: str, paths):
-        asked.append(list(paths))
         return trees.get(head)
 
+    monkeypatch.setattr(fake, "file_manifest", file_manifest)
     monkeypatch.setattr(branch_diff, "_head_tree", tree)
-    fake.write_files(FEATURE, {"same.py": None, "other.py": None}, H[FEATURE])
-    head = H[FEATURE]
-    assert await branch_diff._tree_holds(fake, ORG, FEATURE, head, {}, "", None)
-    assert asked == [["other.py", "same.py"]]
-    asked.clear()
-    trees[head] = {p: b for p, (b, _) in fake.deleted[FEATURE].items()}
-    assert not await branch_diff._tree_holds(fake, ORG, FEATURE, head, {}, "", {"same.py"})
-    assert asked == [["same.py"]]  # an overlap's wanted set limits what is asked
-    one = SimpleNamespace(code_branch_diff_max_manifest_files=1)
-    monkeypatch.setattr(branch_diff, "settings", one)
-    assert not await branch_diff._tree_holds(fake, ORG, FEATURE, head, {}, "", None)
-    assert await branch_diff._tree_holds(fake, ORG, FEATURE, "f" * 40, {}, "", None)
+    fake.head_set_at[FEATURE] = fake.clock + 10
+    fake.deleted[FEATURE] = {"ghost.py": blob("ghost")}
+    trees[H[FEATURE]]["ghost.py"] = blob("ghost")[0]
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+    assert all("ghost.py" not in paths for paths in asked)
+    fake.write_files(FEATURE, {"same.py": None}, "e" * 40)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert not out.heads_stable and any("same.py" in paths for paths in asked)
 
 
 @pytest.mark.asyncio

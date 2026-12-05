@@ -336,9 +336,10 @@ async def _settled(
     the files by, compared with the blobs `head`'s tree holds at exactly those paths: a row
     whose path the tree does not hold, or whose blob differs, is a file of another commit,
     and a tree path with no row is one the index declines to hold (see `_holds_tree`). A
-    deleted file has no row to compare, so the paths whose newest row is a tombstone are
-    asked of the same tree: one it still holds as the file the tombstone retired was deleted
-    by a commit the head does not name yet, whichever clock stamped the tombstone. A mirror
+    deleted file has no row to compare, so the paths the diff reports as missing on this side
+    (the other manifest holds them, this one lacks them) and whose newest row is a tombstone
+    are asked of the same tree: one it still holds as the file the tombstone retired was
+    deleted by a commit the head does not name yet, whichever clock stamped the tombstone. A mirror
     this process does not hold, or a head git cannot read, leaves the tree leg out, as
     before; the capture leg does not depend on git."""
     after, publishing = await _published_heads(repo, org, list(heads))
@@ -370,7 +371,7 @@ async def _settled(
     if manifests:
         held = await asyncio.gather(
             *(
-                _tree_holds(repo, org, n, head, manifests[n], prefix, paths)
+                _tree_holds(repo, org, n, head, manifests[n], _missing(n, manifests, paths))
                 for n, head in heads.items()
                 if n in manifests
             )
@@ -379,35 +380,36 @@ async def _settled(
     return True
 
 
+def _missing(ns: str, manifests: dict[str, Manifest], paths: set[str] | None) -> set[str]:
+    """The paths a deletion on `ns`'s side could change the answer for: those the diff reports
+    as missing there, which the other manifest holds and `ns`'s lacks (for an overlap's
+    sibling, the wanted `paths` its manifest lacks). Bounded by the manifests the call
+    already holds, not by the tombstones a repository has accumulated."""
+    if paths is not None:
+        return paths - manifests[ns].keys()
+    theirs = {p for n, m in manifests.items() if n != ns for p in m}
+    return theirs - manifests[ns].keys()
+
+
 async def _tree_holds(
     repo: CodeRepo,
     org: str,
     ns: str,
     head: str,
     manifest: Manifest,
-    prefix: str,
-    paths: set[str] | None,
+    missing: set[str],
 ) -> bool:
     """Whether the head's tree agrees with the index about the files the read judged by: the
-    live rows of `manifest` and the deleted paths under `prefix` (or in `paths`), both asked of
-    one listing of the tree (see `_holds_tree`). True when this process holds no mirror or git
-    cannot read the head. The deleted paths are read to the same cap as the manifest; past it
-    they cannot all be asked of the tree, which is unstable and not a pass."""
-    cap = settings.code_branch_diff_max_manifest_files
-    deleted = await repo.file_manifest(
-        org,
-        ns,
-        prefix=prefix,
-        paths=sorted(paths) if paths is not None else None,
-        limit=cap + 1,
-        deleted=True,
+    live rows of `manifest` and the `missing` paths that are deleted (their newest row a
+    tombstone), both asked of one listing of the tree (see `_holds_tree`). True when this
+    process holds no mirror or git cannot read the head. The tombstones are read for exactly
+    `missing`, in batches, so a path no manifest holds costs nothing however many a long
+    history has left."""
+    deleted = (
+        await repo.file_manifest(org, ns, paths=sorted(missing), deleted=True) if missing else {}
     )
-    over = len(deleted) > cap
-    asked = {p for p in (*manifest, *({} if over else deleted)) if paths is None or p in paths}
-    tree = await _head_tree(org, ns, head, sorted(asked))
-    if tree is None:
-        return True
-    return not over and _holds_tree(manifest, tree, paths, deleted)
+    tree = await _head_tree(org, ns, head, sorted({*manifest, *deleted}))
+    return tree is None or _holds_tree(manifest, tree, None, deleted)
 
 
 async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, Any]:

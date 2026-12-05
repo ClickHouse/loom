@@ -1249,14 +1249,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     commit's file, and a tree path with no live row is one the index declines to hold (the
     denylist, a binary, a path outside the configured prefixes, a submodule), so a settled
     partial index does not read as a publish. A deleted file has no live row to compare, so
-    the paths whose newest row is a tombstone are asked of the same tree listing: a path
+    the paths the diff reports as missing on a side (the other manifest holds them, its own
+    lacks them) whose newest row is a tombstone are asked of the same tree listing: a path
     the tree still holds with the blob the tombstone retired was deleted by a commit the
     head does not name yet, whichever clock stamped the tombstone and whatever version its
     writer gave it, and a path the tree does not hold is the head's own deletion. A
     tombstone that retired another blob, or one older than the `blob_sha` column, is left
-    alone, as a live row of that kind is. The deleted paths are read to the same cap as the
-    manifest (`code_branch_diff_max_manifest_files`); past it they cannot all be asked, and
-    the pair reads as unstable. The version count over the three tables stays as the cheap
+    alone, as a live row of that kind is. The tombstones are read for exactly those paths,
+    so the read is bounded by the manifests the call holds and not by the deletions a
+    repository's history has accumulated. The version count over the three tables stays as the cheap
     first exclusion; it is not the fence, because a previous build whose clock trails the
     head's is invisible to it. Without the mirror, the two git legs are left out and the
     digest and head checks stand.
