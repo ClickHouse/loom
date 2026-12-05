@@ -353,8 +353,8 @@ class _Turn:
         wait = self._wait() if resource_word else _stale() / 2
         copy.entry["retry_at"] = (asked + wait).isoformat()
 
-    async def visit(self, copy: _Copy, now: datetime) -> bool:
-        """Copy or check one resource; False once the turn must stop."""
+    async def visit(self, copy: _Copy, now: datetime) -> None:
+        """Copy or check one resource; a refusal that ends the turn fails its result."""
         due = copy.copy_due(self.config.interval_seconds, now)
         content = due and self.run.left > 0
         if due and not content:
@@ -362,12 +362,13 @@ class _Turn:
             # turn says; a stored copy still has its access checked when that is due.
             self.result.mark(sync.TurnMark.PASS_BOUND)
             if not copy.stored or not copy.check_due(now):
-                return True
+                return
         asked = datetime.now(UTC)
         try:
             answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
-            return await self._refused(copy, refusal, asked)
+            await self._refused(copy, refusal, asked)
+            return
         if isinstance(answer, WorkerReading):
             await self._write(copy, answer)
             if copy.stored:
@@ -376,7 +377,6 @@ class _Turn:
                 self._retry_later(copy, asked, resource_word=True)
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
-        return True
 
     async def _authority_holds(self) -> bool:
         with sequential_reads():
@@ -409,7 +409,7 @@ class _Turn:
             self._retry_later(copy, asked, resource_word=True)
             self.result.note = "copy_unconfirmable"
 
-    async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> bool:
+    async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> None:
         reason, result = refusal.reason, self.result
         if result.status != "ok":
             # A request in flight beside it already ended the turn: that refusal stands, the
@@ -417,7 +417,7 @@ class _Turn:
             if not copy.stored:
                 resource_word = reason == "unsupported" or refusal.upstream_access
                 self._retry_later(copy, asked, resource_word=resource_word)
-            return False
+            return
         if reason == "denied":
             # Only the worker's report of the upstream's denial, under authority read again
             # just now, says the owner's account no longer reads the resource. A grant the
@@ -430,20 +430,20 @@ class _Turn:
                     self._retry_later(copy, asked, resource_word=False)
                 if result.status == "ok":  # a peer may have ended the turn during the read
                     result.fail("denied", "denied")
-                return False
+                return
             if copy.stored and result.status != "ok":
                 # The turn ended while this denial's authority was read again: keep the copy.
-                return False
+                return
             if copy.stored and await sync.retire(self.src, copy.uri):
                 result.removed += 1
             copy.stored = False
             copy.entry.clear()
             self._retry_later(copy, asked, resource_word=True)
-            return True
+            return
         if reason == "unsupported" and not copy.stored:
             self._retry_later(copy, asked, resource_word=True)
             result.note = reason
-            return True
+            return
         # A timeout or unsupported answer keeps that copy unconfirmed and the others go on;
         # any other refusal ends the turn. A timeout may be the upstream's or the worker's,
         # not the resource's, so it never retires a copy.
@@ -454,13 +454,12 @@ class _Turn:
                 self._retry_later(copy, asked, resource_word=False)
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):
                 self.lapsing.append(copy)
-            return True
+            return
         # Any other refusal ends the turn; a stored copy keeps the source's copies unserved
         # until it answers, which fails closed.
         if not copy.stored:
             self._retry_later(copy, asked, resource_word=False)
         result.fail(reason, reason)
-        return False
 
 
 async def _known_copies(
@@ -543,8 +542,7 @@ class _Visits:
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
-        self.running: set[asyncio.Task[bool]] = set()
-        self.going = True  # False once a request ended the turn
+        self.running: set[asyncio.Task[None]] = set()
         self.error: BaseException | None = None  # the first a request raised
 
     async def settle(self, until: int) -> None:
@@ -557,8 +555,6 @@ class _Visits:
                     continue
                 if (error := task.exception()) is not None:
                     self.error = self.error or error
-                elif not task.result():
-                    self.going = False
             if len(self.running) <= until:
                 return
             await asyncio.wait(self.running, return_when=asyncio.FIRST_COMPLETED)
@@ -609,7 +605,7 @@ async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: _Visi
     result = work.result
     for copy in due:
         await visits.settle(visits.limit - 1)
-        if not visits.going or visits.error is not None:
+        if result.status != "ok" or visits.error is not None:
             return
         if work.run.budget.exhausted():
             result.mark(sync.TurnMark.PASS_BOUND)

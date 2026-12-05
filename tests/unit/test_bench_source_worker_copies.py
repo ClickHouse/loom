@@ -993,7 +993,8 @@ def test_a_worker_request_a_turn_makes_is_recorded_with_its_outcome(monkeypatch)
             ResourceIdentity(type="resource", id="doc:one"), "u1", False, {}
         )
         # A resource with no copy is read for its content; a timeout lets the turn go on.
-        assert asyncio.run(turn.visit(copy, datetime.now(UTC))) is True
+        asyncio.run(turn.visit(copy, datetime.now(UTC)))
+        assert result.status == "ok"
     finally:
         restore()
     [exchange] = recorder.current.exchanges
