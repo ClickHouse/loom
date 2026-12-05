@@ -66,16 +66,14 @@ AND (active OR (worker_id, profile_digest) IN (SELECT * FROM unnest($5::uuid[], 
 ORDER BY worker_id, profile_digest
 LIMIT $7
 """
-# The active approvals of the given keys that keep a mode the provision still allows,
-# each with the caller's own account on its profile: the linked account written last,
-# else the account written last. No other subject's account row is read.
+# The collection's active approvals after the cursor in key order, each with the caller's
+# own account on its profile: the linked account written last, else the account written
+# last. No other subject's account row is read.
 _MEMBER_PAGE = """
 SELECT a.worker_id, a.profile_digest, a.modes, a.team_access,
        account.connection_id, account.generation AS connection_generation,
        account.active AS account_active
 FROM loom.mcp_worker_approvals AS a
-JOIN unnest($4::uuid[], $5::text[], $6::smallint[]) AS p(worker_id, profile_digest, modes)
-  ON a.worker_id = p.worker_id AND a.profile_digest = p.profile_digest
 LEFT JOIN LATERAL (
     SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
     WHERE org = $1 AND namespace = $2 AND subject = $3
@@ -83,9 +81,10 @@ LEFT JOIN LATERAL (
     ORDER BY active DESC, updated_at DESC, connection_id
     LIMIT 1
 ) AS account ON true
-WHERE a.org = $1 AND a.namespace = $2 AND a.active AND (a.modes & p.modes) <> 0
+WHERE a.org = $1 AND a.namespace = $2 AND a.active
+AND ($4::uuid IS NULL OR (a.worker_id, a.profile_digest) > ($4::uuid, $5::text))
 ORDER BY a.worker_id, a.profile_digest
-LIMIT $7
+LIMIT $6
 """
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
@@ -191,27 +190,20 @@ async def member_page(
     namespace: str,
     subject: str,
     *,
-    provisioned: tuple[tuple[UUID, str, int], ...],
+    after: tuple[UUID, str] | None,
     limit: int,
 ) -> dict[tuple[UUID, str], MemberApproval]:
-    """Up to `limit` of the `provisioned` (worker, digest, allowed mode bits) keys, in key
-    order, that the collection actively approves with an allowed mode, each with
-    `subject`'s own account on that profile."""
-    if (
-        not 1 <= limit <= MAX_WORKER_PROFILE_PAGE + 1
-        or len(provisioned) > MAX_WORKER_PROFILE_PAGE
-        or len({key[:2] for key in provisioned}) != len(provisioned)
-        or not all(0 < key[2] <= _ALL_MODES for key in provisioned)
-    ):
+    """Up to `limit` of the collection's active approvals after `after`, in key order,
+    each with `subject`'s own account on that profile."""
+    if not 1 <= limit <= MAX_WORKER_PROFILE_PAGE + 1:
         raise ValueError("invalid source worker member page")
     rows = await pg.fetch(
         _MEMBER_PAGE,
         org,
         namespace,
         subject,
-        [key[0] for key in provisioned],
-        [key[1] for key in provisioned],
-        [key[2] for key in provisioned],
+        after[0] if after else None,
+        after[1] if after else None,
         limit,
     )
     return {(row["worker_id"], row["profile_digest"]): _member(row) for row in rows}

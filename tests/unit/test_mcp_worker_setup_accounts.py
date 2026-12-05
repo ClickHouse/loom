@@ -64,12 +64,12 @@ class _Store:
         self.accounts = accounts
         self.calls: list[tuple] = []
 
-    async def member_page(self, org, namespace, subject, *, provisioned, limit):
-        self.calls.append((org, namespace, subject, provisioned, limit))
+    async def member_page(self, org, namespace, subject, *, after, limit):
+        self.calls.append((org, namespace, subject, after, limit))
         found = {}
-        for worker, digest, bits in sorted(provisioned):
-            row = self.approved.get((worker, digest))
-            if row is None or not row.active or not row.modes & bits:
+        for worker, digest in sorted(self.approved):
+            row = self.approved[(worker, digest)]
+            if not row.active or (after is not None and (worker, digest) <= after):
                 continue
             own = [a for a in self.accounts if a[:3] == (subject, worker, digest)]
             own.sort(key=lambda a: a[5])  # stable: the linked one written last, else the last
@@ -264,14 +264,17 @@ async def test_pages_follow_the_cursor_with_a_next_page_exactly_when_more_remain
     monkeypatch, limit
 ) -> None:
     _Caller(monkeypatch)
-    # 120 provisioned profiles across the provision's pages of 50; every third approved.
+    # 300 active approvals, six pages of the store's 50; the routes file provisions every
+    # seventh profile, and one more on snapshot alone, which its live approval misses.
     base = _route()
-    digests = [format(n, "064x") for n in range(120)]
-    route = replace(
-        base, worker_id=_ONE, profiles=tuple(WorkerProfile("org", d, _LIVE) for d in digests)
-    )
+    digests = [format(n, "064x") for n in range(300)]
+    provisioned = [
+        WorkerProfile("org", d, frozenset({"snapshot"}) if n == 1 else _LIVE)
+        for n, d in enumerate(digests)
+        if n % 7 == 0 or n == 1
+    ]
+    route = replace(base, worker_id=_ONE, profiles=tuple(provisioned))
     approved = {(_ONE, d): _A(n + 1, approvals.LIVE, False, True) for n, d in enumerate(digests)}
-    approved = {key: row for n, (key, row) in enumerate(approved.items()) if n % 3 == 2}
     store = _Store(approved, [])
     seen, after = [], None
     async with open_worker_routes((route,)) as directory:
@@ -287,8 +290,8 @@ async def test_pages_follow_the_cursor_with_a_next_page_exactly_when_more_remain
                 break
             assert len(page.profiles) == limit, "a next page follows only a full one"
             assert (after.worker_id, after.profile_digest) == seen[-1]
-    assert seen == sorted(approved)
-    assert all(len(call[3]) <= 50 and 1 <= call[4] <= limit + 1 for call in store.calls)
+    assert seen == [(_ONE, d) for n, d in enumerate(digests) if n % 7 == 0]
+    assert {call[4] for call in store.calls} == {50}
 
 
 @pytest.mark.asyncio
@@ -308,3 +311,20 @@ async def test_a_full_last_page_has_no_next_page(monkeypatch) -> None:
             WorkerAccountsInput(org="org", namespace="team", limit=2)
         )
     assert len(page.profiles) == 2 and page.next_page is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enrolls", [False, True])
+async def test_enrollment_configured_is_the_workers_own(monkeypatch, enrolls) -> None:
+    _Caller(monkeypatch)
+    store = _Store({(_ONE, "a" * 64): _A(7, approvals.LIVE, False, True)}, [])
+    directory = Mock()
+    directory.profile.side_effect = lambda worker, org, digest: (
+        WorkerProfile("org", digest, _LIVE) if (worker, org) == (_ONE, "org") else None
+    )
+    directory.enrolls.side_effect = lambda worker: enrolls and worker == _ONE
+    _install(monkeypatch, store, directory)
+    page = await setup.handle_worker_accounts(WorkerAccountsInput(org="org", namespace="team"))
+    (profile,) = page.profiles
+    assert profile.enrollment_configured is enrolls
+    directory.profile.assert_called_with(_ONE, "org", "a" * 64)

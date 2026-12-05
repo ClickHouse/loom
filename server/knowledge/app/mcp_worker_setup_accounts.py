@@ -20,6 +20,7 @@ from server.knowledge.app.mcp_worker_approval import WorkerSetupRefused, require
 from server.knowledge.app.mcp_worker_routes import ProfileKey, WorkerProfile, WorkerRoutes
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
+from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 
 type _Found = dict[ProfileKey, tuple[WorkerProfile, bool, approvals.MemberApproval]]
@@ -50,33 +51,34 @@ async def handle_worker_accounts(input: WorkerAccountsInput) -> WorkerAccountsOu
 
 
 async def _read(input: WorkerAccountsInput, routes: WorkerRoutes, subject: str) -> _Found:
-    """Up to `limit` + 1 approved profiles after the cursor. The provision is read in
-    pages, and each page's approvals in one statement, until one more than a page is found
-    or the provision ends."""
+    """Up to `limit` + 1 approved profiles after the cursor. The collection's active
+    approvals are read a page at a time, and each is kept when the routes file still
+    provisions its profile with one of its modes, until one more than a page is found or
+    the approvals end."""
     after = (input.after.worker_id, input.after.profile_digest) if input.after else None
     found: _Found = {}
     while True:
-        items, more = routes.provisioned_page(input.org, after=after, limit=MAX_WORKER_PROFILE_PAGE)
-        if not items:
-            return found
-        provision = {
-            (worker, profile.digest): (profile, enrolls) for worker, profile, enrolls in items
-        }
         rows = await approvals.member_page(
-            input.org,
-            input.namespace,
-            subject,
-            provisioned=tuple((*key, _bits(profile)) for key, (profile, _) in provision.items()),
-            limit=input.limit + 1 - len(found),
+            input.org, input.namespace, subject, after=after, limit=MAX_WORKER_PROFILE_PAGE
         )
-        found |= {key: (*provision[key], row) for key, row in rows.items()}
-        if len(found) > input.limit or not more:
+        for key, row in rows.items():
+            profile = routes.profile(key[0], input.org, key[1])
+            if profile is not None and _modes(profile, row):
+                found[key] = (profile, routes.enrolls(key[0]), row)
+                if len(found) > input.limit:
+                    return found
+        if len(rows) < MAX_WORKER_PROFILE_PAGE:
             return found
-        after = (items[-1][0], items[-1][1].digest)
+        after = max(rows)
 
 
-def _bits(profile: WorkerProfile) -> int:
-    return sum(bit for mode, bit in approvals.MODE_BITS.items() if mode in profile.modes)
+def _modes(profile: WorkerProfile, approval: approvals.MemberApproval) -> list[WorkerMode]:
+    """The approved modes the provision still allows."""
+    return [
+        mode
+        for mode, bit in approvals.MODE_BITS.items()
+        if mode in profile.modes and approval.modes & bit
+    ]
 
 
 def _page(found: _Found, *, limit: int) -> WorkerAccountsOutput:
@@ -98,11 +100,7 @@ def _choice(
 ) -> WorkerAccountChoice:
     """The approval within what the provision still allows, as the administrator's list
     shows it, and the caller's own account."""
-    modes = [
-        mode
-        for mode, bit in approvals.MODE_BITS.items()
-        if mode in profile.modes and approval.modes & bit
-    ]
+    modes = _modes(profile, approval)
     account = approval.account
     return WorkerAccountChoice(
         worker_id=key[0],
