@@ -601,8 +601,13 @@ or unpinned; the tab itself writes nothing. Where more than one agent, user or s
 holds a fact under the key, the drawer opens the one the finding lists. A list holds at
 most 20 findings and says so when it holds that many. The tab reads once each time it
 opens. A section the server could not compute says why, and a section with no finding
-says **Nothing to do**. Every role sees the tab: below admin it reads nothing and names
-the role it needs.
+says **Nothing to do**. Above the cards, **Scheduled pass** says
+[whether the curator's scheduled pass runs](../architecture/curator.md#whether-the-pass-runs)
+in the namespace: off, not turned on for the deployment, waiting for its first pass,
+overdue, failed, or on with the time the next pass is due. It shows when the newest pass
+ran and how it ended, and **Pass history** opens the [Runs page](runs.md#curator-passes)
+on the curator's passes. Every role sees the tab: below admin it shows when the newest
+pass ran and how it ended, and names the role the report needs.
 On a deployment whose server does not serve the report, the tab says in one line that the
 curator's findings are not available there.
 

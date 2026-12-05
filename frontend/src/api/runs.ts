@@ -86,6 +86,15 @@ export interface RunListPage {
   paged: boolean;
 }
 
+/** The agent a curator pass's row is filed under (`PASS_AGENT`, server/tasks/domain/session_runs.py). */
+export const PASS_AGENT = "loom-curator";
+
+/** Whether a run row is a curator pass's: the server's record that a scheduled pass ran, no
+ *  agent's work. A caller's run can carry the agent's name, so the id's shape decides with it. */
+export function isPassRun(r: Pick<RunRow, "agent" | "run_id">): boolean {
+  return r.agent === PASS_AGENT && /^cur-[0-9]{10}$/.test(r.run_id);
+}
+
 // The largest `offset` run.list serves (its `le`); a larger one is a 422.
 export const RUN_LIST_MAX_OFFSET = 100_000;
 // The longest search run.list takes (its `q` max_length): a longer one is cut, not a 422.
