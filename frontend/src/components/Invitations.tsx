@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { cancelInvite, inviteLink, listInvites, type InviteResult, type OpenInvite } from "../api/invites";
+import { errorLine } from "../lib/errorWords";
 import { absoluteTime, fmtInt } from "../lib/format";
 import { CopyButton } from "./CopyButton";
 import { toastError } from "./Toast";
@@ -29,20 +30,42 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
   );
 }
 
-/** The namespace's open invitations, each with Cancel; nothing while there are none. `version`
- *  changes to read them again after an invitation is made. */
+/** The namespace's open invitations, each with Cancel; nothing while there are none, and a
+ *  failed read with Retry. `version` changes to read them again after an invitation is made. */
 export function OpenInvitations({ scope, version }: { scope: Scope; version: number }) {
   const [rows, setRows] = useState<OpenInvite[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [reads, setReads] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     listInvites(scope)
-      .then((r) => live && setRows(r.rows))
-      .catch(() => live && setRows([]));
+      .then((r) => {
+        if (!live) return;
+        setRows(r.rows);
+        setError(null);
+      })
+      .catch((e: unknown) => live && setError(errorLine(e, { read: true })));
     return () => {
       live = false;
     };
-  }, [scope.org, scope.namespace, version]);
+  }, [scope.org, scope.namespace, version, reads]);
+  // A line, not a second error state: the dialog's own list says it failed too in an outage.
+  if (error !== null && rows.length === 0) {
+    return (
+      <div role="alert" className="mb-4 flex items-center gap-2 text-xs text-text-muted">
+        <span className="min-w-0 flex-1">Couldn't load the invitations: {error}</span>
+        <Button
+          type="secondary"
+          htmlType="button"
+          aria-label="Retry loading the invitations"
+          onClick={() => setReads((n) => n + 1)}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  }
   if (rows.length === 0) return null;
 
   const cancel = async (row: OpenInvite) => {

@@ -11,21 +11,27 @@ import { isCollectionName } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
-function stashed(): InviteLink | null {
-  // An address opened signed in, or after a password sign-in, still carries it.
-  const taken = takeInviteLink();
+function kept(): InviteLink | null {
   try {
     const v = JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null") as Partial<InviteLink> | null;
     if (v && typeof v.secret === "string" && typeof v.org === "string" && typeof v.namespace === "string") {
       return { secret: v.secret, org: v.org, namespace: v.namespace };
     }
   } catch {
-    /* unreadable: only the link the address carried */
+    /* unreadable or no session storage */
   }
-  return taken;
+  return null;
 }
 
-function drop(): void {
+function stashed(): InviteLink | null {
+  // An address opened signed in, or after a password sign-in, still carries it.
+  const taken = takeInviteLink();
+  return kept() ?? taken;
+}
+
+/** Forget `secret`'s link, and not one pasted since. */
+function drop(secret: string): void {
+  if (kept()?.secret !== secret) return;
   try {
     sessionStorage.removeItem(INVITE_LINK);
   } catch {
@@ -37,10 +43,11 @@ function drop(): void {
 export function InvitationCard() {
   const [link, setLink] = useState(stashed);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Each keyed by the link's secret: an answer about one link says nothing of one pasted since.
+  const [error, setError] = useState<{ secret: string; text: string } | null>(null);
   // The server refused the link: RESOURCE_NOT_FOUND when it is used, cancelled or expired,
   // VALIDATION_FAILED when this account cannot accept it. Only Close is left.
-  const [refused, setRefused] = useState(false);
+  const [refusedSecret, setRefusedSecret] = useState<string | null>(null);
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
   const navigate = useStore((s) => s.navigate);
@@ -49,33 +56,34 @@ export function InvitationCard() {
   useEffect(() => {
     const opened = () => {
       const next = takeInviteLink();
-      if (!next) return;
-      setLink(next);
-      setRefused(false);
-      setError(null);
+      if (next) setLink(next);
     };
     window.addEventListener("hashchange", opened);
     return () => window.removeEventListener("hashchange", opened);
   }, []);
   if (!link) return null;
 
+  const refused = refusedSecret === link.secret;
+  const shownError = error?.secret === link.secret ? error.text : null;
   // A link to another org is accepted only signed in there: the server refuses it here.
   const elsewhere = Boolean(identity && identity.org !== link.org);
   const close = () => {
-    drop();
+    drop(link.secret);
     setLink(null);
   };
   const accept = async () => {
+    const current = link;
     setBusy(true);
     setError(null);
     try {
-      const out = await acceptInvite(link, link.secret);
-      close();
+      const out = await acceptInvite(current, current.secret);
+      drop(current.secret);
+      setLink((shown) => (shown?.secret === current.secret ? null : shown));
       toast(`Joined ${out.namespace} as ${out.role}`, "ok");
       invalidateShared("mine:");
       // A collection opens in the Library; a namespace becomes the one in use.
       if (isCollectionName(out.namespace)) navigate("knowledge", { query: { collection: out.namespace } });
-      else if (identity && identity.org === link.org) {
+      else if (identity && identity.org === current.org) {
         setIdentity({ ...identity, namespace: out.namespace });
         setSavedNamespace(out.namespace);
       }
@@ -83,10 +91,10 @@ export function InvitationCard() {
       // Only the server's refusal of the link drops it: an ended session, a rate limit or a
       // replica that does not serve the op yet keeps it for a retry.
       if (e instanceof ApiError && (e.code === "RESOURCE_NOT_FOUND" || e.code === "VALIDATION_FAILED")) {
-        drop();
-        setRefused(true);
+        drop(current.secret);
+        setRefusedSecret(current.secret);
       }
-      setError(humanizeError(e));
+      setError({ secret: current.secret, text: humanizeError(e) });
     } finally {
       // The card stays mounted after an accept, and the next pasted link reuses it.
       setBusy(false);
@@ -100,7 +108,7 @@ export function InvitationCard() {
         {elsewhere ? ` in ${link.org}. Sign in to ${link.org} to accept it.` : "."}
         {elsewhere ? "" : " Accepting gives the account you're signed in as the role the invitation names."}
       </p>
-      {error && <Alert state="danger" size="small" text={error} />}
+      {shownError && <Alert state="danger" size="small" text={shownError} />}
       <div className="flex justify-end gap-2">
         {/* Not now keeps the link in this tab, so the card is back on the next visit. */}
         <Button type="secondary" htmlType="button" onClick={refused || elsewhere ? close : () => setLink(null)}>

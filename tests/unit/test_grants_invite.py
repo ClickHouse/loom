@@ -738,9 +738,7 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
     sent: list[Any] = []
     monkeypatch.setattr(invite_mail, "_send", sent.append)
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
-    monkeypatch.setattr(settings, "smtp_url", "smtp://mail.example.com")
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
-    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
     assert await invite_mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
     assert "https://x/l#s" in sent[0].get_content()
     # A header with a line break is refused by the email library: reported as not sent.

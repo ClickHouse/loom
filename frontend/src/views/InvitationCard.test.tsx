@@ -138,6 +138,34 @@ describe("InvitationCard", () => {
     }
   });
 
+  it.each([
+    ["accepted", () => Promise.resolve({ namespace: "alerts", role: "writer" as const })],
+    ["refused", () => Promise.reject(new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "used" }))],
+  ])("keeps a link pasted while another's accept is in flight, once that one is %s", async (_, answer) => {
+    let settle: () => void = () => {};
+    vi.mocked(acceptInvite).mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        settle = () => void answer().then(resolve, reject);
+      }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    history.replaceState(null, "", "/spaces#invite=other&org=dev&namespace=ops");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      await act(async () => settle());
+      expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to ops.");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled());
+      expect(screen.queryByText(/used/)).toBeNull();
+      expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.secret).toBe("other");
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("leaves a link set aside by Not now aside when the fragment changes", async () => {
     const user = userEvent.setup();
     opened();

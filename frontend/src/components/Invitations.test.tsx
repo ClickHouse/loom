@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cancelInvite, isPersonSpelling, listInvites } from "../api/invites";
+import { ApiError } from "../lib/errors";
 import { InviteSent, OpenInvitations } from "./Invitations";
 
 vi.mock("../api/invites", async (importOriginal) => {
@@ -42,25 +43,34 @@ describe("InviteSent", () => {
   });
 });
 
+const open = {
+  invite_id: "abc",
+  email: "pat@example.com",
+  role: "writer" as const,
+  created_by: "ann",
+  created_at: "2026-12-04T12:00:00Z",
+  expires_at: "2026-12-11T12:00:00Z",
+};
+
 describe("OpenInvitations", () => {
   it("lists the open invitations and cancels one", async () => {
-    vi.mocked(listInvites).mockResolvedValue({
-      rows: [
-        {
-          invite_id: "abc",
-          email: "pat@example.com",
-          role: "writer",
-          created_by: "ann",
-          created_at: "2026-12-04T12:00:00Z",
-          expires_at: "2026-12-11T12:00:00Z",
-        },
-      ],
-    });
+    vi.mocked(listInvites).mockResolvedValue({ rows: [open] });
     const user = userEvent.setup();
     render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} />);
     await user.click(await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" }));
     expect(cancelInvite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "abc");
     await waitFor(() => expect(screen.queryByRole("region", { name: "Open invitations" })).toBeNull());
+  });
+
+  it("says a failed read failed, not that there are none, and reads again on Retry", async () => {
+    vi.mocked(listInvites)
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants unreadable" }))
+      .mockResolvedValueOnce({ rows: [{ ...open, email: "lee@example.com" }] });
+    const user = userEvent.setup();
+    render(<OpenInvitations scope={{ org: "dev", namespace: "team" }} version={0} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the invitations: grants unreadable");
+    await user.click(screen.getByRole("button", { name: "Retry loading the invitations" }));
+    expect(await screen.findByText("lee@example.com")).toBeInTheDocument();
   });
 });
 

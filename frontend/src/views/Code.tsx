@@ -3195,7 +3195,7 @@ export function AccessTab({
     setBusy("add");
     try {
       // A person by handle or email is invited: an account is granted at once, any other
-      // email gets a link to copy. A service account or a group is granted as typed.
+      // email gets a link to copy. Any other principal goes to grants.create as typed.
       let granted = s;
       if (isPersonSpelling(s)) {
         const out = await invite(id, s, role);
