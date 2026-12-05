@@ -240,6 +240,65 @@ describe("Skills", () => {
     expect(await screen.findByRole("list", { name: "Built into this server" })).toBeInTheDocument();
   });
 
+  // Fails if a namespace's published skill opens the not-found state for a reader who may
+  // not write there, a skill the list has just named: the server answers such a reader
+  // nothing when the read asks for the history.
+  it("opens a namespace's published skill for a reader of its namespace", async () => {
+    grants([grant("ns", "viewer")]);
+    const row: SkillRow = {
+      namespace: "ns",
+      name: "deploy-notes",
+      kind: "team",
+      description: "How this team deploys.",
+      state: "published",
+      published_revision: 2,
+      latest_revision: 2,
+      updated_at: "2026-01-01 01:00:00",
+    };
+    const served: SkillDetail = {
+      found: true,
+      namespace: "ns",
+      name: "deploy-notes",
+      kind: "team",
+      description: "How this team deploys.",
+      notice: "Revision 2 is the published revision of this skill.",
+      content: TEAM_TEXT,
+      files: [],
+      revision: 2,
+      state: "published",
+      revision_state: "published",
+      author: "human:alice",
+      contributors: ["alice"],
+    };
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) => (opts.history ? MISSING : served));
+    vi.mocked(listSkills).mockResolvedValueOnce({ skills: [row, ...BUILTINS], total: 4, next_cursor: "" });
+    const { container } = render(<Skills />);
+
+    const held = await screen.findByRole("list", { name: "Skills" });
+    const entry = within(held).getByRole("listitem");
+    expect(within(entry).getByText("ns")).toBeInTheDocument();
+    expect(within(entry).getByText("How this team deploys.")).toBeInTheDocument();
+    await userEvent.click(within(entry).getByRole("button", { name: "deploy-notes" }));
+    expect(new URLSearchParams(window.location.search).get("skill")).toBe("ns/deploy-notes");
+
+    expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeInTheDocument();
+    expect(screen.queryByText("No skill with this name on this server.")).toBeNull();
+    // The read with the history first, then the one a reader is answered, at the same revision.
+    const reads = vi.mocked(getSkill).mock.calls.map((call) => call[2]);
+    expect(reads).toHaveLength(2);
+    expect(reads[0]).toMatchObject({ revision: 2, history: true });
+    expect(reads[1]).toMatchObject({ revision: 2 });
+    expect(reads[1]?.history).toBeUndefined();
+    expect(screen.getByText(/Revision 2 is the published revision/)).toBeInTheDocument();
+    expect(screen.getByTestId("skill-raw").textContent).toBe(TEAM_TEXT);
+    expect(screen.getByText("Revision 2 · Published")).toBeInTheDocument();
+    // The writes stay in view and say the role they need.
+    const edit = screen.getByRole("button", { name: "Edit" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(edit).toHaveAccessibleDescription("Needs writer on ns. An admin of it can grant that.");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   // Fails if a list that could not be read draws as an empty one, or prints a count.
   it("shows the error and no count when the list cannot be read", async () => {
     vi.mocked(listSkills).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
@@ -323,11 +382,21 @@ describe("Skills", () => {
       { org: "dev", namespace: "team-ns" },
       "deploy-notes",
     ]);
+    // The read without the history, which answers a reader what is published, found
+    // nothing either.
+    expect(vi.mocked(getSkill).mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      [
+        { org: "dev", namespace: "team-ns" },
+        { name: "deploy-notes", kind: "team" },
+      ],
+    ]);
+    expect(vi.mocked(getSkill).mock.calls[0][2]?.history).toBeUndefined();
     expect(screen.queryByText(/deploy-notes/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     cleanup();
 
     // An address that names no skill is read by nothing.
+    vi.mocked(getSkill).mockClear();
     vi.mocked(getLatestSkill).mockClear();
     at("/skills?skill=deploy-notes");
     render(<Skills />);

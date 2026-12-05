@@ -2082,6 +2082,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("skill.get", true, true, &["namespace", "org"], &[]),
     ("skill.save", true, false, &["namespace", "org"], &[]),
     ("skill.delete", true, false, &["namespace", "org"], &[]),
+    ("skill.decide", true, false, &["namespace", "org"], &[]),
     (
         "stewardship.assign",
         true,
@@ -59476,6 +59477,150 @@ impl SkillCheckInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideOutputDecision {
+    #[serde(rename = "publish")]
+    Publish,
+    #[serde(rename = "reject")]
+    Reject,
+    #[serde(rename = "archive")]
+    Archive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideOutputState {
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "unpublished")]
+    Unpublished,
+    #[serde(rename = "archived")]
+    Archived,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideOutputRevisionState {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "draft")]
+    Draft,
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillDecideOutput {
+    pub namespace: String,
+    pub name: String,
+    pub decision: SkillDecideOutputDecision,
+    #[serde(default = "default_skill_decide_output_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_skill_decide_output_content_sha256")]
+    pub content_sha256: String,
+    pub state: SkillDecideOutputState,
+    #[serde(default = "default_skill_decide_output_revision_state")]
+    pub revision_state: SkillDecideOutputRevisionState,
+    #[serde(default = "default_skill_decide_output_published_revision")]
+    pub published_revision: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDecideInputDecision {
+    #[serde(rename = "publish")]
+    Publish,
+    #[serde(rename = "reject")]
+    Reject,
+    #[serde(rename = "archive")]
+    Archive,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillDecideInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub decision: SkillDecideInputDecision,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub revision: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub approved_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl SkillDecideInput {
+    pub fn new(name: impl Into<String>, decision: SkillDecideInputDecision) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            decision,
+            revision: None,
+            approved_sha256: None,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn revision(mut self, revision: impl Into<Integer>) -> Self {
+        self.revision = Some(revision.into());
+        self
+    }
+    pub fn approved_sha256(mut self, approved_sha256: impl Into<String>) -> Self {
+        self.approved_sha256 = Some(approved_sha256.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SkillDecideOutput>, crate::CallFailure> {
+        client.call("skill.decide", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillDeleteOutput {
@@ -59671,6 +59816,10 @@ pub struct SkillGetOutput {
     pub unserved_files: Vec<SkillFileEntry>,
     #[serde(default = "default_skill_get_output_author")]
     pub author: String,
+    #[serde(default = "default_skill_get_output_approved_by")]
+    pub approved_by: String,
+    #[serde(default = "default_skill_get_output_published_at")]
+    pub published_at: Option<String>,
     #[serde(default = "default_skill_get_output_contributors")]
     pub contributors: Vec<String>,
     #[serde(default = "default_skill_get_output_open_draft")]
@@ -73611,6 +73760,18 @@ fn default_skill_operation_toolsets() -> Vec<String> {
 fn default_skill_check_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_decide_output_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_decide_output_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_decide_output_revision_state() -> SkillDecideOutputRevisionState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_decide_output_published_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_skill_get_output_found() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -73680,6 +73841,12 @@ fn default_skill_get_output_unserved_files() -> Vec<SkillFileEntry> {
 }
 fn default_skill_get_output_author() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_get_output_approved_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_get_output_published_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_get_output_contributors() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

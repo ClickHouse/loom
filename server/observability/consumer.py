@@ -41,11 +41,13 @@ CLASS_USER = "user"
 CLASS_ANONYMOUS = "anonymous"
 
 # The consumers that inspect a namespace on a person's behalf rather than use it: the
-# dashboard and the assistant toolset (`?toolset=assistant`). Usage reports leave their
+# dashboard, the assistant toolset (`?toolset=assistant`) and the command line's
+# inspection commands (`loom skill show`, `loom skill diff`). Usage reports leave their
 # calls out of the counts they grade, so looking at a namespace does not change its grade.
 UI_CONSUMER = "loom-ui"
 ASSISTANT_CONSUMER = "loom-assistant"
-INSPECTOR_CONSUMERS: tuple[str, ...] = (UI_CONSUMER, ASSISTANT_CONSUMER)
+CLI_INSPECT_CONSUMER = "loom-cli-inspect"
+INSPECTOR_CONSUMERS: tuple[str, ...] = (UI_CONSUMER, ASSISTANT_CONSUMER, CLI_INSPECT_CONSUMER)
 
 # Where the consumer value came from.
 SOURCE_CLAIMED = "claimed"
@@ -137,6 +139,7 @@ __all__ = [
     "CLASS_ANONYMOUS",
     "CLASS_SERVICE_ACCOUNT",
     "CLASS_USER",
+    "CLI_INSPECT_CONSUMER",
     "CONSUMER_MAX_CHARS",
     "INSPECTOR_CONSUMERS",
     "SOURCE_CLAIMED",

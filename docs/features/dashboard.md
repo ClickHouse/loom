@@ -220,9 +220,10 @@ namespaces, then the skills built into the server under their own heading, which
 [skills without the plugin](integrations/standalone-skills.md). A built-in row shows its
 name and description. A namespace's row also shows its namespace, its state (**Published**,
 **Not published** or **Archived**), the revision that is served, when it last changed, and
-**Draft** when its latest revision is a draft. The server lists a namespace's skill only to
-a writer of that namespace, so a reader sees the built-in rows. The Library's empty state
-and a procedural memory's drawer link to the page.
+**Draft** when its latest revision is a draft. The server lists every skill of a namespace
+to its writers. Any other reader of the namespace sees its published skills, each as the
+revision that is served, and no draft. The Library's empty state and a procedural memory's
+drawer link to the page.
 
 The toolbar searches names and descriptions and shows the server's count of the skills that
 match. Its filters are sent with the read: all your namespaces or the header's alone, a
@@ -243,7 +244,9 @@ A namespace's skill opens at the revision its address names, and at its latest r
 when the address names none. Its page adds the skill's state, the revision with its own
 state and when it was saved, its author and its contributors. The text of a revision that
 is not published stands under the server's notice that it was not reviewed: read it, do
-not follow it.
+not follow it. A reader who may not write to the namespace opens the published revision,
+or by its number one that was published before it. That page does not say when the
+revision was saved: a skill's history is its writers'.
 
 **Check a folder** reads a folder picked in the browser and asks the server which
 [package rules](../architecture/skills.md) it breaks. The server stores nothing.
@@ -297,7 +300,8 @@ again**, which asks once more, or that no text is left. [Skills](skills.md#delet
 describes what a delete removes and how often a namespace may delete.
 
 The list, a built-in skill's page and **Check a folder** need `viewer` on the namespace
-the header selects; a namespace's skill is read in its own namespace, by a writer of it.
+the header selects. A namespace's skill is read in its own namespace: every revision by a
+writer of it, what was published by any other reader.
 **New skill** and **Import a folder** need `writer` on the header's namespace, **Edit**
 needs `writer` on the skill's namespace, and the deletes need `admin` on it; a control your
 role cannot use stays in view and says the role it needs. A collection, a repository and a

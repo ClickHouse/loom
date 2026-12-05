@@ -505,14 +505,11 @@ function SkillPage({ address }: { address: string }) {
       // An address that names no skill is the not-found state, with no read.
       if (skill === null) return;
       const id = { org: identity.org, namespace };
-      const named = { name: skill.name, kind: skill.kind };
       try {
         const detail =
           skill.kind === "builtin"
-            ? await getSkill(id, named, { signal })
-            : asked
-              ? await getSkill(id, named, { revision: asked, history: true, signal })
-              : await getLatestSkill(id, skill.name, { signal });
+            ? await getSkill(id, { name: skill.name, kind: skill.kind }, { signal })
+            : await readTeamSkill(id, skill.name, asked, signal);
         if (live()) setRead({ key, detail, error: null });
       } catch (e) {
         if (live()) setRead({ key, detail: null, error: e });
@@ -673,6 +670,23 @@ function SkillPage({ address }: { address: string }) {
       )}
     </PageContainer>
   );
+}
+
+/** A namespace's skill as the caller may read it, at `revision` or, with 0, at its latest.
+ *  The history is a writer's: the server answers nothing to a read that asks for it from
+ *  anyone else. Where that read finds nothing, the read without it answers what a reader
+ *  of the namespace is served: the published revision, or by its number one that was. */
+async function readTeamSkill(
+  id: { org: string; namespace: string },
+  name: string,
+  revision: number,
+  signal: AbortSignal,
+): Promise<SkillDetail> {
+  const named = { name, kind: "team" as const };
+  const full = revision
+    ? await getSkill(id, named, { revision, history: true, signal })
+    : await getLatestSkill(id, name, { signal });
+  return full.found ? full : getSkill(id, named, { revision, signal });
 }
 
 /** The revision the address names (`?revision=`): a whole number from 1, else 0. */
