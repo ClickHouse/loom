@@ -13,14 +13,15 @@ wrote would get the reply of a row nobody wrote.
 Instructions that drift from the wire contract (a renamed field, a field the
 output model no longer has) grade the skill against a server that does not
 exist. Each sample reply the body gives is therefore a valid instance of its
-op's output model, with no key outside the model. `help` is the catalog of
-`loom_op` and has its shape.
+op's output model, with no key outside the model at any depth. `help` is the
+catalog of `loom_op` and has its shape.
 
 The body has one format, which `_sections` reads: a section per tool or op,
 opened by a heading line that is `###` and the names in backticks, separated
 by a comma. A heading with two names is a tool and the op the registry gives
 that tool: the section answers the tool and `loom_op` with that op. Every
-fenced `json` block of a section is a sample reply.
+fenced `json` block of a section is a sample reply. A search section gives the
+length of an excerpt as `first <n> characters`.
 """
 
 from __future__ import annotations
@@ -35,7 +36,9 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from scripts.codegen import plugin_eval_tools as gen
+from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import Settings
 from server.transport import mcp_op
 
 EVALS = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/evals"
@@ -62,6 +65,12 @@ _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # How a session names a tool of the plugin's `loom` MCP server.
 _MCP_PREFIX = "mcp__plugin_loom_loom__"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# The characters of a memory hit's `content_excerpt` under each value of `bodies`
+# that a search defaults to.
+_EXCERPT_CHARS = {
+    "excerpt": Settings.model_fields["memory_search_excerpt_chars"].default,
+    "full": EXCERPT_LIMIT,
+}
 
 
 def _front_matter(path: Path) -> dict[str, Any]:
@@ -89,6 +98,17 @@ def _sections() -> dict[str, list[Any]]:
     return {name: samples for heading, samples in _headings() for name in heading}
 
 
+def _text(name: str) -> str:
+    """The section headed by `name`, its line breaks read as spaces."""
+    parts = _SECTION.split(_body())
+    (text,) = [
+        text
+        for heading, text in zip(parts[1::2], parts[2::2], strict=True)
+        if name in _NAME.findall(heading)
+    ]
+    return " ".join(text.split())
+
+
 _SECTIONS = _sections()
 # A section of a tool and its op is validated once, under the op's name.
 _SAMPLES = [
@@ -99,20 +119,42 @@ _SAMPLES = [
 
 
 def _model(name: str) -> type[BaseModel]:
-    """The output model of an op, or of the op a tool runs."""
-    return (_OPS.get(name) or OPERATIONS_BY_NAME[name]).output_model
+    """The output model of an op."""
+    return OPERATIONS_BY_NAME[name].output_model
 
 
 def _model_keys(model: type[BaseModel]) -> set[str]:
     return {f.alias or name for name, f in model.model_fields.items()} | set(model.model_fields)
 
 
+def _keys_outside(reply: Any, kept: Any, at: str = "") -> list[str]:
+    """The keys of `reply`, at any depth, that `kept` lacks at the same place."""
+    if isinstance(reply, dict) and isinstance(kept, dict):
+        return [
+            path
+            for key, value in reply.items()
+            for path in (
+                _keys_outside(value, kept[key], f"{at}{key}.") if key in kept else [at + key]
+            )
+        ]
+    if isinstance(reply, list) and isinstance(kept, list):
+        return [
+            path
+            for i, (item, kept_item) in enumerate(zip(reply, kept, strict=True))
+            for path in _keys_outside(item, kept_item, f"{at}{i}.")
+        ]
+    return []
+
+
 def _assert_instance(reply: Any, model: type[BaseModel], source: str) -> None:
+    """Validation drops a key its model does not have, at any depth: what it
+    keeps is the instance's dump, so a key of the reply missing there is one the
+    model lacks."""
     try:
-        model.model_validate(reply)
+        kept = model.model_validate(reply).model_dump()
     except ValidationError as e:
         pytest.fail(f"{source} is not a {model.__name__}: {e}")
-    extra = sorted(set(reply) - _model_keys(model))
+    extra = _keys_outside(reply, kept)
     assert not extra, f"{source}: keys {model.__name__} does not have: {extra}"
 
 
@@ -181,6 +223,23 @@ def test_a_sample_reply_is_a_valid_answer_of_its_op(name: str, sample: Any) -> N
     _assert_instance(sample, _model(name), f"{name} sample")
 
 
+def test_a_key_outside_the_model_fails_the_sample_check_at_any_depth() -> None:
+    """Fails when the sample check reads the top level only. Validation drops a
+    key the model of a nested row does not have, so a field misnamed in an entry
+    of a list, or in an object under a key, would pass, and the judge model
+    would answer a name the server does not."""
+    (listing,) = _SECTIONS["memory.list"]
+    entry = {**listing["entries"][0], "version_txt": "2"}
+    with pytest.raises(AssertionError, match=r"entries\.0\.version_txt"):
+        _assert_instance({**listing, "entries": [entry]}, _model("memory.list"), "memory.list")
+    (conflict,) = [s for s in _SECTIONS["namespace.guide_set"] if s["current"]]
+    current = {**conflict["current"], "revison": 1}
+    with pytest.raises(AssertionError, match=r"current\.revison"):
+        _assert_instance(
+            {**conflict, "current": current}, _model("namespace.guide_set"), "namespace.guide_set"
+        )
+
+
 def test_a_search_sample_names_fields_the_memory_search_models_have() -> None:
     """Fails on a search hit, or a key of the `memory` section, that the memory
     search does not return. The unified search types each section as an object,
@@ -197,6 +256,15 @@ def test_a_search_sample_names_fields_the_memory_search_models_have() -> None:
             assert set(row) <= _model_keys(hit), "loom_search: keys of a memory hit"
     hits = sum(len(sample["memory"]["results"]) for sample in _SECTIONS["loom_search"])
     assert hits, "no sample shows a hit, so the judge model invents its fields"
+
+
+@pytest.mark.parametrize("name", ["search.query", "memory.search"])
+def test_a_search_section_cuts_an_excerpt_where_its_op_does(name: str) -> None:
+    """Fails when a search section states another excerpt length than its op
+    serves a call that names no `bodies`. A session that reads more of a row in
+    a hit than the server gives has less reason to read the row itself."""
+    bodies = OPERATIONS_BY_NAME[name].input_model.model_fields["bodies"].default
+    assert f"first {_EXCERPT_CHARS[bodies]:,} characters" in _text(name)
 
 
 def test_a_memory_read_answers_a_written_row_and_a_missing_one() -> None:
@@ -284,6 +352,21 @@ def test_each_op_the_help_reply_lists_has_a_section() -> None:
     assert listed, "the help reply lists no op"
     missing = sorted(listed - set(_SECTIONS))
     assert not missing, f"ops the help reply lists that the body does not answer: {missing}"
+
+
+def test_each_knowledge_write_sample_carries_its_own_doc_id() -> None:
+    """Fails when two write samples share a `doc_id`: the server answers a new
+    id for every write, also of a `source_uri` written before, and the judge
+    model copies the samples' pattern. Fails too when the read sample's
+    `doc_id` is no write sample's: a read answers the id of the last write."""
+    writes = [
+        sample["doc_id"]
+        for name in ("knowledge.upsert", "knowledge.add")
+        for sample in _SECTIONS[name]
+    ]
+    assert len(set(writes)) == len(writes) > 1, "two knowledge write samples share a doc_id"
+    (found,) = [sample for sample in _SECTIONS["knowledge.get"] if sample["found"]]
+    assert found["doc_id"] in writes
 
 
 def test_a_working_memory_read_answers_a_written_block_and_a_missing_one() -> None:

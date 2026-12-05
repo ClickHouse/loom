@@ -183,10 +183,10 @@ nothing.
 ```
 
 `memory.results` holds the matching rows, the last written first.
-`content_excerpt` is the row's value as text, cut to its first 1,200
-characters. `similarity` is between 0.5 and 0.9, higher for a row that shares
-more words with the query. `candidates_total` is the number of results. With
-no matching row:
+`content_excerpt` is the row's value as text, cut to its first 200 characters.
+`similarity` is between 0.5 and 0.9, higher for a row that shares more words
+with the query. `candidates_total` is the number of results. With no matching
+row:
 
 ```json
 {
@@ -229,8 +229,9 @@ and answers the matching rows alone:
 }
 ```
 
-`distance` is 1 minus `similarity` and `embedding_model` is always `fake`.
-With no matching row `results` is `[]`, `abstain` is true and
+`content_excerpt` is the row's value as text, cut to its first 1,200
+characters. `distance` is 1 minus `similarity` and `embedding_model` is always
+`fake`. With no matching row `results` is `[]`, `abstain` is true and
 `candidates_total` is 0.
 
 ### `memory.update_by_id`
@@ -354,11 +355,11 @@ Writes the block `block_key` (`scratchpad` when the call names none):
 }
 ```
 
-`block_key` is the block written. `version` is 1789805850000000000 for the
-session's first working-memory write and 60000000000 more for each one after
-it. `char_limit` is the call's, else the block's, else 4096. `value_length` is
-the number of characters the block holds after the write, and `fill_ratio` is
-`value_length / char_limit` to three places.
+`block_key` is the block written. `version` is the write's time in
+nanoseconds: 1789805850000000000 for the session's first write and 60000000000
+more for each write after it. `char_limit` is the call's, else the block's,
+else 4096. `value_length` is the number of characters the block holds after
+the write, and `fill_ratio` is `value_length / char_limit` to three places.
 
 ### `working_memory.append`
 
@@ -563,10 +564,9 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 }
 ```
 
-`doc_id` is one id per `source_uri`: a write of a `source_uri` an earlier call
-wrote answers the `doc_id` of that earlier answer, never a new one.
-`chunks_created` is 1 for every 1,000 characters of `content`, rounded up.
-`chunks_superseded` is the `chunks_created` of the last earlier
+`doc_id` is a new id for each call, also for a `source_uri` an earlier call
+wrote. `chunks_created` is 1 for every 1,000 characters of `content`, rounded
+up. `chunks_superseded` is the `chunks_created` of the last earlier
 `knowledge.upsert` or `knowledge.add` of this `source_uri`, and 0 when there
 is none. `embedding_model` is always `fake`, `embedding_dim` always 8,
 `duplicate_of_uri` always `""` and `duplicate_chunk_count` always 0.
@@ -579,7 +579,7 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 
 ```json
 {
-  "doc_id": "5b1f0c9e-7a42-4d7e-9c56-2f8f3a6d1e04",
+  "doc_id": "c4a7e2d1-63b8-4f09-b5a2-9e0d7c1f3a68",
   "chunks_created": 3,
   "embedding_model": "fake",
   "embedding_dim": 8,
@@ -590,10 +590,10 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 
 ### `knowledge.get`
 
-Reads the document at `source_uri`, or the one with the call's `doc_id`. A
-document an earlier `knowledge.upsert` or `knowledge.add` stored answers the
-`title`, the whole `content` and the `tags` of the last of them, with that
-write's time:
+Reads the document at `source_uri`, or the one whose write answered the call's
+`doc_id`. A document an earlier `knowledge.upsert` or `knowledge.add` stored
+answers the `title`, the whole `content` and the `tags` of the last of them,
+with that write's `doc_id` and time:
 
 ```json
 {

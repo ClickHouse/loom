@@ -97,10 +97,13 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     output model (`server/<domain>/api/models_*.py`, named by the op in
     `server/operations/registry.py`; for `help`, the catalog of
     `server/transport/mcp_op.py`). `tests/unit/test_plugin_eval_mocks.py`
-    validates every one, and reads the instructions by one format: a
-    heading that is `###` and the section's names in backticks opens a
-    section, a heading with two names is a tool and the op it runs, and
-    each `json` block in a section is a sample reply.
+    validates every one, down to the keys of a nested row, and reads the
+    instructions by one format: a heading that is `###` and the section's
+    names in backticks opens a section, a heading with two names is a tool
+    and the op it runs, and each `json` block in a section is a sample
+    reply. A search section gives its excerpt length as
+    `first <n> characters`, which the test holds to the length the op
+    serves by default.
   - `mocks/loom/_tools.json` is a saved `tools/list` response
     ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files)):
     it gives each mocked tool the name, description and input schema the
