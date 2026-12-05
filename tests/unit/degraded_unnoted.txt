@@ -175,6 +175,7 @@ server/knowledge/app/source_sync_notion.py::turn::timeout::1                    
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::1                     logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::2                     logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_worker_turns.py::_release::1                               write  # release of a turn lease after the commit's write or a lost claim; a failed one expires by its TTL
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
 server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, as for a reader without the role
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator

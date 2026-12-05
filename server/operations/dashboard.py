@@ -169,6 +169,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.scip_status",
             "cost.record_turns",
             "knowledge.bulk_add",
+            # an evaluation job records how a suite's cases went
+            "knowledge.suites.submit_results",
             "memory.append_batch",
             "memory.bulk_set",
             "memory.delete_version",
@@ -259,6 +261,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
+        "knowledge.source.worker.claim": (
+            "a worker subject's protocol with the server: no person opens a turn; the "
+            "Sources page shows each assigned source's sync state"
+        ),
+        "knowledge.source.worker.commit": (
+            "a worker subject's protocol with the server: no person ends a turn; the "
+            "Sources page shows each assigned source's sync state"
+        ),
         "knowledge.source.worker_accounts": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
@@ -280,6 +290,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        ),
+        "knowledge.suites.results": (
+            "the dashboard's proposal review has no suite checks panel yet"
         ),
         "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
         "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",

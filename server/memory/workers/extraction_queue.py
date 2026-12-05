@@ -36,6 +36,7 @@ from typing import Any
 import httpx
 
 from server.core.errors import caller_text
+from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
 from server.observability import cost_accumulator
@@ -64,6 +65,8 @@ class ExtractionQueueConfig:
     # four-way concurrent ingest of the same sessions). Across namespaces
     # nothing links, so they run in parallel for throughput.
     namespace_concurrency: int = 4
+    # Cache lifetime the `anthropic` provider is asked for on a replay's system prompt.
+    prompt_cache_ttl: CacheTtl = "1h"
 
 
 @dataclass
@@ -193,6 +196,7 @@ def _config_from_settings() -> ExtractionQueueConfig:
         lease_seconds=max(settings.extraction_queue_lease_seconds, int(deadline) + 60),
         max_attempts=settings.extraction_queue_max_attempts,
         namespace_concurrency=settings.extraction_queue_namespace_concurrency,
+        prompt_cache_ttl=settings.extraction_queue_prompt_cache_ttl,
     )
 
 
@@ -273,7 +277,9 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
         # Serial inside the namespace: the linking dependency runs this way.
         async with sem:
             for row in group:
-                with _billed_to(row):
+                # The next replay with the same system prompts can start more than
+                # five minutes later.
+                with _billed_to(row), cache_ttl(cfg.prompt_cache_ttl):
                     await _replay_one(row)
 
     with record_pass("extraction_queue") as rec:

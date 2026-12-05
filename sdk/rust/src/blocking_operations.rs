@@ -1855,6 +1855,42 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeQueryOutput>, crate::CallFailure> {
         self.call("knowledge.query", &request, options)
     }
+    /// Call `knowledge.source.worker.claim`.
+    pub fn knowledge_source_worker_claim(
+        &self,
+        request: crate::KnowledgeSourceWorkerClaimInput,
+    ) -> Result<crate::KnowledgeSourceWorkerClaimOutput, crate::Error> {
+        self.knowledge_source_worker_claim_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.claim` with per-request options and metadata.
+    pub fn knowledge_source_worker_claim_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerClaimInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerClaimOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.claim", &request, options)
+    }
+    /// Call `knowledge.source.worker.commit`.
+    pub fn knowledge_source_worker_commit(
+        &self,
+        request: crate::KnowledgeSourceWorkerCommitInput,
+    ) -> Result<crate::KnowledgeSourceWorkerCommitOutput, crate::Error> {
+        self.knowledge_source_worker_commit_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.commit` with per-request options and metadata.
+    pub fn knowledge_source_worker_commit_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerCommitInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerCommitOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.commit", &request, options)
+    }
     /// Call `knowledge.source.list`.
     pub fn knowledge_source_list(
         &self,
@@ -6889,5 +6925,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeSuitesListOutput>, crate::CallFailure> {
         self.call("knowledge.suites.list", &request, options)
+    }
+    /// Call `knowledge.suites.submit_results`.
+    pub fn knowledge_suites_submit_results(
+        &self,
+        request: crate::KnowledgeSuitesSubmitResultsInput,
+    ) -> Result<crate::KnowledgeSuitesSubmitResultsOutput, crate::Error> {
+        self.knowledge_suites_submit_results_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.submit_results` with per-request options and metadata.
+    pub fn knowledge_suites_submit_results_with_options(
+        &self,
+        request: crate::KnowledgeSuitesSubmitResultsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesSubmitResultsOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.suites.submit_results", &request, options)
+    }
+    /// Call `knowledge.suites.results`.
+    pub fn knowledge_suites_results(
+        &self,
+        request: crate::KnowledgeSuitesResultsInput,
+    ) -> Result<crate::KnowledgeSuitesResultsOutput, crate::Error> {
+        self.knowledge_suites_results_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.results` with per-request options and metadata.
+    pub fn knowledge_suites_results_with_options(
+        &self,
+        request: crate::KnowledgeSuitesResultsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesResultsOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.results", &request, options)
     }
 }

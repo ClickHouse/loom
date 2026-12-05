@@ -2558,6 +2558,7 @@ type CodeTestGateOutput struct {
 	TouchedSymbols *[]map[string]json.RawMessage `json:"touched_symbols,omitempty"`
 	Obligations    *bool                         `json:"obligations,omitempty"`
 	TestsTotal     *int64                        `json:"tests_total,omitempty"`
+	MustRunTotal   *int64                        `json:"must_run_total,omitempty"`
 	TestsUnnamed   *int64                        `json:"tests_unnamed,omitempty"`
 	UntestedTotal  *int64                        `json:"untested_total,omitempty"`
 	UnlinkedTotal  *int64                        `json:"unlinked_total,omitempty"`
@@ -5945,6 +5946,7 @@ type KnowledgeSourceEntry struct {
 	WorkerSubject  *string                             `json:"worker_subject,omitempty"`
 	Reader         *string                             `json:"reader,omitempty"`
 	ManagedBy      *string                             `json:"managed_by,omitempty"`
+	MaxDocuments   *int64                              `json:"max_documents,omitempty"`
 	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
@@ -5979,6 +5981,7 @@ type KnowledgeSourceInspectOutput struct {
 	WorkerSubject  *string                             `json:"worker_subject,omitempty"`
 	Reader         *string                             `json:"reader,omitempty"`
 	ManagedBy      *string                             `json:"managed_by,omitempty"`
+	MaxDocuments   *int64                              `json:"max_documents,omitempty"`
 	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
@@ -6125,6 +6128,9 @@ type KnowledgeSourceSync struct {
 	RequestedAt        *string           `json:"requested_at,omitempty"`
 	LastSyncedAt       *string           `json:"last_synced_at,omitempty"`
 	Status             *string           `json:"status,omitempty"`
+	Reason             *string           `json:"reason,omitempty"`
+	VerifiedAt         *string           `json:"verified_at,omitempty"`
+	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`
 	Removed            *int64            `json:"removed,omitempty"`
@@ -6239,11 +6245,81 @@ type KnowledgeSourceWorkerAssignOutput struct {
 	Changed     *bool              `json:"changed,omitempty"`
 }
 
+// KnowledgeSourceWorkerAttention is a model used by Loom operations.
+type KnowledgeSourceWorkerAttention struct {
+	Namespace string  `json:"namespace"`
+	Name      string  `json:"name"`
+	Status    string  `json:"status"`
+	Reason    *string `json:"reason,omitempty"`
+}
+
+// KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimInput struct {
+	Org            string   `json:"org"`
+	Readers        []string `json:"readers"`
+	ProfileDigests []string `json:"profile_digests"`
+}
+
+// KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimOutput struct {
+	IgnoredArgs *[]string                           `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string                  `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                               `json:"mirrored,omitempty"`
+	Degraded    *[]string                           `json:"degraded,omitempty"`
+	Status      string                              `json:"status"`
+	RetryAfterS *int64                              `json:"retry_after_s,omitempty"`
+	Claim       *string                             `json:"claim,omitempty"`
+	TurnEndsInS *int64                              `json:"turn_ends_in_s,omitempty"`
+	Source      Optional[KnowledgeSourceWorkerTurn] `json:"source,omitempty"`
+	Attention   *[]KnowledgeSourceWorkerAttention   `json:"attention,omitempty"`
+}
+
+// KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitInput struct {
+	Org        string                       `json:"org"`
+	Namespace  string                       `json:"namespace"`
+	Name       string                       `json:"name"`
+	Claim      string                       `json:"claim"`
+	Seq        int64                        `json:"seq"`
+	Checkpoint *string                      `json:"checkpoint,omitempty"`
+	Counts     *KnowledgeSourceWorkerCounts `json:"counts,omitempty"`
+	Done       *bool                        `json:"done,omitempty"`
+	Listing    *string                      `json:"listing,omitempty"`
+	Error      *string                      `json:"error,omitempty"`
+}
+
+// KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Status      string             `json:"status"`
+	NextDueS    *int64             `json:"next_due_s,omitempty"`
+	SourceID    *string            `json:"source_id,omitempty"`
+}
+
+// KnowledgeSourceWorkerCounts is a model used by Loom operations.
+type KnowledgeSourceWorkerCounts struct {
+	Listed     *int64 `json:"listed,omitempty"`
+	Uploaded   *int64 `json:"uploaded,omitempty"`
+	Unchanged  *int64 `json:"unchanged,omitempty"`
+	TooLarge   *int64 `json:"too_large,omitempty"`
+	Failed     *int64 `json:"failed,omitempty"`
+	OverCap    *int64 `json:"over_cap,omitempty"`
+	OverBudget *int64 `json:"over_budget,omitempty"`
+}
+
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = WorkerEnrollInput
 
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = WorkerEnrollOutput
+
+// KnowledgeSourceWorkerItem is a model used by Loom operations.
+type KnowledgeSourceWorkerItem struct {
+	ID string `json:"id"`
+}
 
 // KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
 type KnowledgeSourceWorkerPreviewInput = WorkerPreviewInput
@@ -6262,6 +6338,23 @@ type KnowledgeSourceWorkerRegisterInput = WorkerRegisterInput
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = WorkerRegisterOutput
+
+// KnowledgeSourceWorkerTurn is a model used by Loom operations.
+type KnowledgeSourceWorkerTurn struct {
+	Namespace          string                       `json:"namespace"`
+	Name               string                       `json:"name"`
+	SourceID           string                       `json:"source_id"`
+	Reader             string                       `json:"reader"`
+	Ref                string                       `json:"ref"`
+	Generation         int64                        `json:"generation"`
+	ProfileDigest      string                       `json:"profile_digest"`
+	Selection          string                       `json:"selection"`
+	ChangedSince       bool                         `json:"changed_since"`
+	Items              *[]KnowledgeSourceWorkerItem `json:"items,omitempty"`
+	Full               bool                         `json:"full"`
+	Checkpoint         *string                      `json:"checkpoint,omitempty"`
+	RemainingDocuments *int64                       `json:"remaining_documents,omitempty"`
+}
 
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput struct {
@@ -6321,6 +6414,60 @@ type KnowledgeSuitesPublishOutput struct {
 	Written     bool               `json:"written"`
 	Conflict    *bool              `json:"conflict,omitempty"`
 	Revision    int64              `json:"revision"`
+}
+
+// KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
+type KnowledgeSuitesResultsInput struct {
+	Org           string `json:"org"`
+	Namespace     string `json:"namespace"`
+	MemoryKey     string `json:"memory_key"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+
+// KnowledgeSuitesResultsOutput is the response from knowledge.suites.results.
+type KnowledgeSuitesResultsOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Covered       bool               `json:"covered"`
+	Suite         *string            `json:"suite,omitempty"`
+	Revision      *int64             `json:"revision,omitempty"`
+	State         *string            `json:"state,omitempty"`
+	Passed        *int64             `json:"passed,omitempty"`
+	Failed        *int64             `json:"failed,omitempty"`
+	Unavailable   *int64             `json:"unavailable,omitempty"`
+	Runner        *string            `json:"runner,omitempty"`
+	Config        *map[string]string `json:"config,omitempty"`
+	RecordedAt    Optional[string]   `json:"recorded_at,omitempty"`
+	Earlier       *int64             `json:"earlier,omitempty"`
+	EarlierFailed *int64             `json:"earlier_failed,omitempty"`
+	Cases         *[]SuiteCaseResult `json:"cases,omitempty"`
+	Kinds         *map[string]int64  `json:"kinds,omitempty"`
+}
+
+// KnowledgeSuitesSubmitResultsInput is the request to knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsInput struct {
+	Org           string             `json:"org"`
+	Namespace     string             `json:"namespace"`
+	Suite         string             `json:"suite"`
+	Revision      int64              `json:"revision"`
+	MemoryKey     string             `json:"memory_key"`
+	ContentSHA256 string             `json:"content_sha256"`
+	Outcomes      []SuiteCaseOutcome `json:"outcomes"`
+	Config        map[string]string  `json:"config"`
+}
+
+// KnowledgeSuitesSubmitResultsOutput is the response from knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	State       string             `json:"state"`
+	Passed      int64              `json:"passed"`
+	Failed      int64              `json:"failed"`
+	Unavailable int64              `json:"unavailable"`
 }
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
@@ -8310,6 +8457,7 @@ type MemoryProposalsInput struct {
 	MemoryKeys *[]string `json:"memory_keys,omitempty"`
 	Only       *string   `json:"only,omitempty"`
 	Limit      *int64    `json:"limit,omitempty"`
+	Order      *string   `json:"order,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
 }
 
@@ -12778,6 +12926,22 @@ type SuiteCase struct {
 	Expectation *string        `json:"expectation,omitempty"`
 	Withdrawn   *string        `json:"withdrawn,omitempty"`
 	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
+}
+
+// SuiteCaseOutcome is a model used by Loom operations.
+type SuiteCaseOutcome struct {
+	CaseID    string           `json:"case_id"`
+	Candidate string           `json:"candidate"`
+	Baseline  Optional[string] `json:"baseline,omitempty"`
+}
+
+// SuiteCaseResult is a model used by Loom operations.
+type SuiteCaseResult struct {
+	CaseID    string `json:"case_id"`
+	Kind      string `json:"kind"`
+	Baseline  string `json:"baseline"`
+	Candidate string `json:"candidate"`
+	Change    string `json:"change"`
 }
 
 // SuiteHead is a model used by Loom operations.

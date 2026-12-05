@@ -1559,11 +1559,32 @@ type KnowledgeSourceWorkerAssignInput = wire.KnowledgeSourceWorkerAssignInput
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignOutput = wire.KnowledgeSourceWorkerAssignOutput
 
+// KnowledgeSourceWorkerAttention is a model used by Loom operations.
+type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
+
+// KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimInput = wire.KnowledgeSourceWorkerClaimInput
+
+// KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimOutput = wire.KnowledgeSourceWorkerClaimOutput
+
+// KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitInput = wire.KnowledgeSourceWorkerCommitInput
+
+// KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitOutput = wire.KnowledgeSourceWorkerCommitOutput
+
+// KnowledgeSourceWorkerCounts is a model used by Loom operations.
+type KnowledgeSourceWorkerCounts = wire.KnowledgeSourceWorkerCounts
+
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
+
+// KnowledgeSourceWorkerItem is a model used by Loom operations.
+type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
 // KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
 type KnowledgeSourceWorkerPreviewInput = wire.KnowledgeSourceWorkerPreviewInput
@@ -1583,6 +1604,9 @@ type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInpu
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
 
+// KnowledgeSourceWorkerTurn is a model used by Loom operations.
+type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
+
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput = wire.KnowledgeSuitesGetInput
 
@@ -1600,6 +1624,18 @@ type KnowledgeSuitesPublishInput = wire.KnowledgeSuitesPublishInput
 
 // KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
 type KnowledgeSuitesPublishOutput = wire.KnowledgeSuitesPublishOutput
+
+// KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
+type KnowledgeSuitesResultsInput = wire.KnowledgeSuitesResultsInput
+
+// KnowledgeSuitesResultsOutput is the response from knowledge.suites.results.
+type KnowledgeSuitesResultsOutput = wire.KnowledgeSuitesResultsOutput
+
+// KnowledgeSuitesSubmitResultsInput is the request to knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsInput = wire.KnowledgeSuitesSubmitResultsInput
+
+// KnowledgeSuitesSubmitResultsOutput is the response from knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsOutput = wire.KnowledgeSuitesSubmitResultsOutput
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
@@ -3127,6 +3163,12 @@ type StewardshipReviewRow = wire.StewardshipReviewRow
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
+
+// SuiteCaseOutcome is a model used by Loom operations.
+type SuiteCaseOutcome = wire.SuiteCaseOutcome
+
+// SuiteCaseResult is a model used by Loom operations.
+type SuiteCaseResult = wire.SuiteCaseResult
 
 // SuiteHead is a model used by Loom operations.
 type SuiteHead = wire.SuiteHead
@@ -6213,6 +6255,25 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
 }
 
+// SourceWorkerClaim calls knowledge.source.worker.claim.
+func (s KnowledgeService) SourceWorkerClaim(ctx context.Context, in KnowledgeSourceWorkerClaimInput) (*KnowledgeSourceWorkerClaimOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerClaimOutput](s.client, ctx, "knowledge.source.worker.claim", in)
+}
+
+// SourceWorkerCommit calls knowledge.source.worker.commit.
+func (s KnowledgeService) SourceWorkerCommit(ctx context.Context, in KnowledgeSourceWorkerCommitInput) (*KnowledgeSourceWorkerCommitOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerCommitOutput](s.client, ctx, "knowledge.source.worker.commit", in)
+}
+
 // SourceWorkerAccounts calls knowledge.source.worker_accounts.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceWorkerAccounts(ctx context.Context, opts ...Option[KnowledgeSourceWorkerAccountsInput]) (*KnowledgeSourceWorkerAccountsOutput, error) {
@@ -6330,6 +6391,28 @@ func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesP
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSuitesPublishOutput](s.client, ctx, "knowledge.suites.publish", in)
+}
+
+// SuitesResults calls knowledge.suites.results.
+func (s KnowledgeService) SuitesResults(ctx context.Context, in KnowledgeSuitesResultsInput) (*KnowledgeSuitesResultsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesResultsOutput](s.client, ctx, "knowledge.suites.results", in)
+}
+
+// SuitesSubmitResults calls knowledge.suites.submit_results.
+func (s KnowledgeService) SuitesSubmitResults(ctx context.Context, in KnowledgeSuitesSubmitResultsInput) (*KnowledgeSuitesSubmitResultsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesSubmitResultsOutput](s.client, ctx, "knowledge.suites.submit_results", in)
 }
 
 // Synthesize calls knowledge.synthesize.

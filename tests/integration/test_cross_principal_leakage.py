@@ -110,6 +110,11 @@ _SKIP_OPS = {
     # ADMIN on the worker subject's own namespace; its gate is driven as tenant B in
     # test_a_viewer_of_another_namespace_sees_no_assigned_source.
     "knowledge.source.worker_assign",
+    # Writes: a claim is answered by assignment alone, a commit needs the writer role
+    # and then the assignment; their gates are driven in
+    # tests/integration/test_source_worker_turn_ch.py.
+    "knowledge.source.worker.claim",
+    "knowledge.source.worker.commit",
     "procedure.add",
     "procedure.record_run",
     "procedure.evolve",
@@ -1296,6 +1301,59 @@ def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> No
         r = _post(control_plane_url, tokens["other_org"], "memory.get", body)
         assert r.status_code in _OK_STATUSES, r.text[:200]
         assert nonce not in r.text, f"another org read a '-'-org write: {r.text[:200]}"
+
+
+def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespaces(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """Own platform authority reaches a standard namespace of every org with no claim
+    or grant there (security.md, the gate, step 8); the same claims with the admin and
+    writer roles reach nothing in that org."""
+    claims = {"org": f"{seed.org}-ops", "namespaces": ["ops-home"], "subject": "leak-platform"}
+    admin = mint_test_token(roles=["platform_admin"], **claims)
+    member = mint_test_token(roles=["admin", "writer"], **claims)
+    read = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
+    r = _post(control_plane_url, member, "memory.get", read)
+    assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
+    r = _post(control_plane_url, admin, "memory.get", read)
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["found"] is True and seed.leaked(r.text), r.text[:200]
+    nonce = _canary()
+    write = {
+        "org": seed.org,
+        "namespace": f"tenant-p-{uuid.uuid4().hex[:6]}",
+        "agent": "a",
+        "memory_key": f"platform_{uuid.uuid4().hex[:6]}",
+    }
+    r = _post(control_plane_url, member, "memory.set", {**write, "value": nonce})
+    assert r.status_code == 403, r.text[:200]
+    assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
+    r = _post(control_plane_url, admin, "memory.set", {**write, "value": nonce})
+    assert r.status_code == 200, r.text[:200]
+    memory_id = r.json()["memory_id"]
+    r = _post(control_plane_url, admin, "memory.get", write)
+    assert r.status_code == 200, r.text
+    row = r.json()
+    assert row["found"] is True, r.text[:200]
+    assert (row["memory_id"], row["agent"], row["value"], row["user_id"], row["session_id"]) == (
+        memory_id,
+        "a",
+        nonce,
+        "-",
+        "-",
+    )
+    assert (row["actor"], row["source_class"], row["memory_type"]) == (
+        "process:leak-platform",
+        "asserted",
+        "semantic",
+    )
+    # The first write registered the name with no owner: it is the other org's to own.
+    where = {"org": seed.org, "namespace": write["namespace"]}
+    r = _post(control_plane_url, admin, "namespace.get", where)
+    assert r.status_code == 200, r.text[:200]
+    got = r.json()
+    assert (got["found"], got["owner_email"], got["active"]) == (True, "", True), r.text[:300]
+    assert "auto-registered" in got["tags"], r.text[:300]
 
 
 def test_error_bodies_do_not_echo_canaries(control_plane_url, seed, tokens) -> None:

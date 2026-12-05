@@ -197,3 +197,16 @@ A publish that lost to a newer revision answers 200 with `conflict: true` and wr
 nothing, so a job checks the answer, as the last command does. In Python the calls are
 `await agent.client.knowledge.suites_list()`, `.suites_get({"suite": "finance"})` and
 `.suites_publish({...})`.
+
+An evaluation job records how the suite's cases went for one proposed content, and a
+reviewer reads the state of that content
+([record results](../features/regression-suites.md#record-results-from-a-runner)):
+
+```console
+$ loom call knowledge.suites.submit_results --data @results.json | jq -e '.state == "satisfied"'
+$ loom call knowledge.suites.results memory_key=billing/refund-window content_sha256=<hash>
+```
+
+An answered submit exits 0 whatever the state, so a job checks `.state`, as the first
+command does. In Python the calls are `.suites_submit_results({...})` and
+`.suites_results({...})`.

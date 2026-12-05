@@ -88,6 +88,7 @@
  "extraction_queue_max_attempts",
  "extraction_queue_max_batches_per_pass",
  "extraction_queue_namespace_concurrency",
+ "extraction_queue_prompt_cache_ttl",
  "identity_provider_timeout_s",
  "insights_agents_connected_ttl_s",
  "knowledge_bm25_corpus_ttl_s",
