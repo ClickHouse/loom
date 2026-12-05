@@ -441,6 +441,51 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
+### Who reads a source's copies
+
+Who reads an imported copy depends on the source, not only on the namespace or
+collection it is registered on. Every entry of `knowledge.source.list`,
+`knowledge.source.inspect` and every `knowledge.source.add` answer, a dry run's too,
+states it in `access_rule`, as codes:
+
+| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                               |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential.                                                                                                                                              |
+| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
+| `owner_only`                | At most the source's owner: a connected `notion` source.                                                                                                                                                                                                                           |
+| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
+| `not_stated`                | The answer does not say. It never means nobody: a worker source's readers follow from its registration, and a source another build wrote may be served by that build.                                                                                                              |
+
+- `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
+  so no reader can be checked) or `mirrored_sources_off`
+  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, which stops every connected and
+  crawl source).
+- `limits`, on a `source_permission_checked` source, name the provider's shares the
+  check does not follow: `groups_not_expanded` (a share to a group admits nobody),
+  `selected_groups_only` (a share to a group admits its members only when the crawl
+  selects that group) and `link_shares_not_read` (a share to anyone with the link admits
+  nobody).
+- `stores_copy`: whether the source stores copies of what it reads; `null` when the
+  policy is `not_stated`. It stays `true` on an `unavailable` source, whose copies are
+  kept and not served. A connected source's owner also gets live results from the
+  provider in their own searches.
+- `later_matches`: whether a later sync pass may bring in documents the items do not
+  name now. `false` when every item of a `gdrive` source is one `file`; `true` for a
+  folder, shared drive, filter, page, database or project, and for a `recording` source,
+  which list a set on each pass. `null` when the policy is `not_stated`, and for a
+  caller who is not shown the items: a reader who is not a connected source's owner gets
+  the other four fields.
+
+A sign-in session, and a personal token that reads as its creator, read as that person.
+A service account's token, an agent's token and a request on behalf of someone read as
+nobody, and get only what the provider shares with anyone.
+
+A server that does not state the rule answers no `access_rule`; read that as
+`not_stated`. A caller without the viewer role on the namespace or collection gets the
+refusal a collection that does not exist gives, and a refused `add` answers no rule.
+`loom knowledge source list` and `loom knowledge source add --dry-run` print the answer
+whole, and `loom call knowledge.source.inspect` reads one source.
+
 ### Syncing a source
 
 Every `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` (default 900) the worker first

@@ -4784,6 +4784,14 @@ export interface KnowledgeSourceProbe {
   sampled?: boolean;
 }
 
+export interface KnowledgeSourceAccessRule {
+  reader_policy: string;
+  reason?: string;
+  stores_copy?: boolean | null;
+  later_matches?: boolean | null;
+  limits?: string[];
+}
+
 export interface KnowledgeSourceAddOutput {
   crawl_proof?: KnowledgeSourceCrawlProof | null;
   name: string;
@@ -4794,6 +4802,7 @@ export interface KnowledgeSourceAddOutput {
   config?: Record<string, unknown>;
   probe?: KnowledgeSourceProbe;
   dry_run?: boolean;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -4867,6 +4876,7 @@ export interface KnowledgeSourceInspectOutput {
   created_at?: string;
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -4890,6 +4900,7 @@ export interface KnowledgeSourceEntry {
   created_by?: string;
   created_at?: string;
   sync?: KnowledgeSourceSync;
+  access_rule?: KnowledgeSourceAccessRule | null;
 }
 
 export interface KnowledgeSourceListOutput {

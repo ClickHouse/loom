@@ -1451,6 +1451,9 @@ type KnowledgeSearchInput = wire.KnowledgeSearchInput
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput = wire.KnowledgeSearchOutput
 
+// KnowledgeSourceAccessRule is a model used by Loom operations.
+type KnowledgeSourceAccessRule = wire.KnowledgeSourceAccessRule
+
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
 type KnowledgeSourceAddInput = wire.KnowledgeSourceAddInput
 

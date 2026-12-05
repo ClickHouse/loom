@@ -771,6 +771,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the credential found. |
 | `dry_run` | `bool` | True when the call only probed. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 
 ## `knowledge.source.check`
 
@@ -798,7 +799,7 @@ Probe a registered document source with its stored credential or its owner's con
 
 ## `knowledge.source.inspect`
 
-One registered document source: its items, its sync state and the documents it wrote (the 200 most recently ingested).
+One document source: its items, sync state, documents and who reads its copies.
 
 `POST /v1/knowledge.source.inspect` · MCP `loom_knowledge_source_inspect` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -824,10 +825,11 @@ One registered document source: its items, its sync state and the documents it w
 | `created_at` | `str` | When it was added, ISO UTC. |
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 
 ## `knowledge.source.list`
 
-The document sources registered on a namespace, with each one's sync state.
+A namespace's document sources, each with its sync state and who reads its copies.
 
 `POST /v1/knowledge.source.list` · MCP `loom_knowledge_source_list` · role `viewer` · read · not listed under the MCP `all` toolset
 

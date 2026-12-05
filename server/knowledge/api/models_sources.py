@@ -100,6 +100,34 @@ class KnowledgeSourceSync(BaseModel):
     extract_error: str = ""
 
 
+class KnowledgeSourceAccessRule(BaseModel):
+    """Who reads the copies a source stores, as codes each surface words
+    (docs/features/knowledge.md, Who reads a source's copies)."""
+
+    # `collection_wide`: every reader of the namespace or collection reads every copy,
+    # whatever the provider permits; `source_permission_checked`: at most a reader of
+    # the place whom the provider's permissions, as the last complete listing read them,
+    # admit, while that listing is current; `owner_only`: at most the source's owner;
+    # `unavailable`: nobody, for `reason`; `not_stated`: this answer does not say, which
+    # never means nobody. A client reads a code it does not know as `not_stated`.
+    reader_policy: str
+    # Why nobody reads an `unavailable` source's copies: `auth_off` (the deployment
+    # requires no sign-in, so no reader can be checked) or `mirrored_sources_off`
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off); '' for another policy.
+    reason: str = ""
+    # Whether the source stores copies of what it reads; None when `not_stated`.
+    stores_copy: bool | None = None
+    # Whether a later pass may bring in documents the items do not name now: false when
+    # every item of a gdrive source is one file, true for any other items; None when the
+    # caller is not shown the items, or when `not_stated`.
+    later_matches: bool | None = None
+    # The provider's shares the permission check does not follow: `groups_not_expanded`
+    # (a share to a group admits nobody), `selected_groups_only` (a share to a group
+    # admits its members only when the crawl selects the group), `link_shares_not_read`
+    # (a share to anyone with the link admits nobody); [] when none.
+    limits: list[str] = Field(default_factory=list)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -136,12 +164,13 @@ class KnowledgeSourceEntry(BaseModel):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
 
 
 class KnowledgeSourceListInput(BaseModel):
-    """The document sources registered on a namespace, with each one's sync
-    state. Any reader of the namespace may list them; the credential
-    is never returned."""
+    """A namespace's document sources, each with its sync state and who reads its copies.
+    Any reader of the namespace may list them; the credential is never returned."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the sources live in.")
@@ -316,6 +345,8 @@ class KnowledgeSourceAddOutput(BaseModel):
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
     # True when the call only probed.
     dry_run: bool = False
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
@@ -427,9 +458,9 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
 
 
 class KnowledgeSourceInspectInput(BaseModel):
-    """One registered document source: its items, its sync state and the
-    documents it wrote (the 200 most recently ingested). Any reader of the
-    namespace may; the credential is never returned."""
+    """One document source: its items, sync state, documents and who reads its copies.
+    The documents are the 200 most recently ingested. Any reader of the namespace may;
+    the credential is never returned."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -479,6 +510,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
     # The source's live documents, most recently ingested first, at most 200.
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
 
 
 class KnowledgeSourceCheckInput(BaseModel):
