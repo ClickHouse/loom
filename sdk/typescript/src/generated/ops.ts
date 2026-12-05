@@ -9271,11 +9271,24 @@ export interface OpsIncident {
   age_s?: number | null;
 }
 
+export interface OpsIncidentSources {
+  failing?: number;
+  sample?: OpsFailingSource[];
+  read?: "read" | "not_permitted" | "unread";
+}
+
+export interface OpsFailingSource {
+  namespace: string;
+  name: string;
+  status: string;
+}
+
 export interface OpsIncidentsOutput {
   status: "ok" | "degraded";
   incidents?: OpsIncident[];
   window_minutes: number;
   requests: "read" | "not_permitted" | "unread";
+  sources?: OpsIncidentSources;
 }
 
 export interface OpsProjectionFailuresListInput {
