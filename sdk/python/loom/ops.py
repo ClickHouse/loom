@@ -8565,6 +8565,7 @@ class CodeTestGateOutput(TypedDict, total=False):
     touched_symbols: NotRequired[list[dict[str, Any]]]
     obligations: NotRequired[bool]
     tests_total: NotRequired[int]
+    must_run_total: NotRequired[int]
     tests_unnamed: NotRequired[int]
     untested_total: NotRequired[int]
     unlinked_total: NotRequired[int]

@@ -147,6 +147,44 @@ async def test_anthropic_client_passes_the_split_to_the_ledger(
     assert span["cache_write_5m_tokens"] == 200 and span["cache_write_1h_tokens"] == 100
 
 
+@pytest.mark.parametrize(
+    ("usage", "asked", "dollars"),
+    [
+        # The reply names the split: a 1-hour write at $4 per million tokens.
+        ({"cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}}, "1h", 4.0),
+        # A gateway that drops the split: the write has the lifetime the request asked for.
+        ({}, "1h", 4.0),
+        ({}, "5m", 2.5),
+        # A gateway that keeps the object and drops its counts: the same.
+        ({"cache_creation": {}}, "1h", 4.0),
+        # The provider kept the prefix five minutes whatever was asked: billed as it reports.
+        ({"cache_creation": {"ephemeral_5m_input_tokens": 1_000_000}}, "1h", 2.5),
+    ],
+)
+async def test_a_cache_write_is_billed_at_the_lifetime_it_was_written_with(
+    monkeypatch: pytest.MonkeyPatch, usage: dict, asked: str, dollars: float
+) -> None:
+    from server.llm import anthropic as anthropic_mod
+    from server.llm import traits
+
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    data = {
+        "content": [{"type": "text", "text": "hi"}],
+        "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 1_000_000,
+            **usage,
+        },
+    }
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: _StubHTTP(data))
+    acc = cost.begin_op()
+    with anthropic_mod.cache_ttl(asked):
+        await anthropic_mod.AnthropicLLMClient(model="claude-sonnet-5-5").complete("sys", "user")
+    assert acc.cost_usd == pytest.approx(dollars)
+
+
 async def test_openai_client_passes_the_cached_share_to_the_ledger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
