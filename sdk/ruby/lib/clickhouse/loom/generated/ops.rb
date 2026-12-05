@@ -1069,7 +1069,7 @@ module ClickHouse
       # The `curator.*` operations.
       class CuratorOps < OpGroup
         # `curator.status` (admin, writes, Idempotency-Key, experimental).
-        # Report a namespace's proposal queue and the facts that need a second look.
+        # Report what in a namespace needs a person and what its sessions start with.
         # Required: org, namespace.
         def status(body = nil, request_options: nil, **fields)
           call_op("curator.status", body, fields, request_options)
