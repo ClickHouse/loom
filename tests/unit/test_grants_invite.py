@@ -872,13 +872,8 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
         ("admin-ann", False, "", "", "admin-ann"),
         ("sa:ann-7f3a2b", True, "admin-ann", "", "admin-ann"),  # a delegated token: its creator
         ("admin-ann", True, "", "gateway", "admin-ann"),  # a trusted caller on her behalf
-        (
-            "bob",
-            True,
-            "admin-ann",
-            "gateway",
-            "admin-ann",
-        ),  # a delegated trusted caller: its creator
+        # A delegated trusted caller: its creator.
+        ("bob", True, "admin-ann", "gateway", "admin-ann"),
         ("ci-bot", True, "", "", ""),  # a service account acting as itself, prefix or not
         ("sa:bot-7f3a2b", True, "", "", ""),
         ("user:42", False, "", "", ""),
