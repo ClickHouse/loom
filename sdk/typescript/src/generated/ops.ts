@@ -6316,6 +6316,64 @@ export interface MemoryConsolidateOutput {
   tokens_out?: number;
 }
 
+export interface MemoryCopyRuleDeleteInput {
+  org: string;
+  namespace: string;
+  rule_id: string;
+}
+
+export interface MemoryCopyRuleDeleteOutput {
+  rule_id: string;
+  deleted: boolean;
+}
+
+export interface MemoryCopyRuleListInput {
+  org: string;
+  namespace: string;
+  rule_id?: string | null;
+}
+
+export interface CopyRule {
+  rule_id: string;
+  from_namespace: string;
+  conditions: Record<string, unknown>;
+  enabled: boolean;
+  revision: number;
+  owner: string;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+  readable?: boolean;
+}
+
+export interface MemoryCopyRuleListOutput {
+  rules?: CopyRule[];
+}
+
+export interface CopyRuleConditions {
+  memory_type?: string | null;
+  key_prefix?: string | null;
+  tags_all?: string[];
+  tags_any?: string[];
+  pinned?: true | null;
+  verified?: true | null;
+  updated_within_days?: number | null;
+  agent?: string | null;
+}
+
+export interface MemoryCopyRuleSetInput {
+  org: string;
+  namespace: string;
+  rule_id: string;
+  from_namespace: string;
+  conditions: CopyRuleConditions;
+  enabled?: boolean;
+}
+
+export interface MemoryCopyRuleSetOutput {
+  rule: CopyRule;
+  revised: boolean;
+}
+
 export interface MemoryCopyToInput {
   /** Org (source and target share it). */
   from_org: string;
@@ -9577,6 +9635,8 @@ export interface WorklistItem {
   last_served_at: string | null;
   used_count: number;
   harm_count: number;
+  verified_by?: string;
+  verified_at?: string | null;
 }
 
 export interface NamespaceWorklistOutput {
@@ -12097,6 +12157,9 @@ export type OpName =
   | "memory.bulk_set"
   | "memory.clear"
   | "memory.consolidate"
+  | "memory.copy_rule.delete"
+  | "memory.copy_rule.list"
+  | "memory.copy_rule.set"
   | "memory.copy_to"
   | "memory.cross_promote"
   | "memory.dedup_collapse"
@@ -12509,6 +12572,9 @@ export interface OpMap {
   "memory.bulk_set": { input: MemoryBulkSetInput; output: MemoryBulkSetOutput };
   "memory.clear": { input: MemoryClearInput; output: MemoryClearOutput };
   "memory.consolidate": { input: MemoryConsolidateInput; output: MemoryConsolidateOutput };
+  "memory.copy_rule.delete": { input: MemoryCopyRuleDeleteInput; output: MemoryCopyRuleDeleteOutput };
+  "memory.copy_rule.list": { input: MemoryCopyRuleListInput; output: MemoryCopyRuleListOutput };
+  "memory.copy_rule.set": { input: MemoryCopyRuleSetInput; output: MemoryCopyRuleSetOutput };
   "memory.copy_to": { input: MemoryCopyToInput; output: MemoryCopyToOutput };
   "memory.cross_promote": { input: MemoryCrossPromoteInput; output: MemoryCrossPromoteOutput };
   "memory.dedup_collapse": { input: MemoryDedupCollapseInput; output: MemoryDedupCollapseOutput };
@@ -12921,6 +12987,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
+  { name: "memory.copy_rule.delete", group: "memory", method: "copyRuleDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "memory.copy_rule.list", group: "memory", method: "copyRuleList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "memory.copy_rule.set", group: "memory", method: "copyRuleSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_to", group: "memory", method: "copyTo", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.cross_promote", group: "memory", method: "crossPromote", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.dedup_collapse", group: "memory", method: "dedupCollapse", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
@@ -13132,4 +13201,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 409;
+export const GENERATED_OP_COUNT = 412;

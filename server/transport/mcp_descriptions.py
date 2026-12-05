@@ -927,6 +927,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
     ),
+    "memory.copy_rule.list": (
+        "List the namespace's copy rules: saved criteria for copying memories "
+        "into it from another namespace of the org. Each carries its source "
+        "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
+        "is `enabled`; `readable: false` marks conditions this server cannot "
+        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+    ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
         "per key. `approved_sha256` maps each key to the `content_sha256` of "
@@ -1964,8 +1971,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, then proposals), each kind's most served key first. Items "
-        "name the row and its served reads over `window_days`, never its value; a kind "
+        "by kind (conflicts, proposals, then rows whose verification went stale), each "
+        "kind's most served key first. Items name the row, who verified it and its served "
+        "reads over `window_days`, never its value; a kind "
         "gives its total, why its rows wait, and the op and role that settle them "
         "(`settle_op`, `settle_role`). `served_recorded: false`: the namespace recorded no "
         "served read, so the order is by last write."
@@ -2351,11 +2359,12 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # offers no limit and sends the reader to each kind's count.
     "namespace.worklist": (
         "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, then proposals): each kind's `total`, why its rows wait and "
-        "the role that settles them (`settle_role`), then at most five of its rows, the "
-        "most served key first. A kind is listed whole only when its `truncated` is false. "
-        "Items name the row and its key's served reads over `window_days`, never its "
-        "value. `served_recorded: false`: the namespace recorded no served read, so the "
+        "by kind (conflicts, proposals, then rows whose verification went stale): each "
+        "kind's `total`, why its rows wait and the role that settles them (`settle_role`), "
+        "then at most five of its rows, the most served key first. A kind is listed whole "
+        "only when its `truncated` is false. Items name the row, who verified it and its "
+        "key's served reads over `window_days`, never its value. "
+        "`served_recorded: false`: the namespace recorded no served read, so the "
         "order is by last write; it does not say that nothing was read."
     ),
     "namespace.guide_get": (
