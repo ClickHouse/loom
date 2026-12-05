@@ -356,8 +356,9 @@ module ClickHouse
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
         "session.brief_save" => OpSpec.new("session.brief_save", "session", "brief_save", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key project repo branch head_sha checkout trigger events sections event_cursor if_revision use_llm].freeze, %w[org namespace agent].freeze),
         "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files].freeze, %w[org namespace files].freeze),
-        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path].freeze, %w[org namespace name].freeze),
-        "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[org namespace kind query limit cursor count_only].freeze, %w[org namespace].freeze),
+        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history].freeze, %w[org namespace name].freeze),
+        "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[org namespace namespace_scope kind state open_draft_only query limit cursor count_only].freeze, %w[org namespace].freeze),
+        "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[org namespace files expected_revision note source source_class].freeze, %w[org namespace files].freeze),
         "task.accept" => OpSpec.new("task.accept", "task", "accept", false, false, "writer", "experimental", %w[org namespace agent task_id priority constraints note].freeze, %w[org namespace task_id].freeze),
         "task.block" => OpSpec.new("task.block", "task", "block", false, false, "writer", "experimental", %w[org namespace agent task_id fence reason blocked_on].freeze, %w[org namespace task_id fence reason].freeze),
         "task.cancel" => OpSpec.new("task.cancel", "task", "cancel", false, false, "writer", "experimental", %w[org namespace agent task_id reason fence].freeze, %w[org namespace task_id reason].freeze),
@@ -2771,10 +2772,17 @@ module ClickHouse
         end
 
         # `skill.list` (viewer, read-only, experimental).
-        # List the skills this server holds: the ones built into its image.
+        # List skills: the ones the caller's namespaces hold, then the ones built into the
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("skill.list", body, fields, request_options)
+        end
+
+        # `skill.save` (writer, writes, Idempotency-Key, experimental).
+        # Save a skill folder as the next draft revision of the namespace's skill.
+        # Required: org, namespace, files.
+        def save(body = nil, request_options: nil, **fields)
+          call_op("skill.save", body, fields, request_options)
         end
       end
 

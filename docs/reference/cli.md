@@ -380,7 +380,7 @@ python scripts/codegen/docs_reference.py
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. |  |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
 | `loom curator` | Report what in a namespace needs a person, and set its curator mode (`loom curator --help`). |  |
-| `loom skill` | List and read the server's skills, and check a skill folder (`loom skill --help`). |  |
+| `loom skill` | List and read the server's skills, check a skill folder, and save one as a draft (`loom skill --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

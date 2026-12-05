@@ -365,37 +365,79 @@ operations a person would call (collection, grant, profile approval, account enr
 preview and registration), with a test client that declares session protection, and runs a
 fixed number of sync passes in its own process.
 
+The `orgs` input (1 to 16, default 1) spreads the run over that many orgs, all served by the
+one worker: each of its two profiles permits every org, and the routes file provisions both
+profiles for each org, so the worker's `concurrent_per_org` limits each org's reads apart
+from the others'. The driver sets up each org as its own administrator would, with
+`collections` collections and an owner for each, and source `i` lives in org `i % orgs`.
+Within its org a source takes the collection, mode and profile that source `i // orgs` of a
+one-org run would. The driver's check of the copy and turn concurrencies against
+`concurrent_per_org` holds for each org, since their product bounds a pass's requests over
+all the orgs together.
+
+The `registered` input adds that many registrations beyond `sources`, so a run can hold more
+registered sources than it copies. Each is the row `knowledge.source.worker_register`
+writes, built with the same encoder and written with the same store call after the same
+selection check, without the preview proof and the operation's other checks (the driver's
+own quota check stands in for the quota one), so thousands fit a run's setup time. Extra
+registration `j` lives in org `j % orgs` and collection `(j // orgs) % collections`, under
+that collection's owner, and copies the worker, profile, account and generations of the
+source registered there first, so it needs at least one source for each collection of each
+org. Each is a `live` registration: active and counted against its collection's source
+quotas, but one the sync keeps no copy of, so a pass reads it in its source scan and drops
+it before any lease, state read or worker request. A person can register a live source
+through the same operations; no operation pauses a worker registration. The `sources`
+registrations go through the full setup and are the eligible ones. The driver refuses a run
+that would put a collection past the lesser of
+`LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` and
+`LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON` (2,000 in the workflow), so a large
+`registered` needs enough `collections` and `orgs` together.
+
 Dispatch it from the Actions tab, or with
 `gh workflow run mcp-source-worker-capacity.yml -f sources=200 -f resources=20`. The
-inputs set the number of sources, resources per source, collections and passes, the time
-between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
+inputs set the number of sources, resources per source, orgs, collections in each org and
+passes, the time between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the
 `selected_refresh` sources, the upstream and credential latencies, the worker's read
-limits, `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` (default 2, which the workflow's
-default `worker_concurrent_per_org` of 4 leaves room for; the driver refuses a value above
-the worker's `concurrent_per_org` and records it in `environment.loom`) and the faults
+limits, `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` (default 2) and
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY` (default 1), whose product the workflow's
+default `worker_concurrent_per_org` of 4 leaves room for (the driver refuses a product above
+the worker's `concurrent_per_org` and records both in `environment.loom`), and the faults
 (resources whose upstream denies the read, returns an empty document, stalls past the read
 deadline, answers 503 or answers slowly). The faults go on after the first pass at whose
 end every faulted resource holds a stored copy, so each one reaches a copy the sync keeps;
 `run.faults_on_after_pass` names that pass, or is `null` when they never went on. The
 defaults shorten the stale window and the pass bound so a run reaches both within its time
-limit. The measuring step has 75 minutes, 15 of them kept for setup, so the driver refuses
-a run whose passes times the time between passes exceeds 3,600 seconds. Setup that runs
-past its 15 minutes stops the run as a harness error. A pass that runs past
-`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is cancelled and recorded as timed out, and
-no pass starts when one more such bound would end past the step, less a minute for the
-last write; `run.stopped` reads `setup_time` or `step_time` when the run stopped early and
-`run.passes_run` how many passes ran. The workflow also sets
-`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the server's own
-sync is off, but a turn reads the setting to decide when a copy that keeps answering
-`unsupported` is retired.
+limit. The measuring step has 75 minutes, of which `setup_allowance` (900 seconds by
+default) is kept for setup and seeding together, so the driver refuses a run whose passes
+times the time between passes plus `setup_allowance` exceeds 4,500 seconds, and one whose
+`setup_allowance` plus `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` exceeds 4,410 seconds
+(the step less a minute for the last write and 30 seconds for the first pass to start), so
+that setup leaves room for a pass: at most 4,230 seconds at the least pass bound of 180.
+Setup that runs past its allowance, or past the time that leaves that room, stops the run as
+a harness error. A pass that runs past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is
+cancelled and recorded as timed out, and no pass starts when one more such bound would end
+past the step, less a minute for the last write; `run.stopped` reads `setup_time` or
+`step_time` when the run stopped early and `run.passes_run` how many passes ran. The
+workflow also sets `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the
+server's own sync is off, but a turn reads the setting to decide when a copy that keeps
+answering `unsupported` is retired.
 
 The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
-with the server, fixture and ClickHouse logs. The driver writes the file before setup,
-after setup and after every pass, each time replacing it whole, so a run stopped by the
-step's limit keeps what it finished. Each pass carries:
+with the server, fixture and ClickHouse logs. The driver writes the file before setup, after
+setup and after every pass, each time replacing it whole, so a run stopped by the step's
+limit keeps what it finished. `setup` counts what the registry holds once seeding ends, read
+as a pass reads it: `registered`, every active registration; `eligible`, those the sync
+copies; `ineligible`, the extra ones, in `ineligible_mode` (`live`); and `seeding_seconds`,
+the time to write and count them. Its `seconds` covers setup and seeding together, so
+`seeding_seconds` is a part of it. `by_org` holds each org's `registered` and `eligible`
+counts. The driver refuses a run whose counts in any org are not the planned ones. Each pass
+carries:
 
+- `scan`: the pass's read of every active source (`seconds`, and the `rows` it read) and
+  its choice of the sources it syncs from them (`select_seconds`, and the `usable` sources
+  it kept), which is what the registrations no pass serves cost it.
 - `errors`: the pass's failed source turns, which a fault can cause and the pass records
   in its own result. They are figures, not harness errors.
 - `timed_out`: the pass ran past its bound and was cancelled; its `errors` reads 0, and the
@@ -420,7 +462,8 @@ step's limit keeps what it finished. Each pass carries:
   or the pass timed out. `cut`: a pass with a source not reached or a marked turn.
 - `listing`: sources whose recorded listing is younger than the stale window at the end of
   the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
-  sources served at the previous pass and not at this one.
+  sources served at the previous pass and not at this one. `by_org` holds the `served`,
+  `unserved` and `never` counts of each org's sources.
 - `overloaded` and `worker.status_429`: refusals for lack of a slot, as Loom saw them and
   as the worker answered them, with the worker's own request counts and durations by
   route. A timed-out pass's last worker request may count in the next pass's `worker`
@@ -429,9 +472,9 @@ step's limit keeps what it finished. Each pass carries:
 `totals` sums the counts over the passes (`confirmed`, `errors`, `written`, `retired`,
 `overloaded`, `worker_429`, `pass_bound_marks`, `passes_cut`, `sources_not_reached`,
 `lapses` and the `outcomes` of every request), with percentiles over every pass for
-`copy_latency_ms`, `check_latency_ms`, `turn_seconds` and `worker_latency_ms`. `run`
-counts the timed-out passes in `timed_out_passes` and names the pass after which the
-faults went on in `faults_on_after_pass`.
+`copy_latency_ms`, `check_latency_ms`, `turn_seconds`, `worker_latency_ms`, `scan_seconds`
+and `select_seconds`. `run` counts the timed-out passes in `timed_out_passes` and names the
+pass after which the faults went on in `faults_on_after_pass`.
 
 The driver exits 1 only for a harness error, which `harness_errors` names; the figures
 never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.

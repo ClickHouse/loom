@@ -68,6 +68,18 @@ async def test_each_channel_holds_the_copy_concurrency_in_its_sync_share(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_the_sync_share_holds_every_turn_in_flight_at_once(monkeypatch) -> None:
+    # Each worker turn running at once sends up to the copy concurrency on one channel.
+    monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 3)
+    monkeypatch.setattr(settings, "knowledge_source_worker_turn_concurrency", 4)
+    route = _route()
+    async with open_worker_routes((route,)) as routes:
+        channel = routes.get(route.worker_id)
+        assert channel is not None
+        assert channel._slots["sync"] == 12
+
+
+@pytest.mark.asyncio
 async def test_routes_reject_duplicate_workers_and_insecure_credentials() -> None:
     route = _route()
     with pytest.raises(ValueError, match="duplicate source worker id"):

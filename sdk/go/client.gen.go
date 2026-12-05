@@ -2993,6 +2993,9 @@ type SkillCheckInput = wire.SkillCheckInput
 // SkillCheckOutput is the response from skill.check.
 type SkillCheckOutput = wire.SkillCheckOutput
 
+// SkillCurrent is a model used by Loom operations.
+type SkillCurrent = wire.SkillCurrent
+
 // SkillFile is a model used by Loom operations.
 type SkillFile = wire.SkillFile
 
@@ -3005,6 +3008,9 @@ type SkillGetInput = wire.SkillGetInput
 // SkillGetOutput is the response from skill.get.
 type SkillGetOutput = wire.SkillGetOutput
 
+// SkillHistoryEntry is a model used by Loom operations.
+type SkillHistoryEntry = wire.SkillHistoryEntry
+
 // SkillListInput is the request to skill.list.
 type SkillListInput = wire.SkillListInput
 
@@ -3014,6 +3020,9 @@ type SkillListOutput = wire.SkillListOutput
 // SkillNote is a model used by Loom operations.
 type SkillNote = wire.SkillNote
 
+// SkillOpenDraft is a model used by Loom operations.
+type SkillOpenDraft = wire.SkillOpenDraft
+
 // SkillOperation is a model used by Loom operations.
 type SkillOperation = wire.SkillOperation
 
@@ -3022,6 +3031,12 @@ type SkillOrigin = wire.SkillOrigin
 
 // SkillRow is a model used by Loom operations.
 type SkillRow = wire.SkillRow
+
+// SkillSaveInput is the request to skill.save.
+type SkillSaveInput = wire.SkillSaveInput
+
+// SkillSaveOutput is the response from skill.save.
+type SkillSaveOutput = wire.SkillSaveOutput
 
 // SkillSource is a model used by Loom operations.
 type SkillSource = wire.SkillSource
@@ -8530,6 +8545,17 @@ func (s SkillService) List(ctx context.Context, opts ...Option[SkillListInput]) 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillListOutput](s.client, ctx, "skill.list", in)
+}
+
+// Save calls skill.save.
+func (s SkillService) Save(ctx context.Context, in SkillSaveInput) (*SkillSaveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillSaveOutput](s.client, ctx, "skill.save", in)
 }
 
 // Accept calls task.accept.

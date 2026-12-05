@@ -39,7 +39,6 @@ reads `owner_inactive`, as for a connected source whose owner left."""
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import functools
 from datetime import UTC, datetime, timedelta
@@ -51,6 +50,7 @@ from server.core.errors import ValidationError
 from server.knowledge.app import connected_accounts, mirrors, private_sync
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.in_flight import InFlight
 from server.knowledge.app.mcp_worker_authority import (
     CurrentRead,
     ReaderStanding,
@@ -538,82 +538,22 @@ async def _sync_copies(
     await _vouch(src, directory, copies, run, result)
 
 
-class _Visits:
-    """The turn's worker requests in flight, at most `limit` at once."""
-
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.running: set[asyncio.Task[None]] = set()
-        self.error: BaseException | None = None  # an error a request raised, a stop first
-
-    async def settle(self, until: int) -> None:
-        """Take the outcome of every finished request, waiting until at most `until` are
-        still in flight."""
-        while True:
-            for task in [t for t in self.running if t.done()]:
-                self.running.discard(task)
-                if task.cancelled():
-                    continue
-                if (error := task.exception()) is not None and _outranks(error, self.error):
-                    self.error = error
-            if len(self.running) <= until:
-                return
-            await asyncio.wait(self.running, return_when=asyncio.FIRST_COMPLETED)
-
-    async def cancel(self) -> None:
-        """Cancel every request in flight and wait until each has stopped."""
-        for task in self.running:
-            task.cancel()
-        if self.running:
-            await asyncio.wait(self.running)
-        for task in self.running:
-            # A request that raised just before the cancel: read its error so it is not
-            # reported as never retrieved; the cancel is what ends the turn.
-            if not task.cancelled():
-                task.exception()
-        self.running.clear()
-
-    async def finish(self) -> None:
-        """Wait for the requests still in flight, or cancel them when the wait is cancelled,
-        so none outlives the turn."""
-        try:
-            await self.settle(0)
-        except asyncio.CancelledError:
-            await self.cancel()
-            raise
-
-
-def _outranks(error: BaseException, kept: BaseException | None) -> bool:
-    """Whether `error` replaces the one a turn keeps: only a stop (`PassStopped`, not an
-    `Exception`) replaces an ordinary error, which the pass must see rather than record as
-    a failed turn. Among ordinary errors the turn keeps whichever it took first."""
-    return kept is None or (isinstance(kept, Exception) and not isinstance(error, Exception))
-
-
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
     """Visit the due resources, `knowledge_source_worker_copy_concurrency` at once. Once a
     request ends the turn, raises, or the pass is out of time or stopped, no new one starts;
     those in flight finish and their answers apply before the turn goes on or the error is
     raised. After a stop they write nothing: each write and retirement checks it first."""
-    visits = _Visits(settings.knowledge_source_worker_copy_concurrency)
-    try:
-        await _start_due(work, due, now, visits)
-    except asyncio.CancelledError:
-        await visits.cancel()
-        raise
-    finally:
-        await visits.finish()
-    if visits.error is not None:
-        raise visits.error
+    visits = InFlight(settings.knowledge_source_worker_copy_concurrency)
+    await visits.run(functools.partial(_start_due, work, due, now))
 
 
-async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: _Visits) -> None:
+async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: InFlight) -> None:
     # Every resource without a copy first, then the stored copies by oldest confirmation,
     # so a turn the bound cuts leaves the newest confirmations for later.
     due.sort(key=lambda c: (c.stored, str(c.entry.get("verified_at") or "")))
     result = work.result
     for copy in due:
-        await visits.settle(visits.limit - 1)
+        await visits.room()
         if result.status != "ok" or visits.error is not None:
             return
         if work.run.budget.exhausted():
@@ -621,7 +561,7 @@ async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: _Visi
             return
         pass_context.check_stop()
         result.documents_seen += 1
-        visits.running.add(asyncio.create_task(work.visit(copy, now)))
+        visits.start(work.visit(copy, now))
 
 
 def _keep(result: sync.TurnResult, copies: list[_Copy]) -> None:

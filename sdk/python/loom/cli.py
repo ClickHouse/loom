@@ -18,9 +18,9 @@ block to put above it (`loom pointers --help`).
 `loom curator status` reports a namespace's proposal queue and the facts that need a
 second look (`loom curator --help`).
 
-`loom skill list` and `loom skill show` read the skills the server holds, and
-`loom skill check <dir>` checks a skill folder against the server's package rules
-(`loom skill --help`).
+`loom skill list` and `loom skill show` read the skills the server holds,
+`loom skill check <dir>` checks a skill folder against the server's package rules, and
+`loom skill save <dir>` saves one as a namespace's draft (`loom skill --help`).
 
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as

@@ -28,6 +28,21 @@ export interface KnowledgeSourceSync {
   error: string;
 }
 
+/** Who reads the copies a source stores, as the server states it in codes. A later server
+ *  may send a code this dashboard does not know; `accessRuleWords` words each. */
+export interface AccessRule {
+  reader_policy: string;
+  /** Why nobody reads an `unavailable` source's copies; "" for another policy. */
+  reason?: string;
+  /** Whether the source stores copies; null when the server does not say. */
+  stores_copy?: boolean | null;
+  /** Whether a later pass may import documents the items do not name now; null when the
+   *  server does not say, or does not show this caller the items. */
+  later_matches?: boolean | null;
+  /** The provider's shares the permission check does not follow. */
+  limits?: string[];
+}
+
 export interface KnowledgeSource {
   name: string;
   kind: string;
@@ -39,6 +54,8 @@ export interface KnowledgeSource {
   owned_by_caller?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
   access: string;
+  /** Who reads the source's copies; absent from an older server. */
+  access_rule?: AccessRule | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -95,6 +112,8 @@ export interface KnowledgeSourceAddResult {
   config: Record<string, unknown>;
   probe: KnowledgeSourceProbe;
   dry_run: boolean;
+  /** Who would read the source's copies; absent from an older server. */
+  access_rule?: AccessRule | null;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -122,6 +141,104 @@ export interface KnowledgeSourceSyncNowResult {
 }
 
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
+
+/** What the copy calls the place a source lives on; a collection is never a namespace. */
+export type PlaceNoun = "repository" | "namespace" | "collection";
+
+/** A source's access rule in the dashboard's words. */
+export interface AccessRuleWords {
+  /** The server stated a policy this dashboard words: Add waits for one. */
+  stated: boolean;
+  /** Who reads the copies. */
+  policy: string;
+  /** One line per share of the provider's that the permission check does not follow. */
+  limits: string[];
+  /** How a token that is no person reads; "" unless the provider's permissions decide. */
+  token: string;
+  /** Whether Loom keeps a copy; "" when the server does not say. */
+  copy: string;
+  /** Whether later matches are imported; "" when the server does not say. */
+  later: string;
+}
+
+// Maps, so a code that happens to name an object member (`toString`) has no sentence.
+const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
+  [
+    "collection_wide",
+    (noun) => `Everyone who can see this ${noun} can read the copies. The provider's permissions are not checked.`,
+  ],
+  [
+    "source_permission_checked",
+    (noun) =>
+      `Someone reads a copy only if they can see this ${noun} and the provider's permissions, as Loom last listed them, also admit them.`,
+  ],
+  ["owner_only", (noun) => `Only the source's owner reads the copies, whoever can see this ${noun}.`],
+]);
+
+const UNAVAILABLE_WORDS = new Map([
+  ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
+  [
+    "mirrored_sources_off",
+    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+  ],
+]);
+
+const LIMIT_WORDS = new Map([
+  ["groups_not_expanded", "A file shared only with a group is shown to no one through that group."],
+  ["selected_groups_only", "Only the groups this source selects, and the groups inside them, count."],
+  ["link_shares_not_read", "A file shared only by link is shown to no one through the link."],
+]);
+
+/** The policies under which the provider's permissions decide who reads a copy. */
+const PERMISSION_POLICIES = ["source_permission_checked", "owner_only"];
+
+/** The one place a rule's codes become sentences. It words only what the answer carries:
+ *  no rule, `not_stated` and a code this dashboard does not know never read as a known rule. */
+export function accessRuleWords(rule: AccessRule | null | undefined, noun: PlaceNoun): AccessRuleWords {
+  if (!rule || rule.reader_policy === "not_stated")
+    return {
+      stated: false,
+      policy: "This server does not say who can read the copies.",
+      limits: [],
+      token: "",
+      copy: "",
+      later: "",
+    };
+  const code = rule.reader_policy;
+  const known = POLICY_WORDS.get(code);
+  const policy = known
+    ? known(noun)
+    : code === "unavailable"
+      ? (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
+      : "This server states a rule this dashboard does not know.";
+  return {
+    stated: known !== undefined || code === "unavailable",
+    policy,
+    // A set: two limits this dashboard does not know share one line.
+    limits: [
+      ...new Set(
+        (rule.limits ?? []).map(
+          (limit) => LIMIT_WORDS.get(limit) ?? "This server names a limit this dashboard does not know.",
+        ),
+      ),
+    ],
+    token: PERMISSION_POLICIES.includes(code)
+      ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
+      : "",
+    copy:
+      rule.stores_copy === true
+        ? "Loom keeps a copy of each document."
+        : rule.stores_copy === false
+          ? "Read from the provider when asked; no copy is kept."
+          : "",
+    later:
+      rule.later_matches === true
+        ? "Documents that match later are imported too."
+        : rule.later_matches === false
+          ? "Only the files selected are imported."
+          : "",
+  };
+}
 
 /** Each kind by the store it reads, as the add form names it; a recording keeps its generic
  *  label, since stored ones may predate the Zoom-only provider. */
