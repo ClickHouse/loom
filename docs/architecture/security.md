@@ -320,7 +320,8 @@ authenticated call, from `gates.authorize` in both transports:
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate, except for a token holding `platform_admin` that step 8 gives no
 platform authority (a third-party client's session, or a scoped, impersonated or
-delegated token): the rollups test the role alone (below).
+delegated token): the rollups test the role alone (see the paragraph on platform
+authority below).
 
 **Why platform authority covers every namespace but a repository.** The role spans every org: the
 admin routes, the org-wide rollups (`context.reads_every_namespace`) and the collection
@@ -336,12 +337,12 @@ principal handed on, not the principal's own. A restricted namespace (step 3), a
 repository's writes, a collection and a mirror or code store keep their own rules, which
 run before step 8 or exclude it. Every other namespace is in reach, a tracker namespace
 and its sources' administration included, as they are for a `*` claim in its own org.
-A third-party client's session gets none of it: Loom gives such a session nothing that
-outlives it (it registers no bot and links no sign-in), and an admin reach over every
-org would let it grant lasting access anywhere. The collection gate (`sharing.check`)
-and the org-wide rollups (`reads_every_namespace`) are the exception: they test the role
-alone, so such a session holding `platform_admin` still administers every collection,
-grants included, and reads every org's rollups.
+A third-party client's session gets none of it: such a session registers no bot and
+links no sign-in, and an admin reach over every org would let it grant lasting access
+anywhere. The checks that test the role alone are the exception: the collection gate
+(`sharing.check`), the org-wide rollups (`reads_every_namespace`), the erasure handlers
+and the admin routes (`namespace.adopt` included) still admit such a session holding
+`platform_admin`, and the repository read authority above has no session check either.
 
 `code.repo.add` names no namespace, so no grant is read for it (a grant is per
 namespace, and step 8 has none to read) and the token's own role decides. It asks for

@@ -178,10 +178,9 @@ A call on `(org, namespace)` is allowed when:
    and acts for no other subject) covers every namespace of every org but a repository
    (a namespace with a repository entry), whatever `namespaces` names and whatever grant
    its subject holds there, as a `*` claim covers its own org's; `ns_write` still bounds
-   its writes. A third-party MCP client's OAuth session keeps its claim and grants only
-   on other namespaces; holding the role, it still reads every repository, administers
-   every collection and reads every org's rollups
-   ([the gate](../architecture/security.md#the-gate)).
+   its writes. A third-party MCP client's OAuth session gets none of this authority: it
+   keeps its claim and grants, and, holding the role, still passes every check that
+   tests the role alone ([the gate](../architecture/security.md#the-gate)).
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
