@@ -327,7 +327,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`retrieval_defaults` ({search_mode, top_k, auto_touch, "
         "include_tags, bodies, reinforcement_weight}) sets what a search "
         "that leaves those fields unset runs on this namespace; an "
-        "explicit field on the call always wins."
+        "explicit field on the call always wins. `curator_mode` (`off` or "
+        "`findings`) records whether the curator's scheduled pass reads "
+        "the namespace; a person's own namespace takes only `off`."
     ),
     "namespace.list": (
         "Enumerate every namespace the caller can see (own + granted + "
@@ -923,6 +925,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "List facts on trial (memory.set proposed=true) with the graded runs "
         "that relied on each — passes, fails — and `ready`: `accept` = enough "
         "passes for a person to review, `reject` = at the fail limit. "
+        "`advice` is `ready` with `accept` emptied by a blocker, and "
+        "`advice_reasons` says why: advice, not a decision. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`count_only` only counts."
     ),

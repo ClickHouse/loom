@@ -1,6 +1,6 @@
 # Curator status
 
-`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with.
+`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with, and [the namespace's mode](#the-namespaces-mode), which records whether a scheduled pass may read a namespace.
 
 The answer is computed on every call from rows Loom already holds. The operation stores nothing, calls no model and changes no fact: each finding names the write that applies it, for a person to run under their own name.
 
@@ -170,6 +170,36 @@ A failed statement fails the call. A repository whose grant could not be read is
 - A pin with a `used` label older than 30 days and a pin that was never labelled are listed alike.
 - The `unpin` rule reads labels and not the age of a pin. A pin younger than 30 days with no `used` label is listed like an old one, a fact pinned from a `pin` finding included: a `pin` candidate is chosen by its served days, so it can be listed under `unpin` at the next call after it is pinned.
 
+## The namespace's mode
+
+A namespace's registry row holds `curator_mode`: whether a scheduled curator pass may read the namespace. It is the namespace's choice, made by one of its admins, and it is `off` on every namespace until an admin sets it.
+
+| Mode       | Meaning                                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `off`      | No pass reads the namespace. A row that never set a mode stores an empty string, which reads as `off`.     |
+| `findings` | A pass may compute what `curator.status` reports for the namespace. It calls no model and changes no fact. |
+
+The mode records the choice and runs nothing. A pass also needs the deployment's own switch, which only the operator sets, and this build has no scheduled pass: a stored mode is read by `namespace.get` and `namespace.list` and by nothing else.
+
+| Surface      | How                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| HTTP, MCP    | `namespace.register` with `curator_mode`. A call that omits the field keeps the stored mode.                                  |
+| SDKs         | Read the row with `namespace.get`, then call `namespace.register` with its `owner_email`, its `tags` and the new mode.        |
+| Command line | `loom curator mode --namespace <namespace> off\|findings` prints that row and sends it with `--apply`.                        |
+| Dashboard    | **Settings** on the namespace, **Curator**: **Off** or **Findings only, no model**. No other save in the dialog sends a mode. |
+
+`namespace.register` takes the mode under the rule it applies to every setting: the caller is an admin of the namespace, and a restricted namespace needs a direct grant as well. It refuses:
+
+- a mode other than `off` on a person's own namespace, with 422 `PERSONAL_NAMESPACE`. The rule is the one a [document source](document-sources.md) is refused by: a name of a personal form, or a namespace claimed at signup, whose row names the namespace itself as its owner;
+- a mode other than `off` on a namespace whose `kind` is not `memory`, with 422 `VALIDATION_FAILED`;
+- a value outside the set, with 422.
+
+The refusal judges the row the call writes, with no further read. A first row that names the namespace as its owner is refused the mode, and so is a soft-deleted row claimed at signup, which a restore reactivates with the mode it holds. A call that omits the mode keeps the stored one, so it is refused when it would leave that mode on a namespace that takes none: a call that changes the `kind`, or one that names the namespace as its owner. Send `curator_mode: "off"` with such a call.
+
+`off` is accepted on every namespace. `namespace.get` and `namespace.list` return the stored word. A word this build does not accept on a write, stored by a newer build, is served as it is and kept by a register that omits the field.
+
+`namespace.register` writes the whole row, so of two admins who save at the same moment one change is kept. During a rolling upgrade a register served by the previous build returns the mode to `off` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 80).
+
 ## Source entry points
 
 - `server/memory/api/ops_curator.py` (`curator_status`), `server/memory/api/models_curator.py`: the operation and its wire models.
@@ -181,7 +211,10 @@ A failed statement fails the call. A repository whose grant could not be read is
 - `server/identity/app/namespace_guide.py` (`current_guide`): the guide the primer measures.
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.
-- `sdk/python/loom/cli_curator.py`: the command.
+- `sdk/python/loom/cli_curator.py`: the commands.
+- `server/identity/app/namespace.py` (`registry_row`, `refuse_curator_mode`): the mode on the registry row and its refusals.
+- `server/knowledge/app/sources.py` (`is_personal_namespace`): the rule for a person's own namespace.
+- `server/memory/domain/curator.py` (`Mode`, `stored_mode`, `CURATOR_MODE_MIGRATION`): the modes, the read of a stored one, and the number of the migration that adds the column.
 
 ## Invariants
 

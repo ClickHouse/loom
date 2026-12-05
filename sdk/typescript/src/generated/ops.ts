@@ -7280,6 +7280,13 @@ export interface MemoryProposal {
   harm_count?: number;
   ready?: "" | "accept" | "reject";
   conflict_with?: string[];
+  advice?: "" | "accept" | "reject";
+  advice_reasons?: ProposalAdviceReason[];
+}
+
+export interface ProposalAdviceReason {
+  code: string;
+  title: string;
 }
 
 export interface ProposalPolicy {
@@ -8486,6 +8493,7 @@ export interface NamespaceGetOutput {
   default_conflict_policy?: string | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
+  curator_mode?: string | null;
   tag_registry?: Array<Record<string, unknown>> | null;
   classification?: "standard" | "restricted" | null;
   guide_revision?: number | null;
@@ -8647,6 +8655,7 @@ export interface NamespaceEntry {
   retention_days?: number;
   warm_days?: number;
   visibility?: "private" | "public";
+  curator_mode?: string;
   created_at: string; // date-time
   updated_at: string; // date-time
 }
@@ -8784,6 +8793,7 @@ export interface NamespaceRegisterInput {
   default_conflict_policy?: "auto_reinforce" | "manual_review" | "newest_wins" | "append_only" | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
+  curator_mode?: "off" | "findings" | null;
 }
 
 export interface NamespaceRegisterOutput {

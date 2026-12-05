@@ -16061,6 +16061,13 @@ class MemoryProposal(TypedDict, total=False):
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
     conflict_with: NotRequired[list[str]]
+    advice: NotRequired[Literal["", "accept", "reject"]]
+    advice_reasons: NotRequired[list["ProposalAdviceReason"]]
+
+
+class ProposalAdviceReason(TypedDict, total=False):
+    code: Required[str]
+    title: Required[str]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -17931,6 +17938,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     default_conflict_policy: NotRequired[Optional[str]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
+    curator_mode: NotRequired[Optional[str]]
     tag_registry: NotRequired[Optional[list[dict[str, Any]]]]
     classification: NotRequired[Optional[Literal["standard", "restricted"]]]
     guide_revision: NotRequired[Optional[int]]
@@ -18154,6 +18162,7 @@ class NamespaceEntry(TypedDict, total=False):
     retention_days: NotRequired[int]
     warm_days: NotRequired[int]
     visibility: NotRequired[Literal["private", "public"]]
+    curator_mode: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -18289,6 +18298,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -18364,6 +18374,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):

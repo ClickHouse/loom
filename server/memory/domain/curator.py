@@ -93,3 +93,21 @@ def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
         lifted.append(memory_id)
         left -= tokens
     return lifted
+
+
+# A namespace's curator mode (`loom.namespaces.curator_mode`): whether a scheduled pass
+# reads the namespace. `findings` reports what `curator.status` reports and calls no model.
+# The modes this build accepts on a write; a read serves the stored word as it is, so a
+# mode a newer build stored is neither refused nor rewritten.
+Mode = Literal["off", "findings"]
+MODE_OFF = "off"
+
+# The number of the migration that adds the column, which a fleet gate compares with
+# every replica's schema version. tests/unit/test_namespace_curator_mode.py ties it to
+# the file.
+CURATOR_MODE_MIGRATION = 123
+
+
+def stored_mode(raw: object) -> str:
+    """The mode a registry row holds: a row that never set one stores '' and reads off."""
+    return str(raw or "") or MODE_OFF
