@@ -222,7 +222,7 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     assert (out.requested, out.resolved, out.stale, out.failed) == (3, 1, 2, 0)
     assert len(called) == 1
     assert called[0][0].decision == "revise" and called[0][0].peer_id == "loser"
-    assert called[0][1] == {"loser": sha_b}
+    assert called[0][1] == {"winner": sha_a, "loser": sha_b}
 
 
 async def _async_value(value):

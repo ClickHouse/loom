@@ -364,6 +364,7 @@ async def tombstone_ids(
         skip=_unchanged if expected_sha256 is not None else None,
         strong=expected_sha256 is not None,
         exact=expected_sha256 is not None,
+        guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
     )

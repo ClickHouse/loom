@@ -785,8 +785,9 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
         set_current_auth(None)
 
 
-async def test_bulk_accept_does_not_retire_a_peer_replaced_after_validation(
-    ch: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("replace_winner", [False, True])
+async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validation(
+    ch: Any, monkeypatch: pytest.MonkeyPatch, replace_winner: bool
 ) -> None:
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -856,23 +857,46 @@ async def test_bulk_accept_does_not_retire_a_peer_replaced_after_validation(
         ],
     )
     original_resolve = conflicts_ops.handle_conflicts_resolve
+    replaced = new if replace_winner else old
+    replaced_key = "city_new" if replace_winner else "city_old"
+    replaced_session = "s2" if replace_winner else "s1"
 
-    async def replace_then_resolve(resolve_input: Any, **kwargs: Any) -> Any:
-        replacement_id = await _set(org, "s1", "city_old", "The office is in London")
-        assert replacement_id == old["id"]
-        return await original_resolve(resolve_input, **kwargs)
+    if replace_winner:
+        original_insert = lifecycle.insert_versions_over_heads
+        replacing = False
 
-    monkeypatch.setattr(conflicts_ops, "handle_conflicts_resolve", replace_then_resolve)
+        async def replace_winner_after_read(rows: Any, read: Any, **kwargs: Any) -> Any:
+            nonlocal replacing
+            if kwargs.get("guard_heads") and not replacing:
+                replacing = True
+                replacement_id = await _set(
+                    org, replaced_session, replaced_key, "The office is in London"
+                )
+                assert replacement_id == replaced["id"]
+            return await original_insert(rows, read, **kwargs)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", replace_winner_after_read)
+    else:
+
+        async def replace_peer_then_resolve(resolve_input: Any, **kwargs: Any) -> Any:
+            replacement_id = await _set(
+                org, replaced_session, replaced_key, "The office is in London"
+            )
+            assert replacement_id == replaced["id"]
+            return await original_resolve(resolve_input, **kwargs)
+
+        monkeypatch.setattr(conflicts_ops, "handle_conflicts_resolve", replace_peer_then_resolve)
     accepted = await conflicts_ops.handle_conflicts_bulk_accept(request)
     current = await ch.query_all(
         "SELECT content_sha256, status, tombstoned_at FROM loom.memory FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID} "
         "SETTINGS select_sequential_consistency = 1",
-        params={"org": org, "ns": NS, "id": old["id"]},
+        params={"org": org, "ns": NS, "id": replaced["id"]},
     )
 
     assert accepted.results[0].status == "stale"
-    assert current and current[0]["content_sha256"] != str(old_row.content_sha256)
+    prior_hash = new_row.content_sha256 if replace_winner else old_row.content_sha256
+    assert current and current[0]["content_sha256"] != str(prior_hash)
     assert current[0]["tombstoned_at"] is None
     accepted_events = await ch.query_all(
         "SELECT count() AS n FROM loom.audit_log WHERE org = {org:String} "

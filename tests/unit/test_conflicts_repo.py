@@ -220,7 +220,16 @@ async def test_tombstone_ids_writes_rmt_versions(
     monkeypatch.setattr(lifecycle, "get_by_id", fake_get_by_id)
 
     async def fake_write_versions_by_ids(
-        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, exact=False
+        org,
+        memory_ids,
+        update,
+        *,
+        ch=None,
+        namespace=None,
+        skip=None,
+        strong=False,
+        exact=False,
+        guard_sha256=None,
     ):
         row = memory_repo.MemoryRow(
             memory_id="11111111-2222-3333-4444-555555555555",

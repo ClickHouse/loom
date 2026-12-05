@@ -337,7 +337,7 @@ async def handle_conflicts_resolve(
     peers = await _live_peers(input, [input.peer_id] if input.peer_id else all_peers)
     if peers is None:
         return unresolved
-    if expected_sha256 is not None and not set(expected_sha256).issubset(peers):
+    if expected_sha256 is not None and not set(expected_sha256).issubset({input.memory_id, *peers}):
         return unresolved
     affected: list[str] = []
 
@@ -354,7 +354,8 @@ async def handle_conflicts_resolve(
             namespace=ns,
             expected_sha256=expected_sha256,
         )
-        if expected_sha256 is not None and len(tombstoned) != len(expected_sha256):
+        expected_peers = set(expected_sha256 or {}) & set(peers)
+        if expected_sha256 is not None and len(tombstoned) != len(expected_peers):
             return unresolved
         await webhooks.announce([("memory.tombstoned", row) for row in tombstoned])
         affected.extend(peers)
@@ -582,7 +583,10 @@ async def _resolve_current_bulk_pair(
                 reason="resolver suggestion accepted",
                 resolved_by=writer_actor(),
             ),
-            expected_sha256={item.peer_id: item.peer_sha256},
+            expected_sha256={
+                item.memory_id: item.memory_sha256,
+                item.peer_id: item.peer_sha256,
+            },
         )
 
 
