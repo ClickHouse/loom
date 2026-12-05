@@ -895,10 +895,10 @@ def _history_name(name: str, path: str) -> str:
 async def _history_section(
     call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
 ) -> dict[str, Any]:
-    """The regression record of each touched definition, `defs` as (qualified name, path). A
-    name many files define, such as a C++ registration's, alone reads one of their records,
-    so it is read as `path:name` (`_history_name`). A record whose `symbol.path` is another
-    file is `unknown`."""
+    """The regression record of each touched definition, `defs` as (qualified name, path).
+    Read by name only, a name many files define (a C++ registration's) resolves to one of
+    their records, so it is read as `path:name` (`_history_name`). A record whose
+    `symbol.path` is another file is `unknown`."""
     if not defs:
         return section(EMPTY, verdict="no_symbols", epistemic="lower_bound")
     results = await asyncio.gather(

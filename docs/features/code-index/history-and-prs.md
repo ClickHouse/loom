@@ -198,7 +198,7 @@ so.
 `code.review_brief` reads the brief the ingest built when the PR merged: the class of
 every changed file, the touched functions with their callers and fan-in, the tests that
 cover them, and what reviewers said. The `history` section reads each touched function's
-record by its file and name (`path:name`), so a name many files define, such as a C++
+record by its file and name (`path:symbol`), so a name many files define, such as a C++
 `REGISTER_FUNCTION`, reads the record of the PR's own definition. A path or name the
 `path:symbol` form does not parse, such as a path without an extension or with `[`, or a
 name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
