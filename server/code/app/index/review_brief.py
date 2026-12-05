@@ -710,8 +710,8 @@ def brief_verdict(
         return "unsettled", list(dict.fromkeys(unread))
     if v["paths"] in ("test_only", "no_src"):
         return "no_source_change", []
-    # A test file whose one link to the source is a shared PR is a lead, not proof: the
-    # claim op says `covered_by` on it, the brief does not settle on it
+    # A claim whose strongest test only changed in a PR with the source is a lead, not
+    # proof: the claim op says `covered_by` on it, the brief does not settle on it
     tests = sections.get("tests") or {}
     co_changed = sum(
         1
