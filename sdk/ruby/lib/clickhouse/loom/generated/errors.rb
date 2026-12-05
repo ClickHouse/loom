@@ -680,7 +680,7 @@ module ClickHouse
       CODE = "POSTGRES_UNAVAILABLE"
     end
 
-    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that landed while a `namespace.restore` ran.
+    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a copy rule saved with another source or past the 100 its namespace holds.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
     end

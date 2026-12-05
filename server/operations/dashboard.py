@@ -287,4 +287,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
         "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
+    # ---- copy rules
+    dict.fromkeys(
+        ("memory.copy_rule.set", "memory.copy_rule.list", "memory.copy_rule.delete"),
+        "copy rules are kept through the API, an SDK or the CLI; the dashboard has no "
+        "page for them",
+    ),
 )

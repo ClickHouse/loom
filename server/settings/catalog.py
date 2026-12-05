@@ -6760,6 +6760,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
+    # A save is a claim, three point reads and one insert, four reads for a new rule,
+    # which also counts the namespace's live rules; a list one FINAL read of at most 100
+    # rows on the full sort-key prefix.
+    "memory.copy_rule.delete": 400,
+    "memory.copy_rule.list": 300,
+    "memory.copy_rule.set": 400,
     "memory.copy_to": 400,
     "memory.cross_promote": 400,
     # Two keyed reads + one wide mirror read over ≤ `limit` keys; the re-emit

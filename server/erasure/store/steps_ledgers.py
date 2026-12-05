@@ -27,6 +27,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    COPY_RULE_NS_EQ,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -492,6 +493,20 @@ async def delete_query_history_by_namespace(
         )
         uncertain(False)
         return count
+
+
+async def delete_copy_rules_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every copy rule stored in the namespace or reading from it, tombstones included:
+    names, typed conditions and the owner's subject."""
+    return await delete_scoped(
+        "loom.memory_copy_rules",
+        org=org,
+        scope_where=COPY_RULE_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
 
 
 async def delete_group_members_by_namespace(

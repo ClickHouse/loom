@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 405
+      OP_COUNT = 408
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -212,6 +212,9 @@ module ClickHouse
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id entries contextualize detect_updates].freeze, %w[org namespace agent entries].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run].freeze, %w[org namespace agent].freeze),
+        "memory.copy_rule.delete" => OpSpec.new("memory.copy_rule.delete", "memory", "copy_rule_delete", true, false, "writer", "experimental", %w[org namespace rule_id].freeze, %w[org namespace rule_id].freeze),
+        "memory.copy_rule.list" => OpSpec.new("memory.copy_rule.list", "memory", "copy_rule_list", true, true, "viewer", "experimental", %w[org namespace rule_id].freeze, %w[org namespace].freeze),
+        "memory.copy_rule.set" => OpSpec.new("memory.copy_rule.set", "memory", "copy_rule_set", true, false, "writer", "experimental", %w[org namespace rule_id from_namespace conditions enabled].freeze, %w[org namespace rule_id from_namespace conditions].freeze),
         "memory.copy_to" => OpSpec.new("memory.copy_to", "memory", "copy_to", false, false, "writer", "experimental", %w[from_org from_namespace memory_key from_agent from_user_id from_session_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace memory_key to_namespace].freeze),
         "memory.cross_promote" => OpSpec.new("memory.cross_promote", "memory", "cross_promote", false, false, "viewer", "experimental", %w[from_org from_namespace from_memory_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace from_memory_id to_namespace].freeze),
         "memory.dedup_collapse" => OpSpec.new("memory.dedup_collapse", "memory", "dedup_collapse", true, false, "writer", "experimental", %w[org namespace prefix dry_run limit sample].freeze, %w[org namespace].freeze),
@@ -1791,6 +1794,27 @@ module ClickHouse
         # Required: org, namespace, agent.
         def consolidate(body = nil, request_options: nil, **fields)
           call_op("memory.consolidate", body, fields, request_options)
+        end
+
+        # `memory.copy_rule.delete` (writer, writes, Idempotency-Key, experimental).
+        # Delete a copy rule. No memory is deleted.
+        # Required: org, namespace, rule_id.
+        def copy_rule_delete(body = nil, request_options: nil, **fields)
+          call_op("memory.copy_rule.delete", body, fields, request_options)
+        end
+
+        # `memory.copy_rule.list` (viewer, read-only, experimental).
+        # List the namespace's copy rules by id, or the one named.
+        # Required: org, namespace.
+        def copy_rule_list(body = nil, request_options: nil, **fields)
+          call_op("memory.copy_rule.list", body, fields, request_options)
+        end
+
+        # `memory.copy_rule.set` (writer, writes, Idempotency-Key, experimental).
+        # Save a copy rule in the namespace it writes into; a field left out stores its default.
+        # Required: org, namespace, rule_id, from_namespace, conditions.
+        def copy_rule_set(body = nil, request_options: nil, **fields)
+          call_op("memory.copy_rule.set", body, fields, request_options)
         end
 
         # `memory.copy_to` (writer, writes, experimental).

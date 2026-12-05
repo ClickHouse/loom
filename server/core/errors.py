@@ -117,10 +117,12 @@ class UnknownBranchError(LoomServerError):
 
 
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that
-    landed while a `namespace.restore` ran. A mismatch returns the live hash so the
-    caller can retry without a separate read; for `approved_sha256`, show the current
-    text again and approve that, never resend the returned hash unseen."""
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
+    landed while a `namespace.restore` ran, or a copy rule saved with another source or
+    past the 100 its namespace holds. A mismatch returns the live hash so the caller can
+    retry without a separate read; for `approved_sha256`, show the current text again
+    and approve that, never resend the returned hash unseen. A copy rule's refusal
+    carries no hash: delete the rule and save another, or delete a rule first."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409

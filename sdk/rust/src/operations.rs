@@ -2873,6 +2873,61 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::ContextFetchOutput>, crate::CallFailure> {
         self.call("context.fetch", &request, options).await
     }
+    /// Call `memory.copy_rule.set`.
+    pub async fn memory_copy_rule_set(
+        &self,
+        request: crate::MemoryCopyRuleSetInput,
+    ) -> Result<crate::MemoryCopyRuleSetOutput, crate::Error> {
+        self.memory_copy_rule_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.copy_rule.set` with per-request options and metadata.
+    pub async fn memory_copy_rule_set_with_options(
+        &self,
+        request: crate::MemoryCopyRuleSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryCopyRuleSetOutput>, crate::CallFailure> {
+        self.call("memory.copy_rule.set", &request, options).await
+    }
+    /// Call `memory.copy_rule.list`.
+    pub async fn memory_copy_rule_list(
+        &self,
+        request: crate::MemoryCopyRuleListInput,
+    ) -> Result<crate::MemoryCopyRuleListOutput, crate::Error> {
+        self.memory_copy_rule_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.copy_rule.list` with per-request options and metadata.
+    pub async fn memory_copy_rule_list_with_options(
+        &self,
+        request: crate::MemoryCopyRuleListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryCopyRuleListOutput>, crate::CallFailure> {
+        self.call("memory.copy_rule.list", &request, options).await
+    }
+    /// Call `memory.copy_rule.delete`.
+    pub async fn memory_copy_rule_delete(
+        &self,
+        request: crate::MemoryCopyRuleDeleteInput,
+    ) -> Result<crate::MemoryCopyRuleDeleteOutput, crate::Error> {
+        self.memory_copy_rule_delete_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.copy_rule.delete` with per-request options and metadata.
+    pub async fn memory_copy_rule_delete_with_options(
+        &self,
+        request: crate::MemoryCopyRuleDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryCopyRuleDeleteOutput>, crate::CallFailure> {
+        self.call("memory.copy_rule.delete", &request, options)
+            .await
+    }
     /// Call `learnings.list`.
     pub async fn learnings_list(
         &self,

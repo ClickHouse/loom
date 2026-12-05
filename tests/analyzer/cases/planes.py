@@ -1219,6 +1219,16 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pass_mode(ORG, NS, ch=ch)
 
 
+async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
+    cap reads and the list."""
+    from server.memory.store import copy_rules as store
+
+    await store.find(ORG, NS, "runbooks", ch=ch)
+    await store.live_count(ORG, NS, ch=ch)
+    await store.list_live(ORG, NS, 100, ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
@@ -1348,6 +1358,7 @@ def cases() -> list[Case]:
     )
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(
         Case(
             "namespace_tune",

@@ -926,6 +926,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`count_only` only counts."
     ),
+    "memory.copy_rule.list": (
+        "List the namespace's copy rules: saved criteria for copying memories "
+        "into it from another namespace of the org. Each carries its source "
+        "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
+        "is `enabled`; `readable: false` marks conditions this server cannot "
+        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+    ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
         "per key. `approved_sha256` maps each key to the `content_sha256` of "
