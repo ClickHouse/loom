@@ -973,6 +973,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     assert targets["t"].revoked == targets["u"].revoked == {"cy"}
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_target_rows_carry_the_join_policy_a_resume_narrows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
