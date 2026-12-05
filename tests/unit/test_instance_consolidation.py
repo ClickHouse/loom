@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.cli.instance_bundle import ORIGINALS, Bundle, BundleError, BundleWriter
+from server.cli.instance_bundle import ORIGINALS, SECTIONS, Bundle, BundleError, BundleWriter
 from server.cli.instance_export import select_namespaces
 from server.cli.instance_import import merge_patterns
 from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
@@ -84,16 +84,25 @@ def _plan(
     )
 
 
+def _finish(w: BundleWriter, meta: dict[str, Any]) -> dict[str, Any]:
+    """`w` finished with every section, as an export finishes one: those the test does not
+    write are empty."""
+    for name in sorted(SECTIONS - set(w._sections)):
+        with w.section(name):
+            pass
+    return w.finish(meta)
+
+
 def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     out = tmp_path / "b"
     w = BundleWriter(out)
     with w.section("memories") as sink:
         sink.write({"memory_id": "m1", "value": "ü"})
     digest = w.original(b"bytes")
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     b = Bundle.open(out)
     assert list(b.records("memories")) == [{"memory_id": "m1", "value": "ü"}]
-    assert list(b.records("absent")) == []
+    assert list(b.records("revoked")) == [] and b.rows("revoked") == 0
     assert b.rows("memories") == 1 and b.original(digest) == b"bytes"
     # It holds password hashes: owner-only whatever the umask.
     for f in [out, *out.rglob("*")]:
@@ -110,6 +119,14 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         fh.write(b'{"memory_id":"m2"}\n')
     with pytest.raises(BundleError, match="differs from the manifest"):
         Bundle.open(out)
+    # A manifest no export wrote, missing a section, is refused, not read as empty.
+    partial = tmp_path / "partial"
+    w = BundleWriter(partial)
+    with w.section("memories"):
+        pass
+    w.finish({"source": {"deployment_id": SOURCE}})
+    with pytest.raises(BundleError, match="has no blacklist, .*, revoked, .* section: no export"):
+        Bundle.open(partial)
     (out / "manifest.json").unlink()
     with pytest.raises(BundleError, match="did not finish"):
         Bundle.open(out)
@@ -1042,7 +1059,7 @@ async def test_the_deletion_refusals_an_export_carries_and_the_import_finds_held
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     w = BundleWriter(tmp_path / "b")
     await exp._deletion_refusals(w, None, {"o": ["team"]})
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     got = list(Bundle.open(tmp_path / "b").records("memory_refusals"))
     assert sorted((r["scope_kind"], r["scope_value"], r["digest"][0]) for r in got) == [
         ("identity", "team", "a"),
@@ -1084,7 +1101,7 @@ def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -
                     "scope_value": value,
                 }
             )
-    w.finish({"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["team"]}})
+    _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["team"]}})
     rules = parse_map({"subjects": {"acme/x": "drop"}})
     p = imp.build_plan(Bundle.open(tmp_path / "b"), rules, {"acme": EMPTY}, {})
     assert p.problems == []
@@ -1126,7 +1143,7 @@ async def test_each_deletion_refusal_is_written_once_and_counted_once(
             ("d", "gone"),
         ):
             sink.write(refusal(digest, user))
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     stored = {("identity", "t", "-", "literal", "3", "c" * 64)}  # the target's before the run
     wrote: list[str] = []
 
@@ -1336,7 +1353,7 @@ async def test_an_original_changed_after_the_dry_run_stops_its_document(
     sha = w.original(b"# Runbook\n")
     with w.section("documents") as sink:
         sink.write({"org": "a", "namespace": "n", "source_uri": "r.md", "blob_path": sha})
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     bundle = Bundle.open(tmp_path / "b")
     (tmp_path / "b" / ORIGINALS / sha).write_bytes(b"# Runbook, changed\n")
 
@@ -1491,7 +1508,7 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     with w.section("memories") as sink:
         for agent, k in (("a", "k1"), ("b", "k1"), ("a", "k2")):
             sink.write(_head("n", k, agent=agent))
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     written: list[str] = []
     counted: list[str] = []
 
@@ -1549,7 +1566,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
             ("notes", "new.md"),
         ):
             sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns})
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     landed: list[str] = []
     counted: list[str] = []
 
@@ -1643,7 +1660,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
             extra = zip(("expires_at", "redacted_at", "memory_type"), more, strict=False)
             row |= {k: v for k, v in extra if v}
             sink.write(_head(ns, key, memory_id=str(uuid.UUID(int=i)), **row, **identity))
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     policy = ""
     written: list[int] = []
     counted: dict[tuple[str, str], int] = {}
@@ -2088,7 +2105,7 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         sink.write(_head("team", "scrubbed", valid_at=late, redacted_at="2025-01-01T00:00:00"))
         sink.write(_head("team", "theirs", valid_at=late, user_id="alice"))  # a dropped user
         sink.write(_head("old", "skipped", valid_at=late))
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     p = Plan(
         bundle="b",
         orgs={"acme": "acme"},
@@ -2128,7 +2145,7 @@ async def test_the_dry_run_names_a_document_address_postgres_cannot_store(
             *((ns, "file:///bad\x00name") for ns in ("notes", "team", "old")),
         ):
             sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "user_id": "-"})
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     p = Plan(
         bundle="b",
         orgs={"acme": "acme"},
@@ -2182,7 +2199,7 @@ async def test_the_dry_run_names_the_refusals_the_target_cannot_take(
             )
     with w.section("memories"):
         pass
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     p = Plan(
         bundle="b",
         orgs={"acme": "acme"},
@@ -2231,7 +2248,7 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
     with w.section("revoked") as sink:
         for name in ("Carol", "dan"):  # the source revoked them; read case-folded
             sink.write({"subject": name, "reason": "operator"})
-    w.finish({"source": {"deployment_id": SOURCE}})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
     names = ("alice", "bob", "carol", "dan")
     p = Plan(
         bundle="b",

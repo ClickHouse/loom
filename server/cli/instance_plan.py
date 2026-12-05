@@ -172,7 +172,7 @@ class TargetOrg:
     """What the plan reads of one target org."""
 
     namespaces: Mapping[str, Mapping[str, Any]]  # name → its row (kind, active, owner_email)
-    subjects: frozenset[str]  # every account handle and grant subject the org holds
+    subjects: frozenset[str]  # every account handle, grant subject and owner the org holds
     # (name, "<deployment>/<org>/<name>") of each namespace an earlier import created, to
     # the source row's created_at its audit row records: a run that stopped part way
     # resumes, never taken for a collision.
@@ -425,7 +425,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         account = not (_collection_only(rule.target) or rule.target.startswith(USER))
         if not account or rule.target not in o.target.subjects:
             o.problem(
-                f"subjects.{key}: {rule.target!r} is no account or grant subject of "
+                f"subjects.{key}: {rule.target!r} is no account, grant subject or owner of "
                 f"{o.target_org} on the target a namespace can name"
             )
             return

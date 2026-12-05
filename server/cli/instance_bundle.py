@@ -143,6 +143,29 @@ class _SectionSink:
         self.rows += 1
 
 
+# Every section an export writes, each even with no rows. A bundle that lacks one is
+# no export's, and reading the gap as empty would drop what it stands for: an empty
+# `revoked` lands every account the source revoked.
+SECTIONS = frozenset(
+    {
+        "namespaces",
+        "grants",
+        "namespace_types",
+        "namespace_policies",
+        "namespace_guides",
+        "sso_links",
+        "service_accounts",
+        "bots",
+        "connected_accounts",
+        "blacklist",
+        "memories",
+        "documents",
+        "memory_refusals",
+        "revoked",
+    }
+)
+
+
 @dataclass(frozen=True)
 class Bundle:
     """A complete bundle, its files checked against the manifest when each run opens it:
@@ -170,6 +193,8 @@ class Bundle:
             raise BundleError(
                 f"{path} is bundle version {manifest.get('version')}; this build reads {VERSION}"
             )
+        if missing := sorted(SECTIONS - set(manifest.get("sections", {}))):
+            raise BundleError(f"{path} has no {', '.join(missing)} section: no export wrote it")
         for name, s in manifest.get("sections", {}).items():
             file = Path(s["file"])
             if file.name != s["file"] or file.suffixes[-2:] != [".jsonl", ".gz"]:
@@ -183,15 +208,11 @@ class Bundle:
         return cls(path, manifest, hashlib.sha256(raw).hexdigest())
 
     def rows(self, name: str) -> int:
-        return int(self.manifest["sections"].get(name, {}).get("rows", 0))
+        return int(self.manifest["sections"][name]["rows"])
 
     def records(self, name: str) -> Iterator[dict[str, Any]]:
-        """The section's records in written order; none when the bundle has no such
-        section (an export that selected none)."""
-        s = self.manifest["sections"].get(name)
-        if s is None:
-            return
-        with gzip.open(self.path / s["file"], "rb") as fh:
+        """The section's records in written order."""
+        with gzip.open(self.path / self.manifest["sections"][name]["file"], "rb") as fh:
             for line in fh:
                 yield json.loads(line)
 
