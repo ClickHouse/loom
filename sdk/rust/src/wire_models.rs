@@ -10613,6 +10613,12 @@ pub struct CodeGrepInput {
         deserialize_with = "present_value"
     )]
     pub lead: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub at_commit: Option<String>,
 }
 impl CodeGrepInput {
     pub fn new(pattern: CodeGrepInputPattern) -> Self {
@@ -10647,6 +10653,7 @@ impl CodeGrepInput {
             neighbour_k: None,
             deadline_ms: None,
             lead: None,
+            at_commit: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -10784,6 +10791,10 @@ impl CodeGrepInput {
     }
     pub fn lead(mut self, lead: bool) -> Self {
         self.lead = Some(lead);
+        self
+    }
+    pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
+        self.at_commit = Some(at_commit.into());
         self
     }
     pub async fn send(
@@ -15388,6 +15399,12 @@ pub struct CodeSymbolInput {
         deserialize_with = "present_value"
     )]
     pub lead: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub at_commit: Option<String>,
 }
 impl Default for CodeSymbolInput {
     fn default() -> Self {
@@ -15424,6 +15441,7 @@ impl CodeSymbolInput {
             neighbours: None,
             neighbour_k: None,
             lead: None,
+            at_commit: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -15543,6 +15561,10 @@ impl CodeSymbolInput {
     }
     pub fn lead(mut self, lead: bool) -> Self {
         self.lead = Some(lead);
+        self
+    }
+    pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
+        self.at_commit = Some(at_commit.into());
         self
     }
     pub async fn send(

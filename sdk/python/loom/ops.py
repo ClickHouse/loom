@@ -6930,6 +6930,7 @@ class CodeGrepInput(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepBody(TypedDict, total=False):
@@ -6965,6 +6966,7 @@ class CodeGrepBody(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepOutput(TypedDict, total=False):
@@ -8253,6 +8255,7 @@ class CodeSymbolInput(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolBody(TypedDict, total=False):
@@ -8283,6 +8286,7 @@ class CodeSymbolBody(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolHistoryInput(TypedDict, total=False):
