@@ -89,7 +89,7 @@ Retrieve task context by passing the task as `query`.
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
 | `situation` | `str` | `''` | Optional situation description used to match procedures. |
 | `procedure_explore_rate` | `float \| None` | `None` | Exploration rate for the procedures section; None = 0 (never). |
-| `token_budget` | `int` | `2000` | Size cap of the whole rendered pack in tokens (about 4 characters each); a longer pack is cut and `truncated` is set. |
+| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `other_namespaces` section, which adds at most 400 tokens; a longer pack is cut and `truncated` is set. |
 | `top_k` | `int` | `5` | How many hits each search-backed section asks for (procedures and the stack's knowledge layer cap it at 5). |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
 | `mode` | `Literal['startup', 'task', 'debug', 'handoff']` | `'task'` | Section budgets and search recipe, with no LLM call in any mode: `startup` (fast recall; with no query it serves pins and recent memories), `task` and `handoff` (balanced), `debug` (quality). |
@@ -101,7 +101,7 @@ Retrieve task context by passing the task as `query`.
 | `section_token_budgets` | `dict[str, int]` | *(computed)* | Per-section token budgets that override the mode's defaults, keyed by section name; a section never gets fewer than 80 tokens. |
 | `block_order` | `list[str]` | *(computed)* | Optional caller-specified block ordering. |
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
-| `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor']]` | *(computed)* | Restrict the pack to these sections. |
+| `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces']]` | *(computed)* | Restrict the pack to these sections. |
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
 
@@ -116,7 +116,7 @@ Retrieve task context by passing the task as `query`.
 | `token_budget` | `int` | Echo of the input `token_budget`. |
 | `mode` | `str` | Echo of the input `mode`. |
 | `tokens_estimate` | `int` | Budget pressure. |
-| `fill_ratio` | `float` | `tokens_estimate / token_budget`, to three places. |
+| `fill_ratio` | `float` | The pack's tokens without the `other_namespaces` section over `token_budget`, to three places: the same figure with and without that section. |
 | `stable_sections` | `list[str]` | The leading run of `rendered` that does not depend on `query` or `situation` — the same bytes for every question this identity asks until its working memory, profile or pins change. |
 | `stable_prefix_chars` | `int` | Length in characters of that prefix of `rendered`; 0 when the first section depends on the query. |
 | `stable_hash` | `str` | SHA-256 of the stable prefix; empty when `stable_prefix_chars` is 0. |

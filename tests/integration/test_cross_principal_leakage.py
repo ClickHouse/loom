@@ -1725,6 +1725,69 @@ def test_a_pending_join_request_reads_nothing(
         assert nonce not in r.text, f"{op}: a pending request read {ns_p}"
 
 
+def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_test_token) -> None:
+    """`context.pack` puts the guide and the pinned rows of other namespaces in a
+    session unasked (`other_namespaces`). Fails when a caller's pack carries a guide, a
+    pin or a name from a namespace the caller cannot read, or from one the caller was
+    granted and only another subject acknowledged."""
+    org = unique_org("pack-leak")
+    tag = uuid.uuid4().hex[:6]
+    team, ann_home, bob_home = f"team-{tag}", f"ann-{tag}", f"bob-{tag}"
+    cat_own = [f"cat-{n}-{tag}" for n in range(5)]
+    ann = mint_test_token(
+        org=org, namespaces=[team, ann_home], roles=["admin", "writer"], subject=f"ann-{tag}"
+    )
+    bob = mint_test_token(org=org, namespaces=[bob_home], roles=["writer"], subject=f"bob-{tag}")
+    cat = mint_test_token(org=org, namespaces=cat_own, roles=["writer"], subject=f"cat-{tag}")
+    guide_nonce, pin_nonce = _canary(), _canary()
+    scope = {"org": org, "namespace": team}
+
+    def ok(token: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, token, op, payload)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def pack(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "agent": "a", "mode": "startup"}
+        r = _post(control_plane_url, token, "context.pack", body)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    ok(ann, "namespace.register", {**scope, "owner_email": f"ann-{tag}"})
+    guide = {"content": f"The guide code is {guide_nonce}.", "expected_revision": 0}
+    ok(ann, "namespace.guide_set", {**scope, **guide})
+    pin = {"agent": "a", "memory_key": "rules/code", "value": f"The pin code is {pin_nonce}."}
+    ok(ann, "memory.pin", {**scope, **pin})
+    # cat holds a grant ann made and has not opened the namespace; bob holds none.
+    ok(ann, "grants.create", {**scope, "subject": f"cat-{tag}", "role": "viewer"})
+    acl_change_adopted()
+    for own in cat_own[1:]:
+        row = {"agent": "a", "memory_key": "rule", "value": f"A rule of {own}."}
+        ok(cat, "memory.pin", {"org": org, "namespace": own, **row})
+
+    # Positive control: ann's token names the namespace, so her pack elsewhere serves it.
+    def ann_is_served() -> bool:
+        text = pack(ann, ann_home).text
+        return guide_nonce in text and pin_nonce in text
+
+    wait_until(ann_is_served, description="the owner's pack to serve the namespace")
+    # cat reads the namespace when she asks: the grant is live.
+    listing = ok(cat, "memory.list", {**scope, "agent": "*"})
+    assert any(e["memory_key"] == "rules/code" for e in listing["entries"])
+
+    def cat_is_served_her_own() -> httpx.Response | None:
+        r = pack(cat, cat_own[0])
+        return r if "more: " in r.json()["sections"].get("other_namespaces", "") else None
+
+    # cat's pack serves three of her own namespaces and names the fourth.
+    cat_pack = wait_until(cat_is_served_her_own, description="cat's own namespaces in her pack")
+    assert cat_pack.json()["section_meta"]["other_namespaces"]["namespaces"] == cat_own[1:4]
+    assert f"(1 more: {cat_own[4]}; " in cat_pack.json()["sections"]["other_namespaces"]
+    for who, r in (("bob", pack(bob, bob_home)), ("cat", cat_pack)):
+        for leaked in (guide_nonce, pin_nonce, team):
+            assert leaked not in r.text, f"{who}'s pack carries {leaked}"
+
+
 def test_positive_control_tenant_a_reads_its_canaries_in_the_task_and_agent_planes(
     control_plane_url, seed, tokens
 ) -> None:

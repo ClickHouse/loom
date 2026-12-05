@@ -1214,6 +1214,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_ledger_invariants.py` check N's side, and the mixed-version gate
     does not check this rule.
 
+79. **The `other_namespaces` section of a pack** (`context.pack`, no migration): N
+    renders the section and takes its name in `only_sections`, `section_token_budgets`
+    and `block_order`. N-1 renders no such section, refuses a request that names it in
+    `only_sections` with a 422 (its list of section names does not hold the value) and
+    ignores the name in the other two fields. So a pack N-1 serves lacks the section
+    and is otherwise what N serves, and a session whose packs alternate between the
+    builds sees the section come and go, which moves its stable prefix. No shipped
+    client names the section, and none may name it in `only_sections` before the
+    release that serves it is on every replica. The section reads existing tables
+    through existing statements and writes only the read receipts and served counters
+    a pack already writes, under each row's own namespace, so a rollback leaves nothing
+    behind. No gate holds the rollout.
+    `tests/unit/test_context_pack_other_namespaces.py` checks N's side, and the
+    mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

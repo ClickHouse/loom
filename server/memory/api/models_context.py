@@ -40,8 +40,10 @@ class ContextPackInput(_Identity):
     procedure_explore_rate: float | None = Field(
         default=None, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN
     )
-    # Size cap of the whole rendered pack in tokens (about 4 characters each);
-    # a longer pack is cut and `truncated` is set.
+    # Size cap of the rendered pack in tokens (about 4 characters each), not counting
+    # the `other_namespaces` section, which adds at most 400 tokens; a longer pack is
+    # cut and `truncated` is set. The other sections are cut where they are cut
+    # without that section.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -74,9 +76,10 @@ class ContextPackInput(_Identity):
         default_factory=dict, json_schema_extra=MCP_HIDDEN
     )
     # Optional caller-specified block ordering. Values are section names:
-    # working_memory, profile, namespace_health, namespace_guide, mentor, memory_stack,
-    # memories, procedures, decisions, knowledge, conversations, runs.
-    # Empty keeps Loom's default ordering.
+    # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
+    # mentor, memory_stack, memories, procedures, decisions, knowledge, conversations,
+    # runs. Empty keeps Loom's default ordering. An order that puts a section ahead of
+    # other_namespaces lets the pack's cut fall inside other_namespaces.
     block_order: list[str] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
@@ -101,8 +104,9 @@ class ContextPackInput(_Identity):
             "namespace_health",
             "namespace_guide",
             "mentor",
+            "other_namespaces",
         ]
-    ] = Field(default_factory=list, max_length=12)
+    ] = Field(default_factory=list, max_length=13)
     # Decision-typed hits leave the memories block and render as their own
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
@@ -140,7 +144,9 @@ class ContextPackOutput(BaseModel):
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)
     # Per-section details by name: source count, citations, whether it was cut, its
-    # size, its token budget and fill ratio (above 1.0 means it was cut).
+    # size, its token budget and fill ratio (above 1.0 means it was cut). The
+    # `other_namespaces` entry also names the `namespaces` it serves and its
+    # `added_chars`, the characters the pack may exceed `token_budget * 4` by.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int
@@ -151,13 +157,15 @@ class ContextPackOutput(BaseModel):
     # Echo of the input `mode`.
     mode: str = "task"
     # Budget pressure. `tokens_estimate` is the rendered
-    # pack's size on the same estimator the blocks use; `fill_ratio` is that
+    # pack's size on the same estimator the blocks use, the `other_namespaces`
+    # section included; `fill_ratio` is the size without that section
     # over `token_budget`. A harness that watches the ratio climb across
     # sessions knows the always-loaded sections are due a rewrite before the
     # pack starts truncating: a size trigger exposed as a number instead of
     # acted on server-side.
     tokens_estimate: int = 0
-    # `tokens_estimate / token_budget`, to three places.
+    # The pack's tokens without the `other_namespaces` section over `token_budget`,
+    # to three places: the same figure with and without that section.
     fill_ratio: float = 0.0
     # The leading run of `rendered` that does not depend on `query` or
     # `situation` — the same bytes for every question this identity asks

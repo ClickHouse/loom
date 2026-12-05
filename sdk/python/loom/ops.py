@@ -9032,6 +9032,7 @@ class ContextPackInput(TypedDict, total=False):
                 "namespace_health",
                 "namespace_guide",
                 "mentor",
+                "other_namespaces",
             ]
         ]
     ]
@@ -9076,6 +9077,7 @@ class ContextPackBody(TypedDict, total=False):
                 "namespace_health",
                 "namespace_guide",
                 "mentor",
+                "other_namespaces",
             ]
         ]
     ]
