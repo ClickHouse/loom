@@ -92,10 +92,14 @@ const signIn = (role?: MyNamespaceEntry["role"]) =>
     myNamespaces: role ? [member(role)] : [],
   });
 
+// The store's own action: a test that replaces it does not leave its stand-in to the next.
+const storeInspect = useStore.getState().inspect;
+
 beforeEach(() => {
   resetNamespaceRoleCache();
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+    inspect: storeInspect,
     inspectedMemoryKey: null,
     // Auth off: the operator, admin on every namespace.
     whoami: { authenticated: false },
@@ -564,6 +568,28 @@ describe("DefinitionsPanel: names with definitions that differ", () => {
     expect(await within(section()).findByText(/among 3 compared/)).toBeInTheDocument();
     expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
     expect(within(section()).queryByRole("region")).toBeNull();
+  });
+
+  it("moves focus to the panel when a differing definition a writer deleted in the drawer leaves the list", async () => {
+    signIn("writer");
+    const pair = { names: ["active user"], claims: ACTIVE_USER.claims.slice(0, 2) };
+    vi.mocked(listDefinitionDisputes).mockResolvedValueOnce(differing({ disputes: [pair] }));
+    const { container } = render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const open = await screen.findByRole("button", { name: "Open definition/active-user-finance" });
+    let land: (read: DefinitionDisputes) => void = () => {};
+    vi.mocked(listDefinitionDisputes).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(open);
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/active-user-finance");
+    // The drawer deleted it and closed, which gives the focus back to its button.
+    closeAfterChange();
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    // The read is still out: the definition and the focus stay where they are.
+    expect(open).toHaveFocus();
+    await act(async () => land(differing({ compared: 11 })));
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    expect(container.firstElementChild).toHaveFocus();
+    // A writer reads no shared list, so only this read holds the focus back.
+    expect(listDefinitions).not.toHaveBeenCalled();
   });
 
   it("has no axe violation", async () => {

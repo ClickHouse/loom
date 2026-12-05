@@ -244,8 +244,17 @@ const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1
  * its definitions side by side in key order. Read when the panel opens and after every change
  * the drawer makes; it writes nothing. `reason` is why the caller cannot read it; with one
  * the section shows it and reads nothing. A server without the read shows no section.
+ * `onAnswered` gets the store's version each read that answered, or failed, was started at.
  */
-function DisputesSection({ reason, onOpen }: { reason: string | null; onOpen: (key: string) => void }) {
+function DisputesSection({
+  reason,
+  onOpen,
+  onAnswered,
+}: {
+  reason: string | null;
+  onOpen: (key: string) => void;
+  onAnswered: (version: number) => void;
+}) {
   const identity = useIdentity();
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   const [read, setRead] = useState<DefinitionDisputes | null>(null);
@@ -264,7 +273,8 @@ function DisputesSection({ reason, onOpen }: { reason: string | null; onOpen: (k
       setError(null);
       listDefinitionDisputes({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((r) => live() && setRead(r))
-        .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)));
+        .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)))
+        .finally(() => live() && onAnswered(memoriesVersion));
     },
     [identity.org, identity.namespace, reload, memoriesVersion, reason],
   );
@@ -381,6 +391,9 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   const asked = `${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const reading = !listReason && answered !== asked;
+  // The same for the differing names, whose section reports the version it answered at.
+  const [compared, setCompared] = useState<number | null>(null);
+  const comparing = !disputesReason && compared !== memoriesVersion;
   const panel = useRef<HTMLDivElement>(null);
 
   useAbortableEffect(
@@ -425,9 +438,10 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
     [definitions, terms, repeated],
   );
 
-  // The row whose control opened the drawer. Once the drawer is closed and the list read, a
-  // control that is gone (a winner's link, the menu, the row itself) left the focus on the
-  // page: it goes to that row's term, or to the panel when the row is not drawn.
+  // The row whose control opened the drawer. Once the drawer is closed and both sections are
+  // read, a control that is gone (a winner's link, the menu, the row itself, a differing
+  // definition's button) left the focus on the page: it goes to that row's term, or to the
+  // panel when the row is not drawn.
   const opener = useRef<string | null>(null);
   const open = (row: string, key: string) => {
     opener.current = row;
@@ -435,11 +449,11 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   };
   useEffect(() => {
     const row = opener.current;
-    if (row === null || inspectedMemoryKey || reading) return;
+    if (row === null || inspectedMemoryKey || reading || comparing) return;
     opener.current = null;
     if (document.activeElement !== document.body) return;
     (ROWS.rows(box.current).find(([key]) => key === row)?.[1] ?? panel.current)?.focus();
-  }, [inspectedMemoryKey, reading]);
+  }, [inspectedMemoryKey, reading, comparing]);
 
   // One wrapper in every state, so the focus a closed drawer leaves it survives any answer.
   return (
@@ -448,7 +462,7 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
         <p className="m-0 text-sm text-text-muted">{listReason}</p>
       ) : (
         <>
-          <DisputesSection reason={disputesReason} onOpen={(key) => open(key, key)} />
+          <DisputesSection reason={disputesReason} onOpen={(key) => open(key, key)} onAnswered={setCompared} />
           <SectionHeading
             label="Shared definitions"
             level={2}
