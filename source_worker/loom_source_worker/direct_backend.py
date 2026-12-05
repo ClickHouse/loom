@@ -121,6 +121,8 @@ class _MCPReader:
             ) as client:
                 item = await client.read(resource_id)
         except MCPSourceError as error:
+            if error.code == "forbidden":
+                raise ReadFailure("denied", upstream_access=True) from None
             raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
         if bearer is not None and any(bearer.token in value for value in returned):

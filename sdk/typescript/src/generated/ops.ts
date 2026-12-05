@@ -4933,8 +4933,10 @@ export interface KnowledgeSourceWorkerPreviewInput {
   profile_digest: string;
   /** Opaque ID of the caller's worker account linked in this collection. */
   connection_id: string;
-  /** `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. */
+  /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
   mode: "live" | "snapshot" | "selected_refresh";
+  /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. */
+  interval_seconds?: number | null;
   /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
@@ -5023,8 +5025,10 @@ export interface KnowledgeSourceWorkerRegisterInput {
   profile_digest: string;
   /** Opaque ID of the caller's worker account linked in this collection. */
   connection_id: string;
-  /** `live` reads a resource when asked and keeps no copy; `snapshot` and `selected_refresh` answer `unavailable`. */
+  /** `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. */
   mode: "live" | "snapshot" | "selected_refresh";
+  /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. */
+  interval_seconds?: number | null;
   /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
