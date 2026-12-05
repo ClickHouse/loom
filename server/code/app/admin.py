@@ -115,11 +115,12 @@ async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutpu
     abstention thresholds and the confident-hit cosine at the top of the
     `retrieval_confidence` scale. The probes are the namespace's own documented
     functions (the doc comment's first paragraph as the query, the unit without it as
-    the positive, a unit from another directory or language as the distractor, or from
-    another file when the namespace has one stratum); a namespace that yields fewer than
-    `MIN_NAMESPACE_PROBES` probes with a distractor is calibrated on the fixed corpus.
-    Cosine distributions for code differ from prose, and from one repository
-    to the next: the namespace must not inherit another corpus's gates."""
+    the positive, a unit in another language or another directory two levels deep as the
+    distractor, or in another file when every unit shares one language and directory); a
+    namespace that yields fewer than `MIN_NAMESPACE_PROBES` probes with a distractor is
+    calibrated on the fixed corpus. Cosine distributions for code differ from prose, and
+    from one repository to the next: the namespace must not inherit another corpus's
+    gates."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     return await calibrate_namespace(org, ns)
@@ -130,9 +131,8 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     auth and identity) and the `code_calibration` worker (under the namespace's own
     customer). The probes are the namespace's own documented functions, or the fixed
     corpus when they yield fewer than `MIN_NAMESPACE_PROBES` probes with a distractor.
-    Raises
-    `ValidationError` when the probes are too few or the embedder cannot be probed;
-    the stored row stays."""
+    Raises `ValidationError` when the probes are too few or the embedder cannot be
+    probed; the stored row stays."""
     from server.memory.app.embedder_calibration import (
         calibrate_embedder,
         persist_namespace_calibration,
@@ -140,7 +140,7 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
 
     probes = await _namespace_probes(org, ns)
     source: Literal["namespace", "fixture"] = "namespace"
-    if min(len(probes.positives), len(probes.distractors)) < MIN_NAMESPACE_PROBES:
+    if len(probes.distractors) < MIN_NAMESPACE_PROBES:  # each comes with a positive
         probes, source = _fixture_probes(), "fixture"
     positives, distractors = probes.positives, probes.distractors
     if len(positives) < 5 or len(distractors) < 3:

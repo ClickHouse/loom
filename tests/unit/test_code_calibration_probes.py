@@ -241,13 +241,12 @@ def _calibrate_with(monkeypatch, documented, pool, *, size=24):
     class Repo:
         async def calibration_units(self, org, ns, model, *, limit: int):
             reads.append(("units", org, ns, model, limit))
-            return documented_rows
+            return documented
 
         async def calibration_pool(self, org, ns, model, *, limit: int):
             reads.append(("pool", org, ns, model, limit))
-            return pool_rows
+            return pool
 
-    documented_rows, pool_rows = documented, pool
     insert = AsyncMock()
     monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(insert=insert))
     monkeypatch.setattr("server.embedding.embedder.get_embedder", _Embedder)
