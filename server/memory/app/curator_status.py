@@ -6,17 +6,24 @@ hash, for a person to run under their own name. The primer measures the guide an
 pinned facts against the startup context's budgets, and two more lists name the facts
 served day after day (`memory.pin`) and the pins nobody labels as used
 (`memory.unpin`). The sections are read side by side, then one read cites the live
-revision of every fact they list. No model is called and nothing is written. The
-transport admits a namespace admin with a whole-namespace read scope before any read
-here (docs/architecture/curator.md)."""
+revision of every fact they list. Every answer also says whether the curator's
+scheduled pass runs in the namespace, when its next pass is due and how its newest pass
+ended, from the namespace's registry row and its newest pass row. No model is called and
+nothing is written. The transport admits a namespace admin with a whole-namespace read
+scope before any read here (docs/architecture/curator.md)."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+from server.auth.machines import fleet_at
+from server.core.ch import get_client
+from server.core.datetimes import to_naive_utc
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
@@ -24,6 +31,7 @@ from server.identity.app.request_scope import request_scope
 from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorFindings,
+    CuratorLastPass,
     CuratorPrimer,
     CuratorProposals,
     CuratorStatusInput,
@@ -44,6 +52,8 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store.reads import statuses_by_ids
 from server.settings import settings
+from server.tasks.app import run
+from server.tasks.domain.session_runs import pass_started_s
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
 # list already holds.
@@ -79,7 +89,8 @@ class _Pin:
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
     wanted = set(input.sections) or set(codes.SECTIONS)
     org, ns = input.org, input.namespace
-    proposals, flagged, stale, pin, (primer, unpin) = await asyncio.gather(
+    running, proposals, flagged, stale, pin, (primer, unpin) = await asyncio.gather(
+        _running(org, ns),
         _proposals(org, ns) if "proposals" in wanted else _not_asked(),
         _flagged(org, ns, input.limit) if "flagged" in wanted else _not_asked(),
         _stale(org, ns, input.limit) if "stale" in wanted else _not_asked(),
@@ -93,6 +104,10 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
         org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()
     )
     return CuratorStatusOutput(
+        mode=running.mode,
+        state=running.state,
+        next_due_at=running.next_due_at,
+        last_pass=running.last_pass,
         proposals=proposals,
         flagged=_findings(org, ns, flagged, revisions),
         stale=_findings(org, ns, stale, revisions),
@@ -104,6 +119,67 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
 
 async def _not_asked() -> None:
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class _Running:
+    """Whether the scheduled pass runs in a namespace, and its newest pass."""
+
+    mode: str
+    state: codes.State
+    next_due_at: str | None
+    last_pass: CuratorLastPass | None
+
+
+def _at(at: datetime) -> str:
+    """`at` as the run ledger serves a time: UTC, to the millisecond."""
+    return to_naive_utc(at).isoformat(timespec="milliseconds") + "Z"
+
+
+async def _deployment_on() -> bool:
+    """Whether a pass can run on this deployment: the operator's switch is set and every
+    live replica has the mode's migration, which is what a tick waits for. A fleet that
+    cannot be read answers False (`fleet_at`), so the state never reads `ok` for it."""
+    return bool(settings.curator_enabled) and await fleet_at(
+        get_client(), codes.CURATOR_MODE_MIGRATION
+    )
+
+
+async def _running(org: str, ns: str) -> _Running:
+    """The state of the scheduled pass in the namespace: one read of its registry row
+    and one of its newest pass row, of any age, through the statement every read of a
+    pass uses. The fleet is read only for a namespace whose mode is on."""
+    mode, rows = await asyncio.gather(store.pass_mode(org, ns), run.pass_rows(org, [ns], 0, 1))
+    row = rows[0] if rows else None
+    newest = None if row is None else (pass_started_s(str(row["run_id"])), str(row["status"]))
+    state, due_s = codes.run_state(
+        mode=mode,
+        deployment_on=mode != codes.MODE_OFF and await _deployment_on(),
+        newest=newest,
+        now_s=int(time.time()),
+        cadence_s=int(settings.curator_cadence_seconds),
+    )
+    return _Running(
+        mode=mode,
+        state=state,
+        next_due_at=None if due_s is None else _at(datetime.fromtimestamp(due_s, UTC)),
+        last_pass=None if row is None else _last_pass(row),
+    )
+
+
+def _last_pass(row: Any) -> CuratorLastPass:
+    """A pass row as the answer shows it: the row's own columns, and of its metadata the
+    mode, the outcome and the counts. A metadata that is no JSON object reads as empty."""
+    mode, outcome, counts = codes.pass_facts(run.pass_metadata(row))
+    return CuratorLastPass(
+        run_id=str(row["run_id"]),
+        started_at=_at(row["started_at"]),
+        status=str(row["status"]),
+        outcome=outcome,
+        duration_ms=int(row.get("duration_ms") or 0),
+        mode=mode,
+        counts=counts,
+    )
 
 
 async def count_sections(

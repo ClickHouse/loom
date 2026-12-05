@@ -44,8 +44,30 @@ export interface CuratorFindings {
   unavailable?: string;
 }
 
-/** Every section is optional: a server on an earlier build answers the ones it has. */
+/** The namespace's newest scheduled pass, from its row of the run ledger. */
+export interface CuratorLastPass {
+  run_id: string;
+  started_at: string;
+  /** The row's status: `active` while the pass runs, then `completed` or `failed`. */
+  status: string;
+  /** How the pass ended, as a code; "" while it runs. */
+  outcome: string;
+  duration_ms: number;
+  mode: string;
+  counts: Record<string, number>;
+}
+
+/** Every section is optional: a server on an earlier build answers the ones it has. So is
+ *  the state of the scheduled pass, which such a server does not send. */
 export interface CuratorStatus {
+  /** The curator mode the namespace's registry row holds. */
+  mode?: string;
+  /** Whether the scheduled pass runs in the namespace: `off`, `deployment_off`, `waiting`,
+   *  `overdue`, `failed` or `ok`. */
+  state?: string | null;
+  /** When the next pass is due; null where none will run. */
+  next_due_at?: string | null;
+  last_pass?: CuratorLastPass | null;
   proposals?: CuratorProposals | null;
   flagged?: CuratorFindings | null;
   stale?: CuratorFindings | null;
