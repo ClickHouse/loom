@@ -3,15 +3,18 @@ gate over one-fact and two-fact questions, and the offline dry run."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import random
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
-from bench import pi_llm
+from bench import bench_namespaces, pi_llm, supersession_audit
 from bench._gate import DEFAULT_BAND_PP, gate_from_args
 from bench.bootstrap import paired_bootstrap
 from bench.quality import run_metadata
@@ -297,3 +300,108 @@ async def test_dry_run_passes_and_writes_the_artifact_shape(
         lambda _a, _q: {**always_clean, "clean_correct": True, "abstain": False},
     )
     assert await pi_llm.main(_DRY) == 1
+
+
+def test_a_run_with_no_repeat_is_refused_when_its_flags_are_read(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A question asked no time has no label: refused before an episode is written.
+    for repeats in ("0", "-1"):
+        with pytest.raises(SystemExit) as refused:
+            pi_llm._parse(["--repeats", repeats])
+        assert refused.value.code == 2
+        assert "--repeats" in capsys.readouterr().err
+
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+# What a run with --audit-out does, in order: ("clickhouse.connect", {}),
+# ("clickhouse.query", params) and (op, body) of each request to the server.
+Calls = list[tuple[str, dict[str, Any]]]
+
+
+class _ClickHouse:
+    """`server.core.ch`'s client: it records a connect and a query in `calls`,
+    or fails to connect with `error`."""
+
+    def __init__(self, calls: Calls, error: Exception | None = None) -> None:
+        self.calls, self.error, self.connected = calls, error, False
+
+    async def connect(self) -> None:
+        if self.error:
+            raise self.error
+        self.calls.append(("clickhouse.connect", {}))
+        self.connected = True
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.calls.append(("clickhouse.query", params))
+        return []
+
+
+def _audited_run(
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None = None
+) -> tuple[Calls, list[str]]:
+    """A server that answers every request and a ClickHouse beside it: (the
+    calls both received, the flags of a run of two episodes at depth 2)."""
+    from server.core import ch
+
+    calls: Calls = []
+    monkeypatch.setattr(bench_namespaces, "_MINTED", [])
+    clickhouse = _ClickHouse(calls, error)
+    monkeypatch.setattr(ch, "get_client", lambda: clickhouse)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        calls.append((op, json.loads(request.content or b"{}")))
+        return httpx.Response(200, json={"answer": "no module on record"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler), **kw),
+    )
+    return calls, ["--token", "t", "--episodes", "2", "--depths", "2"]
+
+
+async def test_audit_out_is_refused_before_the_first_request_without_its_judge_key_or_clickhouse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "supersession_audit.json"
+    # No key for the audit's judge: it would label no pair after the asks were paid for.
+    calls, flags = _audited_run(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert await pi_llm.main([*flags, "--audit-out", str(out)]) == 2
+    assert calls == [] and not out.exists()
+    assert "OPENAI_API_KEY" in capsys.readouterr().err
+    # ClickHouse does not answer: the audit could not read the versions before they are erased.
+    calls, flags = _audited_run(monkeypatch, error=OSError("connection refused"))
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    assert await pi_llm.main([*flags, "--audit-out", str(out)]) == 2
+    assert calls == [] and not out.exists()
+    assert "ClickHouse" in capsys.readouterr().err
+    # Without --audit-out the run needs neither.
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert await pi_llm.main(flags) == 0
+    assert [op for op, _ in calls][:2] == ["health", "namespace.register"]
+
+
+async def test_audit_out_reads_the_runs_namespaces_over_the_audits_own_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "supersession_audit.json"
+    calls, flags = _audited_run(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    assert await pi_llm.main([*flags, "--audit-out", str(out)]) == 0
+    ops = [op for op, _ in calls]
+    # ClickHouse is connected once, before the server is asked anything.
+    assert ops[:2] == ["clickhouse.connect", "health"] and ops.count("clickhouse.connect") == 1
+    assert ops.count("memory.set_from_messages") == 4 and ops.count("memory.ask") == 2
+    # The audit reads after the last ask and before the erasure.
+    assert ops[-2:] == ["clickhouse.query", "erasure.request"]
+    minted = sorted(body["namespace"] for op, body in calls if op == "namespace.register")
+    assert len(minted) == 2
+    # A narrower window than the audit's own drops the keys of a run that outlasts it.
+    window = inspect.signature(supersession_audit.audit).parameters["days"].default
+    assert calls[-2][1] == {"org": "dev", "nss": minted, "days": window}
+    record = json.loads(out.read_text())
+    assert record["namespaces"] == minted and record["days"] == window
+    assert (record["pairs"], record["false_supersession_rate"]) == (0, None)

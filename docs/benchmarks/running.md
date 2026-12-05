@@ -270,7 +270,9 @@ make bench-revision              # 100 episodes at depths 1, 2, 5 and 10, three 
 At the defaults `pi_llm.py` writes 400 namespaces with 2,200 `memory.set_from_messages`
 calls and sends 4,200 `memory.ask` calls; `forget_switch_eval.py` makes 435 extraction
 calls, and the audit one judge call per rewritten version of a key (1,400 when every
-update rewrites one key).
+update rewrites one key). The audit runs after the asks, on namespaces the run erases when
+it ends, so `pi_llm.py --audit-out` checks `OPENAI_API_KEY` and the ClickHouse connection
+before its first write and exits 2 without either.
 
 `pi_llm.py` asks four kinds of question on one ingest: the project's module today
 (`current`); the module of "the project owned by team …" (`current_2hop`), which never

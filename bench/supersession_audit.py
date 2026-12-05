@@ -219,6 +219,18 @@ async def _fetch(org: str, namespaces: list[str], days: int, ch: Any) -> list[di
     )
 
 
+async def connect() -> Any:
+    """The server's ClickHouse client, connected once: the one `audit` reads
+    through. A run that pays for its writes before the audit calls this first,
+    so a ClickHouse that does not answer is found before the spend."""
+    from server.core.ch import get_client
+
+    ch = get_client()
+    if not ch.connected:
+        await ch.connect()
+    return ch
+
+
 async def audit(
     org: str,
     namespaces: list[str],
@@ -233,10 +245,7 @@ async def audit(
     print the summary and return the record `--out` writes."""
     import httpx
 
-    from server.core.ch import get_client
-
-    ch = get_client()
-    await ch.connect()
+    ch = await connect()
     rows = await _fetch(org, namespaces, days, ch)
     pairs = pair_versions(rows)
     rng = random.Random(seed)

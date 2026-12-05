@@ -280,7 +280,8 @@ bench-quality-gate:
 # exits non-zero at the end if any leg did. pi_llm.py and fama_forgetting.py
 # call the server (LOOM_BASE_URL, and an org-admin LOOM_API_KEY for the
 # erasure); models_used, forget_switch_eval.py and the audit inside pi_llm.py
-# read the server's .env at the repository root.
+# read the server's .env at the repository root. The audit's judge needs
+# OPENAI_API_KEY: pi_llm.py exits 2 before its first write without it.
 REVISION_DEPTHS = 1,2,5,10
 REVISION_PI_LLM = bench/pi_llm.py --namespace bench-revision \
 	--kinds current,current_2hop,asof,asof_2hop \

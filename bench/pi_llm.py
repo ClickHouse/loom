@@ -38,8 +38,10 @@ resampling whole episodes. `--out` writes JSONL: a header (flags, the server's
 instrument, the gate), then one line per namespace and question with every
 repeat's answer and label and the reply fields that show the second hop and the
 supersession filter ran. `--audit-out` runs `supersession_audit.audit` over the
-run's namespaces before they are erased. `--dry` contacts no server: two
-scripted readers check the scorer, and the gate and `--out` run as in a real run.
+run's namespaces before they are erased; it needs `OPENAI_API_KEY` for the
+audit's judge and the server's `.env` for ClickHouse, and the run exits 2 before
+its first write without either. `--dry` contacts no server: two scripted readers
+check the scorer, and the gate and `--out` run as in a real run.
 
 Each (depth, episode) gets its own namespace under `--namespace` plus a per-run id,
 registered as bench and erased when the run ends (`--keep-namespaces` keeps them).
@@ -466,7 +468,8 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         "--audit-out",
         default="",
         help="write supersession_audit's record of this run's namespaces, read from "
-        "ClickHouse through the server's .env before they are erased",
+        "ClickHouse through the server's .env before they are erased; needs "
+        "OPENAI_API_KEY for the audit's judge",
     )
     p.add_argument(
         "--dry",
@@ -480,6 +483,8 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         p.error(f"--kinds: unknown {', '.join(unknown)}; choose from {', '.join(KINDS)}")
     if args.dry and args.audit_out:
         p.error("--audit-out reads the run's namespaces from ClickHouse; --dry writes none")
+    if args.repeats < 1:
+        p.error("--repeats: a question is asked at least once")
     return args
 
 
@@ -645,6 +650,20 @@ async def _dry(args: argparse.Namespace, depths: list[int], run_id: str) -> int:
     return code
 
 
+async def _audit_blocker() -> str:
+    """Why `--audit-out` cannot run, or "" when it can. The audit follows the
+    asks and reads versions the run erases when it ends, so what it needs is
+    checked before the first write."""
+    if not os.environ.get("OPENAI_API_KEY"):
+        # Without it the audit labels only byte-identical pairs and still names its judge.
+        return "--audit-out needs OPENAI_API_KEY for the audit's judge"
+    try:
+        await supersession_audit.connect()
+    except Exception as e:  # noqa: BLE001 — any failed connect is one refusal, before the spend
+        return f"--audit-out cannot reach ClickHouse through the server's .env: {e}"
+    return ""
+
+
 async def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     depths = [int(x) for x in args.depths.split(",") if x.strip()]
@@ -654,6 +673,9 @@ async def main(argv: list[str] | None = None) -> int:
     tok = args.token
     if not tok:
         print("need --token or LOOM_API_KEY", file=sys.stderr)
+        return 2
+    if args.audit_out and (blocker := await _audit_blocker()):
+        print(blocker, file=sys.stderr)
         return 2
     sem = asyncio.Semaphore(args.concurrency)
 
@@ -700,7 +722,7 @@ async def main(argv: list[str] | None = None) -> int:
             if args.audit_out:
                 # Inside the block: its exit erases the versions the audit reads.
                 record = await supersession_audit.audit(
-                    args.org, sorted({r["namespace"] for r in items}), days=1, sample=0
+                    args.org, sorted({r["namespace"] for r in items}), sample=0
                 )
                 Path(args.audit_out).write_text(
                     json.dumps(record, indent=1, default=str), encoding="utf-8"
