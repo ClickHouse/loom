@@ -1677,6 +1677,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     assert written == [19, 17, 15, 8, 4, 7, 10, 12, 13]  # m's batch began first
 
 
+@pytest.mark.deleted_value_check
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every entry checked, oldest first, with no update detection, no reinforcement and
     no pin; an entry admission declines is counted, and one whose value the target's
@@ -1772,12 +1773,14 @@ def _deleted_on_target(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return checked
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.deleted_value_check
 async def test_a_created_namespace_leaves_out_a_value_the_target_deleted(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fence refuses a whole batch for one value the target's writers deleted, such
-    as an erased end user's across a shared org: the landing writes the rest and counts
-    that row."""
+    """The fence refuses a whole batch for one value the target's writers deleted, here an
+    end user the shared target org erased: the landing writes the rest and counts that
+    row. The policy read the fence makes, on the production table definitions."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1785,8 +1788,15 @@ async def test_a_created_namespace_leaves_out_a_value_the_target_deleted(
     from server.core import pg
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
+    from server.memory.store import refusals
+    from tests.unit.clickhouse_local import KeptCH
 
-    checked = _deleted_on_target(monkeypatch)
+    monkeypatch.setattr(refusals, "_writer", lambda: "process:test")
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    erased = {"org": "acme", "namespace": "elsewhere", "user_id": "u7"}
+    await refusals.record_clickhouse(
+        ch, [refusals.content_policy_row(erased, DELETED)], scope_kind="user_id", scope_value="u7"
+    )
     inserted: list[str] = []
     counts: dict[str, int] = {}
 
@@ -1800,17 +1810,28 @@ async def test_a_created_namespace_leaves_out_a_value_the_target_deleted(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(snap, "insert_version_rows", insert)
     monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
-    rows = [
-        _SnapshotMemoryRow.model_validate(_head("n", key, user_id="u7", value=f'"{value}"'))
-        for key, value in (("k1", "v"), ("k2", DELETED), ("k3", "w"))
-    ]
+
+    def built(user: str) -> list[Any]:
+        return [
+            _SnapshotMemoryRow.model_validate(_head("n", key, user_id=user, value=f'"{value}"'))
+            for key, value in (("k1", "v"), ("k2", DELETED), ("k3", "w"))
+        ]
+
+    rows = built("u7")
     run: Any = SimpleNamespace(
-        ch=None, version=0, next_version=lambda: 1, actor="process:cli:instance", count=count
+        ch=ch, version=0, next_version=lambda: 1, actor="process:cli:instance", count=count
     )
-    await imp._write_memories(run, NsDecision("acme", "n", "acme", "team", "create"), rows)
+    await imp._write_memories(run, NsDecision("src", "n", "acme", "team", "create"), rows)
     assert inserted == ["k1", "k3"]
-    assert checked == [3, 1, 1, 1]
     assert counts == {"memories_erased": 0, "memories_forgotten": 1, "memories": 2}
+    # Another org, or another user, is not refused.
+    for target_org, user in (("other", "u7"), ("acme", "u8")):
+        counts.clear()
+        inserted.clear()
+        d = NsDecision("src", "n", target_org, "team", "create")
+        await imp._write_memories(run, d, built(user))
+        assert inserted == ["k1", "k2", "k3"], (target_org, user)
+        assert counts == {"memories_erased": 0, "memories": 3}
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(

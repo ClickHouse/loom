@@ -1009,30 +1009,15 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
 
 async def _not_forgotten(run: _Run, d: NsDecision, items: list[Any], rows: list[Any]) -> list[Any]:
     """`items` less those whose row in `rows`, as its writer's fence checks it, holds a
-    value the target's writers deleted, counted as `memories_forgotten`: the fence refuses
-    a whole call for one such value, and the deletion is the target's decision. One
-    policy read for the call, then one per row only when it matches, as extraction does
-    (`drop_deleted_values`). The fence still checks what is written: a deletion after
-    this read stops the run there, and the next run leaves the row out."""
-    if not items or not await _forgotten(run.ch, rows):
-        return items
-    # ponytail: one read per row of a call that matches; halve the call if that is slow.
-    kept = [i for i, r in zip(items, rows, strict=True) if not await _forgotten(run.ch, [r])]
-    run.count(d, "memories_forgotten", len(items) - len(kept))
-    return kept
-
-
-async def _forgotten(ch: Any, rows: list[Any]) -> bool:
-    from server.core.errors import ValidationError
+    value the target's writers deleted (`refusals.without_forgotten`), counted as
+    `memories_forgotten`: the deletion is the target's decision. A deletion after the
+    read stops the run at the fence, and the next run leaves the row out."""
     from server.memory.store import refusals
 
-    try:
-        await refusals.check_rows(ch, rows)
-    except ValidationError as e:
-        if e.extra.get("reason") != "forgotten":
-            raise
-        return True
-    return False
+    kept, gone = await refusals.without_forgotten(run.ch, items, rows)
+    if gone:
+        run.count(d, "memories_forgotten", len(gone))
+    return kept
 
 
 async def _held_keys(

@@ -578,6 +578,37 @@ async def check_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
         await check_clickhouse(ch, rows)
 
 
+async def forgotten(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the write fence would refuse one of `rows` because its writer deleted the
+    value, or text it contains. A value too large to verify and an unfinished erasure that
+    may reach the write still raise."""
+    try:
+        await check_rows(ch, rows)
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        return True
+    return False
+
+
+async def without_forgotten[T](
+    ch: _CHClient, items: Sequence[T], rows: Sequence[Mapping[str, Any]]
+) -> tuple[list[T], list[T]]:
+    """`items` split into those the fence admits and those whose row in `rows` holds a
+    value its writer deleted. The fence refuses a whole write for one such value; a
+    deletion is a decision, so a caller skips those and writes the rest. One policy read
+    for the call, then one per row only when it matches. The fence still checks what is
+    written: a deletion after this read raises there."""
+    if not items or not await forgotten(ch, rows):
+        return list(items), []
+    # ponytail: one read per row of a call that matches; halve the call if that is slow.
+    kept: list[T] = []
+    gone: list[T] = []
+    for item, row in zip(items, rows, strict=True):
+        (gone if await forgotten(ch, [row]) else kept).append(item)
+    return kept, gone
+
+
 def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:
     values = [
         row[c]

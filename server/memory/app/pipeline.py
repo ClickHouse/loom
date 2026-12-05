@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import ValidationError, caller_text
+from server.core.errors import caller_text
 from server.core.hashing import hash_text
 from server.memory.api.models_bulk import (
     FORGOTTEN,
@@ -1159,21 +1159,6 @@ async def _step_bulk_write(
     return state
 
 
-async def _any_deleted(ch: Any, scope: dict[str, Any], values: list[Any]) -> bool:
-    """Whether the write fence would refuse one of `values` because its writer deleted
-    it, or text it contains. A value too large to verify and an unfinished erasure that
-    may reach the write still raise."""
-    from server.memory.store.refusals import check_intake
-
-    try:
-        await check_intake(ch, scope, *values)
-    except ValidationError as e:
-        if e.extra.get("reason") != "forgotten":
-            raise
-        return True
-    return False
-
-
 async def drop_deleted_values(
     ch: Any, scope: dict[str, Any], entries: list[_BulkSetEntry]
 ) -> tuple[list[_BulkSetEntry], list[_RefusedFact]]:
@@ -1183,16 +1168,11 @@ async def drop_deleted_values(
     and the rest are written. One policy read for the batch, then one per entry only when
     it matches. The fence still checks what is written: a delete that lands after this
     read raises there, and the next replay skips the fact."""
-    if not entries or not await _any_deleted(ch, scope, [e.value for e in entries]):
-        return entries, []
-    kept: list[_BulkSetEntry] = []
-    refused: list[_RefusedFact] = []
-    for entry in entries:
-        if await _any_deleted(ch, scope, [entry.value]):
-            refused.append(_RefusedFact(memory_key=entry.memory_key, verdict=FORGOTTEN))
-        else:
-            kept.append(entry)
-    return kept, refused
+    from server.memory.store import refusals
+
+    policy = [refusals.content_policy_row(scope, e.value) for e in entries]
+    kept, gone = await refusals.without_forgotten(ch, entries, policy)
+    return kept, [_RefusedFact(memory_key=e.memory_key, verdict=FORGOTTEN) for e in gone]
 
 
 async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
