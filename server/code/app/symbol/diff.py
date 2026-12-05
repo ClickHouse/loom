@@ -77,6 +77,7 @@ def inert_lines(
     path: str,
     continued: frozenset[int] = frozenset(),
     unseen: frozenset[int] = frozenset(),
+    opened: frozenset[int] = frozenset(),
 ) -> set[int]:
     """The lines of one side of `path` the diff changes (`lines`, by line) that change
     nothing a program does: blank lines (`is_blank`), and in C++ a comment line
@@ -84,12 +85,15 @@ def inert_lines(
     the diff all changes on this side. A blank or comment line after a line that
     continues (`_CONTINUES`: a changed line above it, or the hunk's line above its run,
     `continued`) ends that line's macro or statement, so it is a change; so is a comment
-    that starts a run the hunk shows no line above (`unseen`), which may be such a line,
-    and a blank Python line on line 1 or 2, which moves the lines an interpreter line
-    and an encoding cookie are read on. A line of another language is inert only when
-    blank: a Python `#` line may sit inside a module's string. The rule reads the
-    changed lines and the line above each run alone: a comment-like C++ line inside a
-    raw string literal reads as a comment, as a blank one does."""
+    that starts a run the hunk shows no line above (`unseen`), or follows only blank
+    lines of such a run, which may be such a line; so is a line holding `*/` in a run
+    whose line above opens or continues a block comment (`opened`), since that `*/` ends
+    the unchanged comment; and so is a blank Python line on line 1 or 2, which moves the
+    lines an interpreter line and an encoding cookie are read on. A line of another
+    language is inert only when blank: a Python `#` line may sit inside a module's
+    string. The rule reads the changed lines and the line above each run alone: a
+    comment-like C++ line inside a raw string literal reads as a comment, as a blank one
+    does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
     quiet = set()
@@ -107,7 +111,19 @@ def inert_lines(
             closer = lines.get(k, "").strip(_ASCII_SPACE)
             if closer.endswith("*/") and "*/" not in closer[:-2] and "/*" not in closer:
                 quiet |= {n, *body, k}
-    quiet = {n for n in quiet - blank if n not in unseen} | blank
+    shielded = set(unseen)
+    for n in unseen:
+        k = n
+        while k in blank and k + 1 in lines:
+            k += 1
+            shielded.add(k)
+    for n in opened:
+        k = n
+        while k in lines:
+            if "*/" in lines[k]:
+                quiet.discard(k)
+            k += 1
+    quiet = {n for n in quiet - blank if n not in shielded} | blank
     if lang == "python":
         quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
     return {
@@ -737,12 +753,15 @@ def unmapped_lines(
     return out
 
 
-def _continued(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], frozenset[int]]:
-    """(continued, unseen): the first line of each run of `hunks` on one side whose line
-    above, as the hunk shows it, ends with `\\` or `??/` (`_CONTINUES`), and of each run,
-    other than one at the top of the file, the hunk shows no line above (a diff with no
-    context)."""
-    continued, unseen = set(), set()
+def _continued(
+    hunks: list[Hunk], *, removed: bool
+) -> tuple[frozenset[int], frozenset[int], frozenset[int]]:
+    """(continued, unseen, opened): the first line of each run of `hunks` on one side
+    whose line above, as the hunk shows it, ends with `\\` or `??/` (`_CONTINUES`); of
+    each run, other than one at the top of the file, the hunk shows no line above (a diff
+    with no context); and of each run whose line above starts with `/*` or `*` and holds
+    no `*/`, so may sit inside a block comment."""
+    continued, unseen, opened = set(), set(), set()
     for b in (b for h in hunks for b in h.blocks):
         first = b.after + 1 if removed else b.new
         if not (b.removed if removed else b.added) or first <= 1:
@@ -751,7 +770,10 @@ def _continued(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], fro
             unseen.add(first)
         elif b.above.rstrip().endswith(_CONTINUES):
             continued.add(first)
-    return frozenset(continued), frozenset(unseen)
+        above = (b.above or "").strip(_ASCII_SPACE)
+        if above.startswith(("/*", "*")) and "*/" not in above:
+            opened.add(first)
+    return frozenset(continued), frozenset(unseen), frozenset(opened)
 
 
 def _changed(

@@ -592,18 +592,22 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     """A comment or a blank line put below or taken from below an unchanged `M(a) \\`
     (or `??/`) moves where the macro ends, in C++ and in Python a statement: the hunk
     shows that line above the run. With no context the line above is not shown, so a
-    comment there may be such a line."""
+    comment there, or below only blank lines of the run, may be such a line."""
     cpp = "@@ -1,3 +1,4 @@\n #define LIST(M) \\\n     M(a) \\\n+    // note\n     M(b)\n"
     py = "@@ -3,2 +3,3 @@\n x = a + \\\n+\n     b\n"
     trigraph = "@@ -1,2 +1,3 @@\n #define LIST(M) ??/\n+// note\n     M(b)\n"
     removed = "@@ -1,4 +1,3 @@\n #define LIST(M) \\\n     M(a) \\\n-    // note\n     M(b)\n"
     bare = "@@ -2,0 +3 @@\n+    // note\n"
+    bare_below_blank = "@@ -2,0 +3,2 @@\n+\n+    // note\n"
+    bare_removed = "@@ -3 +2,0 @@\n-    // note\n"
     cases = (
         ("src/l.cpp", cpp, (3, 3, "added")),
         ("src/l.py", py, (4, 4, "added")),
         ("src/l.cpp", trigraph, (2, 2, "added")),
         ("src/l.cpp", removed, (3, 3, "removed")),
         ("src/l.cpp", bare, (3, 3, "added")),
+        ("src/l.cpp", bare_below_blank, (4, 4, "added")),
+        ("src/l.cpp", bare_removed, (3, 3, "removed")),
         ("src/l.cpp", cpp.replace("// note", ""), (3, 3, "added")),
     )
     for path, hunk, line in cases:
@@ -617,6 +621,24 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     _, _, changes = _parse_unified_diff_full(
         "--- a/src/l.cpp\n+++ b/src/l.cpp\n@@ -2,0 +3 @@\n+    \n"
     )
+    assert unmapped_lines([], changes) == {}
+
+
+def test_a_comment_closer_below_an_open_block_comment_is_a_change() -> None:
+    """Below a line that opens or continues a block comment the hunk leaves as it was, a
+    changed line holding `*/` ends that comment, so the code below it turns on or off: a
+    `/* */` line or a whole block comment there is a change. Below a closed comment it is
+    none."""
+    hunks = (
+        "@@ -1,2 +1,3 @@\n /* disabled:\n+/* note */\n int legacy = 1;\n",
+        "@@ -1,3 +1,2 @@\n /* disabled:\n-/* note */\n int legacy = 1;\n",
+        "@@ -2,2 +2,4 @@\n  * old text\n+/* a\n+ */\n int legacy = 1;\n",
+    )
+    for hunk in hunks:
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{hunk}")
+        assert unmapped_lines([], changes), hunk
+    closed = "@@ -1,2 +1,3 @@\n /* done */\n+/* note */\n int legacy = 1;\n"
+    _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{closed}")
     assert unmapped_lines([], changes) == {}
 
 
