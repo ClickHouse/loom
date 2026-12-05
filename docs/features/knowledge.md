@@ -328,8 +328,10 @@ document is counted yet (a sync turn running at that moment may still write one)
 worker clears it once none is left. A worker source's owner, with the writer role, or
 the namespace's administrator removes it the same way; it keeps its stored registration,
 and its copies are queued for retirement whatever `delete_documents` says, uncounted, as
-for any mirrored source. Removing a repository (`code.repo.remove`) retires the sources
-registered on its namespace the same way and names them in `sources_deactivated`; the
+for any mirrored source. A source assigned to a worker subject is removed only where it
+was assigned, and its answer counts the copies still to retire
+([removing an assigned source](#removing-an-assigned-source)). Removing a repository
+(`code.repo.remove`) retires the sources registered on its namespace the same way and names them in `sources_deactivated`; the
 purge of the repository's code index that follows deletes their sync state (it lives in
 `loom.code_index_state`) and the namespace's documents, and leaves the inactive source
 rows. An `add` that probed while the repository was being removed answers
@@ -428,7 +430,8 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 | `SOURCE_DELETE_PENDING` | `add` names a removed source whose documents are still waiting to be retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `SOURCE_DOCUMENTS_KEPT` | `add` names a removed source whose kept documents are still live; retire them first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `SOURCE_REPLACED`       | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `SOURCE_WORKER_OWNED`   | `check`, `update`, `rotate`, `sync_now`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, or `add` or `worker_assign` names a removed one (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `SOURCE_WORKER_OWNED`   | `check`, `update`, `rotate`, `sync_now`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `SOURCE_RETIRING`       | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `OVERLOADED`            | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                           |
 | `SOURCE_TAGS_LOCKED`    | A write that keeps the sync worker as a document's author changes its `source:*` tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `SOURCE_NOT_FOUND`      | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -469,8 +472,9 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
 - Another worker subject, reader or connection is another source: `SOURCE_REPLACED`
-  (409) says to remove it and assign the new one under another name. A removed source
-  keeps its name, so an assignment under it answers `SOURCE_WORKER_OWNED` (422).
+  (409) says to remove it and assign the new one. Until the removal is cleared the name
+  answers `SOURCE_RETIRING` (409): assign under another name, or retry under the same
+  one later ([removing an assigned source](#removing-an-assigned-source)).
 - While the agent has lent its namespace to another agent the assignment answers
   `SOURCE_WORKER_NAMESPACE_SHARED` (409), and while the namespace holds an assigned
   source `grants.share_agent` answers `NAMESPACE_HOLDS_ASSIGNED_SOURCE` (409).
@@ -482,9 +486,43 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
 namespace with its items, `worker_subject`, `reader` and `managed_by`, the subject that
 assigned it. The dashboard lists it with "Synced by" and "Managed by" and offers no
 action on it: it is changed where it was assigned. The other source operations refuse it
-with `SOURCE_WORKER_OWNED`, and `knowledge.source.remove` retires it for the namespace's
-administrator. The design is in
+with `SOURCE_WORKER_OWNED`. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
+
+#### Removing an assigned source
+
+`knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
+its copies out of the namespace. Only the subject that assigned it, or a platform
+administrator on its own token, removes it; anyone else, the namespace's administrator
+included, is answered `SOURCE_MANAGED_BY_REGISTRANT` (403).
+
+```bash
+loom knowledge source remove --namespace fleet-scout --name notes --confirm notes
+```
+
+`--confirm` is the source's name typed again; without it nothing is sent. The call
+stops the source, then retires its copies for up to 20 seconds and answers
+`{name, documents_pending}`, where `documents_pending` is the number of copies still
+live. What is removed, and when:
+
+- The copies the source wrote, and only those: a document a member of the namespace
+  wrote is never retired, whatever its address or tags. `--delete-documents` changes
+  nothing here, since an assigned source's copies always go.
+- With `documents_pending` 0, no search or read returns a copy from the moment the call
+  answers. That is the case for a source of up to about 5,000 copies with no sync in
+  flight.
+- Otherwise the sync worker retires the rest, and none is returned after at most one
+  sync turn's bound plus one retirement pass: 600 seconds plus 900 seconds at the
+  default settings.
+- The name stays taken until the sync worker clears the removal: no copy is live and
+  the removal is older than one sync turn's bound plus 60 seconds (660 seconds at the
+  default settings). Until then a source of that name answers `SOURCE_RETIRING` (409).
+  After it the name is free, and a source assigned under it is a new source that owns
+  none of the old copies.
+
+Each page of retired copies writes one `knowledge.delete` audit row with the source's
+id, the count and the reason. When the namespace's sources are retired with the
+namespace, an assigned source's copies are queued the same way.
 
 ### Who reads a source's copies
 

@@ -1,8 +1,9 @@
-"""`loom knowledge source list|add|update|assign|worker-*`: a namespace's document
+"""`loom knowledge source list|add|update|assign|remove|worker-*`: a namespace's document
 sources over a running server's `knowledge.source.*` ops, as the token's principal. Items
 are given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
 is read from a file, never from the command line. `assign` names the worker subject that
-syncs a source and takes no credential. The `worker-*` commands call the source worker
+syncs a source and takes no credential. `remove` retires a source of any kind and sends
+nothing unless the name is typed again. The `worker-*` commands call the source worker
 setup ops; a selection and a preview's answer are read from JSON files."""
 
 from __future__ import annotations
@@ -104,6 +105,24 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--paused", action="store_true", help="Keep the assignment and stop its sync"
     )
     p_assign.set_defaults(func=_cmd_assign)
+    p_remove = ssub.add_parser(
+        "remove",
+        help="Retire a source: its row goes inactive and its credential is cleared. The "
+        "copies of a mirrored source and of one assigned to a worker subject always go; "
+        "the answer's documents_pending counts those still to be retired "
+        "(knowledge.source.remove).",
+    )
+    _common(p_remove)
+    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_remove.add_argument(
+        "--confirm", required=True, help="Type the source's name again to confirm"
+    )
+    p_remove.add_argument(
+        "--delete-documents",
+        action="store_true",
+        help="Also retire the documents a namespace source wrote; they stay by default",
+    )
+    p_remove.set_defaults(func=_cmd_remove)
     _register_worker_setup(ssub)
 
 
@@ -385,6 +404,13 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
     return _call(args, "knowledge.source.worker_assign", body)
+
+
+def _cmd_remove(args: argparse.Namespace) -> int:
+    # The op compares `confirm` with the name and refuses a mismatch; the answer printed
+    # carries `documents_pending`.
+    body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
+    return _call(args, "knowledge.source.remove", body)
 
 
 def _cmd_update(args: argparse.Namespace) -> int:

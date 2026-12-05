@@ -612,7 +612,12 @@ class KnowledgeSourceRemoveInput(BaseModel):
     the name. A worker source keeps its stored registration. A mirrored source, a
     worker source included, always queues retirement of its own copies, regardless of
     `delete_documents`, and answers no document count. A crawl source an offline restore
-    retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
+    retired answers CREDENTIAL_REFUSED: the restore already queued its copies. A source
+    assigned to a worker subject is removed only by the subject that assigned it or by
+    a platform admin (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace
+    administrator included). Its copies always go: the call retires them for up to 20
+    seconds, answers how many are still live in `documents_pending`, and the retirement
+    worker retires the rest."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -621,7 +626,8 @@ class KnowledgeSourceRemoveInput(BaseModel):
     delete_documents: bool = Field(
         False,
         description=(
-            "Retire a namespace source's documents (default keep); implied for mirrored sources."
+            "Retire a namespace source's documents (default keep); implied for a mirrored "
+            "source and for one assigned to a worker subject."
         ),
     )
 
@@ -629,9 +635,10 @@ class KnowledgeSourceRemoveInput(BaseModel):
 class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # Live documents queued for retirement; always zero for a mirrored source (a worker
-    # source included) because its counts are withheld, and without `delete_documents`
-    # for a namespace source.
+    # Live documents still to be retired: a namespace source's with `delete_documents`
+    # (zero without it), and the copies of a source assigned to a worker subject that the
+    # call did not retire itself. Always zero for a mirrored source (a worker source in a
+    # mirror included) because its counts are withheld.
     documents_pending: int = 0
 
 
@@ -674,8 +681,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     adds, and an item id is the host's opaque id, shown to every reader of the
     namespace. A call that changes nothing writes nothing. Only the subject that
     assigned the source changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker
-    subject, reader or connection is a remove and a new assignment under another name
-    (SOURCE_REPLACED), since a removed source keeps its name (SOURCE_WORKER_OWNED).
+    subject, reader or connection is a remove and a new assignment (SOURCE_REPLACED),
+    under another name or, once the removed source's copies are retired, the same one:
+    until then the name answers SOURCE_RETIRING.
     Refused while the agent has lent the namespace to another agent
     (SOURCE_WORKER_NAMESPACE_SHARED)."""
 

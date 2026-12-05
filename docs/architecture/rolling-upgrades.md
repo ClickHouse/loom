@@ -1260,6 +1260,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     rollback below N is unsupported while one is active: remove each with
     `knowledge.source.remove` first. This statement lists them:
     `SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != ''`.
+    A removed assignment's retirement entry is filed under the namespace itself
+    ([removing an assigned source](document-sources.md#removing-an-assigned-source)).
+    N-1's queue scan filters on a mirror name, so it never reads an entry filed under a
+    plain namespace: the entry waits for a retirement pass of N, and the name it holds
+    answers `SOURCE_RETIRING` until then. No assigned row exists before the gate above
+    opens, so no such entry is written while a process below the migration serves.
     The mixed-version gate does not check this rule.
 
 ## What checks them

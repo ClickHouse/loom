@@ -52,6 +52,7 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     SourceReplacedError,
+    SourceRetiringError,
     ValidationError,
 )
 from server.core.secrets_at_rest import seal, unseal
@@ -769,8 +770,9 @@ async def sources_lease(
 
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:
-    """Refuse a taken name, a full namespace, and a name an earlier source's live
-    documents still carry."""
+    """Refuse a taken name, a full namespace, a name an earlier source's live documents
+    still carry, and the name of a removed assignment whose copies are still queued
+    for retirement (SOURCE_RETIRING)."""
     with sequential_reads():
         if await store.get_source(org, namespace, name) is not None:
             raise ValidationError(
@@ -799,14 +801,23 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
             )
         documents = await store.count_documents(org, namespace, domain.source_tag(name))
         earlier = await store.latest_source(org, namespace, name)
-    # A removed worker source keeps its name here; SOURCE_NOT_SERVED would wrongly tell
-    # the caller an upgrade frees it.
-    if earlier is not None:
+        # A removed assignment owns its copies by its id, never by this name, so the
+        # name is free once its retirement entry is cleared; until then the retirement
+        # holds the turn lease the name's next source would sync under.
+        freed = earlier is not None and domain.is_assigned(earlier)
+        if earlier is not None and freed and await _retirement_pending(earlier):
+            raise SourceRetiringError(
+                f"the removed source {name!r} is still being retired; "
+                "retry once that is done, or use another name"
+            )
+    # Any other removed worker source keeps its name here; SOURCE_NOT_SERVED would
+    # wrongly tell the caller an upgrade frees it.
+    if earlier is not None and not freed:
         _require_native(earlier)
     # A new row under the name would orphan a removed mirrored source's documents and
     # any delete request for them, which only the build that serves mirrored sources
     # (their ops and their delete requests) acts on.
-    if earlier is not None and not domain.served(earlier):
+    if earlier is not None and not freed and not domain.served(earlier):
         raise ValidationError(
             f"the name {name!r} belongs to a removed source this server does not serve "
             "yet; register the new source under another name, or retry once the "
@@ -1214,9 +1225,12 @@ async def handle_knowledge_source_remove(
                     code="SOURCE_NOT_FOUND",
                 )
             worker = domain.is_worker_source(src)
-            # The owner or a namespace administrator removes a worker source, as a
-            # connected one.
-            if worker or src.credential_mode == "connected":
+            assigned = domain.is_assigned(src)
+            if assigned:
+                _require_registrant_or_operator(src)
+            # The owner or a namespace administrator removes any other worker source,
+            # as a connected one.
+            elif worker or src.credential_mode == "connected":
                 from server.knowledge.app.connected_sources import require_operator
 
                 await require_operator(src)
@@ -1238,15 +1252,41 @@ async def handle_knowledge_source_remove(
         # turn running meanwhile may still write one, and the worker clears the
         # request once none is left.
         pending_delete = input.delete_documents
-        if src.access == domain.MIRRORED_ACCESS:
-            # A mirrored source's copies, an owner's worker copies among them, always go.
+        if assigned or src.access == domain.MIRRORED_ACCESS:
+            # A mirrored source's copies, an owner's worker copies among them, always
+            # go, and so do an assigned source's: every reader of the namespace reads
+            # those until they are tombstoned.
             pending_delete = await _queue_retirement(src)
         retired = _retired(src, pending_delete)
         from server.knowledge.app.source_push import retire
 
         await retire(src)
         await store.insert_source(retired)
+    if assigned:
+        # Outside the sources lease: the entry is queued and the row inactive, so the
+        # worker finishes whatever this request's bound leaves.
+        from server.knowledge.app.source_retirements import retire_removed
+
+        pending = await retire_removed(src)
     return KnowledgeSourceRemoveOutput(name=src.name, documents_pending=pending)
+
+
+def _require_registrant_or_operator(src: KnowledgeSource) -> None:
+    """An assigned source is removed where it was turned on: by the subject that
+    assigned it. The deployment's operator, a platform admin on its own unscoped token,
+    removes it too, which is how a rollback takes the copies away. Anyone else, a
+    namespace or org administrator included, is refused. With sign-in off no transport
+    asks for a token, so there is no caller to refuse."""
+    auth = current_auth()
+    if auth is None:
+        if not settings.auth_actually_required():
+            return
+    elif auth.subject == src.registrant_subject or authz.is_own_platform_admin(auth):
+        return
+    raise AuthInsufficientError(
+        f"source {src.name!r} is managed where it was turned on; remove it there",
+        code="SOURCE_MANAGED_BY_REGISTRANT",
+    )
 
 
 async def _require_syncable(src: KnowledgeSource) -> None:
@@ -1353,15 +1393,16 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     removed, the namespace deleted or erased): an inactive row with the credential
     cleared, so nothing reads or opens it again. A worker source goes inactive with its
     config and items unchanged and its credentials cleared (and a crawl row's selected
-    addresses, approval and registrant); a mirrored one, worker sources included, has its
-    copies queued for retirement. The caller holds `sources_lease`. The names retired."""
+    addresses, approval and registrant); a mirrored one, worker sources included, and one
+    assigned to a worker subject have their copies queued for retirement. The caller
+    holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
 
     for src in found:
-        mirrored = src.access == domain.MIRRORED_ACCESS
-        pending = await _queue_retirement(src) if mirrored else False
+        owns_copies = src.access == domain.MIRRORED_ACCESS or domain.is_assigned(src)
+        pending = await _queue_retirement(src) if owns_copies else False
         await retire(src)
         await store.insert_source(_retired(src, pending or src.pending_delete))
     return sorted(src.name for src in found)
@@ -1394,17 +1435,29 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
 
 
 async def _queue_retirement(src: KnowledgeSource) -> bool:
-    """Called under the sources lease, before inactivation; never creates a mirror."""
+    """Called under the sources lease, before inactivation; never creates a mirror. The
+    entry is filed under the source's home: the namespace itself for an assigned source,
+    its mirror for any other."""
     from server.knowledge.app.mirrors import live_mirror
     from server.knowledge.store.source_retirements import Retirement, write
 
-    mirror = await live_mirror(src.org, src.namespace)
-    if not mirror:
+    home = src.namespace if domain.is_assigned(src) else await live_mirror(src.org, src.namespace)
+    if not home:
         return False  # inactivation fences the first mirror's creation under this lease
-    await write(
-        Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, mirror), pending=True
+    item = Retirement(
+        src.org, src.namespace, src.name, src.source_id, src.kind, home, queued_at=_now_iso()
     )
+    await write(item, pending=True)
     return True
+
+
+async def _retirement_pending(src: KnowledgeSource) -> bool:
+    """Whether a removed assigned source's copies are still queued for retirement."""
+    from server.knowledge.store.source_retirements import Retirement, pending
+
+    return await pending(
+        Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace)
+    )
 
 
 async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -> int:
