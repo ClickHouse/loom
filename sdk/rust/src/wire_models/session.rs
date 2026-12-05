@@ -6,7 +6,7 @@ use super::*;
 pub struct SessionBriefDeleteOutput {
     pub deleted: bool,
     pub brief_key: String,
-    #[serde(default = "default_2443")]
+    #[serde(default = "default_2445")]
     pub revision: Integer,
 }
 
@@ -99,67 +99,67 @@ impl SessionBriefDeleteInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefDecision {
-    #[serde(default = "default_2452")]
+    #[serde(default = "default_2454")]
     pub what: String,
-    #[serde(default = "default_2453")]
+    #[serde(default = "default_2455")]
     pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefDeadEnd {
-    #[serde(default = "default_2455")]
+    #[serde(default = "default_2457")]
     pub tried: String,
-    #[serde(default = "default_2456")]
+    #[serde(default = "default_2458")]
     pub why_not: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefDone {
-    #[serde(default = "default_2458")]
+    #[serde(default = "default_2460")]
     pub what: String,
-    #[serde(rename = "ref", default = "default_2459")]
+    #[serde(rename = "ref", default = "default_2461")]
     pub r#ref: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefFile {
-    #[serde(default = "default_2463")]
+    #[serde(default = "default_2465")]
     pub path: String,
-    #[serde(default = "default_2464")]
+    #[serde(default = "default_2466")]
     pub role: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BriefSections {
-    #[serde(default = "default_2449")]
-    pub goal: String,
-    #[serde(default = "default_2450")]
-    pub status: String,
     #[serde(default = "default_2451")]
+    pub goal: String,
+    #[serde(default = "default_2452")]
+    pub status: String,
+    #[serde(default = "default_2453")]
     pub verification: String,
-    #[serde(default = "default_2454")]
+    #[serde(default = "default_2456")]
     pub decisions: Vec<BriefDecision>,
-    #[serde(default = "default_2457")]
+    #[serde(default = "default_2459")]
     pub dead_ends: Vec<BriefDeadEnd>,
-    #[serde(default = "default_2460")]
-    pub done: Vec<BriefDone>,
-    #[serde(default = "default_2461")]
-    pub open_questions: Vec<String>,
     #[serde(default = "default_2462")]
+    pub done: Vec<BriefDone>,
+    #[serde(default = "default_2463")]
+    pub open_questions: Vec<String>,
+    #[serde(default = "default_2464")]
     pub next_steps: Vec<String>,
-    #[serde(default = "default_2465")]
-    pub files: Vec<BriefFile>,
-    #[serde(default = "default_2466")]
-    pub constraints: Vec<String>,
     #[serde(default = "default_2467")]
-    pub pointers: Vec<String>,
+    pub files: Vec<BriefFile>,
     #[serde(default = "default_2468")]
-    pub client_summary: String,
+    pub constraints: Vec<String>,
     #[serde(default = "default_2469")]
+    pub pointers: Vec<String>,
+    #[serde(default = "default_2470")]
+    pub client_summary: String,
+    #[serde(default = "default_2471")]
     pub client_summary_at: String,
 }
 
@@ -167,45 +167,45 @@ pub struct BriefSections {
 #[non_exhaustive]
 pub struct SessionBriefGetOutput {
     pub found: bool,
-    #[serde(default = "default_2444")]
-    pub brief_key: String,
-    #[serde(default = "default_2445")]
-    pub revision: Integer,
     #[serde(default = "default_2446")]
-    pub snapshot_id: String,
+    pub brief_key: String,
     #[serde(default = "default_2447")]
-    pub snapshot_key: String,
+    pub revision: Integer,
     #[serde(default = "default_2448")]
+    pub snapshot_id: String,
+    #[serde(default = "default_2449")]
+    pub snapshot_key: String,
+    #[serde(default = "default_2450")]
     pub rendered: String,
-    #[serde(default = "default_2470")]
-    pub sections: Option<BriefSections>,
-    #[serde(default = "default_2471")]
-    pub project: String,
     #[serde(default = "default_2472")]
-    pub branch: String,
+    pub sections: Option<BriefSections>,
     #[serde(default = "default_2473")]
-    pub head_sha: String,
+    pub project: String,
     #[serde(default = "default_2474")]
-    pub author: String,
+    pub branch: String,
     #[serde(default = "default_2475")]
-    pub trigger: String,
+    pub head_sha: String,
     #[serde(default = "default_2476")]
-    pub actor: String,
+    pub author: String,
     #[serde(default = "default_2477")]
-    pub source_sessions: Vec<String>,
+    pub trigger: String,
     #[serde(default = "default_2478")]
-    pub updated_at: Option<String>,
+    pub actor: String,
     #[serde(default = "default_2479")]
-    pub age_seconds: Integer,
+    pub source_sessions: Vec<String>,
     #[serde(default = "default_2480")]
-    pub revisions: Integer,
+    pub updated_at: Option<String>,
     #[serde(default = "default_2481")]
-    pub events_total: Integer,
+    pub age_seconds: Integer,
     #[serde(default = "default_2482")]
-    pub source_chars: Integer,
+    pub revisions: Integer,
     #[serde(default = "default_2483")]
-    pub brief_chars: Integer,
+    pub events_total: Integer,
     #[serde(default = "default_2484")]
+    pub source_chars: Integer,
+    #[serde(default = "default_2485")]
+    pub brief_chars: Integer,
+    #[serde(default = "default_2486")]
     pub deleted: bool,
 }
 
@@ -380,34 +380,34 @@ impl SessionBriefGetInput {
 pub struct SessionBriefSummary {
     pub brief_key: String,
     pub revision: Integer,
-    #[serde(default = "default_2485")]
-    pub project: String,
-    #[serde(default = "default_2486")]
-    pub branch: String,
     #[serde(default = "default_2487")]
-    pub agent: String,
+    pub project: String,
     #[serde(default = "default_2488")]
-    pub goal: String,
+    pub branch: String,
     #[serde(default = "default_2489")]
-    pub status: String,
+    pub agent: String,
     #[serde(default = "default_2490")]
-    pub author: String,
+    pub goal: String,
     #[serde(default = "default_2491")]
-    pub actor: String,
+    pub status: String,
     #[serde(default = "default_2492")]
-    pub updated_at: Option<String>,
+    pub author: String,
     #[serde(default = "default_2493")]
-    pub age_seconds: Integer,
+    pub actor: String,
     #[serde(default = "default_2494")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_2495")]
+    pub age_seconds: Integer,
+    #[serde(default = "default_2496")]
     pub brief_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SessionBriefListOutput {
-    #[serde(default = "default_2495")]
+    #[serde(default = "default_2497")]
     pub briefs: Vec<SessionBriefSummary>,
-    #[serde(default = "default_2496")]
+    #[serde(default = "default_2498")]
     pub rendered: String,
 }
 
@@ -547,25 +547,25 @@ impl SessionBriefListInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SessionBriefStats {
-    #[serde(default = "default_2500")]
-    pub events_in: Integer,
-    #[serde(default = "default_2501")]
-    pub windows: Integer,
     #[serde(default = "default_2502")]
-    pub events_total: Integer,
+    pub events_in: Integer,
     #[serde(default = "default_2503")]
-    pub source_chars: Integer,
+    pub windows: Integer,
     #[serde(default = "default_2504")]
-    pub brief_chars: Integer,
+    pub events_total: Integer,
     #[serde(default = "default_2505")]
-    pub compression_ratio: f64,
+    pub source_chars: Integer,
     #[serde(default = "default_2506")]
-    pub dropped_ungrounded: Integer,
+    pub brief_chars: Integer,
     #[serde(default = "default_2507")]
-    pub tokens_in: Integer,
+    pub compression_ratio: f64,
     #[serde(default = "default_2508")]
-    pub tokens_out: Integer,
+    pub dropped_ungrounded: Integer,
     #[serde(default = "default_2509")]
+    pub tokens_in: Integer,
+    #[serde(default = "default_2510")]
+    pub tokens_out: Integer,
+    #[serde(default = "default_2511")]
     pub llm_model: String,
 }
 
@@ -575,13 +575,13 @@ pub struct SessionBriefSaveOutput {
     pub brief_key: String,
     pub revision: Integer,
     pub changed: bool,
-    #[serde(default = "default_2497")]
-    pub author: String,
-    #[serde(default = "default_2498")]
-    pub reason: String,
     #[serde(default = "default_2499")]
+    pub author: String,
+    #[serde(default = "default_2500")]
+    pub reason: String,
+    #[serde(default = "default_2501")]
     pub rendered: String,
-    #[serde(default = "default_2510")]
+    #[serde(default = "default_2512")]
     pub stats: SessionBriefStats,
 }
 

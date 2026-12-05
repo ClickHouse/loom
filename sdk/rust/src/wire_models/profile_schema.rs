@@ -5,13 +5,13 @@ use super::*;
 #[non_exhaustive]
 pub struct ProfileSchemaOutput {
     pub found: bool,
-    #[serde(default = "default_2383")]
-    pub json_schema: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2384")]
-    pub schema_sha256: String,
     #[serde(default = "default_2385")]
-    pub updated_by: String,
+    pub json_schema: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2386")]
+    pub schema_sha256: String,
+    #[serde(default = "default_2387")]
+    pub updated_by: String,
+    #[serde(default = "default_2388")]
     pub updated_at: Option<String>,
 }
 

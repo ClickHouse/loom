@@ -32,7 +32,7 @@ pub struct WebhookDelivery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WebhookDeliveriesOutput {
-    #[serde(default = "default_2693")]
+    #[serde(default = "default_2695")]
     pub deliveries: Vec<WebhookDelivery>,
 }
 
@@ -154,14 +154,14 @@ pub struct WebhookInfo {
     pub secret_ref: String,
     pub events: Vec<WebhookInfoEventsItem>,
     pub created_at: String,
-    #[serde(default = "default_2694")]
+    #[serde(default = "default_2696")]
     pub secret_present: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WebhookListOutput {
-    #[serde(default = "default_2695")]
+    #[serde(default = "default_2697")]
     pub webhooks: Vec<WebhookInfo>,
 }
 

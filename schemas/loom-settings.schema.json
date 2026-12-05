@@ -5180,7 +5180,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
+          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page. A decision whose keys hold more pending proposals than this is refused with a 422."
         },
         "memory_quality_actor_names": {
           "default": "",

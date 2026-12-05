@@ -5,13 +5,13 @@ use super::*;
 #[non_exhaustive]
 pub struct MentorPlane {
     pub plane: String,
-    #[serde(default = "default_2048")]
-    pub calls: Integer,
-    #[serde(default = "default_2049")]
-    pub available: Option<bool>,
     #[serde(default = "default_2050")]
-    pub when: String,
+    pub calls: Integer,
     #[serde(default = "default_2051")]
+    pub available: Option<bool>,
+    #[serde(default = "default_2052")]
+    pub when: String,
+    #[serde(default = "default_2053")]
     pub mentored: bool,
 }
 
@@ -21,11 +21,11 @@ pub struct MentorHint {
     pub code: String,
     pub severity: String,
     pub text: String,
-    #[serde(default = "default_2053")]
-    pub ops: Vec<String>,
-    #[serde(default = "default_2054")]
-    pub evidence: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2055")]
+    pub ops: Vec<String>,
+    #[serde(default = "default_2056")]
+    pub evidence: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2057")]
     pub plane: Option<String>,
 }
 
@@ -33,9 +33,9 @@ pub struct MentorHint {
 #[non_exhaustive]
 pub struct MentorAdoption {
     pub code: String,
-    #[serde(default = "default_2057")]
+    #[serde(default = "default_2059")]
     pub shown_sessions: Integer,
-    #[serde(default = "default_2058")]
+    #[serde(default = "default_2060")]
     pub followed_sessions: Integer,
 }
 
@@ -71,7 +71,7 @@ pub enum UsageRungSource {
 #[non_exhaustive]
 pub struct UsageRung {
     pub rung: UsageRungRung,
-    #[serde(default = "default_2060")]
+    #[serde(default = "default_2062")]
     pub count: Option<Integer>,
     pub source: UsageRungSource,
     pub meaning: String,
@@ -86,27 +86,27 @@ pub struct MentorBriefOutput {
     pub window_seconds: Integer,
     pub computed_at: String,
     pub sessions: Integer,
-    #[serde(default = "default_2047")]
+    #[serde(default = "default_2049")]
     pub usage: std::collections::HashMap<String, Integer>,
-    #[serde(default = "default_2052")]
+    #[serde(default = "default_2054")]
     pub planes: Vec<MentorPlane>,
-    #[serde(default = "default_2056")]
+    #[serde(default = "default_2058")]
     pub hints: Vec<MentorHint>,
-    #[serde(default = "default_2059")]
-    pub adoption: Vec<MentorAdoption>,
     #[serde(default = "default_2061")]
-    pub usage_evidence: Vec<UsageRung>,
-    #[serde(default = "default_2062")]
-    pub ledger_from: Option<String>,
+    pub adoption: Vec<MentorAdoption>,
     #[serde(default = "default_2063")]
-    pub ledger_retention_days: Option<Integer>,
+    pub usage_evidence: Vec<UsageRung>,
     #[serde(default = "default_2064")]
-    pub agents: Vec<String>,
+    pub ledger_from: Option<String>,
     #[serde(default = "default_2065")]
-    pub agent_defaulted: bool,
+    pub ledger_retention_days: Option<Integer>,
     #[serde(default = "default_2066")]
-    pub skipped: Vec<String>,
+    pub agents: Vec<String>,
     #[serde(default = "default_2067")]
+    pub agent_defaulted: bool,
+    #[serde(default = "default_2068")]
+    pub skipped: Vec<String>,
+    #[serde(default = "default_2069")]
     pub healthy: bool,
 }
 

@@ -5,9 +5,9 @@ use super::*;
 #[non_exhaustive]
 pub struct SkillNote {
     pub code: String,
-    #[serde(default = "default_2511")]
+    #[serde(default = "default_2513")]
     pub path: String,
-    #[serde(default = "default_2512")]
+    #[serde(default = "default_2514")]
     pub line: Integer,
     pub message: String,
 }
@@ -40,11 +40,11 @@ pub struct SkillOperation {
     pub name: String,
     pub kind: SkillOperationKind,
     pub known: bool,
-    #[serde(default = "default_2520")]
-    pub required_role: String,
-    #[serde(default = "default_2521")]
-    pub mcp: SkillOperationMcp,
     #[serde(default = "default_2522")]
+    pub required_role: String,
+    #[serde(default = "default_2523")]
+    pub mcp: SkillOperationMcp,
+    #[serde(default = "default_2524")]
     pub toolsets: Vec<String>,
     pub path: String,
     pub line: Integer,
@@ -54,21 +54,21 @@ pub struct SkillOperation {
 #[non_exhaustive]
 pub struct SkillCheckOutput {
     pub ok: bool,
-    #[serde(default = "default_2513")]
-    pub refusals: Vec<SkillNote>,
-    #[serde(default = "default_2514")]
-    pub findings: Vec<SkillNote>,
     #[serde(default = "default_2515")]
-    pub name: String,
+    pub refusals: Vec<SkillNote>,
     #[serde(default = "default_2516")]
-    pub description: String,
+    pub findings: Vec<SkillNote>,
     #[serde(default = "default_2517")]
-    pub content_sha256: String,
+    pub name: String,
     #[serde(default = "default_2518")]
-    pub bytes: Integer,
+    pub description: String,
     #[serde(default = "default_2519")]
+    pub content_sha256: String,
+    #[serde(default = "default_2520")]
+    pub bytes: Integer,
+    #[serde(default = "default_2521")]
     pub file_count: Integer,
-    #[serde(default = "default_2523")]
+    #[serde(default = "default_2525")]
     pub operations: Vec<SkillOperation>,
 }
 
@@ -146,52 +146,52 @@ pub struct SkillFileEntry {
     pub path: String,
     pub bytes: Integer,
     pub sha256: String,
-    #[serde(default = "default_2532")]
+    #[serde(default = "default_2534")]
     pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillSource {
-    #[serde(default = "default_2534")]
-    pub repo: String,
-    #[serde(default = "default_2535")]
-    pub path: String,
     #[serde(default = "default_2536")]
+    pub repo: String,
+    #[serde(default = "default_2537")]
+    pub path: String,
+    #[serde(default = "default_2538")]
     pub commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillOrigin {
-    #[serde(default = "default_2537")]
+    #[serde(default = "default_2539")]
     pub source: SkillSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillGetOutput {
-    #[serde(default = "default_2524")]
-    pub found: bool,
-    #[serde(default = "default_2525")]
-    pub namespace: String,
     #[serde(default = "default_2526")]
-    pub name: String,
+    pub found: bool,
     #[serde(default = "default_2527")]
-    pub kind: SkillGetOutputKind,
+    pub namespace: String,
     #[serde(default = "default_2528")]
-    pub description: String,
+    pub name: String,
     #[serde(default = "default_2529")]
-    pub frontmatter: std::collections::HashMap<String, Value>,
+    pub kind: SkillGetOutputKind,
     #[serde(default = "default_2530")]
-    pub notice: String,
+    pub description: String,
     #[serde(default = "default_2531")]
-    pub content: String,
+    pub frontmatter: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2532")]
+    pub notice: String,
     #[serde(default = "default_2533")]
+    pub content: String,
+    #[serde(default = "default_2535")]
     pub files: Vec<SkillFileEntry>,
-    #[serde(default = "default_2538")]
+    #[serde(default = "default_2540")]
     pub origin: SkillOrigin,
-    #[serde(default = "default_2539")]
+    #[serde(default = "default_2541")]
     pub build_commit: String,
 }
 
@@ -291,22 +291,22 @@ pub enum SkillRowKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillRow {
-    #[serde(default = "default_2540")]
+    #[serde(default = "default_2542")]
     pub namespace: String,
     pub name: String,
     pub kind: SkillRowKind,
-    #[serde(default = "default_2541")]
+    #[serde(default = "default_2543")]
     pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillListOutput {
-    #[serde(default = "default_2542")]
-    pub skills: Vec<SkillRow>,
-    #[serde(default = "default_2543")]
-    pub total: Integer,
     #[serde(default = "default_2544")]
+    pub skills: Vec<SkillRow>,
+    #[serde(default = "default_2545")]
+    pub total: Integer,
+    #[serde(default = "default_2546")]
     pub next_cursor: String,
 }
 

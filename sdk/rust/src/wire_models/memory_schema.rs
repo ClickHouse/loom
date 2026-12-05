@@ -80,13 +80,13 @@ pub struct SchemaFieldOutput {
     #[serde(rename = "type")]
     pub r#type: String,
     pub required: bool,
-    #[serde(default = "default_2042")]
-    pub identity: bool,
-    #[serde(default = "default_2043")]
-    pub enum_values: Vec<String>,
     #[serde(default = "default_2044")]
-    pub constraints: std::collections::HashMap<String, Value>,
+    pub identity: bool,
     #[serde(default = "default_2045")]
+    pub enum_values: Vec<String>,
+    #[serde(default = "default_2046")]
+    pub constraints: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2047")]
     pub description: String,
 }
 
@@ -95,11 +95,11 @@ pub struct SchemaFieldOutput {
 pub struct MemorySchemaSummary {
     pub schema_id: String,
     pub name: String,
-    #[serde(default = "default_2040")]
+    #[serde(default = "default_2042")]
     pub description: String,
-    #[serde(default = "default_2041")]
+    #[serde(default = "default_2043")]
     pub status: String,
-    #[serde(default = "default_2046")]
+    #[serde(default = "default_2048")]
     pub fields: Vec<SchemaFieldOutput>,
 }
 

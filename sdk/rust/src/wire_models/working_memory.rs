@@ -8,7 +8,7 @@ pub struct WorkingMemoryMutationOutput {
     pub version: Integer,
     pub char_limit: Integer,
     pub value_length: Integer,
-    #[serde(default = "default_2696")]
+    #[serde(default = "default_2698")]
     pub fill_ratio: f64,
 }
 
@@ -232,15 +232,15 @@ impl WorkingMemoryDeleteInput {
 pub struct WorkingMemoryGetOutput {
     pub found: bool,
     pub block_key: String,
-    #[serde(default = "default_2697")]
-    pub content: String,
-    #[serde(default = "default_2698")]
-    pub char_limit: Integer,
     #[serde(default = "default_2699")]
-    pub version: Integer,
+    pub content: String,
     #[serde(default = "default_2700")]
-    pub updated_at: Option<String>,
+    pub char_limit: Integer,
     #[serde(default = "default_2701")]
+    pub version: Integer,
+    #[serde(default = "default_2702")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_2703")]
     pub fill_ratio: f64,
 }
 
@@ -351,7 +351,7 @@ pub struct WorkingMemoryBlock {
     pub content: String,
     pub char_limit: Integer,
     pub version: Integer,
-    #[serde(default = "default_2702")]
+    #[serde(default = "default_2704")]
     pub updated_at: Option<String>,
 }
 
@@ -359,7 +359,7 @@ pub struct WorkingMemoryBlock {
 #[non_exhaustive]
 pub struct WorkingMemoryRenderOutput {
     pub rendered: String,
-    #[serde(default = "default_2703")]
+    #[serde(default = "default_2705")]
     pub blocks: Vec<WorkingMemoryBlock>,
     pub block_count: Integer,
     pub total_chars: Integer,

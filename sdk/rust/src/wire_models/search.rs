@@ -57,39 +57,39 @@ pub struct LiveSearchHit {
     pub title: String,
     pub url: String,
     pub provider: LiveSearchHitProvider,
-    #[serde(default = "default_2433")]
+    #[serde(default = "default_2435")]
     pub content: String,
-    #[serde(default = "default_2434")]
+    #[serde(default = "default_2436")]
     pub live: LiveSearchHitLive,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSearchResults {
-    #[serde(default = "default_2432")]
+    #[serde(default = "default_2434")]
     pub live: LiveSearchResultsLive,
-    #[serde(default = "default_2435")]
+    #[serde(default = "default_2437")]
     pub results: Vec<LiveSearchHit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SearchOutput {
-    #[serde(default = "default_2431")]
+    #[serde(default = "default_2433")]
     pub tracker: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2436")]
-    pub live: Option<LiveSearchResults>,
-    #[serde(default = "default_2437")]
-    pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2438")]
-    pub knowledge: std::collections::HashMap<String, Value>,
+    pub live: Option<LiveSearchResults>,
     #[serde(default = "default_2439")]
-    pub profile: std::collections::HashMap<String, Value>,
+    pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2440")]
-    pub conversations: std::collections::HashMap<String, Value>,
+    pub knowledge: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2441")]
-    pub withheld: Option<std::collections::HashMap<String, Value>>,
+    pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2442")]
+    pub conversations: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2443")]
+    pub withheld: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2444")]
     pub namespaces_skipped: Vec<String>,
 }
 

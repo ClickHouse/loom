@@ -4,9 +4,9 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ObserveCrystallizeOutput {
-    #[serde(default = "default_2272")]
+    #[serde(default = "default_2274")]
     pub enqueued: Integer,
-    #[serde(default = "default_2273")]
+    #[serde(default = "default_2275")]
     pub session_id: String,
 }
 
@@ -103,23 +103,23 @@ impl ObserveCrystallizeInput {
 #[non_exhaustive]
 pub struct ObserveRecordOutput {
     pub memory_key: String,
-    #[serde(default = "default_2274")]
-    pub memory_id: String,
-    #[serde(default = "default_2275")]
-    pub kind: String,
     #[serde(default = "default_2276")]
-    pub tags: Vec<String>,
+    pub memory_id: String,
     #[serde(default = "default_2277")]
-    pub file_paths: Vec<String>,
+    pub kind: String,
     #[serde(default = "default_2278")]
-    pub content_sha256: String,
+    pub tags: Vec<String>,
     #[serde(default = "default_2279")]
-    pub tool_name: String,
+    pub file_paths: Vec<String>,
     #[serde(default = "default_2280")]
-    pub has_error: bool,
+    pub content_sha256: String,
     #[serde(default = "default_2281")]
-    pub narrative_chars: Integer,
+    pub tool_name: String,
     #[serde(default = "default_2282")]
+    pub has_error: bool,
+    #[serde(default = "default_2283")]
+    pub narrative_chars: Integer,
+    #[serde(default = "default_2284")]
     pub skipped_reason: String,
 }
 

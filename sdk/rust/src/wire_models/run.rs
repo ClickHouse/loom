@@ -18,10 +18,10 @@ pub enum RunBeginOutputStatus {
 #[non_exhaustive]
 pub struct RunBeginOutput {
     pub run_id: String,
-    #[serde(default = "default_2387")]
+    #[serde(default = "default_2389")]
     pub status: RunBeginOutputStatus,
     pub started_at: String,
-    #[serde(default = "default_2388")]
+    #[serde(default = "default_2390")]
     pub next: String,
 }
 
@@ -229,31 +229,31 @@ pub struct RunCompleteOutput {
     pub run_id: String,
     pub status: RunCompleteOutputStatus,
     pub duration_ms: Integer,
-    #[serde(default = "default_2389")]
-    pub used_applied: Integer,
-    #[serde(default = "default_2390")]
-    pub undelivered: Integer,
     #[serde(default = "default_2391")]
-    pub evidence_applied: Integer,
+    pub used_applied: Integer,
     #[serde(default = "default_2392")]
-    pub harm_applied: Integer,
+    pub undelivered: Integer,
     #[serde(default = "default_2393")]
-    pub memories_written: Vec<String>,
+    pub evidence_applied: Integer,
     #[serde(default = "default_2394")]
-    pub recalled: Integer,
+    pub harm_applied: Integer,
     #[serde(default = "default_2395")]
-    pub observations: Integer,
+    pub memories_written: Vec<String>,
     #[serde(default = "default_2396")]
-    pub procedure_runs_recorded: Integer,
+    pub recalled: Integer,
     #[serde(default = "default_2397")]
-    pub reflection_key: String,
+    pub observations: Integer,
     #[serde(default = "default_2398")]
-    pub retain: String,
+    pub procedure_runs_recorded: Integer,
     #[serde(default = "default_2399")]
-    pub retained: Integer,
+    pub reflection_key: String,
     #[serde(default = "default_2400")]
-    pub demoted: Integer,
+    pub retain: String,
     #[serde(default = "default_2401")]
+    pub retained: Integer,
+    #[serde(default = "default_2402")]
+    pub demoted: Integer,
+    #[serde(default = "default_2403")]
     pub expiring: Integer,
 }
 
@@ -794,25 +794,25 @@ pub enum RunGetOutputOverBudgetItem {
 #[non_exhaustive]
 pub struct RunGetOutput {
     pub found: bool,
-    #[serde(default = "default_2402")]
-    pub run: Option<RunRow>,
-    #[serde(default = "default_2403")]
-    pub recalled: Integer,
     #[serde(default = "default_2404")]
-    pub recalled_keys: Vec<String>,
+    pub run: Option<RunRow>,
     #[serde(default = "default_2405")]
-    pub memories_written: Vec<String>,
+    pub recalled: Integer,
     #[serde(default = "default_2406")]
-    pub observations: Integer,
+    pub recalled_keys: Vec<String>,
     #[serde(default = "default_2407")]
-    pub turns: Integer,
+    pub memories_written: Vec<String>,
     #[serde(default = "default_2408")]
-    pub unpriced_turns: Integer,
+    pub observations: Integer,
     #[serde(default = "default_2409")]
-    pub cost_usd: f64,
+    pub turns: Integer,
     #[serde(default = "default_2410")]
-    pub elapsed_seconds: Integer,
+    pub unpriced_turns: Integer,
     #[serde(default = "default_2411")]
+    pub cost_usd: f64,
+    #[serde(default = "default_2412")]
+    pub elapsed_seconds: Integer,
+    #[serde(default = "default_2413")]
     pub over_budget: Vec<RunGetOutputOverBudgetItem>,
 }
 
@@ -879,17 +879,17 @@ pub struct RunGradeProposal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunGradeOutput {
-    #[serde(default = "default_2412")]
-    pub graded: Integer,
-    #[serde(default = "default_2413")]
-    pub run_ids: Vec<String>,
     #[serde(default = "default_2414")]
-    pub skipped_active: Integer,
+    pub graded: Integer,
     #[serde(default = "default_2415")]
-    pub unchanged: Integer,
+    pub run_ids: Vec<String>,
     #[serde(default = "default_2416")]
-    pub memories_counted: Integer,
+    pub skipped_active: Integer,
     #[serde(default = "default_2417")]
+    pub unchanged: Integer,
+    #[serde(default = "default_2418")]
+    pub memories_counted: Integer,
+    #[serde(default = "default_2419")]
     pub proposals_decided: Vec<RunGradeProposal>,
 }
 
@@ -1004,7 +1004,7 @@ impl RunGradeInput {
 #[non_exhaustive]
 pub struct RunListOutput {
     pub runs: Vec<RunRow>,
-    #[serde(default = "default_2418")]
+    #[serde(default = "default_2420")]
     pub total: Option<Integer>,
 }
 
@@ -1241,7 +1241,7 @@ pub enum RunRelianceItemState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunRelianceRevision {
-    #[serde(default = "default_2419")]
+    #[serde(default = "default_2421")]
     pub versions: Vec<String>,
 }
 
@@ -1251,9 +1251,9 @@ pub struct RunRelianceItem {
     pub kind: String,
     pub key: String,
     pub state: RunRelianceItemState,
-    #[serde(default = "default_2420")]
+    #[serde(default = "default_2422")]
     pub revisions: Vec<RunRelianceRevision>,
-    #[serde(default = "default_2421")]
+    #[serde(default = "default_2423")]
     pub last_served_at: String,
 }
 
@@ -1261,9 +1261,9 @@ pub struct RunRelianceItem {
 #[non_exhaustive]
 pub struct RunRelianceOutput {
     pub found: bool,
-    #[serde(default = "default_2422")]
+    #[serde(default = "default_2424")]
     pub items: Vec<RunRelianceItem>,
-    #[serde(default = "default_2423")]
+    #[serde(default = "default_2425")]
     pub truncated: bool,
 }
 
@@ -1312,19 +1312,19 @@ impl RunRelianceInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunRetractCreditOutput {
-    #[serde(default = "default_2424")]
-    pub run_id: String,
-    #[serde(default = "default_2425")]
-    pub used_retracted: Integer,
     #[serde(default = "default_2426")]
-    pub evidence_retracted: Integer,
+    pub run_id: String,
     #[serde(default = "default_2427")]
-    pub harm_retracted: Integer,
+    pub used_retracted: Integer,
     #[serde(default = "default_2428")]
-    pub events_written: Integer,
+    pub evidence_retracted: Integer,
     #[serde(default = "default_2429")]
-    pub more: bool,
+    pub harm_retracted: Integer,
     #[serde(default = "default_2430")]
+    pub events_written: Integer,
+    #[serde(default = "default_2431")]
+    pub more: bool,
+    #[serde(default = "default_2432")]
     pub dry_run: bool,
 }
 

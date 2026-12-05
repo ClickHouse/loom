@@ -7,14 +7,14 @@ pub struct ProfileActivityEntry {
     pub agent: String,
     pub last_activated_at: String,
     pub event_count: Integer,
-    #[serde(default = "default_2368")]
+    #[serde(default = "default_2370")]
     pub operations: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProfileActivityOutput {
-    #[serde(default = "default_2369")]
+    #[serde(default = "default_2371")]
     pub entries: Vec<ProfileActivityEntry>,
 }
 
@@ -122,17 +122,17 @@ impl ProfileActivityInput {
 #[non_exhaustive]
 pub struct ProfileMutationOutput {
     pub version: Integer,
-    #[serde(default = "default_2370")]
-    pub memory_id: String,
-    #[serde(default = "default_2371")]
-    pub content_sha256: String,
     #[serde(default = "default_2372")]
-    pub namespace: String,
+    pub memory_id: String,
     #[serde(default = "default_2373")]
-    pub label: String,
+    pub content_sha256: String,
     #[serde(default = "default_2374")]
-    pub char_limit: Option<Integer>,
+    pub namespace: String,
     #[serde(default = "default_2375")]
+    pub label: String,
+    #[serde(default = "default_2376")]
+    pub char_limit: Option<Integer>,
+    #[serde(default = "default_2377")]
     pub value_length: Integer,
 }
 
@@ -241,7 +241,7 @@ pub struct ProfileRenderOutput {
     pub rendered: String,
     pub section_count: Integer,
     pub total_chars: Integer,
-    #[serde(default = "default_2376")]
+    #[serde(default = "default_2378")]
     pub labels: Vec<String>,
 }
 
@@ -626,17 +626,17 @@ pub enum ProfileStructuredOutputStatus {
 #[non_exhaustive]
 pub struct ProfileStructuredOutput {
     pub status: ProfileStructuredOutputStatus,
-    #[serde(default = "default_2377")]
-    pub profile: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2378")]
-    pub built_at: Option<String>,
     #[serde(default = "default_2379")]
-    pub memory_id: String,
+    pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2380")]
-    pub version: Integer,
+    pub built_at: Option<String>,
     #[serde(default = "default_2381")]
-    pub version_text: String,
+    pub memory_id: String,
     #[serde(default = "default_2382")]
+    pub version: Integer,
+    #[serde(default = "default_2383")]
+    pub version_text: String,
+    #[serde(default = "default_2384")]
     pub schema_sha256: String,
 }
 

@@ -46,39 +46,39 @@ pub struct TaskPayload {
     pub priority: Integer,
     pub disclosure: TaskPayloadDisclosure,
     pub status: TaskPayloadStatus,
-    #[serde(default = "default_2545")]
-    pub reason: String,
-    #[serde(default = "default_2546")]
-    pub blocked_on: String,
     #[serde(default = "default_2547")]
-    pub not_before: Option<String>,
+    pub reason: String,
     #[serde(default = "default_2548")]
-    pub resume_at: Option<String>,
+    pub blocked_on: String,
     #[serde(default = "default_2549")]
-    pub deadline: Option<String>,
+    pub not_before: Option<String>,
     #[serde(default = "default_2550")]
+    pub resume_at: Option<String>,
+    #[serde(default = "default_2551")]
+    pub deadline: Option<String>,
+    #[serde(default = "default_2552")]
     pub defer_count: Integer,
     pub title: String,
-    #[serde(default = "default_2551")]
+    #[serde(default = "default_2553")]
     pub brief: std::collections::HashMap<String, Value>,
     pub from_agent: String,
-    #[serde(default = "default_2552")]
-    pub from_subject: String,
-    #[serde(default = "default_2553")]
-    pub origin: String,
     #[serde(default = "default_2554")]
-    pub parent_task_id: Option<String>,
+    pub from_subject: String,
     #[serde(default = "default_2555")]
-    pub owner: String,
+    pub origin: String,
     #[serde(default = "default_2556")]
-    pub attempt: Integer,
+    pub parent_task_id: Option<String>,
     #[serde(default = "default_2557")]
-    pub fence: Integer,
+    pub owner: String,
     #[serde(default = "default_2558")]
-    pub lease_until: Option<String>,
+    pub attempt: Integer,
     #[serde(default = "default_2559")]
-    pub outcome: std::collections::HashMap<String, Value>,
+    pub fence: Integer,
     #[serde(default = "default_2560")]
+    pub lease_until: Option<String>,
+    #[serde(default = "default_2561")]
+    pub outcome: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2562")]
     pub last_actor: String,
     pub created_at: String,
     pub updated_at: String,
@@ -89,7 +89,7 @@ pub struct TaskPayload {
 #[non_exhaustive]
 pub struct TaskOutput {
     pub task: TaskPayload,
-    #[serde(default = "default_2561")]
+    #[serde(default = "default_2563")]
     pub seq: Integer,
 }
 
@@ -490,10 +490,10 @@ impl TaskCompleteInput {
 pub struct InboxCount {
     pub inbox: String,
     pub status: String,
-    #[serde(default = "default_2562")]
+    #[serde(default = "default_2564")]
     pub blocked_on: String,
     pub n: Integer,
-    #[serde(default = "default_2563")]
+    #[serde(default = "default_2565")]
     pub oldest: Option<String>,
 }
 
@@ -580,7 +580,7 @@ pub struct TaskCreateOutput {
     pub task: TaskPayload,
     pub created: bool,
     pub seq: Integer,
-    #[serde(default = "default_2564")]
+    #[serde(default = "default_2566")]
     pub next: String,
 }
 
@@ -919,7 +919,7 @@ impl TaskFailInput {
 #[non_exhaustive]
 pub struct TaskGetOutput {
     pub found: bool,
-    #[serde(default = "default_2565")]
+    #[serde(default = "default_2567")]
     pub task: Option<TaskPayload>,
 }
 
@@ -1053,23 +1053,23 @@ pub struct TaskEventPayload {
     pub task_id: String,
     pub inbox: String,
     pub event: String,
-    #[serde(default = "default_2566")]
-    pub from_status: String,
-    #[serde(default = "default_2567")]
-    pub to_status: String,
     #[serde(default = "default_2568")]
-    pub actor: String,
+    pub from_status: String,
     #[serde(default = "default_2569")]
-    pub agent: String,
+    pub to_status: String,
     #[serde(default = "default_2570")]
-    pub fence: Integer,
+    pub actor: String,
     #[serde(default = "default_2571")]
-    pub version: Integer,
+    pub agent: String,
     #[serde(default = "default_2572")]
-    pub reason: String,
+    pub fence: Integer,
     #[serde(default = "default_2573")]
-    pub patch: std::collections::HashMap<String, Value>,
+    pub version: Integer,
     #[serde(default = "default_2574")]
+    pub reason: String,
+    #[serde(default = "default_2575")]
+    pub patch: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2576")]
     pub note: String,
     pub ts: String,
 }
@@ -1409,7 +1409,7 @@ pub struct TaskPullOutput {
     pub tasks: Vec<TaskPayload>,
     pub waited_ms: Integer,
     pub backend: String,
-    #[serde(default = "default_2575")]
+    #[serde(default = "default_2577")]
     pub note: String,
 }
 
@@ -1805,7 +1805,7 @@ impl TaskUnblockInput {
 pub struct TaskUpdateOutput {
     pub task: TaskPayload,
     pub seq: Integer,
-    #[serde(default = "default_2576")]
+    #[serde(default = "default_2578")]
     pub conflict: bool,
 }
 

@@ -4,19 +4,19 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerAnswerOutput {
-    #[serde(default = "default_2577")]
-    pub intent: String,
-    #[serde(default = "default_2578")]
-    pub anchors: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2579")]
-    pub sections: Vec<std::collections::HashMap<String, Value>>,
+    pub intent: String,
     #[serde(default = "default_2580")]
-    pub searched: Vec<String>,
+    pub anchors: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2581")]
-    pub lines: Vec<String>,
+    pub sections: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2582")]
-    pub restricted: bool,
+    pub searched: Vec<String>,
     #[serde(default = "default_2583")]
+    pub lines: Vec<String>,
+    #[serde(default = "default_2584")]
+    pub restricted: bool,
+    #[serde(default = "default_2585")]
     pub verdict: String,
 }
 
@@ -112,17 +112,17 @@ impl TrackerAnswerInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerBindingOutput {
-    #[serde(default = "default_2584")]
-    pub tracker_namespace: String,
-    #[serde(default = "default_2585")]
-    pub tracker_namespaces: Vec<String>,
     #[serde(default = "default_2586")]
-    pub restricted: bool,
+    pub tracker_namespace: String,
     #[serde(default = "default_2587")]
-    pub kind: String,
+    pub tracker_namespaces: Vec<String>,
     #[serde(default = "default_2588")]
-    pub authorized: bool,
+    pub restricted: bool,
     #[serde(default = "default_2589")]
+    pub kind: String,
+    #[serde(default = "default_2590")]
+    pub authorized: bool,
+    #[serde(default = "default_2591")]
     pub templates: Vec<String>,
 }
 
@@ -175,13 +175,13 @@ impl TrackerBindingInput {
 #[non_exhaustive]
 pub struct TrackerComponentOutput {
     pub component: String,
-    #[serde(default = "default_2590")]
-    pub risk: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2591")]
-    pub open_issues: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2592")]
-    pub known: bool,
+    pub risk: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2593")]
+    pub open_issues: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2594")]
+    pub known: bool,
+    #[serde(default = "default_2595")]
     pub tracker_unavailable: bool,
 }
 
@@ -242,9 +242,9 @@ impl TrackerComponentInput {
 #[non_exhaustive]
 pub struct TrackerContractOutput {
     pub database: String,
-    #[serde(default = "default_2594")]
+    #[serde(default = "default_2596")]
     pub tables: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2595")]
+    #[serde(default = "default_2597")]
     pub templates: std::collections::HashMap<String, String>,
 }
 
@@ -297,66 +297,66 @@ impl TrackerContractInput {
 #[non_exhaustive]
 pub struct TrackerLegStatus {
     pub name: String,
-    #[serde(default = "default_2606")]
-    pub status: String,
-    #[serde(default = "default_2607")]
-    pub reason: String,
     #[serde(default = "default_2608")]
-    pub message: String,
+    pub status: String,
     #[serde(default = "default_2609")]
-    pub retried: bool,
+    pub reason: String,
     #[serde(default = "default_2610")]
-    pub ms: Integer,
+    pub message: String,
     #[serde(default = "default_2611")]
-    pub cause: String,
+    pub retried: bool,
     #[serde(default = "default_2612")]
+    pub ms: Integer,
+    #[serde(default = "default_2613")]
+    pub cause: String,
+    #[serde(default = "default_2614")]
     pub namespace: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerDuplicateCheckOutput {
-    #[serde(default = "default_2596")]
-    pub verdict: String,
-    #[serde(default = "default_2597")]
-    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2598")]
-    pub undecided: bool,
+    pub verdict: String,
     #[serde(default = "default_2599")]
-    pub epistemic: String,
+    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2600")]
-    pub thresholds: std::collections::HashMap<String, f64>,
+    pub undecided: bool,
     #[serde(default = "default_2601")]
-    pub judge: std::collections::HashMap<String, Value>,
+    pub epistemic: String,
     #[serde(default = "default_2602")]
-    pub fit_at: String,
+    pub thresholds: std::collections::HashMap<String, f64>,
     #[serde(default = "default_2603")]
-    pub fit: std::collections::HashMap<String, Value>,
+    pub judge: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2604")]
-    pub query: std::collections::HashMap<String, Value>,
+    pub fit_at: String,
     #[serde(default = "default_2605")]
+    pub fit: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2606")]
+    pub query: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2607")]
     pub legs: std::collections::HashMap<String, String>,
-    #[serde(default = "default_2613")]
-    pub leg_status: Vec<TrackerLegStatus>,
-    #[serde(default = "default_2614")]
-    pub tracker_unavailable: bool,
     #[serde(default = "default_2615")]
-    pub namespaces: Vec<String>,
+    pub leg_status: Vec<TrackerLegStatus>,
     #[serde(default = "default_2616")]
-    pub by_namespace: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
+    pub tracker_unavailable: bool,
     #[serde(default = "default_2617")]
-    pub closest: Vec<std::collections::HashMap<String, Value>>,
+    pub namespaces: Vec<String>,
     #[serde(default = "default_2618")]
-    pub needs: Vec<std::collections::HashMap<String, String>>,
+    pub by_namespace: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2619")]
-    pub closest_note: String,
+    pub closest: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2620")]
-    pub nearest: Vec<std::collections::HashMap<String, Value>>,
+    pub needs: Vec<std::collections::HashMap<String, String>>,
     #[serde(default = "default_2621")]
-    pub rerank: std::collections::HashMap<String, Value>,
+    pub closest_note: String,
     #[serde(default = "default_2622")]
-    pub answer: String,
+    pub nearest: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2623")]
+    pub rerank: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2624")]
+    pub answer: String,
+    #[serde(default = "default_2625")]
     pub related_prs: Vec<std::collections::HashMap<String, Value>>,
 }
 
@@ -563,17 +563,17 @@ impl TrackerDuplicateCheckInput {
 #[non_exhaustive]
 pub struct TrackerFlakyOutput {
     pub test_name: String,
-    #[serde(default = "default_2624")]
-    pub known_flaky: bool,
-    #[serde(default = "default_2625")]
-    pub open_issues: Integer,
     #[serde(default = "default_2626")]
-    pub issues: Vec<std::collections::HashMap<String, Value>>,
+    pub known_flaky: bool,
     #[serde(default = "default_2627")]
-    pub verdict: String,
+    pub open_issues: Integer,
     #[serde(default = "default_2628")]
-    pub tracker_unavailable: bool,
+    pub issues: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2629")]
+    pub verdict: String,
+    #[serde(default = "default_2630")]
+    pub tracker_unavailable: bool,
+    #[serde(default = "default_2631")]
     pub signal: Option<std::collections::HashMap<String, Value>>,
 }
 
@@ -656,9 +656,9 @@ impl TrackerFlakyInput {
 #[non_exhaustive]
 pub struct TrackerItemOutput {
     pub items: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2630")]
+    #[serde(default = "default_2632")]
     pub unknown: Vec<Integer>,
-    #[serde(default = "default_2631")]
+    #[serde(default = "default_2633")]
     pub tracker_unavailable: bool,
 }
 
@@ -707,19 +707,19 @@ impl TrackerItemInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerLinksOutput {
-    #[serde(default = "default_2632")]
-    pub subject: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2633")]
-    pub verdict: String,
     #[serde(default = "default_2634")]
-    pub items: Vec<std::collections::HashMap<String, Value>>,
+    pub subject: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2635")]
-    pub epistemic: String,
+    pub verdict: String,
     #[serde(default = "default_2636")]
-    pub record: std::collections::HashMap<String, Value>,
+    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2637")]
-    pub computed_at: String,
+    pub epistemic: String,
     #[serde(default = "default_2638")]
+    pub record: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2639")]
+    pub computed_at: String,
+    #[serde(default = "default_2640")]
     pub tracker_unavailable: bool,
 }
 
@@ -817,11 +817,11 @@ impl TrackerLinksInput {
 pub struct TrackerReleaseOutput {
     pub version: String,
     pub blockers: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2639")]
-    pub active_blockers: Integer,
-    #[serde(default = "default_2640")]
-    pub health: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2641")]
+    pub active_blockers: Integer,
+    #[serde(default = "default_2642")]
+    pub health: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2643")]
     pub tracker_unavailable: bool,
 }
 
@@ -870,17 +870,17 @@ impl TrackerReleaseInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSimilarOutput {
-    #[serde(default = "default_2642")]
-    pub items: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2643")]
-    pub query: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2644")]
-    pub legs: std::collections::HashMap<String, String>,
+    pub items: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2645")]
-    pub epistemic: String,
+    pub query: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2646")]
-    pub tracker_unavailable: bool,
+    pub legs: std::collections::HashMap<String, String>,
     #[serde(default = "default_2647")]
+    pub epistemic: String,
+    #[serde(default = "default_2648")]
+    pub tracker_unavailable: bool,
+    #[serde(default = "default_2649")]
     pub namespaces: Vec<String>,
 }
 
@@ -1001,19 +1001,19 @@ pub struct TrackerSourceAddOutput {
     pub name: String,
     pub host: String,
     pub database: String,
-    #[serde(default = "default_2648")]
-    pub namespaces: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2649")]
-    pub contract: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2650")]
-    pub roles: Vec<String>,
+    pub namespaces: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2651")]
-    pub my_role: String,
+    pub contract: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2652")]
-    pub dry_run: bool,
+    pub roles: Vec<String>,
     #[serde(default = "default_2653")]
-    pub written: bool,
+    pub my_role: String,
     #[serde(default = "default_2654")]
+    pub dry_run: bool,
+    #[serde(default = "default_2655")]
+    pub written: bool,
+    #[serde(default = "default_2656")]
     pub view_templates: std::collections::HashMap<String, String>,
 }
 
@@ -1176,13 +1176,13 @@ impl TrackerSourceAddInput {
 #[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
     pub name: String,
-    #[serde(default = "default_2655")]
-    pub database: String,
-    #[serde(default = "default_2656")]
-    pub reachable: bool,
     #[serde(default = "default_2657")]
-    pub contract: std::collections::HashMap<String, Value>,
+    pub database: String,
     #[serde(default = "default_2658")]
+    pub reachable: bool,
+    #[serde(default = "default_2659")]
+    pub contract: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2660")]
     pub view_templates: std::collections::HashMap<String, String>,
 }
 
@@ -1222,11 +1222,11 @@ impl TrackerSourceCheckInput {
 pub struct TrackerSourceInspectOutput {
     pub host: String,
     pub database: String,
-    #[serde(default = "default_2659")]
-    pub tables: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2660")]
-    pub roles: Vec<String>,
     #[serde(default = "default_2661")]
+    pub tables: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2662")]
+    pub roles: Vec<String>,
+    #[serde(default = "default_2663")]
     pub proposal: std::collections::HashMap<String, Value>,
 }
 
@@ -1355,9 +1355,9 @@ impl TrackerSourceInspectInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceListOutput {
-    #[serde(default = "default_2662")]
+    #[serde(default = "default_2664")]
     pub sources: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2663")]
+    #[serde(default = "default_2665")]
     pub self_service: bool,
 }
 
@@ -1410,9 +1410,9 @@ impl TrackerSourceListInput {
 #[non_exhaustive]
 pub struct TrackerSourceRemoveOutput {
     pub name: String,
-    #[serde(default = "default_2664")]
+    #[serde(default = "default_2666")]
     pub deactivated: bool,
-    #[serde(default = "default_2665")]
+    #[serde(default = "default_2667")]
     pub namespaces_retired: Vec<String>,
 }
 
@@ -1453,9 +1453,9 @@ impl TrackerSourceRemoveInput {
 #[non_exhaustive]
 pub struct TrackerSourceRotateOutput {
     pub name: String,
-    #[serde(default = "default_2666")]
+    #[serde(default = "default_2668")]
     pub contract: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2667")]
+    #[serde(default = "default_2669")]
     pub rotated_at: String,
 }
 
@@ -1502,11 +1502,11 @@ impl TrackerSourceRotateInput {
 #[non_exhaustive]
 pub struct TrackerSourceSetMappingOutput {
     pub name: String,
-    #[serde(default = "default_2668")]
-    pub contract: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_2669")]
-    pub dry_run: bool,
     #[serde(default = "default_2670")]
+    pub contract: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_2671")]
+    pub dry_run: bool,
+    #[serde(default = "default_2672")]
     pub written: bool,
 }
 
@@ -1573,45 +1573,45 @@ impl TrackerSourceSetMappingInput {
 #[non_exhaustive]
 pub struct TrackerTestSignalOutput {
     pub test_name: String,
-    #[serde(default = "default_2671")]
-    pub verdict: String,
-    #[serde(default = "default_2672")]
-    pub why: Vec<String>,
     #[serde(default = "default_2673")]
-    pub lower_bound: f64,
+    pub verdict: String,
     #[serde(default = "default_2674")]
-    pub window_days: Integer,
+    pub why: Vec<String>,
     #[serde(default = "default_2675")]
-    pub since: String,
+    pub lower_bound: f64,
     #[serde(default = "default_2676")]
-    pub features: std::collections::HashMap<String, Value>,
+    pub window_days: Integer,
     #[serde(default = "default_2677")]
-    pub infra: std::collections::HashMap<String, Value>,
+    pub since: String,
     #[serde(default = "default_2678")]
-    pub churn: std::collections::HashMap<String, Value>,
+    pub features: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2679")]
-    pub thresholds: std::collections::HashMap<String, Value>,
+    pub infra: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2680")]
-    pub source: String,
+    pub churn: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2681")]
-    pub timings_ms: std::collections::HashMap<String, Integer>,
+    pub thresholds: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2682")]
-    pub tracker_unavailable: bool,
+    pub source: String,
     #[serde(default = "default_2683")]
-    pub rollup: std::collections::HashMap<String, Value>,
+    pub timings_ms: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2684")]
-    pub streak: std::collections::HashMap<String, Value>,
+    pub tracker_unavailable: bool,
     #[serde(default = "default_2685")]
-    pub smells: std::collections::HashMap<String, Value>,
+    pub rollup: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2686")]
-    pub prior: std::collections::HashMap<String, Value>,
+    pub streak: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2687")]
-    pub unavailable_reason: String,
+    pub smells: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2688")]
-    pub candidates: Vec<std::collections::HashMap<String, Value>>,
+    pub prior: std::collections::HashMap<String, Value>,
     #[serde(default = "default_2689")]
-    pub candidate_matches: Integer,
+    pub unavailable_reason: String,
     #[serde(default = "default_2690")]
+    pub candidates: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2691")]
+    pub candidate_matches: Integer,
+    #[serde(default = "default_2692")]
     pub resolved_from: String,
 }
 

@@ -4,9 +4,9 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UiVitalsOutput {
-    #[serde(default = "default_2691")]
+    #[serde(default = "default_2693")]
     pub recorded: bool,
-    #[serde(default = "default_2692")]
+    #[serde(default = "default_2694")]
     pub route: String,
 }
 

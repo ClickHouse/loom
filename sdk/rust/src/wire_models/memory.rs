@@ -12038,6 +12038,10 @@ pub struct MemoryProposalDecision {
     pub status: String,
     #[serde(default = "default_1840")]
     pub reason: String,
+    #[serde(default = "default_1841")]
+    pub code: String,
+    #[serde(default = "default_1842")]
+    pub memory_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12045,7 +12049,7 @@ pub struct MemoryProposalDecision {
 pub struct MemoryProposalDecideOutput {
     #[serde(default = "default_1838")]
     pub decided: Integer,
-    #[serde(default = "default_1841")]
+    #[serde(default = "default_1843")]
     pub results: Vec<MemoryProposalDecision>,
 }
 
@@ -12164,39 +12168,39 @@ pub struct ProposalAdviceReason {
 pub struct MemoryProposal {
     pub memory_key: String,
     pub memory_id: String,
-    #[serde(default = "default_1842")]
-    pub content_sha256: String,
-    #[serde(default = "default_1843")]
-    pub agent: String,
     #[serde(default = "default_1844")]
-    pub actor: String,
+    pub content_sha256: String,
     #[serde(default = "default_1845")]
-    pub memory_type: String,
+    pub agent: String,
     #[serde(default = "default_1846")]
-    pub value_preview: String,
+    pub actor: String,
     #[serde(default = "default_1847")]
-    pub sensitivity: String,
+    pub memory_type: String,
     #[serde(default = "default_1848")]
-    pub tags: Vec<String>,
+    pub value_preview: String,
     #[serde(default = "default_1849")]
-    pub created_at: String,
+    pub sensitivity: String,
     #[serde(default = "default_1850")]
-    pub graded_passes: Integer,
+    pub tags: Vec<String>,
     #[serde(default = "default_1851")]
-    pub graded_fails: Integer,
+    pub created_at: String,
     #[serde(default = "default_1852")]
-    pub last_graded_at: String,
+    pub graded_passes: Integer,
     #[serde(default = "default_1853")]
-    pub used_count: Integer,
+    pub graded_fails: Integer,
     #[serde(default = "default_1854")]
-    pub harm_count: Integer,
+    pub last_graded_at: String,
     #[serde(default = "default_1855")]
-    pub ready: MemoryProposalReady,
+    pub used_count: Integer,
     #[serde(default = "default_1856")]
-    pub conflict_with: Vec<String>,
+    pub harm_count: Integer,
     #[serde(default = "default_1857")]
-    pub advice: MemoryProposalAdvice,
+    pub ready: MemoryProposalReady,
     #[serde(default = "default_1858")]
+    pub conflict_with: Vec<String>,
+    #[serde(default = "default_1859")]
+    pub advice: MemoryProposalAdvice,
+    #[serde(default = "default_1860")]
     pub advice_reasons: Vec<ProposalAdviceReason>,
 }
 
@@ -12212,24 +12216,24 @@ pub enum ProposalPolicyMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProposalPolicy {
-    #[serde(default = "default_1861")]
-    pub mode: ProposalPolicyMode,
-    #[serde(default = "default_1862")]
-    pub min_passes: Integer,
     #[serde(default = "default_1863")]
-    pub max_fails: Integer,
+    pub mode: ProposalPolicyMode,
     #[serde(default = "default_1864")]
+    pub min_passes: Integer,
+    #[serde(default = "default_1865")]
+    pub max_fails: Integer,
+    #[serde(default = "default_1866")]
     pub reject_after_fails: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposalsOutput {
-    #[serde(default = "default_1859")]
+    #[serde(default = "default_1861")]
     pub proposals: Vec<MemoryProposal>,
-    #[serde(default = "default_1860")]
+    #[serde(default = "default_1862")]
     pub total: Integer,
-    #[serde(default = "default_1865")]
+    #[serde(default = "default_1867")]
     pub policy: ProposalPolicy,
 }
 
@@ -12358,19 +12362,19 @@ impl MemoryProposalsInput {
 pub struct MemoryProvenanceLink {
     pub direction: String,
     pub memory_key: String,
-    #[serde(default = "default_1879")]
-    pub relation: String,
-    #[serde(default = "default_1880")]
-    pub label: String,
     #[serde(default = "default_1881")]
-    pub explanation: String,
+    pub relation: String,
     #[serde(default = "default_1882")]
-    pub evidence: Vec<String>,
+    pub label: String,
     #[serde(default = "default_1883")]
-    pub confidence: f64,
+    pub explanation: String,
     #[serde(default = "default_1884")]
-    pub author: String,
+    pub evidence: Vec<String>,
     #[serde(default = "default_1885")]
+    pub confidence: f64,
+    #[serde(default = "default_1886")]
+    pub author: String,
+    #[serde(default = "default_1887")]
     pub run_id: String,
 }
 
@@ -12378,33 +12382,33 @@ pub struct MemoryProvenanceLink {
 #[non_exhaustive]
 pub struct MemoryProvenanceOutput {
     pub found: bool,
-    #[serde(default = "default_1866")]
-    pub source_trace: String,
-    #[serde(default = "default_1867")]
-    pub source_kind: String,
     #[serde(default = "default_1868")]
-    pub actor: String,
+    pub source_trace: String,
     #[serde(default = "default_1869")]
-    pub source_class: String,
+    pub source_kind: String,
     #[serde(default = "default_1870")]
-    pub source_label: String,
+    pub actor: String,
     #[serde(default = "default_1871")]
-    pub thread_id: String,
+    pub source_class: String,
     #[serde(default = "default_1872")]
-    pub thread_exists: bool,
+    pub source_label: String,
     #[serde(default = "default_1873")]
-    pub thread_title: String,
+    pub thread_id: String,
     #[serde(default = "default_1874")]
-    pub agent: String,
+    pub thread_exists: bool,
     #[serde(default = "default_1875")]
-    pub session_id: String,
+    pub thread_title: String,
     #[serde(default = "default_1876")]
-    pub run_id: String,
+    pub agent: String,
     #[serde(default = "default_1877")]
-    pub written_at: String,
+    pub session_id: String,
     #[serde(default = "default_1878")]
+    pub run_id: String,
+    #[serde(default = "default_1879")]
+    pub written_at: String,
+    #[serde(default = "default_1880")]
     pub source_resource_id: String,
-    #[serde(default = "default_1886")]
+    #[serde(default = "default_1888")]
     pub links: Vec<MemoryProvenanceLink>,
 }
 
@@ -12499,17 +12503,17 @@ impl MemoryProvenanceInput {
 pub struct RecallTurn {
     pub evidence_id: String,
     pub session_id: String,
-    #[serde(default = "default_1887")]
-    pub role: String,
-    #[serde(default = "default_1888")]
-    pub actor: String,
     #[serde(default = "default_1889")]
-    pub observed_at: String,
+    pub role: String,
     #[serde(default = "default_1890")]
-    pub content: String,
+    pub actor: String,
     #[serde(default = "default_1891")]
-    pub truncated: bool,
+    pub observed_at: String,
     #[serde(default = "default_1892")]
+    pub content: String,
+    #[serde(default = "default_1893")]
+    pub truncated: bool,
+    #[serde(default = "default_1894")]
     pub matched_tokens: Integer,
 }
 
@@ -12526,21 +12530,21 @@ pub enum MemoryRecallOutputOrder {
 #[non_exhaustive]
 pub struct MemoryRecallOutput {
     pub turns: Vec<RecallTurn>,
-    #[serde(default = "default_1893")]
-    pub total_matched: Integer,
-    #[serde(default = "default_1894")]
-    pub returned: Integer,
     #[serde(default = "default_1895")]
-    pub has_more: bool,
+    pub total_matched: Integer,
     #[serde(default = "default_1896")]
-    pub next_cursor: String,
+    pub returned: Integer,
     #[serde(default = "default_1897")]
-    pub next_offset: Integer,
+    pub has_more: bool,
     #[serde(default = "default_1898")]
-    pub order: MemoryRecallOutputOrder,
+    pub next_cursor: String,
     #[serde(default = "default_1899")]
-    pub query_tokens: Vec<String>,
+    pub next_offset: Integer,
     #[serde(default = "default_1900")]
+    pub order: MemoryRecallOutputOrder,
+    #[serde(default = "default_1901")]
+    pub query_tokens: Vec<String>,
+    #[serde(default = "default_1902")]
     pub tokens_returned: Integer,
 }
 
@@ -12822,19 +12826,19 @@ pub struct MemoryRecordConflictRow {
     pub schema_name: String,
     pub memory_key: String,
     pub field_name: String,
-    #[serde(default = "default_1901")]
+    #[serde(default = "default_1903")]
     pub prior_value: Value,
-    #[serde(default = "default_1902")]
+    #[serde(default = "default_1904")]
     pub incoming_value: Value,
     pub prior_record_id: String,
     pub incoming_record_id: String,
-    #[serde(default = "default_1903")]
-    pub prior_memory_id: String,
-    #[serde(default = "default_1904")]
-    pub incoming_memory_id: String,
     #[serde(default = "default_1905")]
-    pub detected_at: Option<String>,
+    pub prior_memory_id: String,
     #[serde(default = "default_1906")]
+    pub incoming_memory_id: String,
+    #[serde(default = "default_1907")]
+    pub detected_at: Option<String>,
+    #[serde(default = "default_1908")]
     pub resolved_at: Option<String>,
 }
 
@@ -12842,7 +12846,7 @@ pub struct MemoryRecordConflictRow {
 #[non_exhaustive]
 pub struct MemoryRecordConflictsOutput {
     pub rows: Vec<MemoryRecordConflictRow>,
-    #[serde(default = "default_1907")]
+    #[serde(default = "default_1909")]
     pub truncated: bool,
 }
 
@@ -12952,19 +12956,19 @@ pub enum MemoryRecordRowStatus {
 #[non_exhaustive]
 pub struct MemoryRecordRow {
     pub record_id: String,
-    #[serde(default = "default_1908")]
-    pub memory_key: String,
-    #[serde(default = "default_1909")]
-    pub memory_id: String,
     #[serde(default = "default_1910")]
-    pub record: std::collections::HashMap<String, Value>,
+    pub memory_key: String,
     #[serde(default = "default_1911")]
-    pub field_states: std::collections::HashMap<String, String>,
+    pub memory_id: String,
     #[serde(default = "default_1912")]
-    pub status: MemoryRecordRowStatus,
+    pub record: std::collections::HashMap<String, Value>,
     #[serde(default = "default_1913")]
-    pub valid_at: Option<String>,
+    pub field_states: std::collections::HashMap<String, String>,
     #[serde(default = "default_1914")]
+    pub status: MemoryRecordRowStatus,
+    #[serde(default = "default_1915")]
+    pub valid_at: Option<String>,
+    #[serde(default = "default_1916")]
     pub valid_to: Option<String>,
 }
 
@@ -13031,7 +13035,7 @@ impl MemoryRecordHistoryInput {
 #[non_exhaustive]
 pub struct MemoryRecordQueryOutput {
     pub rows: Vec<MemoryRecordRow>,
-    #[serde(default = "default_1915")]
+    #[serde(default = "default_1917")]
     pub truncated: bool,
 }
 
@@ -13255,15 +13259,15 @@ pub enum MemoryRecordWriteOutputKeySource {
 pub struct MemoryRecordWriteOutput {
     pub record_id: String,
     pub field_count: Integer,
-    #[serde(default = "default_1916")]
-    pub memory_key: String,
-    #[serde(default = "default_1917")]
-    pub key_source: MemoryRecordWriteOutputKeySource,
     #[serde(default = "default_1918")]
-    pub fold: std::collections::HashMap<String, Value>,
+    pub memory_key: String,
     #[serde(default = "default_1919")]
-    pub superseded_record_id: String,
+    pub key_source: MemoryRecordWriteOutputKeySource,
     #[serde(default = "default_1920")]
+    pub fold: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_1921")]
+    pub superseded_record_id: String,
+    #[serde(default = "default_1922")]
     pub conflicts: Integer,
 }
 
@@ -13506,13 +13510,13 @@ impl MemoryRecordWriteInput {
 #[non_exhaustive]
 pub struct MemoryRedactOutput {
     pub redacted: bool,
-    #[serde(default = "default_1921")]
-    pub refused_head: bool,
-    #[serde(default = "default_1922")]
-    pub redacted_at: Option<String>,
     #[serde(default = "default_1923")]
-    pub cache_rows_deleted: Integer,
+    pub refused_head: bool,
     #[serde(default = "default_1924")]
+    pub redacted_at: Option<String>,
+    #[serde(default = "default_1925")]
+    pub cache_rows_deleted: Integer,
+    #[serde(default = "default_1926")]
     pub precedent_rows_deleted: Integer,
 }
 
@@ -13672,7 +13676,7 @@ impl MemoryReindexInput {
 #[non_exhaustive]
 pub struct MemoryRejectOutput {
     pub rejected: bool,
-    #[serde(default = "default_1925")]
+    #[serde(default = "default_1927")]
     pub rejected_at: Option<String>,
 }
 
@@ -13788,7 +13792,7 @@ pub struct MemoryRelatedHit {
 pub struct MemoryRelatedOutput {
     pub results: Vec<MemoryRelatedHit>,
     pub source_entities: Vec<String>,
-    #[serde(default = "default_1926")]
+    #[serde(default = "default_1928")]
     pub reason: String,
 }
 
@@ -13903,13 +13907,13 @@ impl MemoryRelatedInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryResolveOrphanDuplicatesOutput {
-    #[serde(default = "default_1927")]
-    pub candidates: Integer,
-    #[serde(default = "default_1928")]
-    pub reactivated: Integer,
     #[serde(default = "default_1929")]
-    pub dry_run: bool,
+    pub candidates: Integer,
     #[serde(default = "default_1930")]
+    pub reactivated: Integer,
+    #[serde(default = "default_1931")]
+    pub dry_run: bool,
+    #[serde(default = "default_1932")]
     pub memory_ids: Vec<String>,
 }
 
@@ -13986,15 +13990,15 @@ impl MemoryResolveOrphanDuplicatesInput {
 #[non_exhaustive]
 pub struct MemoryRestoreOutput {
     pub restored: bool,
-    #[serde(default = "default_1931")]
-    pub memory_id: Option<String>,
-    #[serde(default = "default_1932")]
-    pub version: Option<Integer>,
     #[serde(default = "default_1933")]
-    pub expired: bool,
+    pub memory_id: Option<String>,
     #[serde(default = "default_1934")]
-    pub redacted: bool,
+    pub version: Option<Integer>,
     #[serde(default = "default_1935")]
+    pub expired: bool,
+    #[serde(default = "default_1936")]
+    pub redacted: bool,
+    #[serde(default = "default_1937")]
     pub from_status: String,
 }
 
@@ -14114,13 +14118,13 @@ pub struct SearchTraceHit {
     pub content_excerpt: String,
     pub distance: f64,
     pub similarity: f64,
-    #[serde(default = "default_1936")]
+    #[serde(default = "default_1938")]
     pub entity_boost: f64,
     pub rank_score: f64,
     pub rank: Integer,
-    #[serde(default = "default_1937")]
+    #[serde(default = "default_1939")]
     pub source: String,
-    #[serde(default = "default_1938")]
+    #[serde(default = "default_1940")]
     pub parent_memory_key: String,
 }
 
@@ -14130,11 +14134,11 @@ pub struct MemorySearchTraceOutput {
     pub results: Vec<SearchTraceHit>,
     pub embedding_model: String,
     pub entity_filter: Vec<String>,
-    #[serde(default = "default_1939")]
-    pub query_spellings: std::collections::HashMap<String, String>,
-    #[serde(default = "default_1940")]
-    pub query_spellings_skipped: bool,
     #[serde(default = "default_1941")]
+    pub query_spellings: std::collections::HashMap<String, String>,
+    #[serde(default = "default_1942")]
+    pub query_spellings_skipped: bool,
+    #[serde(default = "default_1943")]
     pub stale_dropped: Integer,
 }
 
@@ -15337,7 +15341,7 @@ pub struct SearchTraceLogRow {
     pub embedding_model: String,
     pub latency_ms: Integer,
     pub run_id: String,
-    #[serde(default = "default_1942")]
+    #[serde(default = "default_1944")]
     pub operation: String,
 }
 
@@ -15446,71 +15450,71 @@ pub struct RefusedFact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetFromMessagesOutput {
-    #[serde(default = "default_1943")]
-    pub written: Vec<BulkSetResult>,
-    #[serde(default = "default_1944")]
-    pub refused: Vec<RefusedFact>,
     #[serde(default = "default_1945")]
-    pub tokens_in: Integer,
+    pub written: Vec<BulkSetResult>,
     #[serde(default = "default_1946")]
-    pub tokens_out: Integer,
+    pub refused: Vec<RefusedFact>,
     #[serde(default = "default_1947")]
-    pub llm_provider: String,
+    pub tokens_in: Integer,
     #[serde(default = "default_1948")]
-    pub llm_model: String,
+    pub tokens_out: Integer,
     #[serde(default = "default_1949")]
-    pub segments: Integer,
+    pub llm_provider: String,
     #[serde(default = "default_1950")]
-    pub foresight: Integer,
+    pub llm_model: String,
     #[serde(default = "default_1951")]
-    pub forgotten: Integer,
+    pub segments: Integer,
     #[serde(default = "default_1952")]
-    pub forgotten_keys: Vec<String>,
+    pub foresight: Integer,
     #[serde(default = "default_1953")]
-    pub forget_requests: Integer,
+    pub forgotten: Integer,
     #[serde(default = "default_1954")]
-    pub about_other: Integer,
+    pub forgotten_keys: Vec<String>,
     #[serde(default = "default_1955")]
-    pub premise_facts: Integer,
+    pub forget_requests: Integer,
     #[serde(default = "default_1956")]
-    pub learning_candidates: Integer,
+    pub about_other: Integer,
     #[serde(default = "default_1957")]
-    pub ignored_args: Vec<String>,
+    pub premise_facts: Integer,
     #[serde(default = "default_1958")]
-    pub segmenter: String,
+    pub learning_candidates: Integer,
     #[serde(default = "default_1959")]
-    pub cached_tokens_in: Integer,
+    pub ignored_args: Vec<String>,
     #[serde(default = "default_1960")]
-    pub ontology_warnings: Vec<String>,
+    pub segmenter: String,
     #[serde(default = "default_1961")]
-    pub evidence_ids: Vec<String>,
+    pub cached_tokens_in: Integer,
     #[serde(default = "default_1962")]
-    pub belief_source_links: Integer,
+    pub ontology_warnings: Vec<String>,
     #[serde(default = "default_1963")]
-    pub pipeline_errors: Vec<String>,
+    pub evidence_ids: Vec<String>,
     #[serde(default = "default_1964")]
-    pub value_updates_linked: Integer,
+    pub belief_source_links: Integer,
     #[serde(default = "default_1965")]
-    pub stubbed_fields: Vec<String>,
+    pub pipeline_errors: Vec<String>,
     #[serde(default = "default_1966")]
-    pub degraded: Vec<String>,
+    pub value_updates_linked: Integer,
     #[serde(default = "default_1967")]
-    pub deferred: bool,
+    pub stubbed_fields: Vec<String>,
     #[serde(default = "default_1968")]
-    pub queue_id: String,
+    pub degraded: Vec<String>,
     #[serde(default = "default_1969")]
-    pub deferred_by: String,
+    pub deferred: bool,
     #[serde(default = "default_1970")]
-    pub stage_ms: std::collections::HashMap<String, f64>,
+    pub queue_id: String,
     #[serde(default = "default_1971")]
-    pub observation_date_source: String,
+    pub deferred_by: String,
     #[serde(default = "default_1972")]
-    pub under_operator_policy: bool,
+    pub stage_ms: std::collections::HashMap<String, f64>,
     #[serde(default = "default_1973")]
-    pub extract_prompt_keys: Vec<String>,
+    pub observation_date_source: String,
     #[serde(default = "default_1974")]
-    pub llm_cache_hits: Integer,
+    pub under_operator_policy: bool,
     #[serde(default = "default_1975")]
+    pub extract_prompt_keys: Vec<String>,
+    #[serde(default = "default_1976")]
+    pub llm_cache_hits: Integer,
+    #[serde(default = "default_1977")]
     pub llm_cache_misses: Integer,
 }
 
@@ -15965,22 +15969,22 @@ pub enum StackEntrySection {
 #[non_exhaustive]
 pub struct StackEntry {
     pub section: StackEntrySection,
-    #[serde(default = "default_1976")]
-    pub memory_key: String,
-    #[serde(default = "default_1977")]
-    pub memory_type: String,
     #[serde(default = "default_1978")]
+    pub memory_key: String,
+    #[serde(default = "default_1979")]
+    pub memory_type: String,
+    #[serde(default = "default_1980")]
     pub value: String,
     pub tokens: Integer,
-    #[serde(default = "default_1979")]
-    pub pinned: bool,
-    #[serde(default = "default_1980")]
-    pub recall_count: Integer,
     #[serde(default = "default_1981")]
-    pub last_recalled_at: Option<String>,
+    pub pinned: bool,
     #[serde(default = "default_1982")]
-    pub actor: String,
+    pub recall_count: Integer,
     #[serde(default = "default_1983")]
+    pub last_recalled_at: Option<String>,
+    #[serde(default = "default_1984")]
+    pub actor: String,
+    #[serde(default = "default_1985")]
     pub namespace: String,
 }
 
@@ -16165,14 +16169,14 @@ impl MemoryStackInput {
 pub struct MemoryStatus {
     pub memory_id: String,
     pub status: String,
-    #[serde(default = "default_1984")]
+    #[serde(default = "default_1986")]
     pub superseded_by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryStatusesOutput {
-    #[serde(default = "default_1985")]
+    #[serde(default = "default_1987")]
     pub rows: Vec<MemoryStatus>,
 }
 
@@ -16221,23 +16225,23 @@ impl MemoryStatusesInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySweepExpiredOutput {
-    #[serde(default = "default_1986")]
-    pub scanned: Integer,
-    #[serde(default = "default_1987")]
-    pub tombstoned: Integer,
     #[serde(default = "default_1988")]
-    pub demoted: Integer,
+    pub scanned: Integer,
     #[serde(default = "default_1989")]
-    pub anonymized: Integer,
+    pub tombstoned: Integer,
     #[serde(default = "default_1990")]
-    pub locked_skipped: Integer,
+    pub demoted: Integer,
     #[serde(default = "default_1991")]
-    pub moved_skipped: Integer,
+    pub anonymized: Integer,
     #[serde(default = "default_1992")]
-    pub dry_run: bool,
+    pub locked_skipped: Integer,
     #[serde(default = "default_1993")]
-    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    pub moved_skipped: Integer,
     #[serde(default = "default_1994")]
+    pub dry_run: bool,
+    #[serde(default = "default_1995")]
+    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_1996")]
     pub failures: Vec<String>,
 }
 
@@ -16314,10 +16318,10 @@ pub struct MemoryTimelineEntry {
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
-    #[serde(default = "default_1995")]
+    #[serde(default = "default_1997")]
     pub valid_at: Option<String>,
     pub created_at: String,
-    #[serde(default = "default_1996")]
+    #[serde(default = "default_1998")]
     pub namespace: String,
 }
 
@@ -16325,7 +16329,7 @@ pub struct MemoryTimelineEntry {
 #[non_exhaustive]
 pub struct MemoryTimelineOutput {
     pub events: Vec<MemoryTimelineEntry>,
-    #[serde(default = "default_1997")]
+    #[serde(default = "default_1999")]
     pub total_matching: Integer,
 }
 
@@ -16517,9 +16521,9 @@ impl MemoryTimelineInput {
 pub struct MemoryTouchResult {
     pub memory_key: String,
     pub touched: bool,
-    #[serde(default = "default_2000")]
+    #[serde(default = "default_2002")]
     pub version: Option<Integer>,
-    #[serde(default = "default_2001")]
+    #[serde(default = "default_2003")]
     pub expires_at: Option<String>,
 }
 
@@ -16527,13 +16531,13 @@ pub struct MemoryTouchResult {
 #[non_exhaustive]
 pub struct MemoryTouchOutput {
     pub touched: bool,
-    #[serde(default = "default_1998")]
+    #[serde(default = "default_2000")]
     pub version: Option<Integer>,
-    #[serde(default = "default_1999")]
+    #[serde(default = "default_2001")]
     pub expires_at: Option<String>,
-    #[serde(default = "default_2002")]
+    #[serde(default = "default_2004")]
     pub results: Vec<MemoryTouchResult>,
-    #[serde(default = "default_2003")]
+    #[serde(default = "default_2005")]
     pub touched_count: Integer,
 }
 
@@ -16713,15 +16717,15 @@ impl MemoryTouchInput {
 #[non_exhaustive]
 pub struct MemoryUnlockOutput {
     pub unlocked: bool,
-    #[serde(default = "default_2004")]
-    pub reason: String,
-    #[serde(default = "default_2005")]
-    pub memory_id: String,
     #[serde(default = "default_2006")]
-    pub version: Option<Integer>,
+    pub reason: String,
     #[serde(default = "default_2007")]
-    pub previous_mode: String,
+    pub memory_id: String,
     #[serde(default = "default_2008")]
+    pub version: Option<Integer>,
+    #[serde(default = "default_2009")]
+    pub previous_mode: String,
+    #[serde(default = "default_2010")]
     pub unlocked_by: String,
 }
 
@@ -16826,11 +16830,11 @@ impl MemoryUnlockInput {
 #[non_exhaustive]
 pub struct MemoryUnpinOutput {
     pub unpinned: bool,
-    #[serde(default = "default_2009")]
-    pub reason: String,
-    #[serde(default = "default_2010")]
-    pub memory_id: String,
     #[serde(default = "default_2011")]
+    pub reason: String,
+    #[serde(default = "default_2012")]
+    pub memory_id: String,
+    #[serde(default = "default_2013")]
     pub version: Option<Integer>,
 }
 
@@ -16924,15 +16928,15 @@ impl MemoryUnpinInput {
 #[non_exhaustive]
 pub struct MemoryUpdateCandidate {
     pub memory_id: String,
-    #[serde(default = "default_2017")]
-    pub agent: String,
-    #[serde(default = "default_2018")]
-    pub user_id: String,
     #[serde(default = "default_2019")]
-    pub session_id: String,
+    pub agent: String,
     #[serde(default = "default_2020")]
-    pub version: Integer,
+    pub user_id: String,
     #[serde(default = "default_2021")]
+    pub session_id: String,
+    #[serde(default = "default_2022")]
+    pub version: Integer,
+    #[serde(default = "default_2023")]
     pub status: String,
 }
 
@@ -16940,23 +16944,23 @@ pub struct MemoryUpdateCandidate {
 #[non_exhaustive]
 pub struct MemoryUpdateOutput {
     pub updated: bool,
-    #[serde(default = "default_2012")]
-    pub memory_id: String,
-    #[serde(default = "default_2013")]
-    pub memory_key: String,
     #[serde(default = "default_2014")]
-    pub new_version: Integer,
+    pub memory_id: String,
     #[serde(default = "default_2015")]
-    pub content_sha256: String,
+    pub memory_key: String,
     #[serde(default = "default_2016")]
+    pub new_version: Integer,
+    #[serde(default = "default_2017")]
+    pub content_sha256: String,
+    #[serde(default = "default_2018")]
     pub reason: String,
-    #[serde(default = "default_2022")]
-    pub candidates: Vec<MemoryUpdateCandidate>,
-    #[serde(default = "default_2023")]
-    pub conflict_verdict: String,
     #[serde(default = "default_2024")]
-    pub conflict_peers: Integer,
+    pub candidates: Vec<MemoryUpdateCandidate>,
     #[serde(default = "default_2025")]
+    pub conflict_verdict: String,
+    #[serde(default = "default_2026")]
+    pub conflict_peers: Integer,
+    #[serde(default = "default_2027")]
     pub duplicate_of: String,
 }
 
@@ -17165,15 +17169,15 @@ impl MemoryUpdateInput {
 #[non_exhaustive]
 pub struct MemoryUpdateByIdOutput {
     pub updated: bool,
-    #[serde(default = "default_2026")]
-    pub new_version: Integer,
-    #[serde(default = "default_2027")]
-    pub content_sha256: String,
     #[serde(default = "default_2028")]
-    pub conflict_verdict: String,
+    pub new_version: Integer,
     #[serde(default = "default_2029")]
-    pub conflict_peers: Integer,
+    pub content_sha256: String,
     #[serde(default = "default_2030")]
+    pub conflict_verdict: String,
+    #[serde(default = "default_2031")]
+    pub conflict_peers: Integer,
+    #[serde(default = "default_2032")]
     pub duplicate_of: String,
 }
 
@@ -17301,23 +17305,23 @@ impl MemoryUpdateByIdInput {
 #[non_exhaustive]
 pub struct MemoryVerifyOutput {
     pub found: bool,
-    #[serde(default = "default_2031")]
-    pub changed: bool,
-    #[serde(default = "default_2032")]
-    pub memory_id: String,
     #[serde(default = "default_2033")]
-    pub memory_key: String,
+    pub changed: bool,
     #[serde(default = "default_2034")]
-    pub namespace: String,
+    pub memory_id: String,
     #[serde(default = "default_2035")]
-    pub verified_by: String,
+    pub memory_key: String,
     #[serde(default = "default_2036")]
-    pub verified_at: Option<String>,
+    pub namespace: String,
     #[serde(default = "default_2037")]
-    pub verification: String,
+    pub verified_by: String,
     #[serde(default = "default_2038")]
-    pub version: Integer,
+    pub verified_at: Option<String>,
     #[serde(default = "default_2039")]
+    pub verification: String,
+    #[serde(default = "default_2040")]
+    pub version: Integer,
+    #[serde(default = "default_2041")]
     pub content_sha256: String,
 }
 

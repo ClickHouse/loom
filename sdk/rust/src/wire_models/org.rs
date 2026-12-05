@@ -6,15 +6,15 @@ use super::*;
 pub struct OrgModelCallsOutput {
     pub org: String,
     pub enabled: bool,
-    #[serde(default = "default_2304")]
-    pub reason: String,
-    #[serde(default = "default_2305")]
-    pub updated_by: String,
     #[serde(default = "default_2306")]
-    pub updated_at: Option<String>,
+    pub reason: String,
     #[serde(default = "default_2307")]
-    pub locked: bool,
+    pub updated_by: String,
     #[serde(default = "default_2308")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_2309")]
+    pub locked: bool,
+    #[serde(default = "default_2310")]
     pub locked_by: String,
 }
 

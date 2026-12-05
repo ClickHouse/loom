@@ -150,37 +150,37 @@ pub struct ProcedureEvolveOutput {
     pub revision: Integer,
     pub changed: bool,
     pub template: bool,
-    #[serde(default = "default_2315")]
-    pub folded_runs: Integer,
-    #[serde(default = "default_2316")]
-    pub gate: ProcedureEvolveOutputGate,
     #[serde(default = "default_2317")]
-    pub gate_mode: String,
+    pub folded_runs: Integer,
     #[serde(default = "default_2318")]
-    pub gate_llr: f64,
+    pub gate: ProcedureEvolveOutputGate,
     #[serde(default = "default_2319")]
-    pub gate_before: std::collections::HashMap<String, Integer>,
+    pub gate_mode: String,
     #[serde(default = "default_2320")]
-    pub gate_after: std::collections::HashMap<String, Integer>,
+    pub gate_llr: f64,
     #[serde(default = "default_2321")]
-    pub gate_cost_before: std::collections::HashMap<String, f64>,
+    pub gate_before: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2322")]
-    pub gate_cost_after: std::collections::HashMap<String, f64>,
+    pub gate_after: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2323")]
-    pub gate_reason: String,
+    pub gate_cost_before: std::collections::HashMap<String, f64>,
     #[serde(default = "default_2324")]
-    pub dead_end_steps: Vec<String>,
+    pub gate_cost_after: std::collections::HashMap<String, f64>,
     #[serde(default = "default_2325")]
-    pub fail_prone_steps: Vec<String>,
+    pub gate_reason: String,
     #[serde(default = "default_2326")]
-    pub fail_prone_transitions: Vec<String>,
+    pub dead_end_steps: Vec<String>,
     #[serde(default = "default_2327")]
-    pub run_stats: std::collections::HashMap<String, Integer>,
+    pub fail_prone_steps: Vec<String>,
     #[serde(default = "default_2328")]
-    pub strikes: Integer,
+    pub fail_prone_transitions: Vec<String>,
     #[serde(default = "default_2329")]
-    pub quarantined: bool,
+    pub run_stats: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2330")]
+    pub strikes: Integer,
+    #[serde(default = "default_2331")]
+    pub quarantined: bool,
+    #[serde(default = "default_2332")]
     pub retention: std::collections::HashMap<String, f64>,
 }
 
@@ -403,9 +403,9 @@ pub struct ProcedureForkOutput {
     pub memory_key: String,
     pub version: Integer,
     pub name: String,
-    #[serde(default = "default_2331")]
+    #[serde(default = "default_2333")]
     pub steps: Vec<String>,
-    #[serde(default = "default_2332")]
+    #[serde(default = "default_2334")]
     pub forked_from: std::collections::HashMap<String, Value>,
 }
 
@@ -665,32 +665,32 @@ pub enum ProcedureLocateOutputStatus {
 #[non_exhaustive]
 pub struct ProcedureLocateOutput {
     pub memory_key: String,
-    #[serde(default = "default_2333")]
+    #[serde(default = "default_2335")]
     pub name: String,
-    #[serde(default = "default_2334")]
+    #[serde(default = "default_2336")]
     pub status: ProcedureLocateOutputStatus,
     pub matched: bool,
-    #[serde(default = "default_2335")]
-    pub active: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2336")]
-    pub hops: Vec<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_2337")]
-    pub entry_nodes: Vec<String>,
+    pub active: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2338")]
-    pub dominant_next: Vec<String>,
+    pub hops: Vec<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_2339")]
-    pub revisits: std::collections::HashMap<String, Integer>,
+    pub entry_nodes: Vec<String>,
     #[serde(default = "default_2340")]
-    pub looping: bool,
+    pub dominant_next: Vec<String>,
     #[serde(default = "default_2341")]
-    pub exits: Vec<String>,
+    pub revisits: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2342")]
-    pub failure_notes: Vec<std::collections::HashMap<String, Value>>,
+    pub looping: bool,
     #[serde(default = "default_2343")]
-    pub rendered: String,
+    pub exits: Vec<String>,
     #[serde(default = "default_2344")]
-    pub run_stats: std::collections::HashMap<String, Integer>,
+    pub failure_notes: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2345")]
+    pub rendered: String,
+    #[serde(default = "default_2346")]
+    pub run_stats: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_2347")]
     pub for_agent: std::collections::HashMap<String, Integer>,
 }
 
@@ -845,43 +845,43 @@ pub struct ProcedureMatch {
     pub name: String,
     pub situation: String,
     pub steps: Vec<String>,
-    #[serde(default = "default_2346")]
+    #[serde(default = "default_2348")]
     pub tags: Vec<String>,
-    #[serde(default = "default_2347")]
+    #[serde(default = "default_2349")]
     pub metadata: std::collections::HashMap<String, Value>,
     pub similarity: f64,
     pub memory_key: String,
     pub namespace: String,
-    #[serde(default = "default_2348")]
-    pub graph: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_2349")]
-    pub template: bool,
     #[serde(default = "default_2350")]
-    pub run_stats: std::collections::HashMap<String, Integer>,
+    pub graph: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2351")]
-    pub status: ProcedureMatchStatus,
+    pub template: bool,
     #[serde(default = "default_2352")]
-    pub quarantined: Option<std::collections::HashMap<String, Value>>,
+    pub run_stats: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_2353")]
-    pub fail_prone_steps: Vec<String>,
+    pub status: ProcedureMatchStatus,
     #[serde(default = "default_2354")]
-    pub revision: Integer,
+    pub quarantined: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2355")]
-    pub rejected_revisions: Vec<std::collections::HashMap<String, Value>>,
+    pub fail_prone_steps: Vec<String>,
     #[serde(default = "default_2356")]
-    pub tool_overlap: f64,
+    pub revision: Integer,
     #[serde(default = "default_2357")]
-    pub score: f64,
+    pub rejected_revisions: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2358")]
-    pub utility: f64,
+    pub tool_overlap: f64,
     #[serde(default = "default_2359")]
-    pub goal_similarity: Option<f64>,
+    pub score: f64,
     #[serde(default = "default_2360")]
-    pub for_agent: std::collections::HashMap<String, Integer>,
+    pub utility: f64,
     #[serde(default = "default_2361")]
+    pub goal_similarity: Option<f64>,
+    #[serde(default = "default_2362")]
+    pub for_agent: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_2363")]
     pub run_stats_by_agent:
         std::collections::HashMap<String, std::collections::HashMap<String, Integer>>,
-    #[serde(default = "default_2362")]
+    #[serde(default = "default_2364")]
     pub actor: String,
 }
 
@@ -889,11 +889,11 @@ pub struct ProcedureMatch {
 #[non_exhaustive]
 pub struct ProcedureMatchOutput {
     pub matches: Vec<ProcedureMatch>,
-    #[serde(default = "default_2363")]
-    pub matched: Integer,
-    #[serde(default = "default_2364")]
-    pub procedure_key: String,
     #[serde(default = "default_2365")]
+    pub matched: Integer,
+    #[serde(default = "default_2366")]
+    pub procedure_key: String,
+    #[serde(default = "default_2367")]
     pub score: f64,
 }
 
@@ -1285,9 +1285,9 @@ pub struct ProcedureReviseOutput {
     pub revision: Integer,
     pub prior_revision: Integer,
     pub digest: String,
-    #[serde(default = "default_2366")]
+    #[serde(default = "default_2368")]
     pub steps: Vec<String>,
-    #[serde(default = "default_2367")]
+    #[serde(default = "default_2369")]
     pub outcome: ProcedureReviseOutputOutcome,
 }
 

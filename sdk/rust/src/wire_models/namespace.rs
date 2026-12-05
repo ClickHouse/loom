@@ -4,33 +4,33 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceAuditSummary {
-    #[serde(default = "default_2068")]
-    pub live_rows: Integer,
-    #[serde(default = "default_2069")]
-    pub live_bytes: Integer,
     #[serde(default = "default_2070")]
-    pub excerpt_bytes: Integer,
+    pub live_rows: Integer,
     #[serde(default = "default_2071")]
-    pub version_rows: Integer,
+    pub live_bytes: Integer,
     #[serde(default = "default_2072")]
-    pub version_bytes: Integer,
+    pub excerpt_bytes: Integer,
     #[serde(default = "default_2073")]
-    pub unembedded_rows: Integer,
+    pub version_rows: Integer,
     #[serde(default = "default_2074")]
-    pub gets: Integer,
+    pub version_bytes: Integer,
     #[serde(default = "default_2075")]
-    pub searches: Integer,
+    pub unembedded_rows: Integer,
     #[serde(default = "default_2076")]
-    pub sets: Integer,
+    pub gets: Integer,
     #[serde(default = "default_2077")]
-    pub get_search_ratio: f64,
+    pub searches: Integer,
     #[serde(default = "default_2078")]
-    pub inspector_calls: Integer,
+    pub sets: Integer,
     #[serde(default = "default_2079")]
-    pub typed_gets: Integer,
+    pub get_search_ratio: f64,
     #[serde(default = "default_2080")]
-    pub written_in_window: Integer,
+    pub inspector_calls: Integer,
     #[serde(default = "default_2081")]
+    pub typed_gets: Integer,
+    #[serde(default = "default_2082")]
+    pub written_in_window: Integer,
+    #[serde(default = "default_2083")]
     pub ledger_calls: Integer,
 }
 
@@ -62,25 +62,25 @@ pub struct NamespaceAuditFinding {
     pub kind: NamespaceAuditFindingKind,
     pub rule_version: Integer,
     pub source_op: String,
-    #[serde(default = "default_2082")]
+    #[serde(default = "default_2084")]
     pub window_seconds: Option<Integer>,
-    #[serde(default = "default_2083")]
+    #[serde(default = "default_2085")]
     pub population: Option<Integer>,
     pub sample_limit: Integer,
     pub samples_complete: bool,
-    #[serde(default = "default_2084")]
-    pub evidence: Vec<FindingEvidence>,
-    #[serde(default = "default_2085")]
-    pub exceptions: String,
     #[serde(default = "default_2086")]
+    pub evidence: Vec<FindingEvidence>,
+    #[serde(default = "default_2087")]
+    pub exceptions: String,
+    #[serde(default = "default_2088")]
     pub uncertainty: String,
     pub code: String,
     pub severity: NamespaceAuditFindingSeverity,
     pub count: Integer,
     pub share: f64,
-    #[serde(default = "default_2087")]
+    #[serde(default = "default_2089")]
     pub bytes: Integer,
-    #[serde(default = "default_2088")]
+    #[serde(default = "default_2090")]
     pub samples: Vec<std::collections::HashMap<String, Value>>,
     pub detail: String,
     pub remedy: String,
@@ -95,7 +95,7 @@ pub struct NamespaceAuditOutput {
     pub window_seconds: Integer,
     pub summary: NamespaceAuditSummary,
     pub findings: Vec<NamespaceAuditFinding>,
-    #[serde(default = "default_2089")]
+    #[serde(default = "default_2091")]
     pub skipped: Vec<String>,
     pub coverage: ReportCoverage,
     pub healthy: bool,
@@ -186,29 +186,29 @@ pub enum BrowseEntryMyStatus {
 #[non_exhaustive]
 pub struct BrowseEntry {
     pub namespace: String,
-    #[serde(default = "default_2090")]
+    #[serde(default = "default_2092")]
     pub kind: String,
     pub description: String,
     pub owner_email: String,
     pub member_count: Integer,
-    #[serde(default = "default_2091")]
+    #[serde(default = "default_2093")]
     pub requires_approval: bool,
     pub created_at: String,
-    #[serde(default = "default_2092")]
-    pub join_policy: String,
-    #[serde(default = "default_2093")]
-    pub visibility: String,
     #[serde(default = "default_2094")]
-    pub my_status: BrowseEntryMyStatus,
+    pub join_policy: String,
     #[serde(default = "default_2095")]
-    pub my_role: String,
+    pub visibility: String,
     #[serde(default = "default_2096")]
-    pub repo: String,
+    pub my_status: BrowseEntryMyStatus,
     #[serde(default = "default_2097")]
-    pub branch: String,
+    pub my_role: String,
     #[serde(default = "default_2098")]
-    pub guide_revision: Integer,
+    pub repo: String,
     #[serde(default = "default_2099")]
+    pub branch: String,
+    #[serde(default = "default_2100")]
+    pub guide_revision: Integer,
+    #[serde(default = "default_2101")]
     pub guide_summary: String,
 }
 
@@ -312,9 +312,9 @@ pub enum NamespaceCancelRequestOutputClearedRole {
 pub struct NamespaceCancelRequestOutput {
     pub cancelled: bool,
     pub namespace: String,
-    #[serde(default = "default_2100")]
+    #[serde(default = "default_2102")]
     pub cleared_role: Option<NamespaceCancelRequestOutputClearedRole>,
-    #[serde(default = "default_2101")]
+    #[serde(default = "default_2103")]
     pub cancelled_at: Option<String>,
 }
 
@@ -386,7 +386,7 @@ pub struct NamespaceDeleteOutput {
     pub deleted: bool,
     pub namespace: String,
     pub updated_at: String,
-    #[serde(default = "default_2102")]
+    #[serde(default = "default_2104")]
     pub sources_retired: Vec<String>,
 }
 
@@ -455,69 +455,69 @@ pub enum NamespaceGetOutputClassification {
 pub struct NamespaceGetOutput {
     pub found: bool,
     pub namespace: String,
-    #[serde(default = "default_2103")]
-    pub kind: Option<String>,
-    #[serde(default = "default_2104")]
-    pub owner_email: Option<String>,
     #[serde(default = "default_2105")]
-    pub description: Option<String>,
+    pub kind: Option<String>,
     #[serde(default = "default_2106")]
-    pub tags: Option<Vec<String>>,
+    pub owner_email: Option<String>,
     #[serde(default = "default_2107")]
-    pub active: Option<bool>,
+    pub description: Option<String>,
     #[serde(default = "default_2108")]
-    pub conversation_logging_enabled: Option<bool>,
+    pub tags: Option<Vec<String>>,
     #[serde(default = "default_2109")]
-    pub capture_generation_io: Option<bool>,
+    pub active: Option<bool>,
     #[serde(default = "default_2110")]
-    pub coverage_sweep: Option<bool>,
+    pub conversation_logging_enabled: Option<bool>,
     #[serde(default = "default_2111")]
-    pub consolidation_enabled: Option<bool>,
+    pub capture_generation_io: Option<bool>,
     #[serde(default = "default_2112")]
-    pub daily_cost_cap_usd: Option<f64>,
+    pub coverage_sweep: Option<bool>,
     #[serde(default = "default_2113")]
-    pub daily_user_cost_cap_usd: Option<f64>,
+    pub consolidation_enabled: Option<bool>,
     #[serde(default = "default_2114")]
-    pub budget_alert_inbox: Option<String>,
+    pub daily_cost_cap_usd: Option<f64>,
     #[serde(default = "default_2115")]
-    pub conflict_threshold: Option<f64>,
+    pub daily_user_cost_cap_usd: Option<f64>,
     #[serde(default = "default_2116")]
-    pub retention_days: Option<Integer>,
+    pub budget_alert_inbox: Option<String>,
     #[serde(default = "default_2117")]
-    pub warm_days: Option<Integer>,
+    pub conflict_threshold: Option<f64>,
     #[serde(default = "default_2118")]
-    pub visibility: Option<NamespaceGetOutputVisibility>,
+    pub retention_days: Option<Integer>,
     #[serde(default = "default_2119")]
-    pub requires_approval: Option<bool>,
+    pub warm_days: Option<Integer>,
     #[serde(default = "default_2120")]
-    pub join_policy: Option<String>,
+    pub visibility: Option<NamespaceGetOutputVisibility>,
     #[serde(default = "default_2121")]
-    pub effective_join_policy: Option<String>,
+    pub requires_approval: Option<bool>,
     #[serde(default = "default_2122")]
-    pub retrieval_defaults: Option<std::collections::HashMap<String, Value>>,
+    pub join_policy: Option<String>,
     #[serde(default = "default_2123")]
-    pub rerank_endpoint: Option<String>,
+    pub effective_join_policy: Option<String>,
     #[serde(default = "default_2124")]
-    pub classify_endpoint: Option<String>,
+    pub retrieval_defaults: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_2125")]
-    pub default_conflict_policy: Option<String>,
+    pub rerank_endpoint: Option<String>,
     #[serde(default = "default_2126")]
-    pub proposal_policy: Option<ProposalPolicy>,
+    pub classify_endpoint: Option<String>,
     #[serde(default = "default_2127")]
-    pub code_change_policy: Option<NamespaceGetOutputCodeChangePolicy>,
+    pub default_conflict_policy: Option<String>,
     #[serde(default = "default_2128")]
-    pub curator_mode: Option<String>,
+    pub proposal_policy: Option<ProposalPolicy>,
     #[serde(default = "default_2129")]
-    pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
+    pub code_change_policy: Option<NamespaceGetOutputCodeChangePolicy>,
     #[serde(default = "default_2130")]
-    pub classification: Option<NamespaceGetOutputClassification>,
+    pub curator_mode: Option<String>,
     #[serde(default = "default_2131")]
-    pub guide_revision: Option<Integer>,
+    pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_2132")]
-    pub guide_summary: Option<String>,
+    pub classification: Option<NamespaceGetOutputClassification>,
     #[serde(default = "default_2133")]
-    pub created_at: Option<String>,
+    pub guide_revision: Option<Integer>,
     #[serde(default = "default_2134")]
+    pub guide_summary: Option<String>,
+    #[serde(default = "default_2135")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_2136")]
     pub updated_at: Option<String>,
 }
 
@@ -570,17 +570,17 @@ impl NamespaceGetInput {
 #[non_exhaustive]
 pub struct NamespaceGuideGetOutput {
     pub found: bool,
-    #[serde(default = "default_2135")]
-    pub revision: Integer,
-    #[serde(default = "default_2136")]
-    pub content: String,
     #[serde(default = "default_2137")]
-    pub summary: String,
+    pub revision: Integer,
     #[serde(default = "default_2138")]
-    pub note: String,
+    pub content: String,
     #[serde(default = "default_2139")]
-    pub updated_by: String,
+    pub summary: String,
     #[serde(default = "default_2140")]
+    pub note: String,
+    #[serde(default = "default_2141")]
+    pub updated_by: String,
+    #[serde(default = "default_2142")]
     pub updated_at: Option<String>,
 }
 
@@ -717,17 +717,17 @@ impl NamespaceGuideHistoryInput {
 #[non_exhaustive]
 pub struct NamespaceGuideSetOutputNamespaceGuideGetOutput {
     pub found: bool,
-    #[serde(default = "default_2142")]
-    pub revision: Integer,
-    #[serde(default = "default_2143")]
-    pub content: String,
     #[serde(default = "default_2144")]
-    pub summary: String,
+    pub revision: Integer,
     #[serde(default = "default_2145")]
-    pub note: String,
+    pub content: String,
     #[serde(default = "default_2146")]
-    pub updated_by: String,
+    pub summary: String,
     #[serde(default = "default_2147")]
+    pub note: String,
+    #[serde(default = "default_2148")]
+    pub updated_by: String,
+    #[serde(default = "default_2149")]
     pub updated_at: Option<String>,
 }
 
@@ -735,10 +735,10 @@ pub struct NamespaceGuideSetOutputNamespaceGuideGetOutput {
 #[non_exhaustive]
 pub struct NamespaceGuideSetOutput {
     pub written: bool,
-    #[serde(default = "default_2141")]
+    #[serde(default = "default_2143")]
     pub conflict: bool,
     pub revision: Integer,
-    #[serde(default = "default_2148")]
+    #[serde(default = "default_2150")]
     pub current: Option<NamespaceGuideSetOutputNamespaceGuideGetOutput>,
 }
 
@@ -859,7 +859,7 @@ pub struct InventorySection {
     #[serde(deserialize_with = "required_nullable")]
     pub latest_at: Option<String>,
     pub complete: bool,
-    #[serde(default = "default_2149")]
+    #[serde(default = "default_2151")]
     pub reason: String,
 }
 
@@ -889,10 +889,10 @@ pub struct InventoryPopulation {
     pub population: InventoryPopulationPopulation,
     #[serde(deserialize_with = "required_nullable")]
     pub total: Option<Integer>,
-    #[serde(default = "default_2150")]
+    #[serde(default = "default_2152")]
     pub top: Vec<InventoryIdentity>,
     pub complete: bool,
-    #[serde(default = "default_2151")]
+    #[serde(default = "default_2153")]
     pub reason: String,
 }
 
@@ -1058,11 +1058,11 @@ pub struct NamespaceJoinOutput {
     pub joined: bool,
     pub namespace: String,
     pub role: NamespaceJoinOutputRole,
-    #[serde(default = "default_2152")]
-    pub status: String,
-    #[serde(default = "default_2153")]
-    pub requested_role: Option<NamespaceJoinOutputRequestedRole>,
     #[serde(default = "default_2154")]
+    pub status: String,
+    #[serde(default = "default_2155")]
+    pub requested_role: Option<NamespaceJoinOutputRequestedRole>,
+    #[serde(default = "default_2156")]
     pub pending_admins: Vec<String>,
     pub joined_at: String,
 }
@@ -1154,7 +1154,7 @@ impl NamespaceJoinInput {
 pub struct NamespaceLeaveOutput {
     pub left: bool,
     pub namespace: String,
-    #[serde(default = "default_2155")]
+    #[serde(default = "default_2157")]
     pub left_at: Option<String>,
 }
 
@@ -1231,29 +1231,29 @@ pub enum NamespaceEntryVisibility {
 #[non_exhaustive]
 pub struct NamespaceEntry {
     pub namespace: String,
-    #[serde(default = "default_2156")]
+    #[serde(default = "default_2158")]
     pub kind: String,
     pub owner_email: String,
     pub description: String,
     pub tags: Vec<String>,
     pub active: bool,
-    #[serde(default = "default_2157")]
-    pub consolidation_enabled: bool,
-    #[serde(default = "default_2158")]
-    pub daily_cost_cap_usd: f64,
     #[serde(default = "default_2159")]
-    pub daily_user_cost_cap_usd: f64,
+    pub consolidation_enabled: bool,
     #[serde(default = "default_2160")]
-    pub budget_alert_inbox: String,
+    pub daily_cost_cap_usd: f64,
     #[serde(default = "default_2161")]
-    pub conflict_threshold: Option<f64>,
+    pub daily_user_cost_cap_usd: f64,
     #[serde(default = "default_2162")]
-    pub retention_days: Integer,
+    pub budget_alert_inbox: String,
     #[serde(default = "default_2163")]
-    pub warm_days: Integer,
+    pub conflict_threshold: Option<f64>,
     #[serde(default = "default_2164")]
-    pub visibility: NamespaceEntryVisibility,
+    pub retention_days: Integer,
     #[serde(default = "default_2165")]
+    pub warm_days: Integer,
+    #[serde(default = "default_2166")]
+    pub visibility: NamespaceEntryVisibility,
+    #[serde(default = "default_2167")]
     pub curator_mode: String,
     pub created_at: String,
     pub updated_at: String,
@@ -1408,27 +1408,27 @@ pub enum MineEntryVisibility {
 pub struct MineEntry {
     pub namespace: String,
     pub role: String,
-    #[serde(default = "default_2166")]
-    pub status: String,
-    #[serde(default = "default_2167")]
-    pub pending_role: Option<String>,
     #[serde(default = "default_2168")]
-    pub pending_since: Option<String>,
+    pub status: String,
     #[serde(default = "default_2169")]
-    pub pending_admins: Vec<String>,
+    pub pending_role: Option<String>,
     #[serde(default = "default_2170")]
-    pub visibility: MineEntryVisibility,
+    pub pending_since: Option<String>,
     #[serde(default = "default_2171")]
-    pub kind: String,
+    pub pending_admins: Vec<String>,
     #[serde(default = "default_2172")]
-    pub title: String,
+    pub visibility: MineEntryVisibility,
     #[serde(default = "default_2173")]
-    pub description: String,
+    pub kind: String,
     #[serde(default = "default_2174")]
-    pub joined_at: Option<String>,
+    pub title: String,
     #[serde(default = "default_2175")]
-    pub is_new: bool,
+    pub description: String,
     #[serde(default = "default_2176")]
+    pub joined_at: Option<String>,
+    #[serde(default = "default_2177")]
+    pub is_new: bool,
+    #[serde(default = "default_2178")]
     pub inherited: bool,
 }
 
@@ -1494,7 +1494,7 @@ pub struct OntologyEntry {
     pub name: String,
     pub status: String,
     pub description: String,
-    #[serde(default = "default_2177")]
+    #[serde(default = "default_2179")]
     pub cardinality: String,
     pub created_by: String,
     pub updated_at: String,
@@ -1687,7 +1687,7 @@ pub struct NamespaceRegisterOutput {
     pub registered: bool,
     pub namespace: String,
     pub updated_at: String,
-    #[serde(default = "default_2178")]
+    #[serde(default = "default_2180")]
     pub visibility: NamespaceRegisterOutputVisibility,
 }
 
@@ -2791,7 +2791,7 @@ impl NamespaceRegisterOntologyInput {
 #[non_exhaustive]
 pub struct NamespaceRestoreOutput {
     pub restored: bool,
-    #[serde(default = "default_2179")]
+    #[serde(default = "default_2181")]
     pub publication_pending: bool,
     pub target_namespace: String,
     pub snapshot_id: String,
@@ -3678,15 +3678,15 @@ pub struct NamespaceRollbackOutput {
     pub version_at: Integer,
     pub reinstate: Integer,
     pub remove: Integer,
-    #[serde(default = "default_2180")]
-    pub skipped_no_head: Integer,
-    #[serde(default = "default_2181")]
-    pub skipped_already_gone: Integer,
     #[serde(default = "default_2182")]
-    pub truncated: bool,
+    pub skipped_no_head: Integer,
     #[serde(default = "default_2183")]
-    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    pub skipped_already_gone: Integer,
     #[serde(default = "default_2184")]
+    pub truncated: bool,
+    #[serde(default = "default_2185")]
+    pub sample: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_2186")]
     pub applied_at: Option<String>,
 }
 
@@ -3865,101 +3865,101 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub confidence: f64,
     pub source_trace: String,
     pub pinned: bool,
-    #[serde(default = "default_2185")]
-    pub expires_at: Option<String>,
-    #[serde(default = "default_2186")]
-    pub entities: Vec<String>,
     #[serde(default = "default_2187")]
-    pub version: Integer,
+    pub expires_at: Option<String>,
     #[serde(default = "default_2188")]
-    pub content_sha256: String,
+    pub entities: Vec<String>,
     #[serde(default = "default_2189")]
-    pub actor: String,
+    pub version: Integer,
     #[serde(default = "default_2190")]
-    pub source_class: String,
+    pub content_sha256: String,
     #[serde(default = "default_2191")]
-    pub source_resource_id: String,
+    pub actor: String,
     #[serde(default = "default_2192")]
-    pub verified_by: String,
+    pub source_class: String,
     #[serde(default = "default_2193")]
-    pub verified_at: Option<String>,
+    pub source_resource_id: String,
     #[serde(default = "default_2194")]
-    pub verified_sha256: String,
+    pub verified_by: String,
     #[serde(default = "default_2195")]
-    pub grounding: String,
+    pub verified_at: Option<String>,
     #[serde(default = "default_2196")]
-    pub evidence: String,
+    pub verified_sha256: String,
     #[serde(default = "default_2197")]
-    pub tags: Vec<String>,
+    pub grounding: String,
     #[serde(default = "default_2198")]
-    pub valid_at: Option<String>,
+    pub evidence: String,
     #[serde(default = "default_2199")]
-    pub valid_to: Option<String>,
+    pub tags: Vec<String>,
     #[serde(default = "default_2200")]
-    pub created_at: Option<String>,
+    pub valid_at: Option<String>,
     #[serde(default = "default_2201")]
-    pub updated_at: Option<String>,
+    pub valid_to: Option<String>,
     #[serde(default = "default_2202")]
-    pub value_json: String,
+    pub created_at: Option<String>,
     #[serde(default = "default_2203")]
-    pub status: NamespaceSnapshotOutputSnapshotMemoryRowStatus,
+    pub updated_at: Option<String>,
     #[serde(default = "default_2204")]
-    pub requires_review: Option<bool>,
+    pub value_json: String,
     #[serde(default = "default_2205")]
-    pub conflict_with: Vec<String>,
+    pub status: NamespaceSnapshotOutputSnapshotMemoryRowStatus,
     #[serde(default = "default_2206")]
-    pub duplicate_of: String,
+    pub requires_review: Option<bool>,
     #[serde(default = "default_2207")]
-    pub evidence_count: Integer,
+    pub conflict_with: Vec<String>,
     #[serde(default = "default_2208")]
-    pub recall_count: Integer,
+    pub duplicate_of: String,
     #[serde(default = "default_2209")]
-    pub last_recalled_at: Option<String>,
+    pub evidence_count: Integer,
     #[serde(default = "default_2210")]
-    pub cross_promoted_from_memory_id: String,
+    pub recall_count: Integer,
     #[serde(default = "default_2211")]
-    pub cross_promoted_from_namespace: String,
+    pub last_recalled_at: Option<String>,
     #[serde(default = "default_2212")]
-    pub superseded_by: String,
+    pub cross_promoted_from_memory_id: String,
     #[serde(default = "default_2213")]
-    pub rejection_reason: String,
+    pub cross_promoted_from_namespace: String,
     #[serde(default = "default_2214")]
-    pub temporal_anchor: Option<String>,
+    pub superseded_by: String,
     #[serde(default = "default_2215")]
-    pub temporal_confidence: f64,
+    pub rejection_reason: String,
     #[serde(default = "default_2216")]
-    pub invalid_at: Option<String>,
+    pub temporal_anchor: Option<String>,
     #[serde(default = "default_2217")]
-    pub char_limit: Option<Integer>,
+    pub temporal_confidence: f64,
     #[serde(default = "default_2218")]
-    pub reinforcement_count: Integer,
+    pub invalid_at: Option<String>,
     #[serde(default = "default_2219")]
-    pub last_reinforced_at: Option<String>,
+    pub char_limit: Option<Integer>,
     #[serde(default = "default_2220")]
-    pub mentioned_at: Option<String>,
+    pub reinforcement_count: Integer,
     #[serde(default = "default_2221")]
-    pub sensitivity: String,
+    pub last_reinforced_at: Option<String>,
     #[serde(default = "default_2222")]
-    pub redacted_at: Option<String>,
+    pub mentioned_at: Option<String>,
     #[serde(default = "default_2223")]
-    pub redaction_reason: String,
+    pub sensitivity: String,
     #[serde(default = "default_2224")]
-    pub lock_mode: String,
+    pub redacted_at: Option<String>,
     #[serde(default = "default_2225")]
-    pub lock_reason: String,
+    pub redaction_reason: String,
     #[serde(default = "default_2226")]
-    pub lock_until: Option<String>,
+    pub lock_mode: String,
     #[serde(default = "default_2227")]
-    pub locked_by: String,
+    pub lock_reason: String,
     #[serde(default = "default_2228")]
-    pub locked_at: Option<String>,
+    pub lock_until: Option<String>,
     #[serde(default = "default_2229")]
-    pub on_expire: String,
+    pub locked_by: String,
     #[serde(default = "default_2230")]
-    pub expire_reason: String,
+    pub locked_at: Option<String>,
     #[serde(default = "default_2231")]
-    pub files: Vec<String>,
+    pub on_expire: String,
     #[serde(default = "default_2232")]
+    pub expire_reason: String,
+    #[serde(default = "default_2233")]
+    pub files: Vec<String>,
+    #[serde(default = "default_2234")]
     pub concepts: Vec<String>,
 }
 
@@ -3968,11 +3968,11 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
 pub struct NamespaceSnapshotOutputSnapshotTypeRow {
     pub memory_type: String,
     pub retention_days: Integer,
-    #[serde(default = "default_2233")]
-    pub dedup_threshold: Option<f64>,
-    #[serde(default = "default_2234")]
-    pub hot_quota: Integer,
     #[serde(default = "default_2235")]
+    pub dedup_threshold: Option<f64>,
+    #[serde(default = "default_2236")]
+    pub hot_quota: Integer,
+    #[serde(default = "default_2237")]
     pub conflict_policy: String,
 }
 
@@ -4187,7 +4187,7 @@ pub struct TaxonomyCommunity {
     pub community_id: Integer,
     pub label: String,
     pub size: Integer,
-    #[serde(default = "default_2236")]
+    #[serde(default = "default_2238")]
     pub top_entities: Vec<String>,
 }
 
@@ -4198,9 +4198,9 @@ pub struct NamespaceTaxonomyOutput {
     pub entities: Vec<TaxonomyEntry>,
     pub memory_count: Integer,
     pub memory_types: Vec<TaxonomyEntry>,
-    #[serde(default = "default_2237")]
+    #[serde(default = "default_2239")]
     pub communities: Vec<TaxonomyCommunity>,
-    #[serde(default = "default_2238")]
+    #[serde(default = "default_2240")]
     pub communities_computed_at: String,
 }
 
@@ -4300,15 +4300,15 @@ pub enum TuneProposalTarget {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TuneEvidence {
-    #[serde(default = "default_2240")]
-    pub finding_codes: Vec<String>,
-    #[serde(default = "default_2241")]
-    pub supporting_count: Integer,
     #[serde(default = "default_2242")]
-    pub supporting: Vec<FindingEvidence>,
+    pub finding_codes: Vec<String>,
     #[serde(default = "default_2243")]
-    pub counter_count: Option<Integer>,
+    pub supporting_count: Integer,
     #[serde(default = "default_2244")]
+    pub supporting: Vec<FindingEvidence>,
+    #[serde(default = "default_2245")]
+    pub counter_count: Option<Integer>,
+    #[serde(default = "default_2246")]
     pub documents: Vec<String>,
 }
 
@@ -4332,7 +4332,7 @@ pub struct ChunkStats {
     pub sections: Integer,
     pub sections_cut: Integer,
     pub max_input_tokens: Integer,
-    #[serde(default = "default_2249")]
+    #[serde(default = "default_2251")]
     pub over_input_limit: Option<Integer>,
 }
 
@@ -4352,25 +4352,25 @@ pub struct TuneProposal {
     pub title: String,
     pub rationale: String,
     pub current: String,
-    #[serde(default = "default_2239")]
+    #[serde(default = "default_2241")]
     pub current_revision: Option<Integer>,
     pub proposed: String,
     pub evidence: TuneEvidence,
-    #[serde(default = "default_2245")]
-    pub affected_agents: Vec<String>,
-    #[serde(default = "default_2246")]
-    pub affected_agents_total: Option<Integer>,
     #[serde(default = "default_2247")]
+    pub affected_agents: Vec<String>,
+    #[serde(default = "default_2248")]
+    pub affected_agents_total: Option<Integer>,
+    #[serde(default = "default_2249")]
     pub effect: TuneProposalEffect,
     pub historical: String,
     pub apply: TuneApply,
-    #[serde(default = "default_2248")]
-    pub apply_also: Vec<TuneApply>,
     #[serde(default = "default_2250")]
-    pub preview: Option<ChunkingPreview>,
-    #[serde(default = "default_2251")]
-    pub limits: String,
+    pub apply_also: Vec<TuneApply>,
     #[serde(default = "default_2252")]
+    pub preview: Option<ChunkingPreview>,
+    #[serde(default = "default_2253")]
+    pub limits: String,
+    #[serde(default = "default_2254")]
     pub refs: Vec<String>,
 }
 
@@ -4378,13 +4378,13 @@ pub struct TuneProposal {
 #[non_exhaustive]
 pub struct ChunkingSample {
     pub cap: Integer,
-    #[serde(default = "default_2258")]
+    #[serde(default = "default_2260")]
     pub population: Option<Integer>,
     pub documents: Integer,
     pub unread: Integer,
     pub load_cap: Integer,
     pub embedder_model: String,
-    #[serde(default = "default_2259")]
+    #[serde(default = "default_2261")]
     pub input_token_limit: Option<Integer>,
     pub current: ChunkStats,
 }
@@ -4395,21 +4395,21 @@ pub struct NamespaceTuneOutput {
     pub org: String,
     pub namespace: String,
     pub computed_at: String,
-    #[serde(default = "default_2253")]
-    pub proposals: Vec<TuneProposal>,
-    #[serde(default = "default_2254")]
-    pub guide_revision: Option<Integer>,
     #[serde(default = "default_2255")]
-    pub categories_registered: Option<Integer>,
+    pub proposals: Vec<TuneProposal>,
     #[serde(default = "default_2256")]
-    pub extraction_policy: Option<String>,
+    pub guide_revision: Option<Integer>,
     #[serde(default = "default_2257")]
+    pub categories_registered: Option<Integer>,
+    #[serde(default = "default_2258")]
+    pub extraction_policy: Option<String>,
+    #[serde(default = "default_2259")]
     pub extraction_policy_unavailable: String,
-    #[serde(default = "default_2260")]
-    pub chunking: Option<ChunkingSample>,
-    #[serde(default = "default_2261")]
-    pub skipped: Vec<String>,
     #[serde(default = "default_2262")]
+    pub chunking: Option<ChunkingSample>,
+    #[serde(default = "default_2263")]
+    pub skipped: Vec<String>,
+    #[serde(default = "default_2264")]
     pub model_used: bool,
 }
 
@@ -4530,25 +4530,25 @@ pub struct NamespaceValidateFinding {
     pub kind: NamespaceValidateFindingKind,
     pub rule_version: Integer,
     pub source_op: String,
-    #[serde(default = "default_2263")]
+    #[serde(default = "default_2265")]
     pub window_seconds: Option<Integer>,
-    #[serde(default = "default_2264")]
+    #[serde(default = "default_2266")]
     pub population: Option<Integer>,
     pub sample_limit: Integer,
     pub samples_complete: bool,
-    #[serde(default = "default_2265")]
-    pub evidence: Vec<FindingEvidence>,
-    #[serde(default = "default_2266")]
-    pub exceptions: String,
     #[serde(default = "default_2267")]
+    pub evidence: Vec<FindingEvidence>,
+    #[serde(default = "default_2268")]
+    pub exceptions: String,
+    #[serde(default = "default_2269")]
     pub uncertainty: String,
     pub check: String,
     pub severity: NamespaceValidateFindingSeverity,
     pub count: Integer,
-    #[serde(default = "default_2268")]
+    #[serde(default = "default_2270")]
     pub samples: Vec<std::collections::HashMap<String, Value>>,
     pub detail: String,
-    #[serde(default = "default_2269")]
+    #[serde(default = "default_2271")]
     pub totals: std::collections::HashMap<String, Integer>,
 }
 
@@ -4562,9 +4562,9 @@ pub struct NamespaceValidateOutput {
     pub warnings: Integer,
     pub infos: Integer,
     pub findings: Vec<NamespaceValidateFinding>,
-    #[serde(default = "default_2270")]
+    #[serde(default = "default_2272")]
     pub skipped: Vec<String>,
-    #[serde(default = "default_2271")]
+    #[serde(default = "default_2273")]
     pub keys_scoped: Integer,
     pub coverage: ReportCoverage,
     pub checked_at: String,

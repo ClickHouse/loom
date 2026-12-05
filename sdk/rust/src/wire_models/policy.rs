@@ -247,7 +247,7 @@ impl PolicyDecisionsInput {
 #[non_exhaustive]
 pub struct PolicyDeleteOutput {
     pub removed: bool,
-    #[serde(default = "default_2309")]
+    #[serde(default = "default_2311")]
     pub widening: bool,
 }
 
@@ -313,12 +313,12 @@ pub struct PolicyRuleOut {
     pub condition: std::collections::HashMap<String, Value>,
     pub description: String,
     pub enabled: bool,
-    #[serde(default = "default_2310")]
+    #[serde(default = "default_2312")]
     pub mode: String,
     pub created_by: String,
-    #[serde(default = "default_2311")]
+    #[serde(default = "default_2313")]
     pub created_at: Option<String>,
-    #[serde(default = "default_2312")]
+    #[serde(default = "default_2314")]
     pub updated_at: Option<String>,
 }
 
@@ -390,9 +390,9 @@ impl PolicyListInput {
 pub struct PolicySetOutput {
     pub rule: PolicyRuleOut,
     pub leaf_count: Integer,
-    #[serde(default = "default_2313")]
+    #[serde(default = "default_2315")]
     pub widening: bool,
-    #[serde(default = "default_2314")]
+    #[serde(default = "default_2316")]
     pub change: Vec<String>,
 }
 
