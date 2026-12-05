@@ -195,7 +195,7 @@ async def member_page(
 ) -> dict[tuple[UUID, str], MemberApproval]:
     """Up to `limit` of the collection's active approvals after `after`, in key order,
     each with `subject`'s own account on that profile."""
-    if not 1 <= limit <= MAX_WORKER_PROFILE_PAGE + 1:
+    if not 1 <= limit <= MAX_WORKER_PROFILE_PAGE:
         raise ValueError("invalid source worker member page")
     rows = await pg.fetch(
         _MEMBER_PAGE,

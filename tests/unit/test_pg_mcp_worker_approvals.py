@@ -137,14 +137,14 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args, ["org", "team", "alice", *after, 3])
         with patch.object(approvals.pg, "fetch", AsyncMock(return_value=[])) as fetch:
             self.assertEqual(
-                await approvals.member_page("org", "team", "alice", after=None, limit=51), {}
+                await approvals.member_page("org", "team", "alice", after=None, limit=50), {}
             )
         _, *args = fetch.await_args.args
-        self.assertEqual(args, ["org", "team", "alice", None, None, 51])
+        self.assertEqual(args, ["org", "team", "alice", None, None, 50])
 
     async def test_a_member_page_is_bounded(self) -> None:
         with patch.object(approvals.pg, "fetch", AsyncMock()) as fetch:
-            for limit in (0, 52):
+            for limit in (0, 51):
                 with self.assertRaises(ValueError):
                     await approvals.member_page("org", "team", "alice", after=None, limit=limit)
             fetch.assert_not_awaited()

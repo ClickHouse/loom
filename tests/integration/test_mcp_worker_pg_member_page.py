@@ -129,7 +129,7 @@ async def test_a_member_page_reads_approved_profiles_and_only_the_callers_own_ac
     try:
         async with asyncio.timeout(15):
             await _seed(org)
-            alice = await approvals.member_page(org, "team", "alice", after=None, limit=51)
+            alice = await approvals.member_page(org, "team", "alice", after=None, limit=50)
             assert list(alice) == [_IN_FORCE, _DORMANT, _WIDER, _UNLISTED]
             assert alice == {
                 # The linked account, though a revoked one was written after it.
@@ -139,7 +139,7 @@ async def test_a_member_page_reads_approved_profiles_and_only_the_callers_own_ac
                 _WIDER: member(live | snapshot, True, account(_connection(6), 6, False)),
                 _UNLISTED: member(live, True, None),
             }
-            bob = await approvals.member_page(org, "team", "bob", after=None, limit=51)
+            bob = await approvals.member_page(org, "team", "bob", after=None, limit=50)
             assert bob == {
                 _IN_FORCE: member(live, True, account(_connection(3), 7, True)),
                 _DORMANT: member(snapshot, True, None),
@@ -151,6 +151,6 @@ async def test_a_member_page_reads_approved_profiles_and_only_the_callers_own_ac
             later = await approvals.member_page(org, "team", "alice", after=_IN_FORCE, limit=2)
             assert later == {key: alice[key] for key in (_DORMANT, _WIDER)}
             # The other collection approves nothing, so its own account lists no profile.
-            assert await approvals.member_page(org, "other", "alice", after=None, limit=51) == {}
+            assert await approvals.member_page(org, "other", "alice", after=None, limit=50) == {}
     finally:
         await _cleanup(pg_conn, org)
