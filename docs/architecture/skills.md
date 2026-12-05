@@ -266,7 +266,7 @@ A service account is a token with the service-account claim, and a row it saved 
 - **Tenant isolation.** Every statement scopes by `org` and `namespace`. The transport admits a save at `writer`, and the reads answer a team row only where the caller holds `writer`.
 - **Belief revision.** A save of a name the namespace does not hold is Expand. A save over a revision is Revise, guarded by the compare-and-set.
 - **Fail closed.** A namespace kind that cannot be read refuses the save, and so does a fleet view that is empty or cannot be read.
-- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 83.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 84.
 
 ## Invariants
 

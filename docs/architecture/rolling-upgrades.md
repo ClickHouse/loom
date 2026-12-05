@@ -1238,10 +1238,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     admin sets the mode again once every replica runs N. N-1 answers `namespace.get` and
     `namespace.list` without the field. N serves a stored word it does not accept on a
     write as it is, and keeps it through a register that omits the field, so a mode a
-    later build adds outlives a write N serves. The mode runs nothing
-    ([the namespace's mode](curator.md#the-namespaces-mode)), so no gate holds the
-    rollout. `tests/unit/test_namespace_curator_mode.py` checks N's side, and the
-    mixed-version gate does not check this rule.
+    later build adds outlives a write N serves. No gate holds a write of the mode
+    ([the namespace's mode](curator.md#the-namespaces-mode)); the pass that reads it
+    waits for the fleet (rule 83). `tests/unit/test_namespace_curator_mode.py` checks
+    N's side, and the mixed-version gate does not check this rule.
 
 81. **A source assigned to a worker subject** (`worker_subject` on
     `loom.knowledge_sources`, migration `124_knowledge_source_worker_subject.sql`): N
@@ -1278,7 +1278,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
     check this rule.
 
-83. **A namespace's skills** (`loom.skills`, migration `128_skills.sql`): N-1 serves no
+83. **The curator's scheduled pass** (the worker `curator`, no migration): N's worker
+    writes a row of `loom.agent_runs` for each pass, under the id `cur-` and ten digits
+    ([the scheduled pass](curator.md#the-scheduled-pass)). N-1 has no such worker. A
+    tick makes no pass while any live process of any deployment on the ClickHouse
+    service reports a schema version below the migration that adds
+    `loom.namespaces.curator_mode`, or no heartbeat has been read: a build below it
+    cannot read the column, and lets a caller's `run.begin`, `run.complete` and
+    `run.grade` write under a pass's id. The gate reads the number from the constant
+    rule 80's test holds to the migration's file name. A build with the migration
+    serves a pass's row through `run.get` and `run.list` and refuses a caller's write to
+    it. A row a caller opened under such an id before the fleet reached the migration
+    stays in the ledger: its `version` is the nanosecond clock, below the floor every
+    read of pass rows applies, so no tick and no later reader takes it for a pass. The
+    switch `LOOM_CURATOR_ENABLED` is read at start, so a replica runs the worker only
+    once it runs N with the switch set. A rollback leaves the pass rows, which N-1
+    serves as it serves any run; they hold counts and codes and follow the ledger's
+    retention. `tests/unit/test_curator_worker.py` checks N's side, and the
+    mixed-version gate does not check this rule.
+
+84. **A namespace's skills** (`loom.skills`, migration `128_skills.sql`): N-1 serves no
     `skill.save`, lists and reads no team skill, ignores the `namespace_scope`, `state`,
     `open_draft_only`, `revision` and `history` fields of `skill.list` and `skill.get`
     (rule 12), and a namespace erasure it runs has no step for `loom.skills`. So

@@ -938,6 +938,8 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # run.reliance's handler stops at a missing run row, so its read is driven here.
     await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
+    # The curator worker's read of pass rows: no op reaches it.
+    await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1189,6 +1191,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
+    # The scheduled pass's selection and its read of one namespace's mode.
+    await store.opted_in(limit=20, ch=ch)
+    await store.pass_mode(ORG, NS, ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's

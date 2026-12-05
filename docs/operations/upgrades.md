@@ -432,7 +432,7 @@ A namespace erasure the previous build runs once namespace guides exist leaves t
 namespace's guide; run the erasure again once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
 the previous build runs once skills exist leaves that namespace's skills; run the
-erasure again once the newer build serves alone (rule 83). A namespace erasure
+erasure again once the newer build serves alone (rule 84). A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
