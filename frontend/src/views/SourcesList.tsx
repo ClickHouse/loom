@@ -42,9 +42,14 @@ import { toast } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import type { SourceDestinations } from "./SourceDestination";
 
 const AddSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AddSourceDialog })),
+);
+// The Library's add dialog, where the person picks the destination.
+const AddSourceToDestination = lazy(() =>
+  import("./SourceDestination").then((m) => ({ default: m.AddSourceToDestination })),
 );
 const CheckSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.CheckSourceDialog })),
@@ -173,6 +178,9 @@ interface SourcesListProps {
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;
+  /** The Library's collections: the add dialog then lets the person pick where the copies
+   *  go, this place first. Without it (a repository's card) the place is fixed. */
+  destinations?: SourceDestinations;
 }
 
 export function SourcesList(props: SourcesListProps) {
@@ -194,6 +202,7 @@ function ScopedSourcesList({
   busy = false,
   section,
   panel,
+  destinations,
 }: SourcesListProps) {
   const subject = useStore((s) => s.whoami?.subject);
   const canAdd = manageable || connectedManageable;
@@ -420,7 +429,31 @@ function ScopedSourcesList({
           />
         </Suspense>
       )}
-      {adding && (
+      {adding && destinations && (
+        <Suspense fallback={null}>
+          <AddSourceToDestination
+            org={org}
+            opened={{ namespace, label: place.label, noun: place.noun }}
+            admin={manageable}
+            destinations={destinations}
+            onOpenChange={(v) => {
+              if (!v) setAdding(false);
+            }}
+            onAdded={(name, to) => {
+              if (to.namespace === namespace) {
+                toast(`Added ${name}`, "ok");
+                reload();
+                return;
+              }
+              // It landed elsewhere: the list in view holds nothing new to read.
+              toast(`Added ${name} to ${to.title}`, "ok", {
+                action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
+              });
+            }}
+          />
+        </Suspense>
+      )}
+      {adding && !destinations && (
         <Suspense fallback={null}>
           <AddSourceDialog
             open

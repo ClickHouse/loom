@@ -63,6 +63,10 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # namespace's whatever its references name, so checks never spend the budget of the
     # namespace's other knowledge reads.
     "knowledge.citations.check": "knowledge.citations.check",
+    # One call can queue a mutation that rewrites every part of `loom.skills` holding a
+    # row of the skill, and a part holds every org's skills: its own bucket, sized by
+    # that rewrite and not by the request.
+    "skill.delete": "skill.delete",
     # A worker subject's poll for a turn and its commits: their own buckets, so a fleet
     # of workers never spends a namespace's knowledge.add budget, and a poll storm never
     # refuses a commit.
@@ -169,6 +173,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min
+    # One mutation per delete. The burst covers an administrator who removes several
+    # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
+    "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
     # One worker subject polls its own home namespace. A claim names no namespace, so
     # its handler draws these buckets, not the transport; a fleet shares the org's
     # (`DEFAULT_ORG_LIMITS`).
