@@ -4641,6 +4641,16 @@ export interface SearchHit {
   locator?: Record<string, unknown> | null;
   keys_matched?: string[];
   noise?: boolean;
+  synced_from?: SyncedFrom | null;
+}
+
+export interface SyncedFrom {
+  name?: string;
+  title?: string;
+  link?: string;
+  document_id?: string;
+  synced_at?: string;
+  uploaded_by?: string;
 }
 
 export interface KnowledgeSearchOutput {

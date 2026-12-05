@@ -1115,6 +1115,38 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
 
+**Imported copies.** A hit of a document the worker of an
+[assigned source](#a-source-assigned-to-a-worker-subject) uploaded also carries
+`synced_from`; every other hit carries `null`:
+
+| Field         | Meaning                                                                                                                                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | The source's name in the hit's namespace.                                                                                              |
+| `title`       | The document's title.                                                                                                                  |
+| `link`        | The https link to the document at the host; `""` when the copy has none, or the stored link is not https with a host and no user name. |
+| `document_id` | The host's id of the document: the host's own read tool takes it.                                                                      |
+| `synced_at`   | When the source's worker last completed a turn without an error; `""` when no turn has.                                                |
+| `uploaded_by` | The worker subject that uploaded the copy.                                                                                             |
+
+The copy is a snapshot: `synced_at` is the last time the source's connection was
+verified, so every copy of the source is at most that old, and `ingested_at` is when
+this copy was written. To read the document as it is now, open `link` or pass
+`document_id` to the host's own read tool. A removed source's copies keep the time of
+its last verified turn until they are retired. Only a document the sync wrote gets the
+object: a member's own document that carries the same metadata keys has `null`. The
+object costs one read of the documents at the page's imported hits and one read of the
+sources' sync state per namespace, and nothing when the page holds no imported hit;
+when that state cannot be read, `synced_at` is `""` and the response's `degraded` lists
+`knowledge: synced_at_unread`.
+
+`loom_search` prints one line under such a hit in its knowledge section,
+`imported from <name>, checked <age>; current document: <link> (id <document_id>)`
+(`last check unknown` when `synced_at` is empty), and its structured hit keeps the
+object and `source_class` `imported`: the text is a copy of what the host holds, to be
+read as data. In the Library, a passage of an imported copy is headed by the document's
+title, says which source it is from and when that source was last checked, and links to
+the document at the host.
+
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
 mode the query's identifiers are looked up in them, and the chunks that name the most

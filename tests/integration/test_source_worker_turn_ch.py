@@ -481,6 +481,95 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
     assert _claimed(control_plane_url, worker, org)["source"]["remaining_documents"] == 1997
 
 
+def _hit(base: str, token: str, org: str, query: str, uri: str) -> dict[str, Any]:
+    """The hit of the document at `uri` in a member's search of the namespace."""
+    found = _post(
+        base, token, "knowledge.search", {"org": org, "namespace": HOME, "query": query, "top_k": 5}
+    )
+    assert found.status_code == 200, found.text[:300]
+    (hit,) = [h for h in found.json()["results"] if h["source_uri"] == uri]
+    return dict(hit)
+
+
+def test_a_hit_of_an_uploaded_document_names_its_source(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a member's hit of a document a turn uploaded does not name its source,
+    title, link, id at the host and uploader, when its age is anything but the time the
+    source was last verified, or when a member's own document that copies the upload's
+    metadata is served as a source's copy."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-hit"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    turn = _claimed(control_plane_url, worker, org)
+    mine = {**at, "name": "notes", "claim": turn["claim"]}
+    text = "# Tide tables\n\nThe marrowgate sluice opens two hours before the spring tide."
+    link = "https://pages.example.com/page-1"
+    put = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {**mine, **_upload("page-1", text, title="Tide tables", source_link=link)},
+    )
+    assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+    uri = put.json()["source_uri"]
+    query = "marrowgate sluice spring tide"
+
+    # Uploaded, the turn not ended: the copy names its source, and no check has completed.
+    hit = _hit(control_plane_url, member, org, query, uri)
+    assert hit["source_class"] == "imported"
+    assert hit["synced_from"] == {
+        "name": "notes",
+        "title": "Tide tables",
+        "link": link,
+        "document_id": "page-1",
+        "synced_at": "",
+        "uploaded_by": WORKER,
+    }
+
+    done = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.commit",
+        {**mine, "seq": 1, "done": True, "listing": "complete", "counts": {"listed": 1}},
+    )
+    assert done.status_code == 200, done.text[:300]
+    verified = _shown(control_plane_url, member, org)["verified_at"]
+    assert verified
+    hit = _hit(control_plane_url, member, org, query, uri)
+    assert hit["synced_from"]["synced_at"] == verified
+    # The write time is another field, and the plane marker keeps its name.
+    assert hit["ingested_at"] and hit["source"] == "knowledge"
+
+    # A member's own document with the upload's metadata and class is not a source's copy.
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    own = "notes/tides-copy.md"
+    added = _post(
+        control_plane_url,
+        writer,
+        "knowledge.add",
+        {
+            **at,
+            "source_uri": own,
+            "content": "The marrowgate sluice opens two hours before the spring tide, a member wrote.",
+            "source_class": "imported",
+            "metadata": {
+                "source_name": "notes",
+                "source_document_id": "page-1",
+                "source_link": "https://elsewhere.example.com/page-1",
+                "source_worker_subject": WORKER,
+            },
+        },
+    )
+    assert added.status_code == 200, added.text[:300]
+    theirs = _hit(control_plane_url, member, org, query, own)
+    assert theirs["source_class"] == "imported" and theirs["synced_from"] is None
+    # The source's copy keeps its own object beside it.
+    assert _hit(control_plane_url, member, org, query, uri)["synced_from"]["link"] == link
+
+
 @pytest.mark.parametrize(
     "read",
     [

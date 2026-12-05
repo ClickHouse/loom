@@ -31,6 +31,26 @@ const HIT: KnowledgeHit = {
   keys_matched: [],
 };
 
+// A passage of a copy a source's worker uploaded, and where the copy came from.
+const SYNCED = {
+  name: "notes",
+  title: "Tide tables",
+  link: "",
+  document_id: "page-1",
+  synced_at: "",
+  uploaded_by: "sa:fleet:scout",
+};
+const IMPORTED: KnowledgeHit = {
+  source_uri: `source-doc:00000000-0000-0000-0000-00000000000a:${"9f".repeat(32)}`,
+  chunk_idx: 0,
+  content: "The marrowgate sluice opens two hours before the spring tide.",
+  section: "",
+  score: 0.9,
+  revision: 2,
+  format: "",
+  keys_matched: [],
+};
+
 async function openAndFind(query: string, onOpen = vi.fn(), onHitsShown = vi.fn()) {
   // Inside the page's main landmark, as the Library renders it.
   render(
@@ -264,5 +284,63 @@ describe("LibraryPassages", () => {
     // falls before it rather than inside it.
     expect(row.textContent).toContain(`${"a".repeat(278)}…`);
     expect(row.textContent).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  // Fails when an imported passage is named by its address, hides its age, or its link
+  // sits inside the row's open button or opens without leaving the referrer behind.
+  it("heads an imported passage with its title, says its source and age, and links to the document at the host", async () => {
+    const link = "https://pages.example.com/page-1";
+    vi.mocked(searchKnowledge).mockResolvedValue([
+      {
+        ...IMPORTED,
+        synced_from: { ...SYNCED, link, synced_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() },
+      },
+      HIT,
+    ]);
+    const { user, onOpen } = await openAndFind("sluice");
+    const [row, plain] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(row).toHaveTextContent("Tide tables");
+    expect(row).toHaveTextContent("from notes, checked 3h ago");
+    // The address of a copy is a hash: the title stands for it.
+    expect(row).not.toHaveTextContent("source-doc:");
+    const open = within(row).getByRole("button");
+    expect(open).toHaveAccessibleName("Open Tide tables, from notes, checked 3h ago, revision 2");
+    const current = within(row).getByRole("link", { name: "Current document: Tide tables (opens in a new tab)" });
+    expect(current).toHaveAttribute("href", link);
+    expect(current).toHaveAttribute("target", "_blank");
+    expect(current).toHaveAttribute("rel", "noreferrer");
+    expect(open.contains(current)).toBe(false);
+    // A passage of any other document keeps its address and gets no link.
+    expect(plain).toHaveTextContent("repo://handbook/retention.pdf");
+    expect(within(plain).queryByRole("link")).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(open);
+    expect(onOpen).toHaveBeenCalledWith(IMPORTED.source_uri, undefined);
+  });
+
+  // Fails when a title or a source name reaches the page as markup, or a stored link the
+  // check refuses becomes an href.
+  it("shows an imported passage's title and source as text, and no link for one that is not https", async () => {
+    const title = '<img src=x onerror="alert(1)">';
+    vi.mocked(searchKnowledge).mockResolvedValue(
+      ["javascript:alert(1)", "http://pages.example.com/page-1", "https://name@pages.example.com/x", ""].map(
+        (link, i) => ({
+          ...IMPORTED,
+          chunk_idx: i,
+          synced_from: { ...SYNCED, title, name: "<b>notes</b>", link },
+        }),
+      ),
+    );
+    await openAndFind("sluice");
+    const list = await screen.findByRole("list", { name: "Passages found" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      expect(row).toHaveTextContent(title);
+      // No check has completed: the age is not guessed.
+      expect(row).toHaveTextContent("from <b>notes</b>, last check unknown");
+    }
+    expect(list.querySelector("img, b, a")).toBeNull();
+    expect(within(list).queryByRole("link")).toBeNull();
   });
 });

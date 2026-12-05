@@ -3233,6 +3233,9 @@ type SuiteHead = wire.SuiteHead
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin = wire.SuiteOrigin
 
+// SyncedFrom is a model used by Loom operations.
+type SyncedFrom = wire.SyncedFrom
+
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
 
