@@ -324,7 +324,7 @@ delegated token): the rollups test the role alone (see the paragraph on platform
 authority below).
 
 **Why platform authority covers every namespace but a repository.** The role spans every org: the
-admin routes, the org-wide rollups (`context.reads_every_namespace`) and the collection
+platform-admin routes, the org-wide rollups (`context.reads_every_namespace`) and the collection
 gate (`sharing.check`) admit it whatever its claims name. A person's sign-in claim names
 only their own namespaces (`login._identity_from_rows`), and a bot's or a minted token's
 claim is `*`, which covers only the token's own org. A gate that read the role only
@@ -338,9 +338,9 @@ repository's writes, a collection and a mirror or code store keep their own rule
 run before step 8 or exclude it. Every other namespace is in reach, a tracker namespace
 and its sources' administration included, as they are for a `*` claim in its own org.
 A third-party client's session gets none of it: such a session registers no
-platform-admin bot and changes no person's sign-in (`sso.adopt`, `sso.link`,
-`sso.unlink`, `sso.password_link`), and an admin reach over every org would let it
-grant lasting access anywhere. That holds for this step and those routes only. Every
+platform-admin bot (`bots.create` with `platform_admin`) and changes no person's sign-in
+(`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`), and an admin reach over
+every org would let it grant lasting access anywhere. That holds for this step and those routes only. Every
 other check that admits `platform_admin` by its role still admits such a session holding
 it. Examples:
 
@@ -351,8 +351,8 @@ it. Examples:
 - the collection gate (`sharing.check`);
 - the org-wide rollups (`reads_every_namespace`);
 - the erasure handlers;
-- the admin routes, including `namespace.adopt` and `bots.create` (a bot with namespace
-  roles up to admin, in any org).
+- the other platform-admin routes, including `namespace.adopt` and `bots.create` without
+  `platform_admin` (a bot with namespace roles up to admin, in any org).
 
 The repository read authority above and `repo_admin._is_platform_admin` have no session
 check either.

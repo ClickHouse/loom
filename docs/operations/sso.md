@@ -168,7 +168,8 @@ writing one, whatever its token names and with no grant there
 ([the gate](../architecture/security.md#the-gate)). A third-party MCP client
 the person signs in to Loom gets none of the namespace reach: it keeps its
 claim and grants, still reads every repository, and, holding the role, still
-passes every other check that admits the role (the gate gives examples).
+passes every other check that admits the role (the gate gives examples), though
+it changes no person's sign-in and registers no platform-admin bot.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a

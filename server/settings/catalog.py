@@ -154,10 +154,10 @@ class AuthSettings(BaseModel):
     # person listed reads, writes and administers every standard namespace of
     # every org (not restricted namespaces, nor repository writes) with no grant
     # there, and passes the platform-admin routes (the cell automation routes take
-    # only a registered bot). A handle matches a password account's
-    # subject; an email matches only an IdP-verified (OIDC) email, never the
-    # unverified self-signup address. Empty names nobody here;
-    # `oidc_platform_admin_group` also confers the role.
+    # only a registered bot). A handle matches a password account's subject; an
+    # email matches only an IdP-verified (OIDC) email, never the unverified
+    # self-signup address. Empty names nobody here; `oidc_platform_admin_group`
+    # also confers the role.
     platform_admins: str = ""
 
     @property
