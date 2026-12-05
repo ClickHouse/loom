@@ -1475,31 +1475,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     reads it, so a rollback leaves nothing behind. No gate holds the rollout.
     `tests/unit/test_run_ledger.py` and `tests/unit/test_extraction_queue.py` check
     N's side, and the mixed-version gate does not check this rule.
-95. **Team worker sources** (`knowledge_source_worker_team_reads_enabled`, no migration):
-    with the setting on, N registers a `live` worker source with the
-    `current_team_access` reader policy and writes team reader links
-    (`knowledge.source.worker_link`) in `loom.mcp_worker_source_readers`, which every
-    build since migration `017` has. N-1 refuses a registration with `team_access` as
-    `unavailable`, so a preview made on N answers that on an N-1 replica and the caller
-    previews again, and it answers `knowledge.source.worker_link` and
-    `knowledge.source.worker_unlink` as unknown operations. N-1's `knowledge.source.live`
-    serves a team read from the source and link rows N writes with every check N makes but
-    two: the owner's standing and the setting. On an N-1 replica a reader keeps reading,
-    through their own account only, after the owner was deactivated, revoked or lost the
-    writer role, until owner erasure deletes the registration, and whether or not the
-    setting is on. So the operator turns the setting on only once every replica runs N;
-    it is off by default, so the rollout itself writes no team source or link. Whatever
-    the setting, N's `knowledge.source.worker_unlink` unlinks a reader. With the setting
-    off, N serves no team read either, so turning it off stops every team read on N
-    replicas at its next check, and none on an N-1 replica. Before a rollback to N-1,
-    remove every team source with N, or unlink every reader, since neither the setting nor
-    the owner's standing stops a team read there; otherwise accept both gaps while N-1
-    serves.
-    `tests/unit/test_mcp_worker_setup_link.py`,
-    `tests/unit/test_mcp_worker_setup_register.py` and
-    `tests/unit/test_mcp_worker_authority.py` check N's side, and the mixed-version gate
-    does not check this rule.
-
 95. **The curator mode `assist`** (no migration): N accepts `assist` in
     `namespace.register` and stores the word in `loom.namespaces.curator_mode`; a pass
     of N over such a namespace asks a model about its pending proposals and adds
@@ -1536,6 +1511,31 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     reads; they cost nothing and N settles them when it serves again. No gate holds the
     rollout. `tests/unit/test_knowledge_source_requests.py` and
     `tests/unit/test_knowledge_source_sync.py` check N's side, and the mixed-version gate
+    does not check this rule.
+
+97. **Team worker sources** (`knowledge_source_worker_team_reads_enabled`, no migration):
+    with the setting on, N registers a `live` worker source with the
+    `current_team_access` reader policy and writes team reader links
+    (`knowledge.source.worker_link`) in `loom.mcp_worker_source_readers`, which every
+    build since migration `017` has. N-1 refuses a registration with `team_access` as
+    `unavailable`, so a preview made on N answers that on an N-1 replica and the caller
+    previews again, and it answers `knowledge.source.worker_link` and
+    `knowledge.source.worker_unlink` as unknown operations. N-1's `knowledge.source.live`
+    serves a team read from the source and link rows N writes with every check N makes but
+    two: the owner's standing and the setting. On an N-1 replica a reader keeps reading,
+    through their own account only, after the owner was deactivated, revoked or lost the
+    writer role, until owner erasure deletes the registration, and whether or not the
+    setting is on. So the operator turns the setting on only once every replica runs N;
+    it is off by default, so the rollout itself writes no team source or link. Whatever
+    the setting, N's `knowledge.source.worker_unlink` unlinks a reader. With the setting
+    off, N serves no team read either, so turning it off stops every team read on N
+    replicas at its next check, and none on an N-1 replica. Before a rollback to N-1,
+    remove every team source with N, or unlink every reader, since neither the setting nor
+    the owner's standing stops a team read there; otherwise accept both gaps while N-1
+    serves.
+    `tests/unit/test_mcp_worker_setup_link.py`,
+    `tests/unit/test_mcp_worker_setup_register.py` and
+    `tests/unit/test_mcp_worker_authority.py` check N's side, and the mixed-version gate
     does not check this rule.
 
 ## What checks them
