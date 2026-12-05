@@ -211,7 +211,8 @@ describe("The skill editor", () => {
 
   // Fails if a conflict overwrites the newer revision, replaces the person's text with it,
   // or saves again on top of the revision that was already replaced, or if a save of the
-  // newer revision's own text leaves the page on the revision it read before the conflict.
+  // newer revision's own text, or a cancel after the conflict, leaves the page on the
+  // revision it read before the conflict.
   it("shows the newer revision on a conflict", async () => {
     const theirs = "---\nname: deploy-notes\ndescription: Theirs.\n---\n\n# Theirs\n";
     const mine = `${TEXT}Mine.\n`;
@@ -283,6 +284,31 @@ describe("The skill editor", () => {
     type(theirs);
     await live();
     await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+    expect(closed).toHaveBeenCalledWith(true);
+    cleanup();
+
+    // The person cancels after the conflict: the page still shows the revision the
+    // conflict replaced.
+    closed.mockClear();
+    vi.mocked(saveSkill).mockResolvedValueOnce(conflict);
+    vi.mocked(getSkill).mockResolvedValueOnce(newer);
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={closed} />
+        <ConfirmViewport />
+      </>,
+    );
+    const left = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    type(mine);
+    await live();
+    await user.click(saveButton());
+    await screen.findByTestId("skill-newer");
+    await user.click(within(left).getByRole("button", { name: "Cancel" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Discard changes?" })).getByRole("button", { name: "Discard" }),
+    );
     await waitFor(() => expect(closed).toHaveBeenCalled());
     expect(closed).toHaveBeenCalledWith(true);
   });

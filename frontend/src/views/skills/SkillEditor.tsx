@@ -165,7 +165,7 @@ export function SkillEditor({
       });
       if (!discard) return;
     }
-    onClose(false);
+    onClose(conflict !== null);
   };
 
   // The answer for the text and the revision in the editor now; an older one says nothing.
