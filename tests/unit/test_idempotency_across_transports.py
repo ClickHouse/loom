@@ -54,6 +54,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     ran: list[str] = []
     rows: dict[str, tuple[str, Any]] = {}
+    stored_headers: dict[str, dict[str, str]] = {}
     store = idempotency.store
 
     async def _handler(inp: Any) -> _Out:
@@ -85,13 +86,17 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if row[0] != body_hash:
             return idempotency.CacheResult(hit=None, conflict=True)
         return idempotency.CacheResult(
-            hit=idempotency.CacheHit(status_code=200, body=row[1], headers={}), conflict=False
+            hit=idempotency.CacheHit(
+                status_code=200, body=row[1], headers=stored_headers.get(key, {})
+            ),
+            conflict=False,
         )
 
     owners: list[tuple[str, str, str]] = []
 
     async def _store(idempotency_key: str, body_hash: str, **kw: Any) -> None:
         rows[idempotency_key] = (body_hash, kw["response_body"])
+        stored_headers[idempotency_key] = dict(kw.get("response_headers") or {})
         owners.append((idempotency_key, kw["org"], kw["subject"]))
 
     async def _noop(*_a: Any, **_k: Any) -> None:
@@ -138,6 +143,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "running": running,
         "checked": checked,
         "rows": rows,
+        "headers": stored_headers,
         "store": store,
     }
 
@@ -190,6 +196,124 @@ def test_replay_feedback_belongs_to_receiving_request(
     assert clean["ignored_args"] == ["handler_field"]
     assert clean["calls"] == replay["calls"] == first["calls"] == 1
     assert env["ran"] == [BODY["text"]]
+
+
+def _install(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, op: Operation) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    env["http"] = TestClient(app)
+
+
+class _ReceiptOut(BaseModel):
+    calls: int
+    version: int
+    value: Payload[Any]
+    recipe: str = "server diagnostics"
+    updated_at: datetime | None = datetime(1970, 1, 1)
+    ignored_args: list[str] = []
+
+
+@pytest.mark.parametrize("first_transport", ["http", "mcp"])
+def test_the_stored_receipt_is_the_first_answer_normalized(env, monkeypatch, first_transport):
+    """A preceding HTTP build replays the stored body unchanged, so the cache
+    keeps the first answer whole (the arguments it named included) and
+    normalized (epoch dates null, caller values and version precision kept)."""
+    payload = {"recipe": "", "created_at": "1970-01-01", "null": None, "integer": 2**60}
+
+    async def handler(inp):
+        env["ran"].append(inp.text)
+        return _ReceiptOut(
+            calls=1, version=2**60 + 1, value=payload, ignored_args=["handler_field"]
+        )
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=_ReceiptOut, handler=handler)
+    _install(env, monkeypatch, op)
+
+    body = {**BODY, "zzzz": 1}
+    if first_transport == "http":
+        assert _http(env, body, "receipt").status_code == 200
+    else:
+        assert _mcp(env, {**body, "explain": True}, "receipt")["isError"] is False
+    key = idempotency.scoped_key("receipt", org="o", subject="alice", operation=op.name)
+    _hash, receipt = env["rows"][key]
+    # What the preceding HTTP replay returns unchanged.
+    assert receipt["ignored_args"] == ["handler_field", "zzzz"]
+    assert receipt["updated_at"] is None
+    assert receipt["value"] == payload
+    assert receipt["recipe"] == "server diagnostics"
+    assert receipt["version"] == (str(2**60 + 1) if first_transport == "mcp" else 2**60 + 1)
+    assert env["ran"] == [BODY["text"]]
+
+
+@pytest.mark.parametrize("retry_transport", ["http", "mcp"])
+def test_a_replay_keeps_only_the_receipts_explicit_handler_owned_feedback(
+    env, monkeypatch, retry_transport
+):
+    """The receipt names the first request's unknown argument; a retry of another
+    request must not repeat it. What the handler owns is what the receipt says,
+    never which stored names happen to match the retry."""
+    from server.transport.idempotency_receipt import HANDLER_IGNORED_ARGS_HEADER
+
+    class Output(BaseModel):
+        calls: int
+        ignored_args: list[str]
+
+    async def handler(inp):  # the replay must not run it
+        raise AssertionError("the handler must not run")
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=Output, handler=handler)
+    _install(env, monkeypatch, op)
+    key = idempotency.scoped_key("owner", org="o", subject="alice", operation=op.name)
+    env["rows"][key] = (
+        idempotency.request_hash(_In(**BODY)),
+        {
+            "calls": 1,
+            "ignored_args": ["handler_field", "zzzz"],
+            "did_you_mean": {"zzzz": "text"},
+        },
+    )
+    env["headers"][key] = {HANDLER_IGNORED_ARGS_HEADER: "handler_field"}
+    if retry_transport == "http":
+        response = _http(env, {**BODY, "qqqq": 2}, "owner")
+        assert response.status_code == 200
+        assert response.headers["X-Loom-Ignored-Args"] == "handler_field,qqqq"
+        assert HANDLER_IGNORED_ARGS_HEADER not in response.headers
+        body = response.json()
+    else:
+        body = _mcp(env, {**BODY, "qqqq": 2}, "owner")["structuredContent"]
+    assert body["ignored_args"] == ["handler_field", "qqqq"]
+    assert "did_you_mean" not in body
+
+
+@pytest.mark.parametrize("retry_transport", ["http", "mcp"])
+def test_a_receipt_without_an_owner_record_keeps_all_its_names(env, monkeypatch, retry_transport):
+    """An unmarked HTTP receipt cannot distinguish handler and request feedback."""
+
+    class Output(BaseModel):
+        calls: int
+        ignored_args: list[str]
+
+    async def handler(inp):  # the replay must not run it
+        raise AssertionError("the handler must not run")
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=Output, handler=handler)
+    _install(env, monkeypatch, op)
+    key = idempotency.scoped_key("legacy", org="o", subject="alice", operation=op.name)
+    env["rows"][key] = (
+        idempotency.request_hash(_In(**BODY)),
+        {"calls": 1, "ignored_args": ["handler_field", "zzzz"]},
+    )
+    if retry_transport == "http":
+        body = _http(env, {**BODY, "qqqq": 2}, "legacy").json()
+    else:
+        body = _mcp(env, {**BODY, "qqqq": 2}, "legacy")["structuredContent"]
+    assert body["ignored_args"] == ["handler_field", "zzzz", "qqqq"]
 
 
 class _BigOut(BaseModel):

@@ -156,6 +156,15 @@ A write op refuses a close match with 422
 `UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
 `traffic_class`, `explain`, the idempotency key) are never reported.
 
+The idempotency row stores the first answer with its argument feedback, normalized
+for HTTP; MCP writers also encode server version integers as strings for readers
+that replay without integer conversion. `server/transport/idempotency_receipt.py`
+records handler-owned `ignored_args` in the row's `response_headers`. Current
+readers retain those names and derive argument feedback from the retry. A preceding
+HTTP reader returns the stored receipt unchanged. An unmarked receipt has no
+ownership record, so its names are retained; feedback from a preceding HTTP writer
+cannot be separated from handler feedback.
+
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of
 the call. The budget-violation row (over `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`),
 the audit row (when `op.audit`) and the idempotency row go in one round trip

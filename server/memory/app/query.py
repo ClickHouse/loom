@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from server.auth.context import current_auth
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import served_content_sha256
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where
@@ -89,6 +90,11 @@ def _truncate_value_for_list(raw: Any, max_bytes: int) -> Any:
         if len(text) > max_bytes:
             return text[:max_bytes] + "…"
     return decoded
+
+
+def _served_full_sha256(value: Any, truncated: bool) -> str:
+    """A complete stored preview can establish the full content hash."""
+    return "" if truncated else served_content_sha256(value)
 
 
 def _decode_value(raw: Any) -> Any:
@@ -405,7 +411,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     verification=_trust.verification_state(
                         r.verified_by,
                         r.verified_sha256,
-                        _trust.row_content_sha256(r),
+                        _served_full_sha256(r.value, r.value_truncated or r.sensitivity == "high"),
                     ),
                     evidence_count=r.evidence_count,
                     recall_count=r.recall_count,
@@ -573,6 +579,8 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
     """One score-ordered list row. A 'high' row's value, hash and entities are readable by
     key only, through an audited read."""
     high = r.get("sensitivity") == "high"
+    value = None if high else _decode_value(r.get("value"))
+    cut = high or bool(r.get("value_truncated"))
     return _MemoryListEntry(
         memory_key=r["memory_key"],
         memory_type=r["memory_type"],
@@ -593,10 +601,14 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
         user_id=r.get("user_id") or "",
         session_id=r.get("session_id") or "",
         source_trace=r.get("source_trace") or "",
-        value=None if high else _decode_value(r.get("value")),
-        value_truncated=high or bool(r.get("value_truncated")),
+        value=value,
+        value_truncated=cut,
         verified_by=r.get("verified_by") or "",
-        verification=_trust.row_verification(r),
+        verification=_trust.verification_state(
+            r.get("verified_by") or "",
+            r.get("verified_sha256") or "",
+            _served_full_sha256(value, cut),
+        ),
         sensitivity=r.get("sensitivity") or "",
     )
 

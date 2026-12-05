@@ -743,6 +743,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.pin": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.promote": (
@@ -840,6 +841,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.unpin": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.update": (

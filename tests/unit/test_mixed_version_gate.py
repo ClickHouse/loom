@@ -254,6 +254,40 @@ def test_shared_repair_checks_the_selected_builds_copy(
         assert scenario.failures == []
 
 
+@pytest.mark.parametrize(
+    ("kept", "replayed", "status"),
+    [(True, True, 200), (False, True, 200), (True, False, 200), (True, False, 409)],
+)
+def test_idempotency_receipt_check_reads_the_preceding_builds_replay(
+    monkeypatch: pytest.MonkeyPatch, kept: bool, replayed: bool, status: int
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(mixed_version, "mint", lambda *args: "token")
+    new = SimpleNamespace(url="http://n")
+    old = SimpleNamespace(url="http://n-1")
+    scenario = mixed_version.Scenario(old, new, new, 1)
+    monkeypatch.setattr(scenario, "call", lambda *args: {"stored": True})
+    posts: list[str] = []
+    receipt = {"version": 7, "unpinned": True, "ignored_args": ["zzzz"]}
+
+    def post(url, json=None, headers=None, timeout=None):
+        posts.append(url)
+        if url == f"{new.url}/v1/memory.unpin":
+            return SimpleNamespace(status_code=200, json=lambda: receipt)
+        answer = {**receipt, "ignored_args": ["zzzz"] if kept else []}
+        return SimpleNamespace(
+            status_code=status,
+            headers={"X-Idempotent-Replay": "true" if replayed else "false"},
+            json=lambda: answer,
+        )
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario.idempotency_receipt_across()
+    assert posts == [f"{new.url}/v1/memory.unpin", f"{old.url}/v1/memory.unpin"]
+    assert bool(scenario.failures) is (not kept or not replayed or status != 200)
+
+
 def test_ci_requires_previous_published_and_pinned_builds() -> None:
     import yaml
 

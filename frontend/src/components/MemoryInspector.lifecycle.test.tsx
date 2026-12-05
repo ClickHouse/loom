@@ -29,6 +29,10 @@ const LIVE: MemoryDetail = {
   canonical_content_sha256: "abc",
 };
 
+// Omitting null and empty members makes these distinct values share a projection hash.
+const PROJECTED_SHA256 = "6675aa53127d6ad68fb4f47a8eeced07aebe9552f14b8d4795ca44de47eb56cd";
+const FULL_SHA256 = "2054722b2e61c21812b179e3adaa408e8c044512e77f8118aec4a9b2fad044cd";
+
 vi.mock("./Toast", () => ({
   toast: vi.fn(),
   toastError: vi.fn(),
@@ -106,11 +110,16 @@ const person: WhoAmI = {
 const identity = { org: "dev", namespace: "team", agent: "loom-ui" };
 const row = { ...identity, agent: "claude-desktop", user_id: "alice", session_id: "sess-7" };
 
-async function open(role: MyNamespaceEntry["role"], detail: MemoryDetail = LIVE, memoryKey = "coffee_pref") {
+async function open(
+  role: MyNamespaceEntry["role"],
+  detail: MemoryDetail = LIVE,
+  memoryKey = "coffee_pref",
+  shown: string | RegExp = "oat milk, no sugar",
+) {
   vi.mocked(api.getMemory).mockResolvedValue(detail);
   useStore.setState({ authed: true, whoami: person, myNamespaces: [grant(role)], identity });
   render(<MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={() => {}} />);
-  await screen.findByText("oat milk, no sugar");
+  await screen.findByText(shown);
 }
 
 const W = "Needs writer on team. An admin of it can grant that.";
@@ -701,21 +710,57 @@ describe("MemoryInspector lifecycle actions", () => {
       {
         ...LIVE,
         ...shared,
+        value: { keep: 1, omitted: null, empty: {} },
         memory_type: "definition",
-        content_sha256: "projected",
-        canonical_content_sha256: "abc123",
+        content_sha256: PROJECTED_SHA256,
+        canonical_content_sha256: FULL_SHA256,
       },
       "definition/arr",
+      /"omitted": null/,
     );
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent" }));
     await waitFor(() =>
       expect(lc.shareMemory).toHaveBeenCalledWith(
         expect.objectContaining({ agent: "-", user_id: "-", session_id: "-" }),
         "definition/arr",
-        "abc123",
+        FULL_SHA256,
       ),
     );
   });
+
+  // Both complete and lossy values need an explicit canonical approval hash.
+  const oldServerValues: Array<[string, unknown, RegExp]> = [
+    ["lossless", { keep: 1 }, /"keep": 1/],
+    ["lossy", { keep: 1, omitted: null, empty: {} }, /"omitted": null/],
+  ];
+  it.each(oldServerValues)(
+    "offers no share for a definition when an old server returns only a %s content hash",
+    async (_kind, value, shown) => {
+      const shared = { agent: "-", user_id: "-", session_id: "-" };
+      await open(
+        "admin",
+        {
+          ...LIVE,
+          ...shared,
+          value,
+          memory_type: "definition",
+          content_sha256: PROJECTED_SHA256,
+          canonical_content_sha256: undefined,
+        },
+        "definition/arr",
+        shown,
+      );
+      const list = await menu();
+      const item = within(list).getByRole("menuitem", { name: "Share with every agent" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(
+        within(list).getByText("This server did not supply a full content hash. Sharing is unavailable."),
+      ).toBeInTheDocument();
+      await userEvent.click(item);
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(lc.shareMemory).not.toHaveBeenCalled();
+    },
+  );
 
   it("shares with every agent and stops sharing, for an admin, each after a confirmation", async () => {
     await open("admin");

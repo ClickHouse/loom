@@ -135,6 +135,12 @@ async def test_read_binds_attestation_to_persisted_full_value(
                 assert detail["value"] == value
                 assert detail["canonical_content_sha256"] == full
                 assert detail["verification"] == ("human" if attestation == "full" else "stale")
+            # The stored digest must not make list and point attestations disagree.
+            listed = await client.post("/v1/memory.list", json={**identity, "limit": 10})
+            assert listed.status_code == 200, listed.text
+            (entry,) = [e for e in listed.json()["entries"] if e["memory_key"] == "object"]
+            assert entry["value"] == value
+            assert entry["verification"] == ("human" if attestation == "full" else "stale")
 
 
 async def test_definition_approval_refuses_projection_and_intervening_omitted_edit(

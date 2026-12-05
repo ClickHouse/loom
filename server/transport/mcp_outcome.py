@@ -17,6 +17,7 @@ from server.operations.payloads import response_field
 from server.transport._common import ledger_identity
 from server.transport.arg_check import response_body as http_response_body
 from server.transport.epoch_nulls import scrub
+from server.transport.idempotency_receipt import receipt_headers
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
@@ -139,9 +140,8 @@ async def _success_response(
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
-    cache_body = http_response_body(op, {}, result)
-    result_dict = http_response_body(op, arguments, cache_body)
-    # An older MCP replica replays this body without bigint encoding.
+    # Preceding MCP readers replay this receipt without integer conversion.
+    result_dict = http_response_body(op, arguments, result)
     recorded_body = _coerce_bigints(result_dict, op.output_model)
 
     # Budget violation, audit and idempotency rows in one concurrent round,
@@ -162,9 +162,9 @@ async def _success_response(
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
         response_body=recorded_body,
-        cache_body=_coerce_bigints(cache_body, op.output_model),
+        cache_body=recorded_body,
         idem=idem,
-        replay_headers={"X-Loom-Transport": "mcp"},
+        replay_headers={"X-Loom-Transport": "mcp", **receipt_headers(result)},
     )
 
     if op.name == "search.query":

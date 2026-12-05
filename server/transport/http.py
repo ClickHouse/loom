@@ -83,6 +83,11 @@ from server.transport.arg_check import (
 )
 from server.transport.arg_check import header_value as arg_header_value
 from server.transport.arg_check import response_body as arg_response_body
+from server.transport.idempotency_receipt import (
+    HANDLER_IGNORED_ARGS_HEADER,
+    receipt_body,
+    receipt_headers,
+)
 from server.transport.post_rows import post_handler_rows
 
 SENTINEL = "-"
@@ -346,7 +351,9 @@ async def _idempotency_gate(
         )
     if replay.hit is not None:
         for hk, hv in replay.hit.headers.items():
-            response.headers[hk] = hv
+            # The receipt's owner record is read below, never served.
+            if hk.lower() != HANDLER_IGNORED_ARGS_HEADER.lower():
+                response.headers[hk] = hv
         response.headers["X-Idempotent-Replay"] = "true"
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
@@ -759,8 +766,10 @@ async def _finish_success(
         },
     )
 
-    cache_body = arg_response_body(op, {}, result)
-    response_body = arg_response_body(op, raw_body, cache_body)
+    # Preceding readers replay the receipt unchanged; current readers use its
+    # ownership record to reconstruct argument feedback.
+    response_body = arg_response_body(op, raw_body, result)
+    cache_body = response_body
 
     # The budget-violation, audit and replay rows, in one concurrent round.
     await post_handler_rows(
@@ -776,7 +785,7 @@ async def _finish_success(
         response_body=response_body,
         cache_body=cache_body,
         idem=idem,
-        replay_headers={"X-Schema-Version": SCHEMA_VERSION},
+        replay_headers={"X-Schema-Version": SCHEMA_VERSION, **receipt_headers(result)},
     )
     return response_body
 
@@ -860,10 +869,11 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         _stamp_admitted_tenant(op, call)
         replay = await _idempotency_gate(op, request, response, call, target, payload)
         if replay.hit is not None:
-            ignored = arg_header_value(op, raw_body, replay.hit.body)
+            receipt = receipt_body(replay.hit.body, replay.hit.headers)
+            ignored = arg_header_value(op, raw_body, receipt)
             if ignored:
                 response.headers["X-Loom-Ignored-Args"] = ignored
-            return arg_response_body(op, raw_body, replay.hit.body)
+            return arg_response_body(op, raw_body, receipt)
 
         await _grant_capture_level(op, call)
 

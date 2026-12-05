@@ -10,6 +10,7 @@ namespace version."""
 from __future__ import annotations
 
 import inspect
+import json
 from typing import Any
 
 import pytest
@@ -67,29 +68,63 @@ def test_the_score_path_reads_the_stored_preview() -> None:
     assert "substring(value" not in src
 
 
+def _list_row(**fields: Any) -> memory_repo.MemoryRow:
+    base: dict[str, Any] = {
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "org": "acme",
+        "namespace": "team",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": "whole",
+        "confidence": 1.0,
+        "version": 1,
+        "pinned": False,
+        "expires_at": None,
+        "created_at": "2026-09-19 00:00:00",
+        "updated_at": "2026-09-19 00:00:00",
+    }
+    return memory_repo.MemoryRow(**{**base, **fields})
+
+
+async def _listed(monkeypatch: pytest.MonkeyPatch, rows: list[Any], **asked: Any) -> list[Any]:
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query as _memory_query
+
+    async def nsv(org: str, ns: str, **kw: Any) -> int:
+        return 1
+
+    async def lst(identity: Any, **kw: Any) -> list[Any]:
+        return rows
+
+    async def cnt(identity: Any, **kw: Any) -> int:
+        return len(rows)
+
+    monkeypatch.setattr(memory_repo, "namespace_version", nsv)
+    monkeypatch.setattr(memory_repo, "list_by_namespace", lst)
+    monkeypatch.setattr(memory_repo, "count_by_namespace", cnt)
+    _memory_query.reset_list_counts_cache()
+    out = await _memory_query._handle_memory_list(
+        MemoryListInput(
+            org="acme",
+            namespace="team",
+            agent="*",
+            limit=10,
+            fields=["value", "value_truncated", "content_sha256", "verification"],
+            **asked,
+        )
+    )
+    _memory_query.reset_list_counts_cache()
+    return out.entries
+
+
 def test_a_truncated_preview_row_reads_its_stored_hash_not_the_preview() -> None:
     from server.core.hashing import sha256_value_json
     from server.memory.domain.trust import row_content_sha256 as _row_content_sha256
 
-    row = memory_repo.MemoryRow(
-        memory_id="00000000-0000-0000-0000-000000000001",
-        org="acme",
-        namespace="team",
-        agent="a",
-        user_id="-",
-        session_id="-",
-        memory_key="k",
-        memory_type="semantic",
-        value="x" * 2048,
-        value_truncated=True,
-        confidence=1.0,
-        version=1,
-        pinned=False,
-        expires_at=None,
-        created_at="2026-09-19 00:00:00",
-        updated_at="2026-09-19 00:00:00",
-        content_sha256="ab" * 32,
-    )
+    row = _list_row(value="x" * 2048, value_truncated=True, content_sha256="ab" * 32)
     assert _row_content_sha256(row) == "ab" * 32
     row2 = row.model_copy(update={"content_sha256": ""})
     assert _row_content_sha256(row2) == "", (
@@ -97,6 +132,109 @@ def test_a_truncated_preview_row_reads_its_stored_hash_not_the_preview() -> None
     )
     row3 = row.model_copy(update={"content_sha256": "", "value_truncated": False, "value": "whole"})
     assert _row_content_sha256(row3) == sha256_value_json('"whole"')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("attested", "state"), [("full", "human"), ("projected", "stale")])
+async def test_a_complete_preview_derives_verification_from_the_content_it_serves(
+    monkeypatch: pytest.MonkeyPatch, attested: str, state: str
+) -> None:
+    """memory.list answers the same attestation state as memory.get for the same row:
+    a full attestation stays confirmed when the stored digest is a projection, and a
+    projected attestation does not verify the full value."""
+    from server.core.hashing import served_content_sha256
+
+    value = {"keep": 1, "omitted": None}
+    full = served_content_sha256(value)
+    projected = served_content_sha256({"keep": 1})
+    row = _list_row(
+        value=value,
+        content_sha256=projected,
+        verified_by="human:reader",
+        verified_sha256=full if attested == "full" else projected,
+    )
+    (entry,) = await _listed(monkeypatch, [row])
+    assert entry.verification == state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_cut", [True, False])
+async def test_a_cut_preview_never_confirms_an_attestation(
+    monkeypatch: pytest.MonkeyPatch, stored_cut: bool
+) -> None:
+    """Only a truncated stored preview prevents checking the complete content."""
+    from server.core.hashing import served_content_sha256
+
+    whole = "x" * 500
+    sha = served_content_sha256(whole)
+    row = _list_row(
+        value=whole,
+        value_truncated=stored_cut,
+        content_sha256=sha,
+        verified_by="human:reader",
+        verified_sha256=sha,
+    )
+    (entry,) = await _listed(monkeypatch, [row], preview_chars=400)
+    assert entry.value_truncated
+    assert entry.verification == ("stale" if stored_cut else "human")
+
+
+@pytest.mark.asyncio
+async def test_a_complete_preview_hashes_the_served_value_when_no_digest_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.hashing import served_content_sha256
+
+    value = {"a": None, "b": {}}
+    row = _list_row(
+        value=value,
+        verified_by="process:ci",
+        verified_sha256=served_content_sha256(value),
+    )
+    (entry,) = await _listed(monkeypatch, [row])
+    assert entry.verification == "process"
+
+
+def test_the_score_path_derives_verification_from_the_preview_it_serves() -> None:
+    from server.core.hashing import served_content_sha256
+    from server.memory.app import query as _memory_query
+
+    value = {"keep": 1, "omitted": None}
+    full = served_content_sha256(value)
+    projected = served_content_sha256({"keep": 1})
+    base: dict[str, Any] = {
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "confidence": 1.0,
+        "version": 1,
+        "created_at": "2026-09-19 00:00:00",
+        "expires_at": None,
+        "valid_at": None,
+        "pinned": 0,
+        "status": "active",
+        "evidence_count": 1,
+        "recall_count": 0,
+        "last_recalled_at": None,
+        "tags": [],
+        "entities": [],
+        "source_trace": "",
+        "sensitivity": "",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "redacted_at": None,
+        "value": json.dumps(value),
+        "value_truncated": 0,
+        "content_sha256": projected,
+        "verified_by": "human:reader",
+        "verified_sha256": full,
+    }
+    assert _memory_query._score_entry(base).verification == "human"
+    assert _memory_query._score_entry({**base, "verified_sha256": projected}).verification == (
+        "stale"
+    )
+    cut = {**base, "value": json.dumps(value)[:10], "value_truncated": 1}
+    assert _memory_query._score_entry(cut).verification == "stale"
 
 
 @pytest.mark.asyncio

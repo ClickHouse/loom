@@ -311,14 +311,20 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     return scrub(op.output_model, full_response_body(op, args, result))
 
 
-def header_value(op: Any, args: Any, result: Any) -> str:
-    """`X-Loom-Ignored-Args` for an HTTP answer ("" when none): the fields the op
-    itself did not apply (its result's `ignored_args`), then the unknown keys."""
+def own_ignored_args(result: Any) -> list[str]:
+    """The fields the handler reports it did not apply."""
     own = (
         result.get("ignored_args")
         if isinstance(result, dict)
         else getattr(result, "ignored_args", None)
     )
+    return [str(name) for name in own or []]
+
+
+def header_value(op: Any, args: Any, result: Any) -> str:
+    """`X-Loom-Ignored-Args` for an HTTP answer ("" when none): the fields the op
+    itself did not apply (its result's `ignored_args`), then the unknown keys."""
     return ",".join(
-        quote(name, safe="") for name in _merged(own or [], unknown_args(op.input_model, args))
+        quote(name, safe="")
+        for name in _merged(own_ignored_args(result), unknown_args(op.input_model, args))
     )

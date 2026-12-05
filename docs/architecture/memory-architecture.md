@@ -89,6 +89,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    else the stored text. The projection can omit null and empty-object members, so
    its token cannot detect changes limited to those members. Stored content hashes,
    attestation checks and write responses cover the full value.
+   `memory.list` checks attestations against complete stored previews, without
+   selecting the full value column. A truncated stored preview cannot confirm an
+   attestation, even when the stored content digest matches it.
    `if_match_sha256='absent'` instead requires no unexpired
    row at the exact identity and key; a concrete agent is required. It uses the strong
    head already checked by the guards under the key's write lock. An expired physical

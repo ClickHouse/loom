@@ -470,6 +470,12 @@ export function MemoryInspector({
     namespaceWide &&
     (detail?.status ?? "active") === "active" &&
     detail?.sensitivity !== "medium";
+  // A definition is shared by approving its text's full hash; an old server returns only
+  // the stored projection, so the action stays in view, unavailable.
+  const shareApprovalReason =
+    isDefinition && !detail?.canonical_content_sha256
+      ? "This server did not supply a full content hash. Sharing is unavailable."
+      : null;
   const governed = isDefinition || underDefinitionKey;
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
@@ -679,6 +685,7 @@ export function MemoryInspector({
   // demote removes that copy and leaves this row as it is.
   const onShare = async () => {
     if (!detail) return;
+    if (detail.memory_type === "definition" && !detail.canonical_content_sha256) return;
     const ok = await confirmAction({
       title: `Share ${memoryKey} with every agent in ${identity.namespace}?`,
       message: "This value becomes the namespace's shared memory under the key, replacing any shared there now.",
@@ -952,7 +959,7 @@ export function MemoryInspector({
         shareable && {
           label: "Share with every agent",
           icon: "users",
-          reason: shareReason,
+          reason: shareReason ?? shareApprovalReason,
           onSelect: () => void onShare(),
         },
         { label: "Stop sharing", icon: "user", reason: unshareReason, onSelect: () => void onUnshare() },

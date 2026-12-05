@@ -61,6 +61,7 @@ from server.transport.arg_check import (
 )
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
+from server.transport.idempotency_receipt import receipt_body
 from server.transport.lean_results import search_reply_is_places
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
@@ -776,7 +777,11 @@ async def _idempotency_gate(
     if replay.hit is not None:
         from server.transport.mcp_outcome import _result_body
 
-        cached = _result_body(call, replay.hit.body, toolset=toolset)
+        # The stored receipt is the first answer: only the feedback it says the
+        # handler owns survives, and _result_body adds the receiving request's.
+        cached = _result_body(
+            call, receipt_body(replay.hit.body, replay.hit.headers), toolset=toolset
+        )
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         _emit_mcp_event(

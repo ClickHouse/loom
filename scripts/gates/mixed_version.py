@@ -461,6 +461,7 @@ class Scenario:
     def run_all(self) -> list[str]:
         self.all_ready()
         ids = self.memories_read_across()
+        self.idempotency_receipt_across()
         self.absence_precondition_across()
         self.content_precondition_across()
         self.full_attestation_reads()
@@ -496,6 +497,43 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def idempotency_receipt_across(self) -> None:
+        """N-1 replays N's first receipt without executing another write."""
+        key = "receipt/" + uuid.uuid4().hex
+        self.call("N", "memory.pin", {**self.ident, "memory_key": key, "value": "receipt"})
+        body = {
+            **self.ident,
+            "memory_key": key,
+            # Not a near miss of any field: served and reported, not refused.
+            "zzzz": 1,
+        }
+        headers = {"Authorization": f"Bearer {self.token}", "Idempotency-Key": key}
+        # Unpin's input is unchanged across the pinned builds; set's added defaults
+        # change its idempotency hash before a replay can be exercised.
+        stored = httpx.post(
+            f"{self.builds['N'].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
+        )
+        self.check(stored.status_code == 200, "N stores the first receipt")
+        if stored.status_code != 200:
+            return
+        replayed = httpx.post(
+            f"{self.builds['N-1'].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
+        )
+        self.check(replayed.status_code == 200, "N-1 replays the stored receipt")
+        self.check(
+            replayed.headers.get("X-Idempotent-Replay") == "true",
+            "N-1 confirms an idempotency replay",
+        )
+        answer = replayed.json() if replayed.status_code == 200 else {}
+        self.check(
+            answer == stored.json(),
+            "N-1 returns the identical first receipt including ignored arguments",
+        )
+        self.check(
+            int(answer.get("version") or 0) == int(stored.json().get("version") or 0),
+            "the replay runs no handler (the stored version answers)",
+        )
 
     def absence_precondition_across(self) -> None:
         for label in ("N", "N-1"):
