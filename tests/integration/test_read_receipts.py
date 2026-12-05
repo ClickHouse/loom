@@ -544,6 +544,51 @@ async def test_a_document_read_names_the_agent_user_and_session_that_read(
     assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", user, session)
 
 
+async def test_a_document_read_over_mcp_names_the_agent_user_and_session_that_read(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A `knowledge.get` through `loom_op`: its receipt and its op ledger row name the
+    agent, user and session the op's arguments name."""
+    from loom import Agent
+
+    ns = _ns("who-mcp")
+    uri = f"doc://runbooks/backup-{uuid.uuid4().hex[:6]}"
+    user, session = f"carol-{uuid.uuid4().hex[:6]}", f"sess-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="planner", base_url=control_plane_url) as a:
+        await a.knowledge.add(FIRST, source_uri=uri, tags=["runbook"])
+    reader = {"agent": "planner", "user_id": user, "session_id": session}
+    arguments = {"org": ORG, "namespace": ns, "source_uri": uri, **reader}
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_op", "arguments": {"op": "knowledge.get", "arguments": arguments}},
+    }
+    token = mint_test_token(org=ORG, namespaces=[ns])
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as http:
+        answered = await http.post("/mcp", json=call, headers=headers)
+    assert answered.status_code == 200, answered.text[:400]
+    result = answered.json()["result"]
+    assert not result.get("isError"), result
+    [row] = await _landed(ch_client, ns, item_key=uri)
+    assert (row["kind"], row["version"]) == ("document", result["structuredContent"]["revision"])
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", user, session)
+
+    async def ledger_rows() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "SELECT transport, agent, user_id, session_id FROM loom.agent_events"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                " AND request_id = {rid:String}",
+                parameters={"org": ORG, "ns": ns, "rid": row["request_id"]},
+            ).result_rows
+        )
+
+    rows = await eventually(ledger_rows, description="the op ledger row of the read lands")
+    assert set(rows) == {("mcp", "planner", user, session)}
+
+
 async def test_a_hash_that_would_name_a_secret_reads_as_not_recorded(
     control_plane_url: str, ch_client: Any
 ) -> None:

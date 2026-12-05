@@ -12,7 +12,7 @@ of the proposer. An automatic policy may reject, but cannot accept.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -26,21 +26,34 @@ class MemoryProposalsInput(BaseModel):
     prefix: str = Field(default="", max_length=256)
     # Only proposals carrying any of these tags; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=20)
+    # Only pending proposals under these keys, cut by `limit` like any listing; empty lists
+    # every proposal.
+    memory_keys: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list, max_length=500
+    )
     # `ready` keeps only proposals the policy thresholds would decide now
     # (accept or reject); "" lists every proposal.
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
-    # Answer `total`, the exact number of pending proposals that match prefix and tags,
-    # and the namespace's `policy`, with no proposal or graded count read; default off.
+    # Answer `total`, the exact number of pending proposals that match prefix, tags and
+    # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
+    # default off.
     count_only: bool = False
 
 
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
+    # The stored content hash; "" for a high row, whose hash comes with its value
+    # (memory.get_by_id).
     content_sha256: str = ""
     agent: str = ""
+    # Who proposed it, as the server stamped the row: `human:<subject>` or
+    # `process:<subject>` from the writer's token, or a pipeline's own actor
+    # (`process:session_contrast`) for a proposal the server wrote. `agent` is the label
+    # the writing client sent.
+    actor: str = ""
     memory_type: str = ""
     # The first 400 characters of the value; "" for a high row, read by key (memory.get).
     value_preview: str = ""

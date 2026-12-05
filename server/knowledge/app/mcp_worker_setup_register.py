@@ -1,4 +1,4 @@
-"""Register the live worker source a preview showed, on the caller's own linked account.
+"""Register the worker source a preview showed, on the caller's own linked account.
 
 The caller check comes first, as for the preview. Under the namespace's source lease,
 which serializes every write of its sources, the registration checks the collection, the

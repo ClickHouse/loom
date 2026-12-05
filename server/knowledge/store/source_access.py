@@ -37,21 +37,36 @@ _METADATA = (
 )
 
 
+# A worker row whose raw registration (`mcp_worker_source.encode_worker_source`) asks for an
+# owner-only copy; `decode_worker_source` still decides.
+_REGISTRATION = "JSONExtractString(config_json, 'worker_registration')"
+_COPIED_WORKER = (
+    f"(credential_mode = 'worker' AND JSONExtractString({_REGISTRATION}, 'mode') "
+    f"IN ('snapshot', 'selected_refresh') "
+    f"AND JSONExtractString({_REGISTRATION}, 'reader_policy') = 'owner_only')"
+)
+
+
 class ReadHead(NamedTuple):
     row: dict[str, Any]
     serving: Serving
 
 
 async def active_sources(
-    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+    org: str, namespaces: list[str], *, workers: bool = False, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
+    """The active mirrored registrations; with `workers`, the worker rows whose stored
+    registration names an owner-only copy mode too, which the caller decodes before it
+    trusts one. A live worker row has no copy, so it is left out here."""
     if not namespaces:
         return []
+    native = f"NOT {WORKER_HISTORY}"
+    rows = f"({native} OR {_COPIED_WORKER})" if workers else native
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, name, credential_mode, toString(source_id) AS source_id "
-        "FROM loom.knowledge_sources FINAL "
+        "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, "
+        "owner_subject FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
-        f"AND active AND access = 'mirrored' AND NOT {WORKER_HISTORY} ORDER BY namespace, name",
+        f"AND active AND access = 'mirrored' AND {rows} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},
     )
 
