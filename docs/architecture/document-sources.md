@@ -1560,10 +1560,11 @@ statements and census keys against these, and its tests pin each one:
   named namespace's mirrors as more names of the same erasure: a scope that holds a
   mirror is erased as a purge, in one pass over the named namespaces and their mirrors,
   since no token reads or restores an `acl-` name, and the census counts it the same
-  way. The last Loom step, `knowledge_mirrors.forget`, writes the mirrors `deleted`, so
-  the name registered again gets a new mirror; the registry keeps them, so a resume or a
-  replay after a restore still reaches them. A `user_id` erasure touches no mirror row
-  (the sync writes them as `-`), and its census and export name none.
+  way. After the Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget`
+  writes the mirrors `deleted`, so the name registered again gets a new mirror; the
+  registry keeps them, so a resume or a replay after a restore still reaches them. A
+  `user_id` erasure touches no mirror row (the sync writes them as `-`), and its census
+  and export name none.
 - Each namespace step resolves its mirrors once and persists `mirror_marked` in
   `loom.erasure_requests` and, under the Postgres authority, `loom.erasure_ledger`
   before counting or deleting that scope. Failure-tail verification does the same;
