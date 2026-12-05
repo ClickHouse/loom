@@ -754,41 +754,57 @@ def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
     name of the form single sign-on gives a person: a handle the target holds is replaced
     by one of that form, a refused proposal yields another, and a handle of another form
     is refused with one proposed. A password account takes no handle of single sign-on's
-    prefix, even one whose own name has it."""
+    prefix, even one whose own name has it. Each proposal is a namespace name, never the
+    refused name nor another's proposal."""
     from server.cli.instance_plan import legacy_name
-    from server.core.naming import is_sso_namespace_name, validate_namespace_name
+    from server.core.naming import (
+        SSO_NAMESPACE_PREFIX,
+        is_sso_namespace_name,
+        validate_namespace_name,
+    )
 
     name = "u-alice-1a2b3c4d"
     for h in (name, f"{name}-2", f"u-{'a' * 40}-1a2b3c4d-deadbeef"):
-        assert is_sso_namespace_name(legacy_name(h, True)), h
-    assert legacy_name(legacy_name(name, True), True) != legacy_name(name, True)
-    assert legacy_name("bob") == legacy_name("u-bob") == "bob-legacy"
-    # What is left of a name is a name: no leading hyphen, none past the length limit.
-    for left, proposed in (("u-", "legacy"), ("u--x", "x-legacy"), ("a" * 128, None)):
-        assert validate_namespace_name(legacy_name(left)) == (proposed or legacy_name(left))
-    assert len(legacy_name("a" * 128)) == 128
+        assert is_sso_namespace_name(legacy_name(h, account="sso")), h
+    sso_name = legacy_name(name, account="sso")
+    assert legacy_name(sso_name, account="sso") != sso_name
+    assert legacy_name("bob") == legacy_name("bob", account="claim") == "bob-legacy"
+    assert legacy_name("u-bob") == "u-bob-legacy"  # a namespace may have the prefix
+    # A doubled prefix, a bare one, names that differ by the prefix or past the limit,
+    # and a proposal at the limit, itself taken.
+    names = ["team", "u-team", "u-u-team", "u-", "u--x", "a" * 128, "a" * 127 + "b"]
+    names.append(legacy_name("a" * 121))
+    for account in ("", "claim"):
+        proposed = [legacy_name(n, account=account) for n in names]
+        assert len(set(names + proposed)) == 2 * len(names), proposed
+        for p in proposed:
+            assert validate_namespace_name(p) == p
+            assert not (account and p.startswith(SSO_NAMESPACE_PREFIX)), p
     rows = [{**_account("acme", name, "alice@x"), "password_hash": ""}]
     target = TargetOrg({name: {"kind": "memory"}}, frozenset())
     refused = _plan(rows, target=target, rules={"sso_same_issuer": True})
-    proposals = {"subjects": {f"acme/{name}": {"claim": legacy_name(name, True)}}}
+    proposals = {"subjects": {f"acme/{name}": {"claim": sso_name}}}
     assert refused.proposals == proposals
     ok = _plan(rows, target=target, rules={"sso_same_issuer": True, **proposals})
     assert ok.problems == []
-    assert [(d.target, d.account) for d in ok.namespaces] == [(legacy_name(name, True), "sso")]
+    assert [(d.target, d.account) for d in ok.namespaces] == [(sso_name, "sso")]
     other = {"subjects": {f"acme/{name}": {"claim": f"{name}-legacy"}}}
     wrong = _plan(rows, target=target, rules={"sso_same_issuer": True, **other})
     assert wrong.problems == [
         f"acme: subjects.acme/{name}: '{name}-legacy' is not a handle for this kind of account"
     ]
     assert wrong.proposals == proposals
-    # A password account named with the prefix: its taken name, and a map's prefixed handle.
-    bob = [_account("acme", "u-bob", "bob@x")]
-    taken = _plan(bob, target=TargetOrg({"u-bob": {"kind": "memory"}}, frozenset()))
-    assert taken.proposals == {"subjects": {"acme/u-bob": {"claim": "bob-legacy"}}}
-    assert _plan(bob, target=EMPTY, rules=taken.proposals).problems == []
-    prefixed = _plan(bob, rules={"subjects": {"acme/u-bob": {"claim": "u-bob-2"}}})
+    # A password account named with the prefix twice: its taken name, which the proposal
+    # settles, and a map's prefixed handle.
+    bob = [_account("acme", "u-u-bob", "bob@x")]
+    held = TargetOrg({"u-u-bob": {"kind": "memory"}}, frozenset())
+    taken = _plan(bob, target=held)
+    claim = legacy_name("u-u-bob", account="claim")
+    assert taken.proposals == {"subjects": {"acme/u-u-bob": {"claim": claim}}}
+    assert _plan(bob, target=held, rules=taken.proposals).problems == []
+    prefixed = _plan(bob, rules={"subjects": {"acme/u-u-bob": {"claim": "u-bob-2"}}})
     assert prefixed.problems == [
-        "acme: subjects.acme/u-bob: 'u-bob-2' is not a handle for this kind of account"
+        "acme: subjects.acme/u-u-bob: 'u-bob-2' is not a handle for this kind of account"
     ]
     assert prefixed.proposals == taken.proposals
 
@@ -2115,8 +2131,8 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
     assert imp._BATCH <= MAX_BULK_ENTRIES  # so a group of a batch is one call
     assert asked == [["k-gone", "k-new", "k-old", "k-undated"], ["k-late"], ["k-pending"]]
-    # One policy read per call, then one per entry of the call that matched.
-    assert checked == [3, 1, 1, 1, 1]
+    # One ledger read per call with entries to write.
+    assert checked == [3, 1]
     [(body, kw)] = calls
     assert [e.memory_key for e in body.entries] == ["k-old", "k-new"]
     assert kw == {"conflict_check_cap": 2, "reinforce": False}
@@ -2135,18 +2151,18 @@ DELETED = "deploys go through Jenkins"
 
 
 def _deleted_on_target(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The target refuses DELETED as its writers' fence does; the sizes of the checks."""
+    """The target's ledger refuses DELETED (`refusals.refused_rows`); the sizes of the
+    reads."""
     from server.core.hashing import served_row_value
     from server.memory.store import refusals
 
     checked: list[int] = []
 
-    async def check_rows(ch: Any, rows: list[Any]) -> None:
+    async def refused_rows(ch: Any, rows: list[Any]) -> list[int]:
         checked.append(len(rows))
-        if any(served_row_value(r) == DELETED for r in rows):
-            raise refusals._refused()
+        return [at for at, r in enumerate(rows) if served_row_value(r) == DELETED]
 
-    monkeypatch.setattr(refusals, "check_rows", check_rows)
+    monkeypatch.setattr(refusals, "refused_rows", refused_rows)
     return checked
 
 
@@ -2664,7 +2680,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         "subjects": {
             "acme/eve": {"claim": "eve-legacy"},
             "acme/fay": {"claim": "fay-legacy"},
-            "acme/u-gil-1a2b3c4d": {"claim": imp.legacy_name("u-gil-1a2b3c4d", True)},
+            "acme/u-gil-1a2b3c4d": {"claim": imp.legacy_name("u-gil-1a2b3c4d", account="sso")},
         },
     }
 

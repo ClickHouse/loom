@@ -520,13 +520,13 @@ def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
         return
     from server.memory.store import refusals
 
-    async def _none_deleted(*_a: object) -> bool:
-        return False
+    async def _none_deleted(_ch: object, items: Any, _rows: object) -> tuple[list[Any], list[Any]]:
+        return list(items), []
 
-    before = refusals.forgotten
-    refusals.forgotten = _none_deleted
+    before = refusals.without_forgotten
+    refusals.without_forgotten = _none_deleted
     yield
-    refusals.forgotten = before
+    refusals.without_forgotten = before
 
 
 @pytest.fixture(autouse=True)

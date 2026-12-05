@@ -414,12 +414,12 @@ _Member = tuple[int, Any]
 
 
 async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list[int]:
-    """The positions in `rows` of the rows the policy refuses, for a caller whose insert
-    the write fence refused whole. The fence names no row, so this asks the ledger as the
-    fence does: one probe per `(org, namespace, user_id)` group, then by halves inside a
-    refusing group, which costs about `2 * k * log2(n)` probes for `k` refused rows of
-    `n`. The answer only says which rows to leave out: the insert's own fence still
-    decides what is written."""
+    """The positions in `rows` of the rows the policy refuses, for a caller that writes
+    the rest: the write fence refuses an insert whole and names no row, so this asks the
+    ledger as the fence does: one probe per `(org, namespace, user_id)` group, then by
+    halves inside a refusing group, which costs about `2 * k * log2(n)` probes for `k`
+    refused rows of `n`. The answer only says which rows to leave out: the insert's own
+    fence still decides what is written."""
     groups: dict[tuple[tuple[str, str, str], bool], list[_Member]] = {}
     for at, row in enumerate(rows):
         key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
@@ -620,47 +620,27 @@ def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
 async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> None:
     """Refuse content its writer deleted before any of it is stored. Each value is checked
     as the write fence checks one row, in one policy read."""
-    await check_rows(ch, [content_policy_row(row, value) for value in values])
-
-
-async def check_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse `rows` as the write fence would, before any of them is stored."""
+    policy = [content_policy_row(row, value) for value in values]
     if pg.enabled():
         async with pg.transaction() as conn:
-            await lock_postgres(conn, rows)
-            await check_postgres(conn, rows)
+            await lock_postgres(conn, policy)
+            await check_postgres(conn, policy)
     else:
-        await check_clickhouse(ch, rows)
-
-
-async def forgotten(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether the write fence would refuse one of `rows` because its writer deleted the
-    value, or text it contains. A value too large to verify and an unfinished erasure that
-    may reach the write still raise."""
-    try:
-        await check_rows(ch, rows)
-    except ValidationError as e:
-        if e.extra.get("reason") != "forgotten":
-            raise
-        return True
-    return False
+        await check_clickhouse(ch, policy)
 
 
 async def without_forgotten[T](
     ch: _CHClient, items: Sequence[T], rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[T], list[T]]:
     """`items` split into those the fence admits and those whose row in `rows` holds a
-    value its writer deleted. The fence refuses a whole write for one such value; a
-    deletion is a decision, so a caller skips those and writes the rest. One policy read
-    for the call, then one per row only when it matches. The fence still checks what is
-    written: a deletion after this read raises there."""
-    if not items or not await forgotten(ch, rows):
-        return list(items), []
-    kept: list[T] = []
-    gone: list[T] = []
-    for item, row in zip(items, rows, strict=True):
-        (gone if await forgotten(ch, [row]) else kept).append(item)
-    return kept, gone
+    value its writer deleted (`refused_rows`). The fence refuses a whole write for one
+    such value; a deletion is a decision, so a caller skips those and writes the rest.
+    The fence still checks what is written: a deletion after this read raises there."""
+    refused = set(await refused_rows(ch, rows)) if items else set()
+    return (
+        [item for at, item in enumerate(items) if at not in refused],
+        [item for at, item in enumerate(items) if at in refused],
+    )
 
 
 def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:

@@ -276,13 +276,13 @@ async def _name_problems(
                     "or a setting names it)"
                 )
         key = f"{d.source_org}/{d.source}"
+        proposed = legacy_name(d.target, account=d.account)
         if d.account:
             p.problems.append(f"{d.source_org}: account {d.source!r}: {d.target!r} {why}")
-            claim = legacy_name(d.target, d.account == "sso")
-            p.proposals.setdefault("subjects", {})[key] = {"claim": claim}
+            p.proposals.setdefault("subjects", {})[key] = {"claim": proposed}
         else:
             p.problems.append(f"{d.source_org}: namespace {d.source!r}: {d.target!r} {why}")
-            p.proposals.setdefault("namespaces", {})[key] = {"rename": legacy_name(d.target)}
+            p.proposals.setdefault("namespaces", {})[key] = {"rename": proposed}
 
 
 async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> None:

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import string
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -314,19 +315,23 @@ def _org_problem(org: str) -> str | None:
     return None
 
 
-def legacy_name(name: str, sso: bool = False) -> str:
-    """The name to propose in place of `name`, which the target refuses. For a single
-    sign-on account, one of the form single sign-on gives a person, which its row needs to
-    stay an account (`is_account`): 8 hex drawn from `name` added to it, or in place of
-    its last part where the form takes no more, so a refused proposal yields another.
-    Else `name` with `-legacy`, less single sign-on's prefix (which a password account
-    may not take) and any hyphen it would then start with, cut to fit a namespace name."""
-    if sso:
-        h = hashlib.sha256(name.encode()).hexdigest()[:8]
+def legacy_name(name: str, *, account: str = "") -> str:
+    """The name to propose in place of `name`, which the target refuses, for a namespace
+    or an account of `NsDecision.account`'s kind: never `name`, nor what another name
+    yields, so the proposal settles the problem. A single sign-on account's has the form
+    single sign-on gives a person, which its row needs to stay an account (`is_account`):
+    8 hex drawn from `name` added to it, or in place of its last part where the form takes
+    no more. Else `name` with `-legacy`; where a password account's loses single sign-on's
+    prefix, which it may not take, or the name limit cuts it, 8 hex drawn from `name` keep
+    it apart from the name that leaves."""
+    h = hashlib.sha256(name.encode()).hexdigest()[:8]
+    if account == "sso":
         added = f"{name}-{h}"
         return added if is_sso_namespace_name(added) else f"{name.rsplit('-', 1)[0]}-{h}"
-    base = name.removeprefix(SSO_NAMESPACE_PREFIX).lstrip("-")
-    return f"{base[: NAMESPACE_MAX_LEN - len('-legacy')]}-legacy" if base else "legacy"
+    base = re.sub(f"^({re.escape(SSO_NAMESPACE_PREFIX)}|-)+", "", name) if account else name
+    if base == name and len(name) <= NAMESPACE_MAX_LEN - len("-legacy"):
+        return f"{name}-legacy"
+    return f"{base[: NAMESPACE_MAX_LEN - len('-legacy') - 9]}-{h}-legacy".lstrip("-")
 
 
 def _name_problem(name: str) -> str | None:
@@ -433,6 +438,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     revoked = name.lower() in o.revoked
     email = "" if revoked else str(row.get("contact_email") or "").strip().lower()
     sso = not row.get("password_hash")
+    kind = "sso" if sso else "claim"
     if revoked and (held := _still_signs_in(o, name)):
         # Whatever the map does with it now: dropped or claimed again, that landing stays.
         o.problem(
@@ -503,7 +509,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             f"subjects.{key}: {handle!r} is not a handle for this kind of account",
             key,
             "subjects",
-            {"claim": legacy_name(name, sso)},
+            {"claim": legacy_name(name, account=kind)},
         )
         return
     if o.occupied(handle, name):
@@ -511,7 +517,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             f"account {name!r}: the target already has namespace {handle!r}",
             key,
             "subjects",
-            {"claim": legacy_name(handle, sso)},
+            {"claim": legacy_name(handle, account=kind)},
         )
         return
     if not o.claim_name(handle, name):
@@ -527,7 +533,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             o.target_org,
             handle,
             "create",
-            account="sso" if sso else "claim",
+            account=kind,
             approval=_opens(o, name),
         )
     )
