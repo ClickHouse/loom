@@ -18,7 +18,7 @@ def register_instance_cli(sub: Any) -> None:
         help="Move orgs between deployments: export a bundle on the source, import it on the "
         "target by a reviewed plan.",
     )
-    isub = p.add_subparsers(dest="instance_cmd", required=True)
+    isub = p.add_subparsers(dest="subcommand", required=True)  # tags cli.instance.<cmd>
     e = isub.add_parser(
         "export",
         help="Write the selected orgs' namespaces, accounts, grants, memories and documents "
@@ -171,7 +171,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
             )
             return 0
         if args.expect_plan != p.digest:
-            print(f"--expect-plan {args.expect_plan!r} is not this plan ({p.digest}): review it")
+            print(
+                f"--expect-plan {args.expect_plan!r} is not this plan ({p.digest}): review it",
+                file=sys.stderr,
+            )
             return 2
         # The target orgs are declared, and a recording cell records them, only to write a
         # reviewed plan.

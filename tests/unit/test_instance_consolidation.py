@@ -161,10 +161,13 @@ def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     )
     decided = {s.subject: s.action for s in p.subjects}
     assert decided == {"sa:ci": "drop", "bob@x": "keep"}
-    # `keep` passes the same checks.
-    keep = {"subjects": dict.fromkeys(p.proposals["subjects"], "keep")}
+    # `keep` passes the same checks, and refuses a service account, whose token stays.
+    keep = {"subjects": dict.fromkeys([*p.proposals["subjects"], "acme/sa:ci"], "keep")}
     again = _plan(rows, subjects=subjects, target=target, rules=keep)
-    assert set(again.proposals["subjects"]) == set(p.proposals["subjects"])
+    assert set(again.proposals["subjects"]) == {*p.proposals["subjects"], "acme/sa:ci"}
+    assert again.proposals["subjects"]["acme/sa:ci"] == "drop"
+    assert any("'sa:ci'" in problem for problem in again.problems), again.problems
+    assert "sa:ci" not in {s.subject for s in again.subjects}
 
 
 def test_end_users_of_a_shared_target_org_need_the_map() -> None:
@@ -588,6 +591,69 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_refuses_before_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure of a selected org that has not completed, an org or a namespace that
+    selects nothing, and under the Postgres authority a namespace whose document
+    publications are owed each refuse the export before it writes a bundle."""
+    from server.cli import instance_export as exp
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    def erasure(org: str, status: str) -> str:
+        return (
+            "INSERT INTO loom.erasure_requests (id, org, scope_type, status, version) "
+            f"VALUES (generateUUIDv4(), '{org}', 'org', '{status}', 1)"
+        )
+
+    setup = [
+        ddl("erasure_requests"),
+        erasure("held", "queued"),
+        erasure("held", "failed"),
+        erasure("acme", "completed"),
+        ddl("storage_authority"),
+        "INSERT INTO loom.storage_authority (authority, epoch, deployment_id) "
+        "VALUES ('clickhouse', 1, 'src')",
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES ('acme', 'team', 'al')",
+        ddl("namespace_grants"),
+        ddl("sso_links"),
+    ]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+        async def query_one(self, sql: str, params: Any = None) -> Any:
+            return next(iter(run(setup, sql, params)), None)
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in run(setup, sql, params):
+            yield r
+
+    async def unpublished(org: str, ns: str) -> tuple[int, int]:
+        return 2, 1
+
+    monkeypatch.setattr(exp, "stream_rows", stream_rows)
+    out = tmp_path / "bundle"
+    with pytest.raises(SystemExit, match="erasures that have not completed") as refused:
+        await exp.export(Local(), orgs=["held", "acme"], namespaces=None, out=out)
+    assert "queued" in str(refused.value) and "failed" in str(refused.value)
+    assert "acme" not in str(refused.value)  # its erasure completed
+    with pytest.raises(SystemExit, match="no memory namespace to export: ghost$"):
+        await exp.export(Local(), orgs=["acme", "ghost"], namespaces=None, out=out)
+    with pytest.raises(SystemExit, match="no memory namespace to export: nope$"):
+        await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "unpublished", unpublished)
+    owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
+    with pytest.raises(SystemExit, match=owed):
+        await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+    assert not out.exists()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> None:
     """A copy whose source is registered there, or retiring its copies, stays behind; one
     of a source removed with its copies kept, which no source writes again, moves, as do a
@@ -704,7 +770,7 @@ async def test_an_original_changed_after_the_dry_run_stops_its_document(
 
 
 def test_an_original_changed_since_the_dry_run_stops_the_apply(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A plan that changed since its review writes nothing. The dry run reads every
     original back; one changed before the apply reads it stops the run with a line that
@@ -737,6 +803,8 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     monkeypatch.setattr(instance, "_print_plan", lambda *_: None)
     stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
     assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
+    said = capsys.readouterr()
+    assert not said.out and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
         instance._cmd_import(args)
@@ -1171,6 +1239,57 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         "acme/team memory 'demoted'",
     ], p.problems
     assert "a merge expires it by 'tombstone', not its own 'demote'" in p.problems[-1]
+
+
+async def test_the_dry_run_names_the_refusals_the_target_cannot_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source refusal this deployment cannot compile is named for each namespace it
+    reaches, and a created namespace whose refusals would pass the target's regex budget
+    is named too; a merge stores none of them, so it has no budget to pass."""
+    from server.cli import instance_import as imp
+    from server.cli.instance_plan import Plan
+    from server.memory.app import blacklist_guard
+
+    async def stored(ch: Any, ids: list[str]) -> set[str]:
+        return set()
+
+    async def nearly_full(*_: Any) -> int:
+        return blacklist_guard.REGEX_PROGRAM_PER_SCOPE - 1  # what the target already runs
+
+    monkeypatch.setattr(imp, "_stored", stored)
+    monkeypatch.setattr(blacklist_guard, "scope_program", nearly_full)
+    w = BundleWriter(tmp_path / "b")
+    with w.section("blacklist") as sink:
+        for pattern in ("(a)\\1", "tok-[0-9]+"):  # a backreference: not RE2
+            sink.write(
+                {
+                    "org": "acme",
+                    "namespace": "*",
+                    "pattern_id": str(uuid.uuid4()),
+                    "pattern": pattern,
+                    "pattern_type": "regex",
+                }
+            )
+    with w.section("memories"):
+        pass
+    w.finish({"source": {"deployment_id": SOURCE}})
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme"},
+        namespaces=[
+            NsDecision("acme", "notes", "acme", "notes", "create"),
+            NsDecision("acme", "team", "acme", "team", "merge"),
+        ],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
+    assert [x.split(": ", 1)[0] for x in p.problems] == ["acme/notes", "acme/notes", "acme/team"]
+    assert "'(a)\\\\1' does not compile on the target" in p.problems[0], p.problems
+    assert f"would pass {blacklist_guard.REGEX_PROGRAM_PER_SCOPE} RE2" in p.problems[1]
+    assert "does not compile" in p.problems[2]
 
 
 def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> None:

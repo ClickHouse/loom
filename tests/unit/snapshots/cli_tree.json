@@ -8491,7 +8491,7 @@
        "title": "positional arguments",
        "description": null,
        "dests": [
-        "instance_cmd"
+        "subcommand"
        ]
       },
       {
@@ -8522,7 +8522,7 @@
       },
       {
        "option_strings": [],
-       "dest": "instance_cmd",
+       "dest": "subcommand",
        "action": "_SubParsersAction",
        "default": null,
        "const": null,

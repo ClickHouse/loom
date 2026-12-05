@@ -100,15 +100,19 @@ subjects: # "<org>/<subject>": rule
   acme/sa:ci-1a2b3c: drop
 ```
 
-- **Namespaces.** A namespace is created under its own name, or the name the map gives
-  it, owned by the source's owner under the mapped subject; where the map drops that
-  subject, or there is none, the import owns it, as the dry run says. The plan refuses a
-  name the target already holds (a namespace or a released alias) and a name of the form
-  single sign-on gives a person; the apply also refuses a name that holds data with no
-  namespace row. Two source orgs landing in one target org may not bring the same name.
-  In a target org that serves others, a namespace anyone in the source org could join at
-  once lands with `join_policy: approval`, so a namespace admin approves each member of
-  the target org who asks. `merge` writes into an existing namespace through
+- **Created namespaces.** A namespace is created under its own name, or the name the map
+  gives it, owned by the source's owner under the mapped subject; where the map drops
+  that subject, or there is none, the import owns it, as the dry run says. The plan
+  refuses a name the target already holds (a namespace or a released alias) and a name
+  of the form single sign-on gives a person; the apply also refuses a name that holds
+  data with no namespace row. Two source orgs landing in one target org may not bring
+  the same name. In a target org that serves others, a namespace anyone in the source
+  org could join at once lands with `join_policy: approval`, so a namespace admin
+  approves each member of the target org who asks. Its rows name their verifier and
+  locker, and its policies and guide revisions their writer, under the mapped subject,
+  and no one where the map drops or never planned it. Per-type settings, policies and
+  the guide land with a created namespace only.
+- **Merged namespaces.** `merge` writes into an existing namespace through
   `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
   an unchanged restatement hold there, with every entry checked, oldest first, and none
   reinforcing a row. It only adds: a key the target namespace holds or has held under
@@ -129,29 +133,29 @@ subjects: # "<org>/<subject>": rule
   may still mark a target row a merged one contradicts as conflicted, and retire one:
   under `newest_wins`, a row that states the same attribute of the same subject with
   another value, unless the merged row is the older statement by `valid_at`, and, with
-  the conflict resolver on, one it judges the merged row updates. The source's refusals
-  that reach the source namespace refuse the rows it brings, and none is stored on the
-  target's namespace. It writes the rows reads serve, active or conflicted (the target's
-  admission judges the pair again): a row in another state, redacted, or past its expiry
-  when the run starts, is left out (one that expires before its write lands with a
-  one-second expiry), and pins and locks are not carried. A merged row's `created_at` is
-  the import's; its validity, expiry, sensitivity and evidence are the source's. The
-  target's sensitive retention window applies to a merged row as to any write there, and
-  `memory.bulk_set` gives it the target's expiry action for the level it grades the row
-  at, so the dry run names a merged row the source expires by an action other than
-  deleting it when the target's differs: land its namespace as a created one, which
-  keeps it. The reason recorded for an expiry is not carried. A created namespace's rows
-  name their verifier and locker, and its policies and guide revisions their writer,
-  under the mapped subject, and no one where the map drops or never planned it. A
-  document whose `source_uri` the target namespace holds or has held is left as it is,
-  read just before its write, and of two namespaces merged into one, the first in the
-  bundle brings an address both hold. Admission may decline a memory (a pinned peer, or
-  a restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
-  Under the Postgres authority a write that commits but whose publication to ClickHouse
-  is owed is left to the delivery worker, and the run goes on: the receipt counts such a
-  write's memories as `memories_publication_pending`, as admission's answer for each is
-  lost, and its document as written. Per-type settings, policies and the guide land with
-  a created namespace only.
+  the conflict resolver on, one it judges the merged row updates.
+- **Merged rows.** The source's refusals that reach the source namespace refuse the rows
+  it brings, and none is stored on the target's namespace. A merge writes the rows reads
+  serve, active or conflicted (the target's admission judges the pair again): a row in
+  another state, redacted, or past its expiry when the run starts, is left out (one that
+  expires before its write lands with a one-second expiry), and pins and locks are not
+  carried. A merged row's `created_at` is the import's; its validity, expiry,
+  sensitivity and evidence are the source's. The target's sensitive retention window
+  applies to a merged row as to any write there, and `memory.bulk_set` gives it the
+  target's expiry action for the level it grades the row at, so the dry run names a
+  merged row the source expires by an action other than deleting it when the target's
+  differs: land its namespace as a created one, which keeps it. The reason recorded for
+  an expiry is not carried. Admission may decline a memory (a pinned peer, or a
+  restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  Under the Postgres authority a `memory.bulk_set` call that commits but whose
+  publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
+  the receipt counts its entries as `memories_publication_pending`, as admission's
+  answer for each is lost.
+- **Documents.** A document whose `source_uri` the target namespace holds or has held is
+  left as it is, read just before its write, and of two namespaces merged into one, the
+  first in the bundle brings an address both hold. Under the Postgres authority a
+  document that commits but whose publication is owed counts as written, and the run
+  goes on.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names

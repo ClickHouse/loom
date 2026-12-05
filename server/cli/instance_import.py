@@ -54,8 +54,10 @@ DONE = "instance.import.done"
 _BATCH = 500  # not a setting: rows per write call; each writer bounds its statements
 # Bundle keys per held-key read, well inside a request's size. Ceiling: a read filters on
 # org and namespace, the head of loom.memory's sort key, and on the memory_key ngram
-# index, which a key under three characters skips; a projection sorted by key first is
-# the next step if merges into very large namespaces get slow.
+# index, which cannot rule out a granule for a key under three characters: a chunk
+# holding one reads the whole namespace, so those keys share the first chunks. A
+# projection sorted by key first is the next step if merges into very large namespaces
+# get slow.
 _KEYS_PER_READ = 1000
 _Ref = tuple[str, str, str]  # a source head: (source org, source namespace, memory id)
 # Settings that name the source's own services or rows: cleared, the target's owners set
@@ -200,7 +202,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     holds a grant, a namespace, a token or a task, as self-signup refuses it), a refusal
     this deployment cannot compile, a created namespace whose refusals would pass the regex
     budget, a memory the target cannot store or a merge would lose the expiry action of
-    (`_merge_problem`), an original missing from the bundle. Each is added as a
+    (`_landing_problem`), an original missing from the bundle. Each is added as a
     problem."""
     from fastapi import HTTPException
     from pydantic import ValidationError as ModelError
@@ -269,7 +271,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             continue
         try:
             row = _row(run, into, m)
-            if row is not None and (why := await _merge_problem(into, row, run.now)):
+            if row is not None and (why := await _landing_problem(into, row, run.now)):
                 p.problems.append(
                     f"{into.source_org}/{into.source} memory {m['memory_key']!r}: {why}"
                 )
@@ -293,7 +295,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 )
 
 
-async def _merge_problem(d: NsDecision, row: Any, now: datetime) -> str | None:
+async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None:
     """Build source row `row` as the apply writes it into `d`'s namespace, raising where the
     target refuses it; returns what a merge would lose of it, else None."""
     from server.core.errors import ValidationError
@@ -874,7 +876,7 @@ async def _load_held(run: _Run) -> None:
             keys.setdefault((d.target_org, d.target), set()).add(str(m["memory_key"]))
     for t, of_t in keys.items():
         run.held[t] = {}
-        for chunk in batched(sorted(of_t), _KEYS_PER_READ):
+        for chunk in batched(sorted(of_t, key=lambda k: (len(k) >= 3, k)), _KEYS_PER_READ):
             run.held[t].update(await _held_keys(run.ch, *t, keys=list(chunk)))
         if await namespace_conflict_policy(*t, ch=run.ch) == "newest_wins":
             run.reach[t] = _reach(run.held[t])
@@ -957,13 +959,14 @@ async def _held_keys(
     held = {
         key_in_namespace(r): is_namespace_definition(r) async for r in stream_rows(ch, sql, params)
     }
-    after = None
-    while pg.enabled():
-        page = await pg_memory.held_in(org, namespace, after=after, limit=PG_PAGE, keys=keys)
-        held.update(page)
-        if len(page) < PG_PAGE:
-            return held
-        after = page[-1][0]
+    if pg.enabled():
+        after = None
+        while True:
+            page = await pg_memory.held_in(org, namespace, after=after, limit=PG_PAGE, keys=keys)
+            held.update(page)
+            if len(page) < PG_PAGE:
+                break
+            after = page[-1][0]
     return held
 
 
