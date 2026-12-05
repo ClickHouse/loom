@@ -190,3 +190,41 @@ def test_a_bad_item_is_refused_before_the_credential_is_read(
     args = _args(credential_file="/nonexistent/key.json", item_json=["[1]"])
     assert cli._cmd_add(args) == 2 and calls == []
     assert "not a JSON object" in capsys.readouterr().err
+
+
+def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> None:
+    args = SimpleNamespace(
+        name="notes",
+        worker_subject="sa:fleet:scout",
+        reader="pages",
+        ref="notes-1",
+        generation=3,
+        profile_digest="ab" * 32,
+        selection="selected",
+        item=["page-1", "page-2"],
+        changed_since=False,
+        max_documents=None,
+        paused=True,
+    )
+    assert cli._cmd_assign(args) == 0
+    assert calls == [
+        (
+            "knowledge.source.worker_assign",
+            {
+                "name": "notes",
+                "worker_subject": "sa:fleet:scout",
+                "reader": "pages",
+                "ref": "notes-1",
+                "generation": 3,
+                "profile_digest": "ab" * 32,
+                "selection": "selected",
+                "changed_since": False,
+                "items": [{"id": "page-1"}, {"id": "page-2"}],
+                "paused": True,
+            },
+        )
+    ]
+    # The server's default stands unless a bound is given.
+    args.max_documents = 50
+    assert cli._cmd_assign(args) == 0
+    assert calls[-1][1]["max_documents"] == 50
