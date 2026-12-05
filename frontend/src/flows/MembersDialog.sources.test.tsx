@@ -28,7 +28,14 @@ const grant = (subject: string, role = "writer") => ({
   granted_at: at,
   granted_by: "alice",
 });
-const ROWS = [grant("alice", "admin"), grant("carol"), grant("group:eng", "viewer"), grant("everyone", "viewer")];
+const ROWS = [
+  grant("alice", "admin"),
+  grant("carol"),
+  grant("group:eng", "viewer"),
+  grant("agent:ci"),
+  grant("sa:deploy"),
+  grant("everyone", "viewer"),
+];
 
 const source = (name: string, policy: string, credential_mode = "shared"): KnowledgeSource => ({
   name,
@@ -143,8 +150,11 @@ describe("MembersDialog and the place's sources", () => {
     render(dialog());
     await screen.findByText(STOPS);
     expect(await removeMessage("Remove carol")).toBe(`${REVOKED} ${CONFIRM_STOPS}`);
-    // A group and the grant to everyone own no source.
+    // Only a signed-in person connects an account: a group, an agent, a service account
+    // and the grant to everyone own no source.
     expect(await removeMessage("Remove group eng")).not.toContain("connected source");
+    expect(await removeMessage("Remove agent ci")).not.toContain("connected source");
+    expect(await removeMessage("Remove Deploy bot")).not.toContain("connected source");
     expect(await removeMessage(`Stop sharing with everyone in ${ORG}`)).not.toContain("connected source");
   });
 
@@ -160,13 +170,24 @@ describe("MembersDialog and the place's sources", () => {
     render(dialog());
     await screen.findByText(/could not be read/);
     expect(await removeMessage("Remove carol")).toBe(`${REVOKED} ${CONFIRM_STOPS}`);
+    expect(await removeMessage("Remove agent ci")).not.toContain("connected source");
     // The dialog's own controls stay available.
     expect(screen.getByRole("button", { name: "Add member" })).not.toHaveAttribute("aria-disabled");
   });
 
   it("words a namespace's and a repository's note without the collections read", async () => {
-    listed(source("handbook", "collection_wide"));
-    render(<MembersDialog open onOpenChange={() => {}} org={ORG} namespace="team" manage />);
+    // Held open: the loading line is where the place's noun shows.
+    let answer: (list: { enabled: boolean; sources: KnowledgeSource[] }) => void = () => {};
+    vi.mocked(sources.listKnowledgeSources).mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const handbook = { enabled: true, sources: [source("handbook", "collection_wide")] };
+    const { unmount } = render(<MembersDialog open onOpenChange={() => {}} org={ORG} namespace="team" manage />);
+    expect(await screen.findByText("Loading the namespace's document sources")).toBeInTheDocument();
+    answer(handbook);
+    await screen.findByText(WIDE);
+    unmount();
+    render(<MembersDialog open onOpenChange={() => {}} org={ORG} namespace="code-x" kind="code" manage />);
+    expect(await screen.findByText("Loading the repository's document sources")).toBeInTheDocument();
+    answer(handbook);
     await screen.findByText(WIDE);
     expect(api.listCollections).not.toHaveBeenCalled();
   });

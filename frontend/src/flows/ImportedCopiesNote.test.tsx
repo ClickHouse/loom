@@ -200,6 +200,9 @@ describe("ImportedCopiesNote", () => {
     expect(rest).toEqual([]);
     expect(loader).toContainElement(label);
     expect(region).toBeEmptyDOMElement();
+    // Displayed while empty: a hidden region is left out of the accessibility tree, and
+    // one that appears together with its text is not announced.
+    expect(region.className).not.toContain("hidden");
     expect(await axeViolations(document.body)).toEqual([]);
     answer({ enabled: true, sources: [source("handbook", "collection_wide")] });
     await screen.findByText(/handbook/);

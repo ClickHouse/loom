@@ -142,8 +142,8 @@ export function ImportedCopiesNote({
       {read === null && (
         <Loading layout="inline" label={`Loading the ${noun}'s document sources`} className="not-empty:mt-3" />
       )}
-      {/* Mounted while it reads, so the sentences that arrive are announced. */}
-      <div role="status" className="mt-3 space-y-1 text-sm text-text-muted empty:hidden">
+      {/* Mounted and displayed while it reads, so the sentences that arrive are announced. */}
+      <div role="status" className="space-y-1 text-sm text-text-muted not-empty:mt-3">
         {lines.map((line) => (
           <p key={line}>{line}</p>
         ))}

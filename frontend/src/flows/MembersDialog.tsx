@@ -31,7 +31,7 @@ import { isCollectionName } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
-import { grantSpellings, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
+import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { PlaceLink } from "../components/ui/PlaceLink";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
 
@@ -386,8 +386,9 @@ export function MembersDialog({
           unknownAbove,
           noParents: inherited !== null && inherited.length === 0,
           collection: isCollection,
-          // A group owns no source; the grant to everyone has its own words.
-          sourceMayStop: !subject.startsWith("group:") && connectedSourceMayStop(copies),
+          // Only a signed-in person owns a connected source, never a group, an agent or a
+          // service account; the grant to everyone has its own words.
+          sourceMayStop: !subject.startsWith("group:") && !isAgentSubject(subject) && connectedSourceMayStop(copies),
         }),
         confirmLabel: toEveryone ? "Stop sharing" : "Remove",
         danger: true,
