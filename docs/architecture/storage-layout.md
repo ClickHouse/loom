@@ -584,11 +584,14 @@ deletions](#merges-and-deletions)). Requirements:
 
 ### Cursors
 
-Mirrored source retirement requests use dedicated `knowledge_source_retire:<source id>`
-keys under the mirror in `code_index_state`. These are durable queued work, rather than
-rebuildable cursors: a replacement registry row must not lose its predecessor's deletion
-request. They share the table's namespace erasure and backup; source sync never rewrites
-these keys. Their worker's public resume cursor contains registration metadata only.
+Source retirement requests use dedicated `knowledge_source_retire:<source id>` keys in
+`code_index_state`: under the mirror for a mirrored source, and under the namespace
+itself for a source assigned to a worker subject, whose copies live there
+([removing an assigned source](document-sources.md#removing-an-assigned-source)). These
+are durable queued work, rather than rebuildable cursors: a replacement registry row
+must not lose its predecessor's deletion request. They share the table's namespace
+erasure and backup; source sync never rewrites these keys. Their worker's public resume
+cursor contains registration metadata only.
 
 `cursors (org, consumer, scope)` holds where a consumer stands whose output is not in
 ClickHouse: the task webhook's delivery cursor per inbox, with its retry state as typed

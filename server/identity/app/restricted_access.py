@@ -142,4 +142,27 @@ async def note_restricted_grants(
     )
 
 
-__all__ = ["EVENT_TYPE", "digest_text", "drain", "note_restricted_access", "note_restricted_grants"]
+async def note_worker_access(worker: str, *, org: str, namespace: str) -> None:
+    """One audit row for a worker's pass over a restricted namespace, written and waited
+    for before the pass reads the namespace. No principal stands behind a pass, so the
+    row is the worker's own (`worker:<name>`) and names no token. The caller has read
+    the classification. Raises when the row is not written: the pass then reads nothing."""
+    from server.observability import audit
+
+    await audit.emit_strict(
+        EVENT_TYPE,
+        org=org,
+        namespace=namespace,
+        actor=f"worker:{worker}",
+        subject={"op": f"worker.{worker}", "transport": "worker", "token_id": "", "roles": []},
+    )
+
+
+__all__ = [
+    "EVENT_TYPE",
+    "digest_text",
+    "drain",
+    "note_restricted_access",
+    "note_restricted_grants",
+    "note_worker_access",
+]

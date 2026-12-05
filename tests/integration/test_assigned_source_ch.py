@@ -1,11 +1,16 @@
 """A document source assigned to a worker subject, against a real ClickHouse and a
-running server: the registry row with every column, and the op from the first call to
-what a reader of the namespace is shown."""
+running server: the registry row with every column, the op from the first call to
+what a reader of the namespace is shown, and the removal that retires its copies."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import dataclasses
+import json
 import os
+import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -19,7 +24,7 @@ HOST = "host-control"
 DIGEST = "ab" * 32
 
 
-def _row(org: str) -> Any:
+def _row(org: str, source_id: str = "11111111-2222-4333-8444-555555555555") -> Any:
     from server.knowledge.domain.assigned_source import (
         AssignedItem,
         AssignedSourceConfig,
@@ -30,7 +35,7 @@ def _row(org: str) -> Any:
         org=org,
         namespace=HOME,
         name="notes",
-        source_id="11111111-2222-4333-8444-555555555555",
+        source_id=source_id,
         worker_subject=WORKER,
         registrant=HOST,
         config=AssignedSourceConfig(
@@ -241,3 +246,284 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
         assert answer.json()["detail"]["code"] == "SOURCE_WORKER_OWNED", native
     after = _post(control_plane_url, viewer, "knowledge.source.inspect", named).json()
     assert after["items"] == [{"id": "page-1"}, {"id": "page-2"}]
+
+
+def _agent_home(ch_client: Any, org: str) -> None:
+    """The agent's home as its first exchange leaves it: the directory row and the
+    agent's own admin grant."""
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, HOME, WORKER, ["machine:fleet"]]],
+        column_names=["org", "namespace", "owner_email", "tags"],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[org, HOME, WORKER, "admin", WORKER, 1]],
+        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
+    )
+
+
+def _assignment(org: str) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": HOME,
+        "name": "notes",
+        "worker_subject": WORKER,
+        "reader": "pages",
+        "ref": "notes-1",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        "selection": "selected",
+        "items": [{"id": "page-0"}, {"id": "page-1"}, {"id": "page-2"}],
+    }
+
+
+def _aged(entry: Any) -> Any:
+    """`entry` as queued long enough ago that no upload sent before it can still land."""
+    from server.knowledge.app import source_retirements as cleanup
+    from server.settings import settings
+
+    bound = settings.knowledge_source_sync_max_pass_seconds + cleanup.CLEAR_MARGIN_SECONDS
+    queued = datetime.now(UTC) - timedelta(seconds=bound + 60)
+    return dataclasses.replace(entry, queued_at=queued.replace(microsecond=0).isoformat())
+
+
+@contextlib.contextmanager
+def _scan_from(entry: Any) -> Any:
+    """A pass of the retirement worker whose queue scan resumes at `entry`: the queue is
+    shared with every other test's entries, and one pass reads one page of it."""
+    from server.knowledge.app import source_retirements as cleanup
+    from server.workers import pass_context
+
+    with pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        ctx.resume_cursor = json.dumps([entry.key, ""])
+        yield
+
+
+@pytest.mark.asyncio
+async def test_removal_leaves_no_live_copy_and_no_hit(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import source_retirements as cleanup
+    from server.knowledge.app import writes
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import source_retirements as queue
+    from server.memory.domain.provenance import pipeline_actor
+
+    org = unique_org("assigned-removal")
+    _agent_home(ch_client, org)
+    at = {"org": org, "namespace": HOME}
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    op = "knowledge.source.worker_assign"
+    made = _post(control_plane_url, host, op, _assignment(org))
+    assert made.status_code == 200, made.text[:300]
+    source_id = made.json()["source_id"]
+    copies = [assigned_uri(source_id, f"page-{n}") for n in range(3)]
+    members_own = assigned_uri(source_id, "members-own")
+
+    def hits() -> set[str]:
+        query = {**at, "query": "zeppelin mooring checklist", "top_k": 10}
+        found = _post(control_plane_url, reader, "knowledge.search", query)
+        assert found.status_code == 200, found.text[:300]
+        return {hit["source_uri"] for hit in found.json()["results"]}
+
+    def held(uri: str) -> bool:
+        got = _post(control_plane_url, reader, "knowledge.get", {**at, "source_uri": uri})
+        assert got.status_code == 200, got.text[:300]
+        return bool(got.json()["found"])
+
+    ch = get_client()
+    try:
+        await ch.connect()
+        # Three copies as a sync turn writes them, and a member's own document at an
+        # address of the same form.
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            for n, uri in enumerate(copies):
+                text = f"Zeppelin mooring checklist, part {n}. " + "Check the mast. " * 6
+                with contextlib.suppress(PublicationPending):
+                    await writes.handle_knowledge_upsert(
+                        KnowledgeUpsertInput(
+                            org=org,
+                            namespace=HOME,
+                            source_uri=uri,
+                            content=text,
+                            title=f"Mooring {n}",
+                            tags=["source:notes"],
+                            source_class="imported",
+                        )
+                    )
+        mine = {"source_uri": members_own, "content": "A zeppelin mooring checklist of my own."}
+        added = _post(control_plane_url, writer, "knowledge.add", {**at, **mine})
+        assert added.status_code == 200, added.text[:300]
+        assert set(copies) <= hits() and all(held(uri) for uri in copies)
+
+        # A namespace administrator who did not assign the source is refused.
+        remove = {**at, "name": "notes", "confirm": "notes"}
+        other = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="other")
+        refused = _post(control_plane_url, other, "knowledge.source.remove", remove)
+        assert refused.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
+        assert set(copies) <= hits()
+
+        removed = _post(control_plane_url, host, "knowledge.source.remove", remove)
+        assert removed.status_code == 200, removed.text[:300]
+        assert removed.json() == {"name": "notes", "documents_pending": 0}
+        # No read answers a copy once the call returned; the member's document stays.
+        assert not set(copies) & hits() and not any(held(uri) for uri in copies)
+        assert held(members_own) and members_own in hits()
+        listed = _post(control_plane_url, reader, "knowledge.source.list", at)
+        assert listed.json()["sources"] == []
+
+        # The name is taken while the entry waits for an upload still in flight.
+        entry = queue.Retirement(org, HOME, "notes", source_id, "mcp", HOME)
+        again = _post(control_plane_url, host, op, _assignment(org))
+        assert again.status_code == 409, again.text[:300]
+        assert again.json()["detail"]["code"] == "SOURCE_RETIRING"
+        with _scan_from(entry):
+            await cleanup.run_once()
+        assert await queue.pending(entry)
+        # Past its age the worker clears it, and the name takes a new registration.
+        await queue.write(_aged(entry), pending=True)
+        with _scan_from(entry):
+            await cleanup.run_once()
+        assert not await queue.pending(entry)
+        again = _post(control_plane_url, host, op, _assignment(org))
+        assert again.status_code == 200, again.text[:300]
+        assert again.json()["created"] is True and again.json()["source_id"] != source_id
+        assert not any(held(uri) for uri in copies) and held(members_own)
+    finally:
+        await ch.disconnect()
+        if pg.enabled():
+            await pg.close_pool()
+
+
+@pytest.mark.asyncio
+async def test_the_queue_scan_reads_a_namespace_home_entry() -> None:
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.naming import new_mirror_name
+    from server.knowledge.store import source_retirements as queue
+
+    ch = get_client()
+    org, source_id = unique_org("assigned-queue"), str(uuid.uuid4())
+    queued_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+    assigned = queue.Retirement(org, HOME, "notes", source_id, "mcp", HOME, queued_at=queued_at)
+    mirrored = queue.Retirement(org, "team", "decks", source_id, "gdrive", new_mirror_name())
+    try:
+        await ch.connect()
+        for item in (assigned, mirrored):
+            await queue.write(item, pending=True)
+        # One id under two homes of one org: the scan answers both, each from its row.
+        found = [
+            queue.from_row(row)
+            for row in await queue.page((assigned.key[:-1], ""))
+            if row["org"] == org
+        ]
+        assert sorted(found, key=lambda item: item.home) == sorted(
+            (assigned, mirrored), key=lambda item: item.home
+        )
+        assert await queue.pending(assigned) and await queue.pending(mirrored)
+        await queue.write(assigned, pending=False)
+        assert not await queue.pending(assigned) and await queue.pending(mirrored)
+        left = [row for row in await queue.page((assigned.key[:-1], "")) if row["org"] == org]
+        assert [queue.from_row(row) for row in left] == [mirrored]
+        await queue.write(mirrored, pending=False)
+    finally:
+        await ch.disconnect()
+        if pg.enabled():
+            await pg.close_pool()
+
+
+@pytest.mark.recovery
+@pytest.mark.asyncio
+async def test_two_passes_retire_each_copy_once() -> None:
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core import leases, pg
+    from server.core.ch import get_client, own_write_reads
+    from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
+    from server.knowledge.app import sources as source_ops
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, turn_lease_name
+    from server.knowledge.store import source_retirements as queue
+    from server.knowledge.store import sources
+    from server.knowledge.workers import source_retirements as worker
+    from server.operations.base import Role
+
+    ch = get_client()
+    org = unique_org("assigned-passes")
+    # An id that sorts at the head of the queue, which other tests' entries share.
+    source_id = "00000000-0000-4000-8000-" + uuid.uuid4().hex[:12]
+    copies = [assigned_uri(source_id, f"page-{n}") for n in range(200)]
+    host = AuthInfo(
+        subject=HOST, org=org, namespaces=(HOME,), roles=(Role.ADMIN,), is_service_account=True
+    )
+    try:
+        await ch.connect()
+        await sources.insert_assigned_source(_row(org, source_id))
+        await ch.insert(
+            "loom.documents",
+            [
+                {
+                    "org": org,
+                    "namespace": HOME,
+                    "source_uri": uri,
+                    "content": "A copy.",
+                    "actor": SYNC_WORKER_ACTOR,
+                    "tags": ["source:notes"],
+                }
+                for uri in copies
+            ],
+        )
+        # A sync turn holds the source while it is removed, so the call retires nothing.
+        token = current_auth_var.set(host)
+        try:
+            async with leases.cluster_lease(turn_lease_name(org, HOME, "notes"), ttl_s=120.0):
+                out = await source_ops.handle_knowledge_source_remove(
+                    KnowledgeSourceRemoveInput(
+                        org=org, namespace=HOME, name="notes", confirm="notes"
+                    )
+                )
+        finally:
+            current_auth_var.reset(token)
+        assert out.documents_pending == 200
+        entry = queue.Retirement(org, HOME, "notes", source_id, "mcp", HOME)
+        await queue.write(_aged(entry), pending=True)
+
+        with _scan_from(entry):
+            await asyncio.gather(worker.run_pass(), worker.run_pass())
+        with own_write_reads():
+            assert await sources.count_assigned_copies(org, HOME, source_id) == 0
+            assert not await queue.pending(entry)
+            # One audit row a page, and the pages together name each copy once.
+            audited = await ch.query_one(
+                "SELECT sum(JSONExtractUInt(subject, 'documents')) AS n FROM loom.audit_log "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND event_type = 'knowledge.delete' "
+                "AND JSONExtractString(subject, 'source_id') = {id:String}",
+                {"org": org, "ns": HOME, "id": source_id},
+            )
+            tombstones = await ch.query_one(
+                "SELECT count() AS n, uniqExact(source_uri) AS uris FROM loom.documents "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND superseded_at IS NOT NULL",
+                {"org": org, "ns": HOME},
+            )
+        assert audited is not None and int(audited["n"]) == 200
+        assert tombstones is not None
+        assert (int(tombstones["n"]), int(tombstones["uris"])) == (200, 200)
+        gone = await sources.latest_source(org, HOME, "notes")
+        assert gone is not None and not gone.active and not gone.pending_delete
+    finally:
+        await ch.disconnect()
+        if pg.enabled():
+            await pg.close_pool()
