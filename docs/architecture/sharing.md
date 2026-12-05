@@ -206,20 +206,22 @@ member takes effect within the consistency window below.
 for an account (an SSO account or an `sso_links` row) is granted at once through
 `grants.create`, under that account's handle. So is a login handle an account's row is
 owned under, or a live grant in the org is stored under (a person whose tokens Loom did
-not mint at sign-in has no account row), under the spelling stored for it. Only a
-verified tie counts for an email: a row's `owner_email` and a grant's subject are
-whatever their writer typed, and `namespace.register` takes any owner. A request with no
-token, which only a server with auth off serves, grants every person as typed: no one
-signs in there to accept a link. Any other email, one plain address as sign-up checks
-it (a dot-atom local part and a domain IDNA encodes, so no list, display name or
-comment), gets an invitation: a `loom.namespace_invites` row and the link
-`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the secret's
-SHA-256 is stored, as the row's `invite_id`, and the link works once, for seven days by
-default (`invite_ttl_seconds`). The server emails it when `smtp_url`, `mail_from` and
-`public_base_url` are set; otherwise, or when the send fails, the answer carries the link
-for the admin to pass on. An invitation is made only on an active namespace, where its
-link can be accepted. A handle no account holds is refused with 404, so a typo is never
-kept as a grant for whoever signs up under that handle later.
+not mint at sign-in has no account row), under the spelling stored for it. The answer
+names the subject as `grants.create` writes it: a handle that is itself another
+account's verified email moves onto that account's handle. Only a verified tie counts
+for an email: a row's `owner_email` and a grant's subject are whatever their writer
+typed, and `namespace.register` takes any owner. A request with no token, which only a
+server with auth off serves, grants every person as typed: no one signs in there to
+accept a link. Any other email, one plain address as sign-up checks it (a dot-atom local
+part and a domain IDNA encodes, so no list, display name or comment), gets an
+invitation: a `loom.namespace_invites` row and the link
+`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the
+secret's SHA-256 is stored, as the row's `invite_id`, and the link works once, for seven
+days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`,
+`mail_from` and `public_base_url` are set; otherwise, or when the send fails, the answer
+carries the link for the admin to pass on. An invitation is made only on an active
+namespace, where its link can be accepted. A handle no account holds is refused with
+404, so a typo is never kept as a grant for whoever signs up under that handle later.
 
 Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
 provider verifies every account's email, so an email no account holds is granted as typed

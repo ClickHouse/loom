@@ -175,6 +175,11 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
 
 
 async def _granted(input: GrantsInviteInput, subject: str) -> GrantsInviteOutput:
+    from server.auth.aliases import canonical_subject
+
+    # Where `create_grant` writes it: an email-shaped handle another account verified moves
+    # onto that account's handle, and the answer names the same one.
+    subject = await canonical_subject(input.org, subject)
     await create_grant(
         GrantsCreateInput(
             org=input.org, namespace=input.namespace, subject=subject, role=input.role

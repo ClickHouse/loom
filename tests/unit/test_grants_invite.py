@@ -362,6 +362,17 @@ async def test_a_verified_contact_email_is_granted_under_the_email_its_account_s
 
 
 @pytest.mark.asyncio
+async def test_the_answer_names_the_subject_the_grant_is_written_under(world: World) -> None:
+    """An account's email-shaped handle that another account verified is written under that
+    account's handle, as `grants.create` writes it: the answer names the same one."""
+    world.verified["hana.home@x.example"] = "hana@corp.example"
+    world.verified["hana@corp.example"] = "hana-work"
+    out = await invite("hana.home@x.example")
+    assert (out.outcome, out.subject) == ("granted", "hana-work")
+    assert [g.subject for g, _ in world.grants] == ["hana-work"]
+
+
+@pytest.mark.asyncio
 async def test_a_verified_email_an_account_signs_in_as_is_granted_at_once(world: World) -> None:
     """Under the handle as stored, whatever the case typed: grants are read by subject."""
     out = await invite("robin@corp.example")
