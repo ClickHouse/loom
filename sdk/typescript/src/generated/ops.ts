@@ -10474,6 +10474,69 @@ export interface SkillCheckOutput {
   operations?: SkillOperation[];
 }
 
+export interface SkillGetInput {
+  org: string;
+  namespace: string;
+  name: string;
+  kind?: "team" | "builtin";
+  include_files?: boolean;
+  path?: string;
+}
+
+export interface SkillFileEntry {
+  path: string;
+  bytes: number;
+  sha256: string;
+  text?: string;
+}
+
+export interface SkillOrigin {
+  source?: SkillSource;
+}
+
+export interface SkillSource {
+  repo?: string;
+  path?: string;
+  commit?: string;
+}
+
+export interface SkillGetOutput {
+  found?: boolean;
+  namespace?: string;
+  name?: string;
+  kind?: "" | "team" | "builtin";
+  description?: string;
+  frontmatter?: Record<string, unknown>;
+  notice?: string;
+  content?: string;
+  files?: SkillFileEntry[];
+  origin?: SkillOrigin;
+  build_commit?: string;
+}
+
+export interface SkillListInput {
+  org: string;
+  namespace: string;
+  kind?: "team" | "builtin" | "all";
+  query?: string;
+  limit?: number;
+  cursor?: string;
+  count_only?: boolean;
+}
+
+export interface SkillRow {
+  namespace?: string;
+  name: string;
+  kind: "team" | "builtin";
+  description?: string;
+}
+
+export interface SkillListOutput {
+  skills?: SkillRow[];
+  total?: number;
+  next_cursor?: string;
+}
+
 export interface StewardshipAssignInput {
   org: string;
   namespace: string;
@@ -11814,6 +11877,8 @@ export type OpName =
   | "session.brief_list"
   | "session.brief_save"
   | "skill.check"
+  | "skill.get"
+  | "skill.list"
   | "stewardship.assign"
   | "stewardship.get"
   | "stewardship.list"
@@ -12214,6 +12279,8 @@ export interface OpMap {
   "session.brief_list": { input: SessionBriefListInput; output: SessionBriefListOutput };
   "session.brief_save": { input: SessionBriefSaveInput; output: SessionBriefSaveOutput };
   "skill.check": { input: SkillCheckInput; output: SkillCheckOutput };
+  "skill.get": { input: SkillGetInput; output: SkillGetOutput };
+  "skill.list": { input: SkillListInput; output: SkillListOutput };
   "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
   "stewardship.get": { input: StewardshipGetInput; output: StewardshipGetOutput };
   "stewardship.list": { input: StewardshipListInput; output: StewardshipListOutput };
@@ -12614,6 +12681,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_save", group: "session", method: "briefSave", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -12674,4 +12743,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 397;
+export const GENERATED_OP_COUNT = 399;

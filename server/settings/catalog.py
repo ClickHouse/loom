@@ -6965,6 +6965,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,
+    # No statement: the built-in skills are files of the image, read once per process.
+    "skill.get": 200,
+    "skill.list": 200,
     # The fleet read, the target's rows, then for an item put under stewardship the
     # namespace's state and one head, the steward's grant, one insert and the read back:
     # about ten statements.

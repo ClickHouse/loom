@@ -3284,6 +3284,18 @@ class SkillOps:
         """`skill.check`."""
         return cast("_ops.SkillCheckOutput", await self._agent.call("skill.check", body, **options))
 
+    async def get(
+        self, body: _ops.SkillGetBody | None = None, /, **options: Any
+    ) -> _ops.SkillGetOutput:
+        """`skill.get`."""
+        return cast("_ops.SkillGetOutput", await self._agent.call("skill.get", body, **options))
+
+    async def list(
+        self, body: _ops.SkillListBody | None = None, /, **options: Any
+    ) -> _ops.SkillListOutput:
+        """`skill.list`."""
+        return cast("_ops.SkillListOutput", await self._agent.call("skill.list", body, **options))
+
 
 class StewardshipOps:
     """The `stewardship.*` operations."""
