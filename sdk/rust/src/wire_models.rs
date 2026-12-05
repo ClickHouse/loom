@@ -41566,6 +41566,15 @@ pub enum MemoryProposalsInputOnly {
     Ready,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryProposalsInputOrder {
+    #[serde(rename = "newest")]
+    Newest,
+    #[serde(rename = "oldest")]
+    Oldest,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposalsInput {
@@ -41616,6 +41625,12 @@ pub struct MemoryProposalsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub order: Option<MemoryProposalsInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub count_only: Option<bool>,
 }
 impl Default for MemoryProposalsInput {
@@ -41633,6 +41648,7 @@ impl MemoryProposalsInput {
             memory_keys: None,
             only: None,
             limit: None,
+            order: None,
             count_only: None,
         }
     }
@@ -41662,6 +41678,10 @@ impl MemoryProposalsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn order(mut self, order: MemoryProposalsInputOrder) -> Self {
+        self.order = Some(order);
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
