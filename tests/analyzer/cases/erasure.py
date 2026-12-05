@@ -125,6 +125,14 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     cut = datetime(2026, 1, 1)
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
+    # The receipt step as a re-verify of a completed erasure bounds it, and its count.
+    if by_user:
+        await steps_ledgers.delete_read_receipts_by_user(ORG, ["alice"], up_to_recorded=True, ch=ch)
+    else:
+        await steps_ledgers.delete_read_receipts_by_namespace(ORG, scope_value, before=cut, ch=ch)
+    await steps_ledgers.count_late_read_receipts(
+        ORG, scope_type, scope_value, spellings=["alice"], verified_at=cut, ch=ch
+    )
     if by_user:  # the namespaces whose retraction claims the user's label scrub takes
         await steps_ledgers.usage_label_namespaces(ORG, ["alice"], ch=ch)
     await erasure_ledger.list_failed_requests(org=ORG, ch=ch)

@@ -40,6 +40,7 @@ from server.knowledge.app.source_listing import Position
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.document_access import public_tags
+from server.memory.app.read_receipts import note_document
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
@@ -387,6 +388,11 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     plan = await source_access.prepare(input.org, [input.namespace])
     row = await _ordinary_get_row(input)
     if row is not None or not plan.marked:
+        if row is not None:
+            # An ordinary document's read is receipted; a source copy's never is.
+            note_document(
+                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+            )
         return _get_output(row, input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is not None:

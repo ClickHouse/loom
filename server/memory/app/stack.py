@@ -16,6 +16,7 @@ from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
+from server.memory.app.read_receipts import note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.observability import degradations
 
@@ -120,7 +121,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     scope = scope_and(request_scope(), params)
     pinned_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor
+        SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
+               version, content_sha256, redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -138,6 +140,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         """,
         params=params,
     )
+    note_selected(input.namespace, pinned_rows)
     for r in pinned_rows:
         val = _value_str(r.get("value"))
         cost = _est_tokens(val)
@@ -182,7 +185,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     recent_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count,
-               evidence_count, last_recalled_at, actor
+               evidence_count, last_recalled_at, actor,
+               version, content_sha256, redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -203,6 +207,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         """,
         params=params,
     )
+    note_selected(input.namespace, recent_rows)
     most_recent_excerpt = ""
     for r in recent_rows:
         if r["memory_key"] in pinned_keys:

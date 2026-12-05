@@ -502,7 +502,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
         "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. The attestation binds to the memory's content: a "
+        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "returned with the text the user confirmed (a search hit carries none); "
+        "a 409 means the memory changed: show the current "
+        "text and ask again, never resend the returned hash unseen. "
+        "The attestation binds to the memory's content: a "
         "later edit shows it as `stale` until re-verified. Address by "
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
@@ -919,7 +923,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "List facts on trial (written with memory.set proposed=true) with the "
         "graded runs that relied on each — passes, fails — and what the "
         "namespace's proposal policy says (`ready`: accept / reject). "
-        "`count_only` answers just how many wait."
+        "`actor` is the proposer; `memory_keys` lists named keys only; "
+        "`count_only` only counts."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject a list of proposals. "

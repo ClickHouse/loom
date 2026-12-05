@@ -254,6 +254,54 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply.status_code, 400)
                 self.assertEqual(reply.json(), {"status": "invalid"})
 
+    async def test_http_grant_and_binding_refusals_name_no_upstream_reason(self) -> None:
+        # Only the upstream's own refusal names `upstream_access`: Loom retires a stored
+        # copy on it, never on a grant this worker cannot verify.
+        app = create_app(self._service(timeout=3))
+        other = Ed25519PrivateKey.generate()
+        tokens = {
+            "signature": issue_read_grant(
+                self._live(), issuer="loom", key=other, lifetime_seconds=10
+            ),
+            "issuer": issue_read_grant(
+                self._live(), issuer="other", key=self.key, lifetime_seconds=10
+            ),
+            "operation": self._token(
+                ReadGrant(request_id=uuid4(), operation="check_access", binding=self.binding)
+            ),
+        }
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://worker.test"
+        ) as client:
+            replies = [
+                await client.post("/v1/live", headers={"authorization": "Bearer " + token})
+                for token in tokens.values()
+            ]
+            replies.append(await client.post("/v1/live"))
+            self.backend.return_identity = "urn:resource:other"
+            replies.append(
+                await client.post(
+                    "/v1/live", headers={"authorization": "Bearer " + self._token(self._live())}
+                )
+            )
+        for reply in replies:
+            self.assertEqual(reply.status_code, 403)
+            self.assertEqual(reply.json(), {"status": "denied"})
+
+    async def test_http_upstream_denial_names_its_reason(self) -> None:
+        async def refused(*_args: object, **_kwargs: object) -> Document:
+            raise ReadFailure("denied", upstream_access=True)
+
+        self.backend.read_exact = refused  # type: ignore[method-assign]
+        app = create_app(self._service(timeout=3))
+        auth = {"authorization": "Bearer " + self._token(self._live())}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://worker.test"
+        ) as client:
+            reply = await client.post("/v1/live", headers=auth)
+        self.assertEqual(reply.status_code, 403)
+        self.assertEqual(reply.json(), {"status": "denied", "reason": "upstream_access"})
+
     async def test_http_body_backpressure_holds_the_org_slot(self) -> None:
         app = create_app(self._service(timeout=3))
         sending = asyncio.Event()

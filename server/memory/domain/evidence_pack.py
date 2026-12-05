@@ -60,6 +60,9 @@ class PackedEvidence:
     source_count: int
     truncated: bool
     groups: list[str] = field(default_factory=list)
+    # The item printed for each of `citations`, in their order: of the items that share a
+    # citation one is printed.
+    kept: list[EvidenceItem] = field(default_factory=list)
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -154,7 +157,7 @@ def pack_evidence(
     ordered = primary + overflow
 
     lines: list[str] = []
-    citations: list[str] = []
+    kept: list[EvidenceItem] = []
     groups: list[str] = []
     truncated = False
     served: list[str] = []
@@ -170,7 +173,7 @@ def pack_evidence(
         lines.append(line)
         served.append(_state(item))
         changed = changed or bool(item.changed_in)
-        citations.append(item.citation)
+        kept.append(item)
         if group not in groups:
             groups.append(group)
     lines[:0] = _opening(served, changed)
@@ -178,8 +181,9 @@ def pack_evidence(
     rendered, trim_truncated = _trim("\n".join(lines), char_budget)
     return PackedEvidence(
         rendered=rendered,
-        citations=citations,
-        source_count=len(citations),
+        citations=[item.citation for item in kept],
+        source_count=len(kept),
         truncated=truncated or trim_truncated,
         groups=groups,
+        kept=kept,
     )

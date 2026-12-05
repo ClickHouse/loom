@@ -81,7 +81,9 @@ _CALLERS = {
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",
     "server/knowledge/store/documents.py": "reads beside the writer's own commit; "
-    "the worker's sends are its durable claims",
+    "the worker's sends are its durable claims; a read receipt of `knowledge.get` sends "
+    "the served revision and version, never content, and may name a revision a failover "
+    "loses",
     "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
     "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",
@@ -112,7 +114,8 @@ _CALLERS = {
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
     "server/memory/store/pg_batch.py": "a newer head copy is read again durably",
     "server/memory/store/pg_publish.py": "live decision writers are read durably",
-    "server/memory/store/reads.py": "point reads to the caller; send nothing",
+    "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
+    "served version and hash, never content, and may name a revision a failover loses",
     "server/memory/store/records.py": "a retirement reads its writers durably; "
     "`live_writer_record` filters a request's read, which commits through `memory.set`",
     "server/memory/store/redaction.py": "decides a redaction, which commits",

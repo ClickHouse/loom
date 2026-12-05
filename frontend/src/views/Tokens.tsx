@@ -3,10 +3,12 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   createToken,
+  isAuthDisabled,
   registerNamespace,
   revokeToken,
   type CollectionEntry,
@@ -181,6 +183,7 @@ export function TokensSection({
   }, [formVisible]);
 
   const [created, setCreated] = useState<TokenCreated | null>(null);
+  const setView = useStore((s) => s.setView);
   // Poll while a token made IN THIS VISIT is waiting for its first call, for at most ten
   // minutes after it was made (so a stale never-used token does not keep every later
   // visit polling forever). Sleeps while the tab is hidden.
@@ -219,6 +222,22 @@ export function TokensSection({
           <p className="text-sm text-text-muted max-w-2xl">
             A token lets an AI tool, agent or script use Loom as you, never with more access than you have. Revoke it
             here at any time.
+            {/* With sign-in off there is no person to invite: everyone reaching the server is in. */}
+            {!isAuthDisabled() && (
+              <>
+                {" "}
+                To give a person access, don't hand them a token:{" "}
+                {/* md is the sentence's 14 px; Click UI's link is inline-flex, so the comma
+                    goes in with it or the line may break before it. */}
+                <span className="whitespace-nowrap">
+                  <Link component="button" type="button" size="md" onClick={() => setView("browse")}>
+                    invite them to a namespace
+                  </Link>
+                  ,
+                </span>{" "}
+                and they sign in as themselves.
+              </>
+            )}
           </p>
           {!formVisible && (
             <Button ref={newTokenRef} type="primary" htmlType="button" iconLeft="plus" onClick={() => toggleForm(true)}>

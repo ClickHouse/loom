@@ -640,7 +640,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.definitions.list": ("sdk_method",),
+    "memory.definitions.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.delete": (
         "sdk_method",
         "sdk_example",
@@ -1070,6 +1073,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "run.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "run.reliance": (
         "sdk_method",
         "dashboard",
     ),
