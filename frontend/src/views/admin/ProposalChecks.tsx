@@ -111,8 +111,9 @@ export function ProposalChecks({
   if (reason || (read?.error != null && isOpAbsent(read.error))) return null;
   const results = read?.results ?? null;
   return (
-    // The heading and the section's space come with the answer: until then nothing is
-    // drawn that a server without the read would take back.
+    // The heading and the section's space come with the answer. Until then only the
+    // loader shows, 300 ms into the wait: a server without the read that takes longer to
+    // refuse shows the loader and then nothing.
     <section aria-labelledby={read ? heading : undefined} className={read ? "mt-4" : undefined}>
       {read && <SectionHeading id={heading} level={3} label="Suite checks" />}
       {/* Mounted before the read answers, so the state is announced when it does. */}
