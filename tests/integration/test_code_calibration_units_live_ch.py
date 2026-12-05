@@ -42,8 +42,10 @@ _CHUNK_COLUMNS = [
 ]
 
 
-def _symbol(org: str, ns: str, symbol_id: str, doc: str, *, tier: str = "treesitter") -> list[Any]:
-    return [org, ns, tier, f"mod.{symbol_id}", symbol_id, "function", "a/x.py", doc, None]
+def _symbol(
+    org: str, ns: str, symbol_id: str, doc: str, *, tier: str = "treesitter", path: str = "a/x.py"
+) -> list[Any]:
+    return [org, ns, tier, f"mod.{symbol_id}", symbol_id, "function", path, doc, None]
 
 
 def _chunk(
@@ -55,6 +57,8 @@ def _chunk(
     symbol_ids: list[str],
     *,
     tombstoned_at: dt.datetime | None = None,
+    kind: str = "function",
+    embedded: bool = True,
 ) -> list[Any]:
     dim = settings.embedding_dim
     return [
@@ -63,14 +67,14 @@ def _chunk(
         "m",
         path,
         uuid.uuid4(),
-        "function",
+        kind,
         start,
         start + 9,
         text,
         text,
         symbol_ids,
         [0.5] * dim,
-        dim,
+        dim if embedded else 0,
         tombstoned_at,
     ]
 
@@ -88,6 +92,11 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
             _symbol(org, ns, "bare", ""),
             # another tier's row under the same id must not change the drawn doc
             _symbol(org, ns, "bare", "A doc only the SCIP tier carries.", tier="scip"),
+            # documented, but with no embedded function chunk
+            _symbol(org, ns, "outline", "Draw the outline of each class."),
+            _symbol(org, ns, "stub", "Return the value of the stub."),
+            # a test function is never a probe, so it must not use up the read's limit
+            _symbol(org, ns, "check_sums", "Check that each row sums.", path="tests/test_sum.py"),
         ],
         column_names=_SYMBOL_COLUMNS,
     )
@@ -103,6 +112,9 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
             _chunk(org, ns, "a/bare.py", 1, "bare", ["bare"]),
             # a nested function's chunk belongs to its own symbol, not to the documented outer one
             _chunk(org, ns, "a/nested.py", 1, "nested", ["bare", "merge_parts"]),
+            _chunk(org, ns, "a/klass.py", 1, "klass", ["outline"], kind="class_skeleton"),
+            _chunk(org, ns, "a/stub.py", 1, "stub", ["stub"], embedded=False),
+            _chunk(org, ns, "tests/test_sum.py", 1, "check", ["check_sums"]),
             _chunk(
                 org,
                 ns,
@@ -130,4 +142,5 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
         "a/sum.py",
         "a/sum.py",
         "a/sum.py",
+        "tests/test_sum.py",
     ]

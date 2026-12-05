@@ -851,7 +851,7 @@
           "maximum": 1000,
           "minimum": 20,
           "type": "integer",
-          "description": "Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each (four with the embedding cache off) and no LLM call; under 20 usable probes it uses the fixed corpus."
+          "description": "Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each (four uncached) and no LLM call; under 20 usable probes it uses the fixed corpus."
         },
         "code_calibration_enabled": {
           "default": false,

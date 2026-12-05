@@ -193,12 +193,13 @@ the distractor), or from a fixed corpus for a namespace with fewer than 20 of th
 | duplicate     | paraphrase p75                             |
 
 `code.calibrate` caps abstain at the 10th percentile of the query-to-function cosines
-it measured on its sampled probe pairs (up to `LOOM_CODE_CALIBRATE_PROBES`, 200 by
-default) and keeps the noise floor 0.05 under it; the trigger gates are then clamped to
-that floor. That percentile describes
-the sampled pairs, not the namespace: it places no bound on how often search abstains
-for a function the sample did not draw, or for a query whose correct hit never enters
-the candidate set.
+it measured on its probe pairs (up to `LOOM_CODE_CALIBRATE_PROBES`, 200 by default, or
+the fixed corpus) and keeps the noise floor 0.05 under it; the trigger gates are then
+clamped to that floor. When the distractors' 90th percentile reaches the pairs' 75th,
+no cosine separates a right function from an unrelated one, so the cap is skipped and
+the calibration has no confidence scale. That percentile describes the probe pairs, not
+the namespace: it places no bound on how often search abstains for a function the
+sample did not draw, or for a query whose correct hit never enters the candidate set.
 
 Each search resolves thresholds in three tiers:
 

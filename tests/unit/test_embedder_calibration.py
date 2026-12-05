@@ -337,15 +337,23 @@ async def test_a_failed_pair_stops_the_rest_of_its_phase(monkeypatch) -> None:
 
 
 def test_the_answer_cap_moves_the_trigger_gates_with_the_floor() -> None:
-    answers = [0.40 + 0.01 * i for i in range(17)]  # p10 0.416, p75 0.52
-    r = ec.derive_thresholds(answers, answers, [0.60] * 20, embedder_model="m", cap_at_answers=True)
+    answers = [0.40 + 0.02 * i for i in range(17)]  # p10 0.432, p75 0.64
+    r = ec.derive_thresholds(answers, answers, [0.62] * 20, embedder_model="m", cap_at_answers=True)
     assert r.abstain_threshold == pytest.approx(r.question_fact_p10)
     assert r.noise_floor == pytest.approx(r.question_fact_p10 - 0.05)
     assert r.query_rewrite_threshold == pytest.approx(r.question_fact_p10)
     assert r.rerank_skip_above == pytest.approx(r.question_fact_p75)
-    # the memory derivation keeps the distractors' floor
-    uncapped = ec.derive_thresholds(answers, answers, [0.60] * 20, embedder_model="m")
-    assert uncapped.abstain_threshold == pytest.approx(0.67)
+    # the memory derivation keeps the distractors' floor, and its gates clamp to it
+    uncapped = ec.derive_thresholds(answers, answers, [0.62] * 20, embedder_model="m")
+    assert uncapped.abstain_threshold == pytest.approx(0.69)
+    assert uncapped.rerank_skip_above == pytest.approx(0.65)
+
+
+def test_the_answer_cap_leaves_distractors_over_most_answers_without_a_scale() -> None:
+    answers = [0.40 + 0.01 * i for i in range(17)]  # p75 0.52, under the distractors
+    r = ec.derive_thresholds(answers, answers, [0.60] * 20, embedder_model="m", cap_at_answers=True)
+    assert r.abstain_threshold == pytest.approx(0.67)
+    assert r.rerank_skip_above < r.abstain_threshold
 
 
 async def test_probe_failure_returns_none(monkeypatch) -> None:

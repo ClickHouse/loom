@@ -17,14 +17,19 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from annotated_types import Le
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.store.index import CodeRepo
+from server.settings.catalog import CodeSettings
 
 _HTTP_FIELD_BYTES = 128 * 1024
-# `server/settings/catalog.py` bounds code_calibrate_probes at 1000, and
-# `_namespace_probes` reads five documented functions per probe.
-_MAX_PROBES = 1000
+# The setting's ceiling, and the five documented functions `_namespace_probes` reads a probe.
+_MAX_PROBES = next(
+    bound.le
+    for bound in CodeSettings.model_fields["code_calibrate_probes"].metadata
+    if isinstance(bound, Le)
+)
 _DOCUMENTED = _MAX_PROBES * 5
 
 
@@ -51,9 +56,8 @@ class _BoundedCH:
                 f"{_HTTP_FIELD_BYTES}-byte http_max_field_value_size"
             )
         self.calls.append((sql, params))
-        limit = int(params["limit"])
         if "FROM loom.code_symbols" in sql:
-            return [{"symbol_id": s, "doc": d} for s, d in self.symbols[:limit]]
+            return [{"symbol_id": s, "doc": d} for s, d in self.symbols[: params["limit"]]]
         if "symbol_ids[1] IN" in sql:
             rows = [
                 {
@@ -64,11 +68,11 @@ class _BoundedCH:
                 }
                 for s in params["ids"]
             ]
-            return sorted(rows, key=lambda r: int(r["draw"]))[:limit]
+            return rows  # in id order: the merge sorts on the draw
         assert "context_text" in sql  # the pool read
         return [
             {"path": self.paths[s], "context_text": f"{self.paths[s]} · src/d · symbol {s}"}
-            for s, _ in self.symbols[:limit]
+            for s, _ in self.symbols[: params["limit"]]
         ]
 
 
