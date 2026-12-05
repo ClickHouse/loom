@@ -23,6 +23,19 @@ from tests.integration._skills import Space, folder
 
 ROUNDS = 20
 
+# `skill.save`, `skill.decide` and `skill.get` each draw one token from one bucket per
+# namespace, the limiter's `default` class: 50 tokens, refilled at 10 a second. A refused
+# request fails its test, so the two loops below are paced from those numbers.
+
+# Two readers at one fetch per 0.25 s each send at most 8 a second, under the refill of
+# 10, however long the publishes take. The test's 15 other requests (7 saves, 7 publishes,
+# the last fetch) and each reader's first fetch leave at least 50 - 17 = 33 tokens.
+FETCH_INTERVAL_S = 0.25
+
+# A round sends 4 requests (a save, the two decisions, a fetch). One round per 0.4 s is
+# the refill of 10 a second, so the bucket stays within one round of full.
+ROUND_INTERVAL_S = 0.4
+
 
 @pytest.fixture
 def space(control_plane_url: str) -> Space:
@@ -46,14 +59,17 @@ def test_a_fetch_during_a_publish_answers_one_revision_and_one_hash(space: Space
     answers: list[tuple[int, str, str]] = []
     stop = threading.Event()
 
-    def fetch() -> None:
-        while not stop.is_set():
+    def fetch(delay: float) -> None:
+        while not stop.wait(delay):
             got = space.ok("skill.get", viewer, name=name)
             assert got["found"], got
             answers.append((got["revision"], got["content_sha256"], got["content"]))
+            delay = FETCH_INTERVAL_S
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        readers = [pool.submit(fetch) for _ in range(2)]
+        # The second reader starts half an interval after the first, so the fetches are
+        # spread over the publishes.
+        readers = [pool.submit(fetch, FETCH_INTERVAL_S / 2 * n) for n in range(2)]
         try:
             for number in range(2, 8):
                 files = folder(name, f"Revision {number}.")
@@ -146,7 +162,9 @@ def _raced(
 def test_two_decisions_of_one_draft_leave_one_state(space: Space, ch_client: Any) -> None:
     publisher, rejecter = space.person("ann@example.test"), space.person("ben@example.test")
     author, viewer = space.token("sa:skill-author"), space.token("sa:skill-reader", "viewer")
+    started = time.monotonic()
     for round_ in range(ROUNDS):
+        time.sleep(max(0.0, started + round_ * ROUND_INTERVAL_S - time.monotonic()))
         name = space.name(f"race-{round_}")
         statuses = _raced(space, name, space.save(author, folder(name)), publisher, rejecter)
         rows = space.acts(ch_client, name)
