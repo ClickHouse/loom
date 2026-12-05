@@ -866,12 +866,12 @@ Retire a registered document source: its registry row goes inactive and its cred
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
 | `confirm` | `str` | required | Type the source name to confirm. |
-| `delete_documents` | `bool` | `False` | Retire a namespace source's documents (default keep); implied for mirrored sources. |
+| `delete_documents` | `bool` | `False` | Retire a namespace source's documents (default keep); implied for a mirrored source and for one assigned to a worker subject. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source (a worker source included) because its counts are withheld, and without `delete_documents` for a namespace source. |
+| `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
 
 ## `knowledge.source.rotate`
 
@@ -1105,6 +1105,66 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
 | `source_id` | `UUID \| None` | The new source's ID on `ok`. |
 | `name` | `str \| None` | The new source's name on `ok`. |
+
+## `knowledge.suites.get`
+
+One revision of a suite with its cases; the current one by default.
+
+`POST /v1/knowledge.suites.get` · MCP `loom_knowledge_suites_get` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite to read, by name. |
+| `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current one. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when the suite or the revision does not exist. |
+| `revision` | `int` | The revision read; 0 when it does not exist. |
+| `memory_keys` | `list[str]` | The exact memory keys the revision covers. |
+| `memory_key_prefixes` | `list[str]` | The prefixes of memory keys the revision covers. |
+| `cases` | `list[SuiteCase]` | The revision's cases, sorted by id. |
+| `written_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that published the revision. |
+| `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
+
+## `knowledge.suites.list`
+
+The current revision of every suite of the namespace, with no case text or id.
+
+`POST /v1/knowledge.suites.list` · MCP `loom_knowledge_suites_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `suites` | `list[_SuiteHead]` | The current revision of every suite of the namespace, by name; no case text or id. |
+
+## `knowledge.suites.publish`
+
+Publish one frozen revision of a namespace's regression suite: the memory keys and key prefixes it covers, and the cases a change to those keys must not break.
+
+`POST /v1/knowledge.suites.publish` · MCP `loom_knowledge_suites_publish` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite's name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters. |
+| `expected_revision` | `int` | required | The revision this document was made from; 0 creates the suite. |
+| `memory_keys` | `list[str]` | required | Exact memory keys the suite covers, at most 200. |
+| `memory_key_prefixes` | `list[str]` | required | Prefixes of memory keys the suite covers, at most 50. |
+| `cases` | `list[SuiteCase]` | required | The whole set of cases of the new revision, at most 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `written` | `bool` | True when this call wrote a new revision. |
+| `conflict` | `bool` | True when the suite moved past `expected_revision` and this document differs from its current one: nothing was written. |
+| `revision` | `int` | The suite's current revision after the call, which the next publish passes as `expected_revision`. |
 
 ## `knowledge.synthesize`
 

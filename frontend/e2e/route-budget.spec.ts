@@ -24,6 +24,7 @@ const ROUTES: Array<[string, string]> = [
   ["Repositories", "/repositories"],
   ["Flow", "/flow"],
   ["Library", "/library"],
+  ["Skills", "/skills"],
   ["Conversations", "/conversations"],
   ["Graph", "/graph"],
   ["Namespaces in your org", "/spaces"],

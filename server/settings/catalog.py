@@ -2629,8 +2629,12 @@ class KnowledgeSettings(BaseModel):
     # in the collection's mirror. Turn it on only once every replica runs a build that has it.
     knowledge_source_worker_copies_enabled: bool = False
     # Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise
-    # it only with each worker's `concurrent_per_org` at least this plus room for live reads.
+    # it only with each worker's `concurrent_per_org` at least this times
+    # `knowledge_source_worker_turn_concurrency` plus room for live reads.
     knowledge_source_worker_copy_concurrency: int = Field(default=1, ge=1, le=16)
+    # Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs
+    # them one at a time. Up to this times the copy concurrency requests reach one worker.
+    knowledge_source_worker_turn_concurrency: int = Field(default=1, ge=1, le=16)
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
@@ -2851,6 +2855,11 @@ class McpSettings(BaseModel):
     # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window
     # would close runs a process still treats as open.
     mcp_session_run_idle_seconds: int = Field(default=1800, ge=60)
+    # Seconds without a request naming it after which the mcp_session_run_sweep worker
+    # closes a run a client opened with `run.begin` and never completed (outcome `none`,
+    # its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`:
+    # a closed session run re-opens on its next call, a client's does not.
+    run_idle_close_seconds: int = Field(default=14400, ge=0)
     # A rate-limited tool call waits out its Retry-After once and re-checks
     # before returning RATE_LIMITED (MCP clients don't retry). This is the
     # longest Retry-After, seconds, that one retry waits out; a longer hint is
@@ -2878,7 +2887,8 @@ class MemorySettings(BaseModel):
     """The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, workers."""
 
     # ---- governed definitions ----
-    # Most shared definitions a namespace holds; a promotion past it is refused
+    # Most shared definitions a namespace holds; a promotion past it is refused. Also how
+    # many definitions memory.definitions.disputes compares, the first by key
     # (docs/concepts/identities-and-namespaces.md).
     memory_shared_definitions_max: Annotated[int, LIVE] = Field(default=500, ge=1)
     # How much longer memory.search waits for its term leg once the other legs are done;
@@ -3401,6 +3411,15 @@ class MemorySettings(BaseModel):
     # alone decides.
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
+    # ---- curator ----
+    # The deployment's switch for the curator's scheduled pass, which records what
+    # curator.status counts in each namespace whose curator mode is not `off`. Off, no
+    # namespace's mode runs a pass.
+    curator_enabled: bool = False
+    # Seconds between two passes of one namespace (at least 3600). The worker checks every
+    # 300 s which namespaces are due.
+    curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
+
     # ---- memory chunks ----
     # Max ~800-char verbatim chunks one set_from_messages call writes (512 ≈
     # 400K chars; agent transcripts run ~190K chars a session at the median).
@@ -3458,7 +3477,8 @@ class MemorySettings(BaseModel):
     memory_proposals_policy_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # A listing reads at most this many proposals before `only` / `limit` — the graded
     # counts are read for all of them; a namespace holding more on trial than this is a
-    # queue nobody is deciding, not a page.
+    # queue nobody is deciding, not a page. A decision whose keys hold more pending
+    # proposals than this is refused with a 422.
     memory_proposals_scan_cap: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
     # read leg.
@@ -4407,7 +4427,7 @@ class NamespaceSettings(BaseModel):
     # rather than into it, the code plane (registers `kind = 'code'` itself),
     # and the operator planes.
     namespace_autoregister_skip_prefixes: str = (
-        "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure."
+        "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
     # Comma-separated name prefixes of throwaway harness namespaces: stamped
     # `kind = 'bench'` by `namespace.register` (when no kind is given) and
@@ -6037,8 +6057,8 @@ class TaskSettings(BaseModel):
     task_webhook_deliver_idle_interval_seconds: int = 30
     # Events one notice carries at most.
     task_webhook_batch_limit: Annotated[int, LIVE] = Field(default=200, ge=1)
-    # Seconds between passes of the always-on sweep that closes the runs of
-    # idle MCP sessions.
+    # Seconds between passes of the always-on sweep that closes idle runs: an
+    # MCP session's, and a run its client opened and never completed.
     mcp_session_run_sweep_interval_seconds: int = Field(default=60, ge=1)
 
     # ---- run completion ----
@@ -6046,8 +6066,8 @@ class TaskSettings(BaseModel):
     # say: keep = nothing; demote = scale confidence by the expiry demote
     # factor now; expire = expires_at now + memory_run_complete_expire_days
     # with on_expire=demote. Pinned, verified, promoted, locked, episodic and
-    # reflection rows are always kept, and so is everything an MCP session's
-    # implicit run wrote when the transport closes it.
+    # reflection rows are always kept, and so is everything a run wrote when
+    # the server closes it: an MCP session's implicit run, and a run closed as idle.
     memory_run_complete_retain: Literal["keep", "demote", "expire"] = "keep"
     # Days until expiry for `memory_run_complete_retain = expire`.
     memory_run_complete_expire_days: int = 7
@@ -6659,6 +6679,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query_history.list": 250,
     "knowledge.query_history.remove": 1000,
     "knowledge.gaps.list": 300,
+    # A publish takes the claim on the namespace's suites, reads every suite's current
+    # selection and this suite's cases, and inserts one row; a read is one aggregate over
+    # the namespace's rows, and a get also checks its cases' origin runs in one read.
+    "knowledge.suites.publish": 800,
+    "knowledge.suites.get": 400,
+    "knowledge.suites.list": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
@@ -6749,6 +6775,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.dedup_list": 300,
     # 1-2 ALTER UPDATEs; mutations_sync=2.
     "memory.dedup_resolve": 400,
+    # A namespace at four times the ceiling of 500 definitions of 4 KB: one locate over
+    # key columns and the names of the first 501, then the heads of those that share a
+    # name (p99 498 ms on one busy server; 933 ms when each definition holds 64 KB).
+    "memory.definitions.disputes": 500,
     # A namespace at the ceiling of 500 definitions: one shared read, one bulk head read
     # and a grade of each value (p95 225 ms on one server).
     "memory.definitions.list": 400,
@@ -6971,9 +7001,29 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,
-    # No statement: the built-in skills are files of the image, read once per process.
+    # The claim on the namespace's skills, one read of the name's rows without text, one
+    # waited audit insert, one waited insert, and a mutation that is queued, not waited
+    # for, behind one read of the mutation queue.
+    "skill.delete": 600,
+    # The built-in skills are files of the image, read once per process. A namespace's
+    # skill is one read of its rows without text and one of a revision's text; a listing
+    # is one read of the fan-out's rows without text.
     "skill.get": 200,
     "skill.list": 200,
+    # The package check (at most 400,000 bytes of text, off the event loop), the claim
+    # on the namespace's skills, two reads and one waited insert.
+    "skill.save": 600,
+    # The fleet read, the target's rows, then for an item put under stewardship the
+    # namespace's state and one head, the steward's grant, one insert and the read back:
+    # about ten statements.
+    "stewardship.assign": 800,
+    # The target's rows, one head, the steward's grant.
+    "stewardship.get": 300,
+    # The namespace's state in one statement, then the head of every item (two FINAL
+    # reads that probe each listed key in every part, the second hashing every value)
+    # and one grant read. At 500 items (`MAX_ITEMS`) of 1 KiB the four statements took
+    # about 100 ms in ClickHouse; a value may be 16 KiB.
+    "stewardship.list": 1500,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,
@@ -7070,6 +7120,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
     "knowledge.citations.check": {"bulk": 750},
+    # "assigned": a source assigned to a worker subject, whose copies the request retires
+    # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
+    # hand and one count. Not measured.
+    "knowledge.source.remove": {"assigned": 25000},
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).

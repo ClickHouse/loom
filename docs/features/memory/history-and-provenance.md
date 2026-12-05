@@ -59,6 +59,48 @@ reverse an automatic tombstone within 14 days when no permanent refusal exists. 
 `memory.get`, `memory.search` and `memory.ask`
 ([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
 
+### Bringing an earlier version back
+
+An earlier version comes back as a new version on top of the current one. No version is
+removed or rewritten: the history then holds the text that was wrong, the versions
+around it and the restore. It takes two calls: read the versions, then revise the row by
+its id with the chosen `value` and the newest version's `content_sha256` as
+`if_match_sha256`. A row written with a `char_limit` takes a third: a version does not
+carry the cap, so `memory.get` reads it and the revision passes it back.
+
+```python
+from loom import Agent
+
+async with Agent(org="acme", namespace="support", agent="auditor") as agent:
+    versions = await agent.memory.history("customer/4812/plan", agent_id="*")
+    head, earlier = versions[0], versions[2]
+    # Needed only for a row written with a char_limit.
+    row = await agent.memory.get("customer/4812/plan", agent_id=head["agent"])
+    await agent.memory.update_by_id(
+        head["memory_id"],
+        earlier["value"],
+        if_match_sha256=head["content_sha256"],
+        char_limit=row.get("char_limit"),
+    )
+```
+
+`memory.update_by_id` changes the value alone: the row keeps its tags, pin, files and
+expiry. It writes `char_limit` as the call gives it, so a revision that leaves it out
+removes the row's cap. The write is refused where any revision is:
+
+- a row that changed since the read answers 409 `PRECONDITION_FAILED` and writes nothing;
+- a `read_only` lock answers 423 `LOCKED`, and an expired row 409 `EXPIRED`;
+- a row deleted since the read answers `updated: false`, and so does an id that two
+  namespaces the caller can write both hold (a namespace restored from a snapshot keeps
+  the memory ids): `memory.update` revises that row by its key.
+
+A redacted version holds no value to bring back. A namespace's guide is restored the same
+way: read the earlier revision with `namespace.guide_get` and its `revision`, then save
+its `content` with `namespace.guide_set` and the current revision as `expected_revision`
+([a namespace's guide](../namespaces-and-sharing.md#a-namespaces-guide)). The dashboard
+makes both pairs of calls from a memory's and a guide's **History**
+([the pages](../dashboard.md#the-pages)).
+
 ## Who wrote it: actor and source class
 
 The server stamps `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
@@ -240,6 +282,75 @@ holds data or grants, unless the caller already administers it) or one the calle
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
+
+## Stewardship
+
+A shared memory can have a steward: the account or group that answers for it, and an
+interval in days at which it is reviewed. A namespace admin assigns one, and every
+viewer reads who maintains what. A state says whether a memory's review is current; it
+changes nothing about how the memory is served, ranked or expired.
+
+| Operation            | Role   | Answers                                                                             |
+| -------------------- | ------ | ----------------------------------------------------------------------------------- |
+| `stewardship.assign` | admin  | Name the steward and the interval of a shared memory, or the namespace's fallback.  |
+| `stewardship.list`   | viewer | The namespace's items under stewardship, those needing attention first, and counts. |
+| `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                  |
+
+```bash
+loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossary/sla \
+  agent=<agent> steward=ana@example.com review_every_days:=90
+loom call stewardship.list namespace=<ns>
+```
+
+A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
+the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the
+caller's own agent on a call that leaves `agent` out, which names another row, and an
+assignment of a key that agent does not hold answers 404. The namespace target is one
+row whatever `agent` the call carries.
+
+A steward is a Loom account that holds a direct grant of writer or above on the
+namespace, or `group:<id>` of a live group with a member. A role carried only by a token
+is not a grant: give the account one with `grants.create` first. `target_kind=namespace`
+names the fallback steward, a person who answers for every item whose own steward cannot
+act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
+item. A namespace holds at most 500 items under stewardship.
+
+Each item carries a `state`, the first of these that holds, and a `problem` when its
+steward cannot act:
+
+| `state`                | Meaning                                                     |
+| ---------------------- | ----------------------------------------------------------- |
+| `missing`              | The memory has no head a steward can review.                |
+| `never_reviewed`       | Nobody has reviewed it.                                     |
+| `out_of_date`          | The memory changed after its newest review.                 |
+| `correction_requested` | The newest review asked for a correction.                   |
+| `needs_evidence`       | The newest review asked for evidence.                       |
+| `overdue`              | The interval has passed since the newest confirming review. |
+| `due`                  | The interval passes within 14 days.                         |
+| `current`              | Reviewed, unchanged and inside the interval.                |
+
+| `problem`          | Meaning                                                                |
+| ------------------ | ---------------------------------------------------------------------- |
+| `unassigned`       | The item has no steward.                                               |
+| `steward_revoked`  | The steward can no longer sign in.                                     |
+| `steward_no_grant` | The steward holds no direct grant of writer or above on the namespace. |
+| `group_inactive`   | The steward is a group that no longer exists or has no member.         |
+
+`responsible` names who should act: the steward, or the fallback steward when the
+steward is a group or has a problem. `stewardship.list` takes `state`, `problems_only`
+and `mine` (the items the caller is responsible for) as filters; its `counts` cover
+every item whatever the filters.
+
+An item reads `missing` when its memory was deleted or renamed, was superseded,
+rejected or left as a proposal, is a duplicate of another row, is of high sensitivity,
+or is longer than 16,384 bytes; store a longer text as a document. A rename detaches the
+steward, because the assignment names the key: assign the steward to the renamed key and
+end the old item. No operation records a review, so an item with a reviewable head reads
+`never_reviewed`.
+
+The three operations are not MCP tools of the default listings; call them by name through
+`loom_op`. How the state is derived, and what erasure removes, is in
+[stewardship](../../architecture/stewardship.md).
 
 ## The audit log
 

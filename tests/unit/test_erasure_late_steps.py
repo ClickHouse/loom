@@ -124,6 +124,8 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
             ["loom.learnings_supporters", "loom.learnings_queue"],
         ),
         (ledger_steps.delete_namespace_guides_by_namespace, ["loom.namespace_guides"]),
+        (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
+        (ledger_steps.delete_knowledge_suites_by_namespace, ["loom.knowledge_suites"]),
         (ledger_steps.delete_consolidation_runs_by_namespace, ["loom.consolidation_runs"]),
         (ledger_steps.delete_projection_failures_by_namespace, ["loom.memory_projection_failures"]),
     ],

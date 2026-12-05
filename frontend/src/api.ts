@@ -646,6 +646,10 @@ export interface MemoryById {
   content_sha256?: string;
   memory_id: string;
   namespace: string;
+  /** The identity that holds the row under its key; a read by key names all three. */
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
   memory_key: string;
   value: unknown;
   version: number | null;
@@ -1492,6 +1496,8 @@ export interface GuideRevision {
   note: string;
   updated_by: string;
   updated_at: string;
+  /** Length of the revision's text; 0 for one that cleared the guide. */
+  chars: number;
 }
 
 export const GUIDE_HISTORY_LIMIT = 50;
@@ -1530,12 +1536,15 @@ export interface GuideSaveResult {
   current: NamespaceGuide | null;
 }
 
+/** The current guide, or the past `revision` asked for: `found` is false for one that
+ *  cleared the guide or is not recorded. */
 export async function getNamespaceGuide(
   org: string,
   namespace: string,
-  opts: RequestOpts = {},
+  opts: { revision?: number } & RequestOpts = {},
 ): Promise<NamespaceGuide> {
-  return post<NamespaceGuide>("/v1/namespace.guide_get", { org, namespace }, opts.signal);
+  const body = { org, namespace, ...(opts.revision ? { revision: opts.revision } : {}) };
+  return post<NamespaceGuide>("/v1/namespace.guide_get", body, opts.signal);
 }
 
 export async function saveNamespaceGuide(
@@ -1686,3 +1695,4 @@ export * from "./api/runs";
 export * from "./api/facts";
 export * from "./api/tracker";
 export * from "./api/assistant";
+export * from "./api/skills";

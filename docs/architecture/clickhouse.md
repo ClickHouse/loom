@@ -682,6 +682,16 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   `loom.documents` row it wrote (by its `version`), so the purge leaves no copy of the
   content.
 
+- **`skill.delete`** removes the text an administrator asked to remove with one
+  `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows
+  below the `delete` row it wrote first (`server/identity/store/skills.py`). The statement
+  runs with `mutations_sync = 0` and is not waited on: reads stop answering the text at
+  the `delete` row, not at the mutation. A repeat of the call issues it again only when
+  rows are left and `system.mutations` holds no unfinished mutation of the same command.
+  The mutation rewrites each part that holds a removed row, so its cost follows the
+  table's size, and the op's rate class bounds how many a namespace queues
+  ([what a delete costs](skills.md#a-delete)).
+
 - **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
   `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of
   targets, with per-row values as parallel arrays through `transform()`
@@ -941,7 +951,9 @@ serializes every insert into a table), so a read on one replica can still miss a
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
 attempt recounts, the single signing-key retire, `task.create`'s idempotency key (a
 retry finds the task the first call stored), the single `code.coverage.ready` event, the
-document bucket's walk and user erasure, a knowledge delete's read after a restore and,
+document bucket's walk and user erasure, a skill save's compare-and-set and
+per-namespace bounds ([skill packages](skills.md#a-save)), a knowledge delete's read
+after a restore and,
 under the Postgres authority, three more: the read that drops a knowledge head
 ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
 ([storage authority](storage-authority.md#knowledge-documents)) and the originals
@@ -950,7 +962,8 @@ sweep's ClickHouse read after its read of the unpublished commits
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads` or `loom.documents` has more than one.
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents` or `loom.skills` has more
+than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

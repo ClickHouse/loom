@@ -914,7 +914,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `SOURCE_MANAGED_BY_REGISTRANT`
 
-Raised in `server/knowledge/app/assigned_sources.py`.
+Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sources.py`.
 
 #### `SOURCE_NOT_FOUND`
 
@@ -931,6 +931,10 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 #### `SOURCE_REPLACED`
 
 HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one. Category `input`, retryable: no.
+
+#### `SOURCE_RETIRING`
+
+HTTP 409, raised as `server.core.errors.SourceRetiringError`. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet. Category `input`, retryable: no.
 
 #### `SOURCE_TAGS_LOCKED`
 

@@ -31,6 +31,7 @@ import {
   proposeRevision,
   type RevisionSuggestion,
 } from "../../api";
+import { CuratorPanel } from "./Curator";
 import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
@@ -66,11 +67,23 @@ import { PageContainer } from "../../layout/PageContainer";
  *   - Proposals:   facts on trial, accepted or rejected by hand
  *   - Duplicates:  the dedup worker's pairs, memories and documents, and the repairs
  *                  (admin only; every other role sees what it needs)
- *   - Definitions: the shared definitions, each with whether it is governed (admin only;
+ *   - Definitions: the names whose definitions differ (a viewer's read), then the shared
+ *                  definitions, each with whether it is governed (admin only; every
+ *                  other role sees what it needs)
+ *   - Curator:     what in the namespace needs a person: the proposal queue in counts, the
+ *                  facts to look at again, the startup budget and the pins (admin only;
  *                  every other role sees what it needs)
  */
 
-type QueueTab = "conflicts" | "learnings" | "auto" | "exceptions" | "proposals" | "duplicates" | "definitions";
+type QueueTab =
+  | "conflicts"
+  | "learnings"
+  | "auto"
+  | "exceptions"
+  | "proposals"
+  | "duplicates"
+  | "definitions"
+  | "curator";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
@@ -80,6 +93,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   proposals: "Proposals",
   duplicates: "Duplicates",
   definitions: "Definitions",
+  curator: "Curator",
 };
 
 function isQueueTab(v: string | null): v is QueueTab {
@@ -138,7 +152,8 @@ export function ReviewQueue() {
   // Shown to every role; one that cannot read them sees what it needs, and nothing is read.
   // No probe: the tab reads when it opens, so the page costs no read for them.
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
-  // Shown to every role; one below admin sees what it needs, and nothing is read.
+  // Shown to every role. One below admin sees what the shared list needs, and the list is
+  // not read; the panel reads the names whose definitions differ for a viewer and up.
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
@@ -177,6 +192,7 @@ export function ReviewQueue() {
     proposals: true,
     duplicates: true,
     definitions: true,
+    curator: true,
   };
   // A tab the address asks for is held while the probe that offers it is unanswered.
   const pending: Record<QueueTab, boolean> = {
@@ -187,6 +203,7 @@ export function ReviewQueue() {
     proposals: false,
     duplicates: false,
     definitions: false,
+    curator: false,
   };
   const tabOffered = offered[tab];
   const tabPending = pending[tab];
@@ -307,6 +324,9 @@ export function ReviewQueue() {
           <TabTrigger value="definitions" icon="book">
             {QUEUE_TABS.definitions}
           </TabTrigger>
+          <TabTrigger value="curator" icon="light-bulb">
+            {QUEUE_TABS.curator}
+          </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
           <ConflictsPanel onCount={settle} />
@@ -355,6 +375,12 @@ export function ReviewQueue() {
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
           <DefinitionsPanel key={scopeKey} listReason={definitionsReason} />
+        </Tabs.Content>
+        <Tabs.Content value="curator">
+          {/* Keyed by namespace: another namespace's findings are a new panel. Shown to every
+              role: the panel reads for a role that reaches the report, and tells any other
+              what it needs. It reads each time the tab opens. */}
+          <CuratorPanel key={scopeKey} />
         </Tabs.Content>
       </Tabs>
     </PageContainer>
@@ -820,7 +846,9 @@ const isAgentRule = (r: LearningEntry) => r.source_kind === "assistant_turn";
 const SOURCE_LABEL: Record<string, string> = {
   assistant_turn: "A bot's rule about itself",
   conversation_seeder: "Seen in conversations",
+  knowledge_gap: "Drafted from a knowledge gap",
   memory_supporters: "Backed by several writers",
+  query_history: "Drafted from query history",
 };
 const sourceLabel = (r: LearningEntry) => SOURCE_LABEL[r.source_kind || "memory_supporters"] ?? r.source_kind;
 

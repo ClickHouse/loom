@@ -214,6 +214,17 @@ describe("Runs page", () => {
     expect(within(dialog).queryByText(/inferred from a connection/)).toBeNull();
   });
 
+  it("the replay of a hollow run the sweep closed does not say its agent completed it", async () => {
+    listRuns.mockResolvedValue([row({ metadata: { closed_by: "idle" }, duration_ms: 1 })]);
+    render(<Runs />);
+    fireEvent.click(await screen.findByText("Show runs with no memory activity"));
+    fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByText(/the agent started it and never completed it, naming nothing/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Idle-closed")).toBeInTheDocument();
+  });
+
   it("a replay that could not load says why", async () => {
     listRuns.mockResolvedValue([row()]);
     getRun.mockRejectedValue(new Error("the run store did not answer"));

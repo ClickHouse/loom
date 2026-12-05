@@ -222,8 +222,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's keep-alive on memories it relies on; the memory drawer changes an "
             "expiry with memory.set, which audits the change"
         ),
-        "memory.update": "the memory drawer saves an edit with memory.set",
-        "memory.update_by_id": "the memory drawer saves an edit with memory.set",
+        "memory.update": (
+            "the memory drawer saves an edit with memory.set and brings an earlier version "
+            "back with memory.update_by_id, by the id it holds"
+        ),
         "namespace.list": (
             "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
         ),
@@ -241,10 +243,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "search.query": (
             "each page searches its own plane: Memories memory.search, the Library "
             "knowledge.search, Conversations conversation.search"
-        ),
-        "curator.status": (
-            "read from the command line with `loom curator status`; the Review queue lists "
-            "proposals with memory.proposals and conflicts with conflicts.list"
         ),
         "assistant.ask": (
             "the assistant for agents and scripts, one whole answer; the Assistant page's "
@@ -283,9 +281,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
-        "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
-        "skill.get": "Experimental skills library; the dashboard has no Skills page yet",
-        "skill.list": "Experimental skills library; the dashboard has no Skills page yet",
+        "knowledge.suites.get": "the dashboard has no regression suites view yet",
+        "knowledge.suites.list": "the dashboard has no regression suites view yet",
+        "knowledge.suites.publish": "the dashboard has no regression suites view yet",
+        "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
+        "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
+        "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
     # ---- copy rules
     dict.fromkeys(

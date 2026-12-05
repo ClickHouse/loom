@@ -323,6 +323,16 @@ def _check_content(path: str, text: str, notes: _Notes) -> None:
             notes.find(code, path, _line_of(text, m.start()), rule)
 
 
+def label_fault(text: str) -> str:
+    """The content rule a short text saved beside a package (a note, a source) breaks:
+    `hidden_text` or `secret`, as a file's text is refused; empty when neither."""
+    if _HIDDEN.search(text):
+        return "hidden_text"
+    if detect_sensitivity(text) == HIGH:
+        return "secret"
+    return ""
+
+
 _CONTROL_RULE = (
     "a control character other than tab, line feed and a carriage return before a line "
     "feed, or half of a surrogate pair"

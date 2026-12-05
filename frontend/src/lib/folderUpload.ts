@@ -28,7 +28,7 @@ export const MAX_DEPTH = 8;
 export const MAX_FOLDERS = 100;
 
 /** Folders never read into: what an operating system or a tool keeps beside the files. */
-function hiddenFolder(name: string): boolean {
+export function hiddenFolder(name: string): boolean {
   return name.startsWith(".") || name === "__MACOSX";
 }
 

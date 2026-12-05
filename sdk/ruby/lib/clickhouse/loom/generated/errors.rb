@@ -900,6 +900,11 @@ module ClickHouse
       CODE = "SOURCE_REPLACED"
     end
 
+    # `SOURCE_RETIRING`: HTTP 409. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet.
+    class SourceRetiring < Error
+      CODE = "SOURCE_RETIRING"
+    end
+
     # `SOURCE_TAGS_LOCKED`: Server code
     class SourceTagsLocked < Error
       CODE = "SOURCE_TAGS_LOCKED"
@@ -1015,7 +1020,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (202 codes); a code not
+    # The Error subclass for each server code (203 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1197,6 +1202,7 @@ module ClickHouse
       "SOURCE_NOT_SERVED" => SourceNotServed,
       "SOURCE_QUOTA" => SourceQuota,
       "SOURCE_REPLACED" => SourceReplaced,
+      "SOURCE_RETIRING" => SourceRetiring,
       "SOURCE_TAGS_LOCKED" => SourceTagsLocked,
       "SOURCE_UNREACHABLE" => SourceUnreachable,
       "SOURCE_WORKER_NAMESPACE" => SourceWorkerNamespace,

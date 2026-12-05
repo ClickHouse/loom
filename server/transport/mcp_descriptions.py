@@ -559,12 +559,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.apply": (
         "WHAT: One change over many EXISTING memories, previewed first; it "
         "never creates one (save facts with memory.set, one per fact). target names "
-        "exactly one of keys | filter (tags_any/tags_all, memory_type, "
-        "key_prefix, created_before/after, confidence_lte, source_trace) | "
-        "search {query}; limit is required for filter/search; action is "
-        "delete | expire | lock | label | demote with its block (expire "
-        "{ttl_seconds|until, on_expire}, lock {mode}, label {tags, mode "
-        "add|replace|remove}, demote {confidence_factor | confidence_delta}); "
+        "exactly one of keys | filter | search; limit is required for filter/search; "
+        "action is delete | expire | lock | label | demote with its matching block; "
         "reason is required. dry_run defaults to TRUE and lists every row it "
         "would touch (would_apply / refused); call again with dry_run=false "
         "to write. A locked row comes back as status 'refused', never an "
@@ -938,9 +934,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
     ),
     "memory.proposal_decide": (
-        "Accept (→ active, served by default) or reject a list of proposals. "
-        "Only rows still `proposed` change; each decision is a new version "
-        "with an audit row."
+        "Accept (→ active, served by default) or reject one pending proposal "
+        "per key. `approved_sha256` maps each key to the `content_sha256` of "
+        "the text that was read (memory.get_by_id to accept; that or "
+        "memory.proposals to reject); a key without it stays undecided. Only "
+        "a human administrator who did not propose a row accepts it. Each "
+        "result has a `code` and the `memory_id` judged; each decision is a "
+        "new version with an audit row."
     ),
     "run.get": (
         "Replay one run: goal, status, final response, the memories it relied "
@@ -1593,9 +1593,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.review_brief": (
         "A merged PR's review brief, built once at merge and read as a "
         "point. `verdict` answers first: gaps (`verdict_causes` names each) "
-        "| no_source_change | nothing_to_check | covered_no_gaps, each only "
+        "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
+        "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
-        "(`verdict_causes` names each check that did not). "
+        "(`verdict_causes` names each check that did not, and "
+        "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
         "test_only | no_src | src), symbols (touched functions with hop-1 "
         "callers and fan-in; the registrations, factories, constructors and "

@@ -7,7 +7,7 @@ import { Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui
 import { errorLine } from "../lib/errorWords";
 import { fmtInt, listTimeTitle } from "../lib/format";
 import { useStore } from "../lib/state";
-import { isOpAbsent } from "../lib/trackerSources";
+import { isOpAbsent } from "../lib/opAbsent";
 import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { versionTime } from "../lib/versionTime";
 
