@@ -125,18 +125,42 @@ const STATUS_META: Record<RunStatus, { label: string; state: BadgeState; icon: I
   cancelled: { label: "Cancelled", state: "warning", icon: "line-in-circle" },
 };
 
-function StatusBadge({ status, inferred }: { status: RunStatus; inferred?: boolean }) {
-  // An implicit run's "completed" only means the connection went idle, not
-  // that the task succeeded — render it neutral, not green.
-  const idleClosed = inferred && status === "completed";
-  const meta = idleClosed ? STATUS_META.active : STATUS_META[status] || STATUS_META.active;
-  if (!idleClosed) return <Badge text={meta.label} state={meta.state} size="sm" />;
-  return (
-    <TipBadge
-      text="Idle-closed"
-      tip="Loom inferred this run from a connection and closed it when the connection went idle; the agent reported no outcome"
-    />
-  );
+function StatusBadge({
+  status,
+  inferred,
+  idleClosed,
+}: {
+  status: RunStatus;
+  inferred?: boolean;
+  idleClosed?: boolean;
+}) {
+  // A "completed" Loom wrote itself says the run went quiet, not that the task
+  // succeeded — render it neutral, not green. `inferred`: an implicit run whose
+  // connection went idle. `idleClosed`: a run its agent opened and never completed.
+  if (status === "completed" && inferred) {
+    return (
+      <TipBadge
+        text="Idle-closed"
+        tip="Loom inferred this run from a connection and closed it when the connection went idle; the agent reported no outcome"
+      />
+    );
+  }
+  if (status === "completed" && idleClosed) {
+    return (
+      <TipBadge
+        text="Idle-closed"
+        tip="No request named this run for the idle window, so Loom closed it. The agent reported no outcome."
+      />
+    );
+  }
+  const meta = STATUS_META[status] || STATUS_META.active;
+  return <Badge text={meta.label} state={meta.state} size="sm" />;
+}
+
+/** Whether the run's close is the server's, written once no request had named the
+ *  run for the idle window (`metadata.closed_by`). */
+function closedOnIdle(m: Record<string, unknown> | undefined): boolean {
+  return Boolean(m && m.closed_by === "idle");
 }
 
 /** A neutral badge whose tooltip carries the detail; the wrapper takes focus so keyboard
@@ -412,7 +436,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
           </div>
         ),
       },
-      { label: <StatusBadge status={r.status} inferred={inferred} /> },
+      { label: <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} /> },
       { label: displayAgent(r.agent) },
       { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
       { label: <span className={NUMERIC}>{(r.memories_written ?? []).length}</span> },
@@ -487,7 +511,7 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                   {r.goal || "(no goal)"}
                 </button>
                 <span className="list-row-control shrink-0">
-                  <StatusBadge status={r.status} inferred={inferred} />
+                  <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} />
                 </span>
               </div>
               <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
@@ -1112,7 +1136,11 @@ export function Runs() {
         </div>
         {open && (
           <div className="text-xs text-text-muted mt-1 mb-4 flex items-center gap-2 flex-wrap">
-            <StatusBadge status={open.status} inferred={metaBool(open.metadata, "implicit")} />
+            <StatusBadge
+              status={open.status}
+              inferred={metaBool(open.metadata, "implicit")}
+              idleClosed={closedOnIdle(open.metadata)}
+            />
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
               <>
@@ -1151,8 +1179,10 @@ export function Runs() {
             <Alert
               state="neutral"
               size="small"
-              text={`This run reported no memory activity: the agent started it and completed it${
-                open.duration_ms > 0 ? ` ${fmtDuration(open.duration_ms)} later` : ""
+              text={`This run reported no memory activity: the agent started it and ${
+                closedOnIdle(open.metadata)
+                  ? "never completed it"
+                  : `completed it${open.duration_ms > 0 ? ` ${fmtDuration(open.duration_ms)} later` : ""}`
               }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
