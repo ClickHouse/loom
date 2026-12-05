@@ -29,7 +29,14 @@ export async function listSkills(
 ): Promise<SkillListResponse> {
   return post<SkillListResponse>(
     "/v1/skill.list",
-    { org: id.org, namespace: id.namespace, kind: opts.kind ?? "all", query: opts.query ?? "" },
+    {
+      org: id.org,
+      namespace: id.namespace,
+      // The picked namespace alone: the op's default also reads the caller's others.
+      namespace_scope: "this",
+      kind: opts.kind ?? "all",
+      query: opts.query ?? "",
+    },
     opts.signal,
   );
 }

@@ -62,7 +62,7 @@ A collection holds no skill: `skill.save` refuses one.
 
 The three reads need `viewer` on the namespace the call names, also for a built-in skill, and `skill.save` needs `writer`: a caller outside the namespace is refused as on any op. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the four as tools; `loom_op` calls them by name. Every generated SDK carries them, at the same names. The [status page](../reference/status.md) gives their maturity.
 
-The dashboard's [Skills page](dashboard.md#skills) lists the skills under the namespace the header selects, opens a built-in skill on its own page, and checks a folder picked in the browser.
+The dashboard's [Skills page](dashboard.md#skills) lists the skills the server holds, never a namespace's draft, opens a built-in skill on its own page, and checks a folder picked in the browser.
 
 ## List the skills
 
