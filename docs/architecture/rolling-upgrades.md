@@ -1210,7 +1210,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     at exactly the manifest's paths — a row whose path the tree does not hold, or whose blob
     differs, is another commit's file, and a tree path with no live row is one the index
     declines to hold (the denylist, a binary, a path outside the configured prefixes, a
-    submodule), so a settled partial index does not read as a publish. The version count
+    submodule), so a settled partial index does not read as a publish. A deleted file has
+    no live row to compare, so a tombstone stamped after the head's row was written counts
+    as another commit's whatever version its writer gave it. The version count
     over the three tables stays as the cheap first exclusion; it is not the fence, because a
     previous build whose clock trails the head's is invisible to it. Without the mirror, the
     two git legs are left out and the digest and head checks stand.
