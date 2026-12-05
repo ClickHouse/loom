@@ -342,9 +342,9 @@ class _Turn:
         content = due and self.run.left > 0
         if due and not content:
             # Out of the document bound: the copy waits for a pass with room, which the
-            # turn says; a stored copy can still have its access checked.
+            # turn says; a stored copy still has its access checked when that is due.
             self.result.mark(sync.TurnMark.PASS_BOUND)
-            if not copy.stored:
+            if not copy.stored or not copy.check_due(now):
                 return True
         asked = datetime.now(UTC)
         try:

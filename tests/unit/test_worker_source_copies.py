@@ -440,6 +440,17 @@ async def test_a_refresh_the_document_bound_holds_back_says_so(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_held_back_refresh_with_fresh_access_sends_nothing(world) -> None:
+    # Due for its refresh but confirmed lately: the turn waits for room without a check.
+    world.src = _source(mode="selected_refresh", interval_seconds=600)
+    world.stored = {_uri(i) for i in _IDS}
+    now = datetime.now(UTC)
+    detail = _detail(now - timedelta(seconds=60), copied=now - timedelta(seconds=2000))
+    result, _ = await world.turn(detail, left=0)
+    assert world.worker.calls == [] and source_sync.TurnMark.PASS_BOUND in result.marks
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost", ["directory", "writer", "routes"])
 async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lost) -> None:
     world.stored = {_uri(i) for i in _IDS}

@@ -108,7 +108,7 @@ def _error_code(error: BaseException) -> ErrorCode:
 # already missed, which the close does not wait out again.
 _CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "forbidden", "reconnect", "timeout"})
 # Failures of the closing DELETE that still replace a completed read's result.
-_AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "forbidden", "reconnect"})
+_AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect"})
 
 
 def _guard_state(deadline: float, failure: ErrorCode | None, *, active: bool = True) -> None:
