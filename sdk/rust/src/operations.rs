@@ -3960,6 +3960,24 @@ impl crate::Client {
         self.call("namespace.guide_history", &request, options)
             .await
     }
+    /// Call `namespace.worklist`.
+    pub async fn namespace_worklist(
+        &self,
+        request: crate::NamespaceWorklistInput,
+    ) -> Result<crate::NamespaceWorklistOutput, crate::Error> {
+        self.namespace_worklist_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.worklist` with per-request options and metadata.
+    pub async fn namespace_worklist_with_options(
+        &self,
+        request: crate::NamespaceWorklistInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceWorklistOutput>, crate::CallFailure> {
+        self.call("namespace.worklist", &request, options).await
+    }
     /// Call `mentor.brief`.
     pub async fn mentor_brief(
         &self,

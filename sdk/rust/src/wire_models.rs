@@ -1171,6 +1171,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["org"],
         &["namespace"],
     ),
+    ("namespace.worklist", true, true, &["org"], &["namespace"]),
     ("mentor.brief", true, true, &["namespace", "org"], &[]),
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
@@ -50657,6 +50658,118 @@ impl NamespaceValidateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<NamespaceValidateOutput>, crate::CallFailure> {
         client.call("namespace.validate", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorklistKind {
+    pub kind: String,
+    pub total: Integer,
+    pub truncated: bool,
+    pub reason: String,
+    pub settle_op: String,
+    pub settle_role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorklistItem {
+    pub kind: String,
+    pub memory_key: String,
+    pub memory_id: String,
+    pub version: Integer,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub source_class: String,
+    pub sensitivity: String,
+    pub updated_at: String,
+    pub served_count: Integer,
+    pub served_agents: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub last_served_at: Option<String>,
+    pub used_count: Integer,
+    pub harm_count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceWorklistOutput {
+    pub org: String,
+    pub namespace: String,
+    pub computed_at: String,
+    pub window_days: Integer,
+    pub kinds: Vec<WorklistKind>,
+    pub items: Vec<WorklistItem>,
+    pub served_recorded: bool,
+    pub served_covers: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceWorklistInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub window_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl Default for NamespaceWorklistInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceWorklistInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            window_days: None,
+            limit: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn window_days(mut self, window_days: impl Into<Integer>) -> Self {
+        self.window_days = Some(window_days.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceWorklistOutput>, crate::CallFailure> {
+        client.call("namespace.worklist", &self, options).await
     }
 }
 

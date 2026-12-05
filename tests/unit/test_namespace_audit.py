@@ -1226,13 +1226,13 @@ _THRESHOLDS = {
         ),
     ),
     "telemetry_unavailable": (
-        3,
+        4,
         (na.TELEMETRY_LAG_SECONDS, na._REPORT_OPS),
         (
             60,
             "('namespace.audit', 'namespace.validate', 'namespace.summary', "
             "'namespace.inventory', 'namespace.tune', 'memory.inspect', 'knowledge.inspect', "
-            "'mentor.brief')",
+            "'mentor.brief', 'namespace.worklist')",
         ),
     ),
 }

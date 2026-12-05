@@ -334,6 +334,7 @@ OpName = Literal[
     "namespace.taxonomy",
     "namespace.tune",
     "namespace.validate",
+    "namespace.worklist",
     "observe.crystallize",
     "observe.record",
     "ops.capabilities",
@@ -728,6 +729,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.taxonomy",
     "namespace.tune",
     "namespace.validate",
+    "namespace.worklist",
     "observe.crystallize",
     "observe.record",
     "ops.capabilities",
@@ -4364,6 +4366,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         1500,
+        False,
+        True,
+    ),
+    "namespace.worklist": OpSpec(
+        "namespace.worklist",
+        "NamespaceWorklistInput",
+        "NamespaceWorklistBody",
+        "NamespaceWorklistOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
         False,
         True,
     ),
@@ -18849,6 +18863,64 @@ class NamespaceValidateFinding(TypedDict, total=False):
     samples: NotRequired[list[dict[str, Any]]]
     detail: Required[str]
     totals: NotRequired[dict[str, int]]
+
+
+class NamespaceWorklistInput(TypedDict, total=False):
+    "The live memories of one namespace that wait for a person's decision, by kind,"
+
+    org: Required[str]
+    namespace: Required[str]
+    window_days: NotRequired[int]
+    limit: NotRequired[int]
+
+
+class NamespaceWorklistBody(TypedDict, total=False):
+    "The live memories of one namespace that wait for a person's decision, by kind,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    window_days: NotRequired[int]
+    limit: NotRequired[int]
+
+
+class NamespaceWorklistOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    computed_at: Required[str]  # date-time as ISO-8601 text
+    window_days: Required[int]
+    kinds: Required[list["WorklistKind"]]
+    items: Required[list["WorklistItem"]]
+    served_recorded: Required[bool]
+    served_covers: Required[str]
+
+
+class WorklistKind(TypedDict, total=False):
+    kind: Required[str]
+    total: Required[int]
+    truncated: Required[bool]
+    reason: Required[str]
+    settle_op: Required[str]
+    settle_role: Required[str]
+
+
+class WorklistItem(TypedDict, total=False):
+    "One waiting row under one kind. A key with several live copies lists each copy."
+
+    kind: Required[str]
+    memory_key: Required[str]
+    memory_id: Required[str]
+    version: Required[int]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    source_class: Required[str]
+    sensitivity: Required[str]
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    served_count: Required[int]
+    served_agents: Required[int]
+    last_served_at: Required[Optional[str]]
+    used_count: Required[int]
+    harm_count: Required[int]
 
 
 class ObserveCrystallizeInput(TypedDict, total=False):

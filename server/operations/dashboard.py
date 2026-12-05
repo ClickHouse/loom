@@ -231,6 +231,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
         ),
+        "namespace.worklist": (
+            "the Review queue lists the same conflicts and proposals with conflicts.list and "
+            "memory.proposals"
+        ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
