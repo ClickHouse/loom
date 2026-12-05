@@ -247,7 +247,8 @@ def derive_thresholds(
     query_rewrite) to question→fact; write-time gates (conflict,
     duplicate) to paraphrase. `cap_at_answers` keeps abstain at most the
     question→fact 10th percentile, with the floor 0.05 under it, before the
-    trigger gates are clamped to that floor.
+    trigger gates are clamped to that floor, unless the distractors' 90th
+    percentile reaches the question→fact 75th.
     """
     sim_p10 = _percentile(similar_cosines, 10)
     sim_p25 = _percentile(similar_cosines, 25)
@@ -266,7 +267,8 @@ def derive_thresholds(
     abstain_threshold = noise_floor + 0.05
     # Units of one code repository share its vocabulary, so an unrelated unit scores
     # close to the right one, and the distractors alone would abstain on many answers.
-    if cap_at_answers and qf_p10 < abstain_threshold:
+    # Distractors over most answers mean no cosine separates them: no cap, no scale.
+    if cap_at_answers and qf_p10 < abstain_threshold and dist_p90 < qf_p75:
         abstain_threshold, noise_floor = qf_p10, qf_p10 - 0.05
 
     # Trigger gates can't fire below the floor (sub-floor hits already

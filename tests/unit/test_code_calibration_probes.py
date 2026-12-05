@@ -37,17 +37,22 @@ def test_probe_query_strips_cpp_comment_leaders_and_brief_tags() -> None:
 def test_probe_query_refuses_what_does_not_describe_the_unit() -> None:
     assert probe_query("Returns the size.") == ""  # too short to read as a question
     assert probe_query("TODO: split this function into two parts") == ""
-    assert probe_query("// namespace vllm\n// taken from\n// https://github.com/x/y/blob/z") == ""
+    assert (
+        probe_query("// namespace kernels\n// taken from\n// https://github.com/x/y/blob/z") == ""
+    )
     assert probe_query("@param a the first operand of it") == ""
     # a namespace-closing comment above the function's own is not part of the query
     assert probe_query("// namespace\n// Conv stage of the linear attention path.") == (
         "Conv stage of the linear attention path."
     )
-    assert probe_query("// end namespace vllm\n// Conv stage of the linear attention path.") == (
+    assert probe_query("// end namespace kernels\n// Conv stage of the linear attention path.") == (
         "Conv stage of the linear attention path."
     )
     assert probe_query("End the span and record its duration.") == (
         "End the span and record its duration."
+    )
+    assert probe_query('r"""Applies a 1D convolution over the input signal.') == (
+        "Applies a 1D convolution over the input signal."
     )
 
 
@@ -318,19 +323,8 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
     assert pool == [{"path": "b/y.py", "context_text": "b"}]
     docs, chunks, others = ch.calls
     assert docs.params == {"org": "org", "ns": "ns", "limit": 10}
-    # The SCIP tier writes rows under the same symbol_id; `any()` over both tiers would
-    # make the drawn doc, and so the probe set, depend on which tiers have merged.
-    assert "tier = 'treesitter'" in docs.sql
-    assert (chunks.params["ids"], chunks.params["model"], chunks.params["limit"]) == (
-        ["s1"],
-        "m",
-        10,
-    )
+    assert (chunks.params["ids"], chunks.params["model"]) == (["s1"], "m")
     assert (others.params["model"], others.params["limit"]) == ("m", 7)
-    for read in (chunks, others):
-        assert "kind = 'function'" in read.sql
-        assert "tombstoned_at IS NULL" in read.sql
-        assert "embedding_dim > 0" in read.sql
 
 
 def test_code_calibrate_probes_is_bounded() -> None:

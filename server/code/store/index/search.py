@@ -339,11 +339,12 @@ class SearchMixin(CodeRepoBase):
     async def calibration_units(
         self, org: str, ns: str, model: str, *, documented: int, pool: int
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """(documented units, pool) for `code.calibrate`'s probes: up to `documented` live
-        function chunks whose unit has a doc comment, each with that comment, and up to
-        `pool` live function chunks of any kind. Both are read in a hash order of their
-        ids, so a rerun on an unchanged index reads the same rows. The documented symbols
-        are read in batches that each fit one HTTP form field."""
+        """(documented units, pool) for `code.calibrate`'s probes: the first live chunk of
+        up to `documented` source functions that have a doc comment, each with that
+        comment, and up to `pool` live function chunks, documented or not. Both are read
+        in a hash order of their ids, so a rerun on an unchanged index reads the same
+        rows. The documented functions' chunks are read in slices of ids that each fit
+        one HTTP form field."""
         from server.core.vectors.code_tables import code_vector_table
 
         table = code_vector_table(model)
@@ -375,18 +376,13 @@ class SearchMixin(CodeRepoBase):
         rows = await query_all_sliced(
             self._ch,
             f"""
-            SELECT path, context_text, symbol_id, cityHash64(chunk_id) AS draw
-            FROM (
-                SELECT path, context_text, chunk_id, symbol_ids[1] AS symbol_id, start_line
-                {chunk_filter}
-                  AND symbol_ids[1] IN {{ids:Array(String)}}
-                ORDER BY symbol_id, start_line
-                LIMIT 1 BY symbol_id
-            )
-            ORDER BY draw
-            LIMIT {{limit:UInt32}}
+            SELECT path, context_text, symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
+            {chunk_filter}
+              AND symbol_ids[1] IN {{ids:Array(String)}}
+            ORDER BY symbol_id, start_line
+            LIMIT 1 BY symbol_id
             """,
-            {"org": org, "ns": ns, "model": model, "ids": list(doc_of), "limit": documented},
+            {"org": org, "ns": ns, "model": model, "ids": list(doc_of)},
             "ids",
         )
         rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))

@@ -140,10 +140,10 @@ async def _run(result: CodeCalibrationResult) -> None:
             _failed.pop((org, ns), None)
             result.calibrated = f"{org}/{ns}"
             logger.info(
-                "code_calibration: %s/%s calibrated from %s probes (%d strata)",
+                "code_calibration: %s/%s calibrated from %s probes (%s strata)",
                 org,
                 ns,
                 out.probe_source,
-                out.strata or 0,
+                out.strata,
             )
         return  # one namespace a pass, calibrated or failed

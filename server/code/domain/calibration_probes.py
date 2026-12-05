@@ -26,7 +26,7 @@ _MAX_QUERY_WORDS = 32
 # components usually sit at
 _STRATUM_DEPTH = 2
 
-_LEADER = re.compile(r"^\s*(?:/{2,3}!?|/\*+!?|\*+/?|#+|\"{3}|'{3}|--)\s?")
+_LEADER = re.compile(r"^\s*(?:/{2,3}!?|/\*+!?|\*+/?|#+|[rRuUbBfF]{0,2}(?:\"{3}|'{3})|--)\s?")
 _TAG = re.compile(r"^[@\\](brief|summary)\s+")
 _SECTION = re.compile(
     r"^(?:[@\\:]\w+|(?:Args|Arguments|Returns?|Raises|Yields|Parameters|Example)s?:)"
