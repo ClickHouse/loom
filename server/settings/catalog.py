@@ -171,11 +171,16 @@ def _one_mailbox(raw: str) -> str:
 
 
 def _mail_server(raw: str) -> str:
-    """`raw` when a send can connect to it: `smtps://` or `smtp://`, a host and any port."""
+    """`raw` when a send can connect to it: `smtps://` or `smtp://`, a host and, if one is
+    given, a port from 1 to 65535."""
     if raw:
         u = urlsplit(raw)
-        _ = u.port  # raises ValueError on one that is not a number up to 65535
-        if u.scheme not in ("smtp", "smtps") or not u.hostname:
+        try:
+            port_ok = u.port is None or u.port > 0
+            ok = u.scheme in ("smtp", "smtps") and bool(u.hostname) and port_ok
+        except ValueError:
+            ok = False  # urllib's message quotes the netloc, which can hold the password
+        if not ok:
             raise ValueError("name a mail server, as `smtps://user:password@host:465`")
     return raw
 

@@ -1042,7 +1042,7 @@ async def test_a_send_past_the_timeout_is_reported_not_sent(
         held.set()
 
 
-def test_a_mail_server_url_of_another_scheme_or_no_host_is_refused_at_load() -> None:
+def test_a_mail_server_url_a_send_cannot_connect_to_is_refused_at_load() -> None:
     from pydantic import ValidationError
 
     from server.settings import Settings
@@ -1056,9 +1056,14 @@ def test_a_mail_server_url_of_another_scheme_or_no_host_is_refused_at_load() -> 
         "smtps://user:pw@",
         "smtp://mail.example.com:abc",
         "smtp://mail.example.com:70000",
+        "smtp://mail.example.com:0",
+        # The password where urllib reads a port: with no host, or after a `/` in it.
+        "smtps://loom:pw-canary",
+        "smtps://loom:pw-canary/x@mail.example.com:465",
     ):
-        with pytest.raises(ValidationError, match="smtp_url"):
+        with pytest.raises(ValidationError, match="smtp_url") as refused:
             Settings(_env_file=None, smtp_url=url)  # type: ignore[call-arg]
+        assert "canary" not in str(refused.value)
 
 
 def test_a_from_value_that_names_no_single_address_is_refused_at_load() -> None:
