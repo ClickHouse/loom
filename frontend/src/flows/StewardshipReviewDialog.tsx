@@ -18,9 +18,7 @@ import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
-import { useStore } from "../lib/state";
-import { ABSENT, NEEDS_PERSON, resultLabel, stewardName } from "../lib/stewardship";
-import { useOpReason } from "../lib/useOpReason";
+import { ABSENT, resultLabel, stewardName } from "../lib/stewardship";
 
 type MemoryTarget = Extract<StewardTarget, { kind: "memory" }>;
 
@@ -57,11 +55,12 @@ const reviewer = (by: string) => stewardName(by.replace(/^(human|process):/, "")
  * A person's review of one shared memory under stewardship. It reads the memory and shows
  * its whole content, who verified it and the reviews recorded so far; the person picks one
  * result and records it. The review binds the hash of the text on screen and no other: when
- * the memory changed meanwhile the server refuses, the new text replaces the old, and the
- * choice is cleared so the person reads before choosing again.
+ * the memory changed meanwhile the server refuses, the old text and the choice are taken
+ * away, and the choices come back with the new text, so the person reads before choosing
+ * again.
  *
- * A writer of the namespace records a review; a role below it and a service account see the
- * content and why the control is not theirs.
+ * Its caller opens it only for a person who can write the namespace; the server refuses
+ * anyone else.
  */
 export function StewardshipReviewDialog({
   org,
@@ -77,9 +76,6 @@ export function StewardshipReviewDialog({
   onReviewed?: () => void;
 }) {
   const mounted = useMounted();
-  const serviceAccount = useStore((s) => s.whoami?.is_service_account === true);
-  const roleReason = useOpReason("stewardship.review", namespace);
-  const reason = roleReason ?? (serviceAccount ? NEEDS_PERSON : null);
   const [memory, setMemory] = useState<MemoryDetail | null>(null);
   const [reviews, setReviews] = useState<StewardshipReview[]>([]);
   const [readError, setReadError] = useState<unknown>(null);
@@ -110,7 +106,7 @@ export function StewardshipReviewDialog({
   const record = async () => {
     // The hash sent is the one served with the text on screen, never one read later.
     const sha = shown?.content_sha256;
-    if (!sha || !choice || busy || reason) return;
+    if (!sha || !choice || busy) return;
     setBusy(true);
     setFailure(null);
     try {
@@ -122,6 +118,9 @@ export function StewardshipReviewDialog({
     } catch (e) {
       if (!mounted.current) return;
       if (e instanceof ApiError && e.code === "PRECONDITION_FAILED") {
+        // The refused text goes at once: no choice can be made on it while the new text
+        // is read.
+        setMemory(null);
         setChanged(true);
         setChoice("");
         setAgain((n) => n + 1);
@@ -162,8 +161,8 @@ export function StewardshipReviewDialog({
           <>
             {changed && <Alert role="alert" state="warning" text={CHANGED} />}
             {/* A named, focusable region: a keyboard reaches and scrolls the whole text. */}
-            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region takes focus so its text scrolls from the keyboard */}
             <section
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region takes focus so its text scrolls from the keyboard
               tabIndex={0}
               aria-label="Content under review"
               className="max-h-[40vh] overflow-y-auto rounded border border-border p-3"
@@ -184,30 +183,32 @@ export function StewardshipReviewDialog({
             <p className="m-0 text-xs text-text-muted">
               Verify attests the content. A review also records the result and sets the next review date.
             </p>
-            {reason ? (
-              <p className="m-0 text-sm text-text-muted">{reason}</p>
-            ) : (
-              <ChoiceGroup<ReviewResult | "">
-                label="Your review"
-                value={choice}
-                onChange={(v) => {
-                  setChoice(v);
-                  setChanged(false);
-                }}
-                options={CHOICES}
-                disabled={busy}
-              />
-            )}
+            <ChoiceGroup<ReviewResult | "">
+              label="Your review"
+              value={choice}
+              onChange={(v) => {
+                setChoice(v);
+                setChanged(false);
+              }}
+              options={CHOICES}
+              disabled={busy}
+            />
           </>
         )}
         {failure && <Alert role="alert" state="danger" text={failure} />}
       </div>
-      {!reason && shown && (
+      {shown && (
         <ModalFooter>
           <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button type="primary" htmlType="button" onClick={() => void record()} disabled={busy || !choice} loading={busy}>
+          <Button
+            type="primary"
+            htmlType="button"
+            onClick={() => void record()}
+            disabled={busy || !choice}
+            loading={busy}
+          >
             Record review
           </Button>
         </ModalFooter>

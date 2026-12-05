@@ -617,7 +617,11 @@ describe("the review", () => {
     vi.mocked(getMemory).mockResolvedValueOnce(memory("Refunds within 30 days", HASH_READ));
     vi.mocked(getMemory).mockResolvedValue(memory("Refunds within 14 days", HASH_NOW));
     vi.mocked(reviewStewardship).mockRejectedValueOnce(
-      refused("the content changed since it was read; read it again and review what it says", 409, "PRECONDITION_FAILED"),
+      refused(
+        "the content changed since it was read; read it again and review what it says",
+        409,
+        "PRECONDITION_FAILED",
+      ),
     );
     const box = await open("Refunds within 30 days");
     await choose(box, "Still right");
@@ -635,6 +639,44 @@ describe("the review", () => {
     await choose(box, "Still right");
     await userEvent.click(record(box));
     await waitFor(() => expect(reviewStewardship).toHaveBeenLastCalledWith(SCOPE, TARGET, "confirmed", HASH_NOW));
+  });
+
+  // Fails when the refused text stays on screen with a choice to make while the changed
+  // content is read: a choice made then is recorded against text nobody read.
+  it("after a 409 no choice can be made until the changed content is shown", async () => {
+    seed("writer");
+    let land: (m: MemoryDetail) => void = () => {};
+    vi.mocked(getMemory).mockResolvedValueOnce(memory("Refunds within 30 days", HASH_READ));
+    vi.mocked(getMemory).mockImplementationOnce(
+      () =>
+        new Promise<MemoryDetail>((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(reviewStewardship).mockRejectedValueOnce(
+      refused(
+        "the content changed since it was read; read it again and review what it says",
+        409,
+        "PRECONDITION_FAILED",
+      ),
+    );
+    const box = await open("Refunds within 30 days");
+    await choose(box, "Still right");
+    await userEvent.click(record(box));
+    // The second read is on its way and has not answered.
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(box).queryByText("Refunds within 30 days")).toBeNull());
+    expect(within(box).getByRole("status")).toBeInTheDocument();
+    expect(within(box).queryByRole("radio")).toBeNull();
+    expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
+    await act(async () => land(memory("Refunds within 14 days", HASH_NOW)));
+    expect(await within(box).findByText("Refunds within 14 days")).toBeVisible();
+    expect(within(box).getByRole("alert")).toHaveTextContent(
+      "This content changed while you were reading. Read it again, then record your review.",
+    );
+    for (const radio of within(box).getAllByRole("radio")) expect(radio).not.toBeChecked();
+    expect(record(box)).toBeDisabled();
+    expect(reviewStewardship).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a confirm reads as a record only, so a reviewer does not know the memory
@@ -717,6 +759,25 @@ describe("the review", () => {
     expect(screen.getByRole("menuitem", { name: "Change steward…" })).not.toHaveAttribute("aria-disabled");
   });
 
+  // Fails when a deployment with sign-in off offers a review: its calls carry no principal,
+  // which the server answers 403 as it does a service account.
+  it("with sign-in off nobody can review", async () => {
+    act(() => {
+      useStore.setState({ identity, whoami: { authenticated: false }, myNamespaces: [], inspectedMemoryKey: null });
+    });
+    render(<StewardshipPanel />);
+    await screen.findByRole("table", { name: "Stewardship" });
+    await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
+    const entry = await screen.findByRole("menuitem", { name: "Review…" });
+    expect(entry).toHaveAttribute("aria-disabled", "true");
+    expect(entry).toHaveAccessibleDescription("A review needs an authenticated person.");
+    await userEvent.click(entry);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(getMemory).not.toHaveBeenCalled();
+    // The operator's other controls stay theirs.
+    expect(screen.getByRole("menuitem", { name: "Change steward…" })).not.toHaveAttribute("aria-disabled");
+  });
+
   // Fails when a viewer is offered the review, or an unavailable item is offered one.
   it("a viewer sees what a review needs, and an unavailable item offers none", async () => {
     seed("viewer");
@@ -741,7 +802,11 @@ describe("the review", () => {
         item("refund-window", {
           state: "due",
           next_review_at: "2031-03-05T09:00:00Z",
-          last_review: { reviewed_by: "human:ana@example.com", reviewed_at: "2030-12-05T09:00:00Z", result: "confirmed" },
+          last_review: {
+            reviewed_by: "human:ana@example.com",
+            reviewed_at: "2030-12-05T09:00:00Z",
+            result: "confirmed",
+          },
         }),
         item("sla-hours"),
       ],
@@ -758,12 +823,11 @@ describe("the review", () => {
     expect(row).toHaveTextContent("by ana@example.com");
     expect(row).toHaveTextContent(/Mar 5, 2031/);
     const group = screen.getByRole("group", { name: "State" });
-    expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "Changed since review",
-      "Overdue",
-      "Due soon",
-      "Up to date",
-    ]);
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Changed since review", "Overdue", "Due soon", "Up to date"]);
     await userEvent.click(within(group).getByRole("button", { name: "Overdue" }));
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
     expect(vi.mocked(listStewardship).mock.calls[1][1]).toMatchObject({ states: ["overdue"] });

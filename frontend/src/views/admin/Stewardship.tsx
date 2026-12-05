@@ -89,7 +89,8 @@ function countsLine(list: StewardshipList): string {
  * Stewardship: who answers for each shared memory of the namespace, as a register. Each row
  * is an item, its steward, whether its review is current, its last and next review and what
  * keeps the steward from acting. A writer who is signed in as a person records a review from
- * the row's menu. An admin changes or removes a steward and ends stewardship there, and
+ * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
+ * review needs a person. An admin changes or removes a steward and ends stewardship there, and
  * names the fallback steward; a first assignment is made from the memory's own menu. Every
  * other role sees the rows, and each control says the role it needs.
  *
@@ -106,8 +107,10 @@ export function StewardshipPanel() {
   const listReason = useOpReason("stewardship.list", identity.namespace);
   const assignReason = useOpReason("stewardship.assign", identity.namespace);
   const reviewRole = useOpReason("stewardship.review", identity.namespace);
-  const serviceAccount = useStore((s) => s.whoami?.is_service_account === true);
-  const reviewReason = reviewRole ?? (serviceAccount ? NEEDS_PERSON : null);
+  // A review is a person's: the server refuses a service account, and with sign-in off a
+  // call carries no principal.
+  const noPerson = useStore((s) => s.whoami?.authenticated === false || s.whoami?.is_service_account === true);
+  const reviewReason = reviewRole ?? (noPerson ? NEEDS_PERSON : null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
   // The states listed; none lists every state.
@@ -293,7 +296,8 @@ export function StewardshipPanel() {
                       label: item.last_review ? (
                         <div className="min-w-0">
                           <div>
-                            {resultLabel(item.last_review.result)}, <ListTime time={item.last_review.reviewed_at} quiet />
+                            {resultLabel(item.last_review.result)},{" "}
+                            <ListTime time={item.last_review.reviewed_at} quiet />
                           </div>
                           <div className="break-all text-xs text-text-muted">
                             by {stewardName(item.last_review.reviewed_by.replace(/^(human|process):/, ""))}
