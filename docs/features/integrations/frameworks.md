@@ -1144,7 +1144,7 @@ const assistant = new MastraAgent({
 
 `LoomMemoryStorage` implements the native `MemoryStorage` domain. It keeps mutable
 threads, complete message payloads and resource working memory in Loom through the SDK.
-For native storage, also run `npm install @mastra/memory@1.41.1`.
+For native storage, also run `npm install @mastra/memory@1.41.2`.
 
 For automatic native memory, the app supplies `conversationCapture`, a `SessionCapture`
 restored for the complete logical conversation family:
