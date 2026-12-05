@@ -349,7 +349,7 @@ failed read, so the brief is served and not stored. Every line the diff adds the
 no function, and so is each line of a hunk sent with its header alone that replaces
 lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
 changed line is a line in no function, and so is every line of a source file an open PR
-deletes.
+deletes, which is `unmapped_changes` unless it is blank, a comment included.
 
 A changed source line in no function, outside every function or in a class body, is
 `unmapped_changes` unless it is blank (spaces, tabs, vertical tabs, form feeds and

@@ -1924,7 +1924,8 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         # a shell script's environment
         _file_diff(_RUN, "@@ -1,0 +2 @@\n+export PATH=/opt/bin:$PATH\n"),
         # an access specifier, a member with no value, a static with one, a value behind a
-        # block comment, an initializer's continuation
+        # block comment, an initializer's continuation, a block comment, which can end one
+        # the diff leaves as it was
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+  private:\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    int b;\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+static Int64 counter(0);\n"),
@@ -1932,6 +1933,7 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
             _SHIFT, "@@ -18 +28 @@\n-        /* max_size */ 100,\n+        /* max_size */ 200,\n"
         ),
         _file_diff(_SHIFT, "@@ -18 +28 @@\n-        * 1024 * 1024;\n+        * 1024;\n"),
+        _file_diff(_SHIFT, "@@ -17,0 +28,2 @@\n+    /* the step\n+     * per call */\n"),
         # prototypes: of a function the brief does not list, of the listed `k` in its
         # class, outside it, made virtual, and in another class
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    int other() const;\n"),

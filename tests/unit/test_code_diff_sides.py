@@ -565,6 +565,7 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * factor, max_rows);", "src/a.cpp", False),
         ("    * sizeof value", "src/a.cpp", False),
         ("    * co_await next_value", "src/a.cpp", False),
+        ("    * limits. rows", "src/a.cpp", False),
         ("    * \\u03C0", "src/a.cpp", False),
         ("    * \\N{GREEK SMALL LETTER PI}", "src/a.cpp", False),
         ("    * \\u{3C0}", "src/a.cpp", False),
@@ -666,5 +667,3 @@ def test_a_line_holding_a_comment_delimiter_is_a_change() -> None:
     for hunk, want in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/src/w.cpp\n+++ b/src/w.cpp\n{hunk}")
         assert unmapped_lines([], changes).get("src/w.cpp") == want, hunk
-
-

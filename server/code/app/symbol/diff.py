@@ -39,12 +39,12 @@ def is_blank(text: str) -> bool:
 
 
 # A line inside a block comment reads `* ` and a doxygen command, or `* ` and prose: two
-# words or more, the first with no comma, no operator or qualifier spelled as a word, and
-# an end no expression has. A continued expression (`* factor`, `* sizeof(T)`, `* a + b`,
-# `* x, y);`, `* a and b`, `* co_await x`, `* \u03C0`, an identifier spelled by its
-# character name) is code.
+# words or more, the first with no comma or dot, no operator or qualifier spelled as a
+# word, and an end no expression has. A continued expression (`* factor`, `* sizeof(T)`,
+# `* a + b`, `* x, y);`, `* a and b`, `* co_await x`, `* limits. rows`, `* \u03C0`, an
+# identifier spelled by its character name) is code.
 _COMMENT_BODY = re.compile(
-    r"\* (?:[A-Za-z][\w']*\.?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|u\{|N\{)\w.*)"
+    r"\* (?:[A-Za-z][\w']*(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|u\{|N\{)\w.*)"
 )
 # A line end that continues the line onto the next: a backslash, or the trigraph for one.
 _CONTINUES = ("\\", "??/")
@@ -92,7 +92,7 @@ def inert_lines(
     one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
-    quiet = set()
+    quiet: set[int] = set()
     if lang == "cpp":
         quiet = {n for n, t in lines.items() if _comment_line(t.strip(_ASCII_SPACE))}
     quiet = (quiet - unseen) | blank
