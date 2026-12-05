@@ -615,15 +615,16 @@ def plan(
     rules: MapFile,
     namespace_rows: Iterable[Mapping[str, Any]],
     selected: Mapping[str, list[str]],
-    grant_subjects: Mapping[str, set[str]],
+    grant_subjects: Mapping[str, Mapping[str, set[str]]],
     links: Mapping[str, Mapping[str, list[str]]],
     revoked: set[str],
     targets: Mapping[str, TargetOrg],
     signs_in: Mapping[str, list[str]],
 ) -> Plan:
     """The decisions for every source org in `selected` (org → exported namespaces) of
-    deployment `source`. `grant_subjects` is each source org's grant subjects, namespace
-    owners and memory users (`user:<id>`); `links` its accounts' single sign-on link
+    deployment `source`. `grant_subjects` is, per source org and namespace, its grant
+    subjects, owner and memory users (`user:<id>`), which only a namespace the plan does
+    not skip needs decided; `links` its accounts' single sign-on link
     emails; `targets` the target state of each target org; `signs_in` every target
     account by email; `revoked` the source subjects revoked outright, lower-cased."""
     p = Plan(
@@ -684,7 +685,10 @@ def plan(
             _plan_namespace(o, name)
         # An account is planned above, a problem there included.
         decided = accounts | {s.subject for s in p.subjects if s.source_org == org}
-        for subject in sorted(grant_subjects.get(org, set()) - decided):
+        skipped = {d.source for d in p.namespaces if d.source_org == org and d.action == "skip"}
+        lands = grant_subjects.get(org, {}).items()
+        needed = {s for ns, subs in lands if ns not in skipped for s in subs}
+        for subject in sorted(needed - decided):
             _plan_subject(o, subject)
         _check_users(o)
         for s in p.subjects:
@@ -701,7 +705,8 @@ def plan(
     known = {
         "orgs": set(selected),
         "namespaces": names,
-        "subjects": handles | {f"{org}/{s}" for org, subs in grant_subjects.items() for s in subs},
+        "subjects": handles
+        | {f"{o}/{s}" for o, by_ns in grant_subjects.items() for ss in by_ns.values() for s in ss},
     }
     for section, keys in (
         ("orgs", rules.orgs),

@@ -14,7 +14,7 @@ run, with their settings. To move a whole deployment onto new hosts, see
 | Password accounts, with their argon2id hash, so the person signs in with their old password | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                         |
 | Live grants, under the mapped subjects, with the import as `granted_by`                     | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                   |
 | Blacklist entries, before any content, each on the created namespaces it reaches            | Conversations, session briefs, tasks, promoted shared memories and records: the manifest counts them                                                                    |
-| Memories: every live head, with its `created_at`, validity and attestation                  | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                       |
+| Live memories with their validity, plus `created_at` and attestation in a created namespace | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                       |
 | Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote, and the documents they synced except recording transcripts: the manifest lists the sources to register again, and counts the documents |
 |                                                                                             | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                              |
 
@@ -122,14 +122,14 @@ subjects: # "<org>/<subject>": rule
   row is the older statement by `valid_at`, and, with the conflict resolver on, one it
   judges the merged row updates. The source's refusals that reach the source namespace
   refuse the rows it brings, and none is stored on the target's namespace. It writes
-  live facts only: a row in another state, or past its expiry, is left out, and pins and
-  locks are not carried. A merged row's `created_at` is the import's; its validity,
-  expiry, sensitivity and evidence are the source's. A document whose `source_uri` the
-  target namespace holds or has held is left as it is, and of two namespaces merged into
-  one, the first in the bundle brings an address both hold. Admission may decline a
-  memory (a pinned peer, or a restatement it folds into a row): the receipt counts it as
-  `memories_not_admitted`. Per-type settings, policies and the guide land with a created
-  namespace only.
+  live facts only: a row in another state, or past its expiry when the run starts, is
+  left out, and pins and locks are not carried. A merged row's `created_at` is the
+  import's; its validity, expiry, sensitivity and evidence are the source's. A document
+  whose `source_uri` the target namespace holds or has held is left as it is, and of two
+  namespaces merged into one, the first in the bundle brings an address both hold.
+  Admission may decline a memory (a pinned peer, or a restatement it folds into a row):
+  the receipt counts it as `memories_not_admitted`. Per-type settings, policies and the
+  guide land with a created namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
@@ -153,15 +153,16 @@ subjects: # "<org>/<subject>": rule
   account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
   token it already holds keeps its grants until it expires. For a landing an earlier run
   did not finish, the plan then proposes another handle.
-- **Subjects.** A grant to an email admits whoever proves the address at sign-in on the
-  target, as on the source; it lands under the account that verified the address there,
-  if one did (see Grants). A `user:` subject is kept in a target org only the import
-  lands in. In one that serves others, or that two source orgs land in, it may name
-  another person, so it needs `keep`, a mapping to another `user:` subject, or `drop`.
-  Its decision moves that end user's memories too; two end users of one source org may
-  not land as one. `group:`, `agent:` and `everyone` hold grants on collections only, so
-  the plan refuses one on a moved namespace until the map drops it or maps it to a
-  person's subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any
+- **Subjects.** The plan decides the subjects of every namespace it does not skip: their
+  grants, owners and end users. A grant to an email admits whoever proves the address at
+  sign-in on the target, as on the source; it lands under the account that verified the
+  address there, if one did (see Grants). A `user:` subject is kept in a target org only
+  the import lands in. In one that serves others, or that two source orgs land in, it
+  may name another person, so it needs `keep`, a mapping to another `user:` subject, or
+  `drop`. Its decision moves that end user's memories too; two end users of one source
+  org may not land as one. `group:`, `agent:` and `everyone` hold grants on collections
+  only, so the plan refuses one on a moved namespace until the map drops it or maps it
+  to a person's subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any
   other subject needs a mapping or `drop`.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that

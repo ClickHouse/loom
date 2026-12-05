@@ -52,15 +52,19 @@ def _plan(
     revoked: set[str] | None = None,
     links: dict[str, dict[str, list[str]]] | None = None,
     bundle: str = "b1",
+    by_namespace: dict[str, dict[str, set[str]]] | None = None,
 ) -> Any:
+    """`subjects` holds on every namespace of its org; `by_namespace` per namespace."""
     orgs = sorted({r["org"] for r in rows})
+    by_org = subjects if isinstance(subjects, dict) else {"acme": subjects or set()}
+    every = {o: {r["namespace"]: s for r in rows if r["org"] == o} for o, s in by_org.items()}
     return plan(
         bundle=bundle,
         source=SOURCE,
         rules=parse_map(rules),
         namespace_rows=rows,
         selected={o: sorted(r["namespace"] for r in rows if r["org"] == o) for o in orgs},
-        grant_subjects=subjects if isinstance(subjects, dict) else {"acme": subjects or set()},
+        grant_subjects=every if by_namespace is None else by_namespace,
         links=links or {},
         revoked=revoked or set(),
         targets=targets or {"acme": target or EMPTY},
@@ -162,6 +166,18 @@ def test_end_users_of_a_shared_target_org_need_the_map() -> None:
     assert p.proposals["subjects"] == {"acme/user:42": "drop"}
     rules["subjects"]["acme/user:42"] = "keep"
     assert _plan(rows, subjects={"x", "user:42"}, target=shared, rules=rules).problems == []
+
+
+def test_a_skipped_namespace_needs_no_subject_decided() -> None:
+    """Its grants, owner and users move nowhere, so the map need not name them."""
+    rows = [_ns("acme", "team", "x"), _ns("acme", "scratch", "x")]
+    shared = TargetOrg({"theirs": {"kind": "memory"}}, frozenset())
+    by_namespace = {"acme": {"team": {"x"}, "scratch": {"group:eng", "user:42"}}}
+    rules: dict[str, Any] = {"subjects": {"acme/x": "drop"}}
+    p = _plan(rows, target=shared, rules=rules, by_namespace=by_namespace)
+    assert p.proposals["subjects"] == {"acme/group:eng": "drop", "acme/user:42": "drop"}
+    rules["namespaces"] = {"acme/scratch": "skip"}
+    assert _plan(rows, target=shared, rules=rules, by_namespace=by_namespace).problems == []
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -515,8 +531,9 @@ async def test_an_original_changed_after_the_dry_run_stops_its_document(
 def test_an_original_changed_since_the_dry_run_stops_the_apply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The dry run reads every original back; one changed before the apply reads it stops
-    the run with a line that says to run it again."""
+    """A plan that changed since its review writes nothing. The dry run reads every
+    original back; one changed before the apply reads it stops the run with a line that
+    says to run it again."""
     import argparse
     import asyncio
     from types import SimpleNamespace
@@ -530,14 +547,21 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     async def changed(*_: Any) -> Any:
         raise BundleError("original ab12: its bytes are not the manifest's")
 
+    accepted: list[Any] = []
+
+    async def accept(**kw: Any) -> None:
+        accepted.append(kw)
+
     plan = SimpleNamespace(problems=[], digest="d1")
     monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={"orgs": ["a"]}))
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
-    monkeypatch.setattr(_ch, "check_acceptance", nothing)
+    monkeypatch.setattr(_ch, "check_acceptance", accept)
     for name, fake in (("load_target", nothing), ("check", nothing), ("apply", changed)):
         monkeypatch.setattr(imp, name, fake)
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
     monkeypatch.setattr(instance, "_print_plan", lambda *_: None)
+    stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
+    assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
         instance._cmd_import(args)
@@ -776,7 +800,6 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", current)
     monkeypatch.setattr(blacklist_guard, "find_match", nothing)
-    monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 2, 1, tzinfo=UTC))
     for policy, expected, counts in (
         (
             "newest_wins",
@@ -837,12 +860,15 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
         counts[what] = counts.get(what, 0) + n
 
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
+    monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 2, 1, tzinfo=UTC))
     rows = [
-        _SnapshotMemoryRow.model_validate(_head("n", key, valid_at=at, pinned=True))
-        for key, at in (
-            ("k-undated", None),
-            ("k-new", "2025-03-01T00:00:00Z"),
-            ("k-old", "2025-01-01T00:00:00"),
+        _SnapshotMemoryRow.model_validate(
+            _head("n", key, valid_at=at, expires_at=expires, pinned=True)
+        )
+        for key, at, expires in (
+            ("k-undated", None, None),
+            ("k-new", "2025-03-01T00:00:00Z", "2026-01-15T00:00:00"),  # since the run began
+            ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00"),
         )
     ]
     run: Any = SimpleNamespace(now=datetime(2026, 2, 1), count=count)
@@ -851,6 +877,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     assert [e.memory_key for e in body.entries] == ["k-old", "k-new", "k-undated"]
     assert kw == {"conflict_check_cap": 3, "reinforce": False}
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
+    assert [e.ttl_seconds for e in body.entries] == [3600, 1, None]  # from the write
     assert counts == {"memories": 2, "memories_not_admitted": 1}
 
 

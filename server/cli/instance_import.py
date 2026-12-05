@@ -26,7 +26,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError
@@ -40,7 +40,7 @@ from server.cli.instance_plan import (
     landed_row,
     plan,
 )
-from server.core.datetimes import to_naive_utc, utc_now
+from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.store.rows import key_in_namespace
@@ -150,19 +150,20 @@ def build_plan(
     signs_in: Mapping[str, list[str]],
 ) -> Plan:
     rows = list(bundle.records("namespaces"))
-    subjects: dict[str, set[str]] = {}
+    subjects: dict[str, dict[str, set[str]]] = {}
 
-    def add(org: Any, subject: Any) -> None:
-        subjects.setdefault(str(org), set()).add(str(subject))
+    def add(row: Any, subject: Any) -> None:
+        by_ns = subjects.setdefault(str(row["org"]), {})
+        by_ns.setdefault(str(row["namespace"]), set()).add(str(subject))
 
     for g in bundle.records("grants"):
-        add(g["org"], g["subject"])
+        add(g, g["subject"])
     for r in rows:
         if not is_account(r) and r.get("owner_email"):
-            add(r["org"], r["owner_email"])
+            add(r, r["owner_email"])
     for m in bundle.records("memories"):  # an end user's rows follow their decision
         if m.get("user_id") not in (None, "", "-"):
-            add(m["org"], f"{USER}{m['user_id']}")
+            add(m, f"{USER}{m['user_id']}")
     links: dict[str, dict[str, list[str]]] = {}
     for link in bundle.records("sso_links"):
         links.setdefault(str(link["org"]), {}).setdefault(str(link["namespace"]), []).append(
@@ -260,7 +261,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             continue
         try:
             if (row := _row(run, into, m)) is not None:
-                _built(into, row)
+                _built(into, row, run.now)
         except (ModelError, ValidationError) as e:
             err = e.errors()[0] if isinstance(e, ModelError) else None
             why = f"{'.'.join(map(str, err['loc']))}: {err['msg']}" if err else str(e)
@@ -281,7 +282,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 )
 
 
-def _built(d: NsDecision, row: Any) -> None:
+def _built(d: NsDecision, row: Any, now: datetime) -> None:
     """Build source row `row` as the apply writes it into `d`'s namespace, raising where the
     target refuses it."""
     from server.core.errors import ValidationError
@@ -289,9 +290,9 @@ def _built(d: NsDecision, row: Any) -> None:
     from server.memory.app import snapshot_rows as snap
 
     if d.action == "merge":
-        if (entry := _bulk_entry(row)) is None:
+        if not _live(row, now):
             return  # left out
-        _BulkSetEntry.model_validate(entry)
+        _BulkSetEntry.model_validate(entry := _bulk_entry(row))
         # As memory.bulk_set measures it, which refuses the whole call.
         if (
             entry["char_limit"] is not None
@@ -785,7 +786,7 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     if (row := _row(run, d, m)) is None:
         run.count(d, "memories_of_dropped_users")
         return None
-    if d.action == "merge" and _bulk_entry(row) is None:
+    if d.action == "merge" and not _live(row, run.now):
         run.count(d, "memories_not_live")
         return None
     t = (d.target_org, d.target)
@@ -866,19 +867,20 @@ async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, s
     return held
 
 
-def _bulk_entry(m: Any) -> dict[str, Any] | None:
-    """A source head as a `memory.bulk_set` entry, None when it is no live fact: a row in
-    another state, or one past its expiry. Its time of writing becomes the import's; its
-    validity, sensitivity, expiry and temporal anchor stay the source's. A pin is not
-    carried: it would refuse the target owners' own later writes of a close fact."""
-    if m.status != _MERGED_STATUS:
-        return None
+def _live(m: Any, now: datetime) -> bool:
+    """Whether a merge carries source head `m`: an active row, not past its expiry at
+    `now`, the run's start, so every pass of a run decides it alike."""
+    return m.status == _MERGED_STATUS and (m.expires_at is None or to_naive_utc(m.expires_at) > now)
+
+
+def _bulk_entry(m: Any) -> dict[str, Any]:
+    """A live source head (`_live`) as a `memory.bulk_set` entry. Its time of writing
+    becomes the import's; its validity, sensitivity, expiry and temporal anchor stay the
+    source's. A pin is not carried: it would refuse the target owners' own later writes
+    of a close fact."""
     ttl = None
-    if m.expires_at is not None:
-        expires = m.expires_at if m.expires_at.tzinfo else m.expires_at.replace(tzinfo=UTC)
-        ttl = int((expires - utc_now()).total_seconds())  # as each row is written
-        if ttl <= 0:
-            return None
+    if m.expires_at is not None:  # from the write; a row that expired since lands, and expires
+        ttl = max(1, int((as_aware_utc(m.expires_at) - utc_now()).total_seconds()))
     return {
         "memory_key": m.memory_key,
         "memory_type": m.memory_type,
@@ -913,11 +915,8 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for m in memories:
-        if (entry := _bulk_entry(m)) is None:
-            run.count(d, "memories_not_live")
-            continue
-        groups.setdefault((m.agent, m.user_id, m.session_id), []).append(entry)
+    for m in memories:  # each live at the run's start (`_kept`)
+        groups.setdefault((m.agent, m.user_id, m.session_id), []).append(_bulk_entry(m))
     for (agent, user_id, session_id), entries in groups.items():
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
         for start in range(0, len(entries), MAX_BULK_ENTRIES):
