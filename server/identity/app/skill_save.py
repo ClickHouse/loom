@@ -162,7 +162,7 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
             "not every replica stores skills yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    report, operations = await checked(input.files)
+    report, operations = await checked(input.files, input.namespace)
     answer = functools.partial(
         SkillSaveOutput,
         namespace=input.namespace,
