@@ -3860,6 +3860,11 @@
           "type": "integer",
           "description": "Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline."
         },
+        "knowledge_source_worker_copies_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it."
+        },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,

@@ -3218,6 +3218,11 @@ settings:
   # 1, the default; the remaining publication deadline can shorten it further. [restart]
   # knowledge_source_worker_frame_timeout_s: 1.0
 
+  # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private
+  # copy in the collection's mirror. Turn it on only once every replica runs a build
+  # that has it. [restart]
+  # knowledge_source_worker_copies_enabled: false
+
   # Mirrored reads require a complete listing and group observation within this many
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600

@@ -1167,7 +1167,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     rollout. `tests/unit/test_run_ledger.py` and `tests/unit/test_mcp_session_runs.py`
     check N's side, and the mixed-version gate does not check this rule.
 
-77. **Namespace invitations** (`loom.namespace_invites`, migration
+77. **Worker copies** (`knowledge_source_worker_copies_enabled`, no migration): with the
+    setting on, N registers owner-only `snapshot` and `selected_refresh` worker sources,
+    syncs their copies into the collection's mirror, serves those copies to the owner
+    and queues their retirement on `knowledge.source.remove`, namespace retirement and
+    owner erasure. N-1 registers no such source, its sync worker and mirror reads skip
+    every worker row, its `knowledge.source.live` refuses a non-live registration, and
+    its removal paths queue no worker copy. So the operator turns the setting on only
+    once every replica runs N; it is off by default, so the rollout itself writes no
+    copy. Whatever the setting, N's `knowledge.source.remove` and namespace retirement
+    queue a worker source's copies and write its inactive row with `pending_delete`,
+    since a copy written while the setting was on outlives turning it off. With no copy
+    the entry finds nothing to delete: N clears it, and N-1's retirement worker leaves
+    it pending, since it still counts an inactive worker row as blocking. A rollback to
+    N-1 leaves the copies in the mirror, unserved, and an owner erased or a source
+    removed under N-1 queues none of them: before rolling back, remove every snapshot
+    and selected-refresh worker source with N and let the `knowledge_source_retire`
+    worker drain. A source worker build older than N's names no reason on its `403`, so
+    N never retires a copy on its denial, and an N-1 Loom ignores the reason N's worker
+    adds: a refused resource's copy is kept and its source's copies stop being served
+    after the stale window, until a worker that names the reason answers. A copy
+    answering `unsupported` follows the
+    [lapsing rule](mcp-source-worker-boundary.md#stored-copies-and-refresh) with either
+    worker build. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
+    checks N's side, and the mixed-version gate does not check this rule.
+
+78. **Namespace invitations** (`loom.namespace_invites`, migration
     `123_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1
