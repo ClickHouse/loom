@@ -76,7 +76,7 @@ async def list_conflicted(
         return []
     if scope.narrowed:
         # A peer outside the scope is not named, not even by its id.
-        visible = await _ids_in_scope(
+        visible = await ids_in_scope(
             ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
         )
         located = [
@@ -109,7 +109,7 @@ async def list_conflicted(
     return out
 
 
-async def _ids_in_scope(
+async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`."""
