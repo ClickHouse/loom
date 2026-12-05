@@ -339,11 +339,12 @@ repository's writes, a collection and a mirror or code store keep their own rule
 run before step 8 or exclude it. Every other namespace is in reach, a tracker namespace
 and its sources' administration included, as they are for a `*` claim in its own org.
 A third-party client's session gets none of it: such a session registers no
-platform-admin bot (`bots.create` with `platform_admin`) and changes no person's sign-in
-(`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`), and an admin reach over
-every org would let it grant lasting access anywhere. That holds for this step and
-those routes only. Every other check that admits `platform_admin` by its role still
-admits such a session holding it. Examples:
+platform-admin bot (`bots.create` with `platform_admin`), changes no person's sign-in
+(`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`) and passes no cell
+automation route (`/v1/admin/cell.*`, which take a cell's key-proof bot only), and an
+admin reach over every org would let it grant lasting access anywhere. That holds for
+this step and those routes only. Every other check that admits `platform_admin` by its
+role still admits such a session holding it. Examples:
 
 - the gate itself, for an op that names no namespace, in any org
   (`authz.may_act_in_org`), including `code.repo.add` and `tracker.source.add`, which
@@ -352,9 +353,10 @@ admits such a session holding it. Examples:
 - the collection gate (`sharing.check`);
 - the org-wide rollups (`reads_every_namespace`);
 - the erasure handlers;
-- the other `/v1/admin` routes behind `_verified_admin`, including `namespace.adopt` (an
-  org-admin route a platform admin passes in any org) and `bots.create` without
-  `platform_admin` (a bot with namespace roles up to admin, in any org).
+- the other `/v1/admin` routes behind `_verified_admin` but the cell automation routes,
+  including `namespace.adopt` (an org-admin route a platform admin passes in any org)
+  and `bots.create` without `platform_admin` (a bot with namespace roles up to admin,
+  in any org).
 
 The repository read authority above and `repo_admin._is_platform_admin` have no session
 check either.

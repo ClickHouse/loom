@@ -425,14 +425,14 @@ loom mint-token --subject sa:legacy --org acme --service-account \
 A system that administers Loom itself, such as a control plane that registers
 trusts and grants for its tenants, holds the `platform_admin` role as a bot.
 **Platform admin spans every org**: a token holding it passes the platform-admin
-routes but those that change a person's sign-in or register a platform-admin bot,
-and acts in any org, so give it to as few identities as you can, and prefer a
-trust (no secret to leak) to a key. `--platform-admin` registers such a bot; it
-takes no `--namespace-role` (its tokens claim every namespace of its org and hold
-a signed-in platform admin's reach), no
-`--agent-claim` (it is one identity, never an agent's), and only exact `--claim`
-values (a prefix would hand the role to every token it matches). Give it an
-audience of its own, so no token meant for another trust can meet it:
+routes but the cell automation routes (a cell's key-proof bots only) and those that
+change a person's sign-in or register a platform-admin bot, and acts in any org, so
+give it to as few identities as you can, and prefer a trust (no secret to leak) to a
+key. `--platform-admin` registers such a bot; it takes no `--namespace-role` (its
+tokens claim every namespace of its org and hold a signed-in platform admin's
+reach), no `--agent-claim` (it is one identity, never an agent's), and only exact
+`--claim` values (a prefix would hand the role to every token it matches). Give it
+an audience of its own, so no token meant for another trust can meet it:
 
 ```bash
 loom bot create --name controlplane --org acme --platform-admin \
