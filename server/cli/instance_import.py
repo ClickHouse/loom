@@ -697,12 +697,11 @@ async def _grants(run: _Run) -> None:
     the gate matches them (`gate_fold`): a grant under a verified spelling admits, and a
     revocation under any spelling the directory ties to the subject reaches them, as
     does the row the import would write, in any case of its ASCII letters. A grant is
-    written as
-    `grants.create` writes one: under its subject for the target (a verified email's
-    handle), with a request on that row to raise a grant the person holds past the new
-    role still pending; it answers any other request on the row, a request to join
-    included. One under another spelling stays for the target's admins. Its version is
-    above the row's as read and as this run last wrote it, so a change made since the
+    written as `grants.create` writes one: under its subject for the target (a verified
+    email's handle), with a request on that row to raise a grant the person holds past
+    the new role still pending; it answers any other request on the row, a request to
+    join included. One under another spelling stays for the target's admins. Its version
+    is above the row's as read and as this run last wrote it, so a change made since the
     run began does not outrank it, while one made after the read does."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.core.grant_sql import LIVE_GRANT

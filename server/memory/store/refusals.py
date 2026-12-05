@@ -601,7 +601,6 @@ async def without_forgotten[T](
     written: a deletion after this read raises there."""
     if not items or not await forgotten(ch, rows):
         return list(items), []
-    # One read per row of a call that matches; halve the call if that is slow.
     kept: list[T] = []
     gone: list[T] = []
     for item, row in zip(items, rows, strict=True):

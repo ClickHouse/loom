@@ -688,6 +688,10 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     # A grant to an email brings the account whose contact it is.
     by_email = [{"org": "acme", "namespace": "team", "subject": "C@x"}]
     assert select_namespaces(rows, by_email, ["team"]) == {"acme": ["alice", "carol", "team"]}
+    # A grant or owner in another case of an account's ASCII letters brings the account.
+    upper = [{"org": "acme", "namespace": "notes", "subject": "BOB"}]
+    owned = [*rows, _ns("acme", "notes", "ALICE")]
+    assert select_namespaces(owned, upper, ["notes"]) == {"acme": ["alice", "bob", "notes"]}
     # A subject the gate folds onto no account brings none: it folds ASCII letters only.
     kelvin = [{"org": "acme", "namespace": "team", "subject": "\u212aATE"}]
     kate = [*rows, _account("acme", "kate", "k@x")]
