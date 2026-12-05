@@ -98,6 +98,23 @@
   "python/tests/integration/test_kafka_islands/test.py | calls | table": 5,
   "python/tests/integration/test_kafka_islands/test.py | calls | view": 1,
   "python/tests/integration/test_kafka_islands/test.py | fixture_use | fixture": 2,
+  "ruby/ledger/Rakefile | includes | file": 1,
+  "ruby/ledger/ledger.gemspec | includes | file": 1,
+  "ruby/ledger/lib/ledger.rb | calls | function": 1,
+  "ruby/ledger/lib/ledger.rb | includes | file": 3,
+  "ruby/ledger/lib/ledger/account.rb | calls | class": 2,
+  "ruby/ledger/lib/ledger/account.rb | calls | function": 6,
+  "ruby/ledger/lib/ledger/account.rb | includes | file": 2,
+  "ruby/ledger/lib/ledger/account.rb | inherits | module": 1,
+  "ruby/ledger/lib/ledger/auditable.rb | calls | function": 1,
+  "ruby/ledger/lib/ledger/report.rb | calls | class": 1,
+  "ruby/ledger/lib/ledger/report.rb | calls | column": 6,
+  "ruby/ledger/lib/ledger/report.rb | calls | function": 1,
+  "ruby/ledger/lib/ledger/report.rb | calls | table": 3,
+  "ruby/ledger/lib/ledger/report.rb | includes | file": 1,
+  "ruby/ledger/lib/ledger/report.rb | inherits | class": 1,
+  "ruby/ledger/lib/tasks/close.rake | calls | function": 1,
+  "ruby/ledger/lib/tasks/close.rake | includes | file": 1,
   "rust/langfuse/ai-gateway/src/capture/mod.rs | calls | function": 7,
   "rust/langfuse/ai-gateway/src/capture/mod.rs | includes | file": 2,
   "rust/langfuse/ai-gateway/src/capture/sse.rs | calls | function": 1,
@@ -1256,6 +1273,120 @@
     "statement": 10,
     "table": 2,
     "view": 1
+   }
+  },
+  "ruby/ledger/Rakefile": {
+   "facets": {},
+   "includes": [
+    "ruby/ledger/lib/ledger.rb"
+   ],
+   "lang": "ruby",
+   "symbols": {}
+  },
+  "ruby/ledger/db/structure.sql": {
+   "facets": {
+    "creates": 1,
+    "dialect": 1,
+    "function": 1,
+    "statement_kind": 1
+   },
+   "includes": [],
+   "lang": "sql",
+   "symbols": {
+    "column": 4,
+    "statement": 1,
+    "table": 1
+   }
+  },
+  "ruby/ledger/ledger.gemspec": {
+   "facets": {},
+   "includes": [
+    "ruby/ledger/lib/ledger/version.rb"
+   ],
+   "lang": "ruby",
+   "symbols": {}
+  },
+  "ruby/ledger/lib/ledger.rb": {
+   "facets": {},
+   "includes": [
+    "ruby/ledger/lib/ledger/version.rb",
+    "ruby/ledger/lib/ledger/account.rb",
+    "ruby/ledger/lib/ledger/report.rb"
+   ],
+   "lang": "ruby",
+   "symbols": {
+    "class": 1,
+    "function": 3,
+    "module": 1
+   }
+  },
+  "ruby/ledger/lib/ledger/account.rb": {
+   "facets": {},
+   "includes": [
+    "ruby/ledger/lib/ledger/auditable.rb",
+    "ruby/ledger/lib/ledger/entry.rb"
+   ],
+   "lang": "ruby",
+   "symbols": {
+    "class": 1,
+    "function": 7,
+    "module": 1
+   }
+  },
+  "ruby/ledger/lib/ledger/auditable.rb": {
+   "facets": {},
+   "includes": [],
+   "lang": "ruby",
+   "symbols": {
+    "function": 2,
+    "module": 2
+   }
+  },
+  "ruby/ledger/lib/ledger/entry.rb": {
+   "facets": {},
+   "includes": [],
+   "lang": "ruby",
+   "symbols": {
+    "class": 1,
+    "function": 2,
+    "module": 1
+   }
+  },
+  "ruby/ledger/lib/ledger/report.rb": {
+   "facets": {
+    "dialect": 3,
+    "function": 2,
+    "statement_kind": 3,
+    "table_read": 2,
+    "table_write": 1
+   },
+   "includes": [
+    "ruby/ledger/lib/ledger/account.rb"
+   ],
+   "lang": "ruby",
+   "symbols": {
+    "class": 1,
+    "function": 4,
+    "module": 1,
+    "statement": 3
+   }
+  },
+  "ruby/ledger/lib/ledger/version.rb": {
+   "facets": {},
+   "includes": [],
+   "lang": "ruby",
+   "symbols": {
+    "module": 1
+   }
+  },
+  "ruby/ledger/lib/tasks/close.rake": {
+   "facets": {},
+   "includes": [
+    "ruby/ledger/lib/ledger.rb"
+   ],
+   "lang": "ruby",
+   "symbols": {
+    "function": 1
    }
   },
   "rust/langfuse/ai-gateway/src/capture/facts.rs": {

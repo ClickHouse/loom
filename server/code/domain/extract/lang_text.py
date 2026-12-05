@@ -1,6 +1,6 @@
 """A text file with no parser is still indexed.
 
-A file whose language the ingest does not recognise — Kotlin, Ruby, PHP,
+A file whose language the ingest does not recognise — Kotlin, PHP,
 Swift, Scala, Lua, Zig, C#, Dart, Elixir sources; `.txt`, `.cfg`, `.conf`,
 `.properties`, `.gradle`, GraphQL schemas — would otherwise be invisible to
 `code.grep` and `code.search` although the tree holds it. Such a file is
@@ -27,7 +27,6 @@ _CODE_TEXT_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".kt",
         ".kts",
-        ".rb",
         ".php",
         ".swift",
         ".scala",
@@ -116,8 +115,6 @@ _TEXT_BASENAMES: frozenset[str] = frozenset(
         "jenkinsfile",
         "vagrantfile",
         "procfile",
-        "gemfile",
-        "rakefile",
         "brewfile",
         "justfile",
         "license",
