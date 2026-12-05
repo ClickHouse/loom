@@ -174,7 +174,8 @@ clients poll during an outage, and each read is cut at `LOOM_READINESS_CHECK_TIM
 A read that failed is named in the response's `degraded` while its failure is cached, as
 long as an answer would be, and the other reads still answer.
 The caller's collection reach, which the failing sources need, comes from the grant
-cache every call uses and is cut at the same bound.
+cache every call uses and is cut at the same bound. It is resolved before the sources'
+statement starts, so while both are slow an answer can wait for two bounds.
 
 Every answer says in `requests` whether the org's call counts were read, since `ok`
 covers the org's calls only when they were: `read`; `not_permitted` when the call names
