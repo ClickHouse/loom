@@ -376,6 +376,7 @@ python scripts/codegen/docs_reference.py
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. |  |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
+| `loom curator` | Report what in a namespace needs a person (`loom curator --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->
