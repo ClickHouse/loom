@@ -290,28 +290,62 @@ async def test_per_ns_probe_defaults_to_module_question_fact_corpus(monkeypatch)
     assert r.question_fact_pairs_n == len(ec.QUESTION_FACT_PAIRS)
 
 
-async def test_probe_keeps_its_embedding_calls_bounded(monkeypatch) -> None:
-    # Each pair sends two calls; 200 pairs gathered at once would hold 400 open.
-    class Counting(_HashEmbedder):
-        now = peak = 0
+class _Counting(_HashEmbedder):
+    """Counts query embeddings and the most in flight; `fail` raises on that query."""
 
-        async def embed(self, text: str) -> list[float]:
-            Counting.now += 1
-            Counting.peak = max(Counting.peak, Counting.now)
+    def __init__(self, fail: str = "") -> None:
+        self.fail, self.calls, self.now, self.peak = fail, 0, 0, 0
+
+    async def embed(self, text: str) -> list[float]:
+        self.calls += 1
+        self.now += 1
+        self.peak = max(self.peak, self.now)
+        try:
             await asyncio.sleep(0)
-            Counting.now -= 1
+            if text == self.fail:
+                raise RuntimeError("provider refused")
             return await super().embed(text)
+        finally:
+            self.now -= 1
 
-    monkeypatch.setattr("server.embedding.embedder.get_embedder", Counting)
-    pairs = [(f"q{i}", f"d{i}") for i in range(200)]
+
+async def test_probe_embeds_each_pair_once_with_its_calls_bounded(monkeypatch) -> None:
+    # Each pair sends two calls; 200 pairs gathered at once would hold 400 open.
+    embedder = _Counting()
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    positives = [(f"q{i}", f"d{i}") for i in range(200)]
     r = await ec.calibrate_embedder(
-        paraphrase_pairs=pairs,
-        distractor_pairs=pairs,
-        question_fact_pairs=pairs,
+        paraphrase_pairs=positives,
+        distractor_pairs=[(f"q{i}", f"x{i}") for i in range(200)],
+        question_fact_pairs=positives,
         paraphrase_pair_purpose="query_document",
     )
     assert r is not None
-    assert Counting.peak == 16
+    assert embedder.peak == 16
+    # two calls a pair; the positives, passed as both positive corpora, are embedded once
+    assert embedder.calls == 800
+
+
+async def test_a_failed_pair_stops_the_rest_of_its_phase(monkeypatch) -> None:
+    embedder = _Counting(fail="q0")
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    pairs = [(f"q{i}", f"d{i}") for i in range(200)]
+    assert await ec.calibrate_embedder(pairs, pairs, pairs) is None
+    for _ in range(1000):  # a pair still running would start its call here
+        await asyncio.sleep(0)
+    assert embedder.calls <= 16  # the pairs already started when the first one failed
+
+
+def test_the_answer_cap_moves_the_trigger_gates_with_the_floor() -> None:
+    answers = [0.40 + 0.01 * i for i in range(17)]  # p10 0.416, p75 0.52
+    r = ec.derive_thresholds(answers, answers, [0.60] * 20, embedder_model="m", cap_at_answers=True)
+    assert r.abstain_threshold == pytest.approx(r.question_fact_p10)
+    assert r.noise_floor == pytest.approx(r.question_fact_p10 - 0.05)
+    assert r.query_rewrite_threshold == pytest.approx(r.question_fact_p10)
+    assert r.rerank_skip_above == pytest.approx(r.question_fact_p75)
+    # the memory derivation keeps the distractors' floor
+    uncapped = ec.derive_thresholds(answers, answers, [0.60] * 20, embedder_model="m")
+    assert uncapped.abstain_threshold == pytest.approx(0.67)
 
 
 async def test_probe_failure_returns_none(monkeypatch) -> None:

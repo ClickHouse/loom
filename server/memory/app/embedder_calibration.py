@@ -238,13 +238,16 @@ def derive_thresholds(
     distractor_cosines: list[float],
     *,
     embedder_model: str,
+    cap_at_answers: bool = False,
 ) -> CalibrationResult:
     """Pure derivation: probe cosine distributions → CalibrationResult.
 
     Filter gates (noise_floor, abstain) anchor to the distractor
     distribution; read-time trigger gates (rerank_skip, hyde,
     query_rewrite) to question→fact; write-time gates (conflict,
-    duplicate) to paraphrase.
+    duplicate) to paraphrase. `cap_at_answers` keeps abstain at most the
+    question→fact 10th percentile, with the floor 0.05 under it, before the
+    trigger gates are clamped to that floor.
     """
     sim_p10 = _percentile(similar_cosines, 10)
     sim_p25 = _percentile(similar_cosines, 25)
@@ -261,6 +264,10 @@ def derive_thresholds(
     # legitimate hits under the floor.
     noise_floor = dist_p90 + 0.02
     abstain_threshold = noise_floor + 0.05
+    # Units of one code repository share its vocabulary, so an unrelated unit scores
+    # close to the right one, and the distractors alone would abstain on many answers.
+    if cap_at_answers and qf_p10 < abstain_threshold:
+        abstain_threshold, noise_floor = qf_p10, qf_p10 - 0.05
 
     # Trigger gates can't fire below the floor (sub-floor hits already
     # dropped), so clamp each to floor + margin; the max() chain keeps
@@ -306,6 +313,7 @@ async def calibrate_embedder(
     question_fact_pairs: list[tuple[str, str]] | None = None,
     *,
     paraphrase_pair_purpose: Literal["document_document", "query_document"] = "document_document",
+    cap_at_answers: bool = False,
 ) -> CalibrationResult | None:
     """Probe the configured embedder and compute percentile-based
     thresholds. Returns None on probe failure (gates fall through to
@@ -367,23 +375,33 @@ async def calibrate_embedder(
                     va, vb = await embedder.embed_many([a, b])
         return _cosine(va, vb)
 
+    # Code calibration passes its positives as both positive corpora: each pair is
+    # embedded once.
+    measured: dict[tuple[str, str, bool], float] = {}
+
+    async def _cosines(pairs: list[tuple[str, str]], *, query: bool) -> list[float]:
+        todo = dict.fromkeys((a, b, query) for a, b in pairs if (a, b, query) not in measured)
+        # A failed pair cancels the rest of the phase instead of leaving it running.
+        async with asyncio.TaskGroup() as group:
+            tasks = {key: group.create_task(_embed_pair(*key[:2], query=query)) for key in todo}
+        measured.update({key: task.result() for key, task in tasks.items()})
+        return [measured[(a, b, query)] for a, b in pairs]
+
     try:
-        similar_cosines = await asyncio.gather(
-            *(_embed_pair(a, b, query=paraphrase_pair_purpose == "query_document") for a, b in para)
-        )
-        question_fact_cosines = await asyncio.gather(
-            *(_embed_pair(a, b, query=True) for a, b in qf)
-        )
-        distractor_cosines = await asyncio.gather(*(_embed_pair(a, b, query=True) for a, b in dist))
+        similar_cosines = await _cosines(para, query=paraphrase_pair_purpose == "query_document")
+        question_fact_cosines = await _cosines(qf, query=True)
+        distractor_cosines = await _cosines(dist, query=True)
     except Exception as e:  # noqa: BLE001 — a failed probe: the scalar gates serve
-        log.warning("calibration: probe failed (%s); falling back to scalar settings", e)
+        cause = e.exceptions[0] if isinstance(e, ExceptionGroup) else e
+        log.warning("calibration: probe failed (%s); falling back to scalar settings", cause)
         return None
 
     result = derive_thresholds(
-        list(similar_cosines),
-        list(question_fact_cosines),
-        list(distractor_cosines),
+        similar_cosines,
+        question_fact_cosines,
+        distractor_cosines,
         embedder_model=embedder.model_name,
+        cap_at_answers=cap_at_answers,
     )
     log.info(
         "calibration: embedder=%s similar_p50=%.3f question_fact_p25=%.3f "

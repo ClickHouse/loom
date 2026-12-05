@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from server.code.api.models_ingest import (
     CodeCalibrateInput,
@@ -17,12 +16,9 @@ from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.domain.calibration_probes import Probes, Unit, sample_probes
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import NotFoundError, ValidationError, caller_text
 from server.core.paths import REPO_ROOT
 from server.settings import settings
-
-if TYPE_CHECKING:
-    from server.memory.app.embedder_calibration import CalibrationResult
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +80,8 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
     try:
         model = str(get_embedder().model_name)
     except Exception as e:  # any build failure means no probe can run
-        raise ValidationError(f"embedder unavailable: {e}") from e
+        logger.warning("code.calibrate: embedder unavailable: %s", e)
+        raise ValidationError(f"embedder unavailable: {caller_text(e)}") from e
     size = settings.code_calibrate_probes
     # Most doc comments pass the query filter; five candidates per probe keep a
     # namespace with a few documented strata from running dry.
@@ -97,17 +94,6 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
         [Unit(r["path"], r["context_text"]) for r in pool],
         size=size,
     )
-
-
-def _bounded_by_answers(calibration: CalibrationResult) -> CalibrationResult:
-    """`calibration` with its abstain threshold at most the probes' 10th-percentile
-    query-to-answer cosine, and the noise floor kept 0.05 under it. Units of one
-    repository share its vocabulary, so an unrelated unit scores close to the right one
-    and the distractors' 90th percentile alone would abstain on many right answers."""
-    p10 = calibration.question_fact_p10
-    if p10 >= calibration.abstain_threshold:
-        return calibration
-    return replace(calibration, abstain_threshold=p10, noise_floor=p10 - 0.05)
 
 
 async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutput:
@@ -155,13 +141,13 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
         distractor_pairs=distractors,
         question_fact_pairs=positives,
         paraphrase_pair_purpose="query_document",
+        cap_at_answers=True,
     )
     if calibration is None:
         raise ValidationError(
             "calibration probe failed (fake embedder or provider error) — thresholds unchanged"
         )
 
-    calibration = _bounded_by_answers(calibration)
     await persist_namespace_calibration(org, ns, calibration)
     return CodeCalibrateOutput(
         noise_floor=calibration.noise_floor,

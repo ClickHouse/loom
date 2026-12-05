@@ -131,7 +131,7 @@ async def _run(result: CodeCalibrationResult) -> None:
             set_worker_identity("code_calibration", org=org, namespace=ns)
             _failed[(org, ns)] = _now()
             with customer.for_org(org, namespace=ns):
-                await calibrate_namespace(org, ns)
+                out = await calibrate_namespace(org, ns)
         except Exception as e:  # noqa: BLE001 — the next pass reads the namespace again
             logger.warning("code_calibration: %s/%s not calibrated: %s", org, ns, e)
             _failed[(org, ns)] = _now()
@@ -139,4 +139,11 @@ async def _run(result: CodeCalibrationResult) -> None:
         else:
             _failed.pop((org, ns), None)
             result.calibrated = f"{org}/{ns}"
+            logger.info(
+                "code_calibration: %s/%s calibrated from %s probes (%d strata)",
+                org,
+                ns,
+                out.probe_source,
+                out.strata or 0,
+            )
         return  # one namespace a pass, calibrated or failed
