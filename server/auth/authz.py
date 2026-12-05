@@ -659,9 +659,8 @@ async def _platform_covers(
     read check of a member write (`member_writes`) stays the grant's. A write also reads
     the registry row at the call, and is not covered when that read fails (the refusal
     is unverified) or falls outside the token's `ns_write` claim. A blank, `-` or `*` org
-    is no tenant. A third-party client's sign-in session gets none of it: like
-    `_only_a_person`, Loom gives such a session nothing that outlives it, and an admin
-    reach over every org would let it grant lasting access anywhere."""
+    is no tenant. A third-party client's sign-in session gets none of it: an admin reach
+    over every org would let it grant lasting access anywhere."""
     if org in ORG_FREE or not is_own_platform_admin(auth):
         return False
     if auth.session_id and not auth.first_party:

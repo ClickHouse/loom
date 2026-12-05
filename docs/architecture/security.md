@@ -337,8 +337,8 @@ principal handed on, not the principal's own. A restricted namespace (step 3), a
 repository's writes, a collection and a mirror or code store keep their own rules, which
 run before step 8 or exclude it. Every other namespace is in reach, a tracker namespace
 and its sources' administration included, as they are for a `*` claim in its own org.
-A third-party client's session gets none of it: such a session registers no bot and
-links no sign-in, and an admin reach over every org would let it grant lasting access
+A third-party client's session gets none of it: such a session registers no
+platform-admin bot and links no sign-in, and an admin reach over every org would let it grant lasting access
 anywhere. That holds for this step only. Every other check that admits `platform_admin`
 by its role still admits such a session holding it. Examples:
 
@@ -349,7 +349,8 @@ by its role still admits such a session holding it. Examples:
 - the collection gate (`sharing.check`);
 - the org-wide rollups (`reads_every_namespace`);
 - the erasure handlers;
-- the admin routes (`namespace.adopt` included).
+- the admin routes, including `namespace.adopt` and `bots.create` (a bot with namespace
+  roles up to admin, in any org).
 
 The repository read authority above and `repo_admin._is_platform_admin` have no session
 check either.
