@@ -753,7 +753,8 @@ def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
     """With no password, a single sign-on account's row stays an account only under a
     name of the form single sign-on gives a person: a handle the target holds is replaced
     by one of that form, a refused proposal yields another, and a handle of another form
-    is refused."""
+    is refused with one proposed. A password account takes no handle of single sign-on's
+    prefix, even one whose own name has it."""
     from server.cli.instance_plan import legacy_handle
     from server.core.naming import is_sso_namespace_name
 
@@ -761,7 +762,7 @@ def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
     for h in (name, f"{name}-2", f"u-{'a' * 40}-1a2b3c4d-deadbeef"):
         assert is_sso_namespace_name(legacy_handle(h, True)), h
     assert legacy_handle(legacy_handle(name, True), True) != legacy_handle(name, True)
-    assert legacy_handle("bob", False) == "bob-legacy"
+    assert legacy_handle("bob", False) == legacy_handle("u-bob", False) == "bob-legacy"
     rows = [{**_account("acme", name, "alice@x"), "password_hash": ""}]
     target = TargetOrg({name: {"kind": "memory"}}, frozenset())
     refused = _plan(rows, target=target, rules={"sso_same_issuer": True})
@@ -771,9 +772,21 @@ def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
     assert ok.problems == []
     assert [(d.target, d.account) for d in ok.namespaces] == [(legacy_handle(name, True), "sso")]
     other = {"subjects": {f"acme/{name}": {"claim": f"{name}-legacy"}}}
-    assert _plan(rows, target=target, rules={"sso_same_issuer": True, **other}).problems == [
+    wrong = _plan(rows, target=target, rules={"sso_same_issuer": True, **other})
+    assert wrong.problems == [
         f"acme: subjects.acme/{name}: '{name}-legacy' is not a handle for this kind of account"
     ]
+    assert wrong.proposals == proposals
+    # A password account named with the prefix: its taken name, and a map's prefixed handle.
+    bob = [_account("acme", "u-bob", "bob@x")]
+    taken = _plan(bob, target=TargetOrg({"u-bob": {"kind": "memory"}}, frozenset()))
+    assert taken.proposals == {"subjects": {"acme/u-bob": {"claim": "bob-legacy"}}}
+    assert _plan(bob, target=EMPTY, rules=taken.proposals).problems == []
+    prefixed = _plan(bob, rules={"subjects": {"acme/u-bob": {"claim": "u-bob-2"}}})
+    assert prefixed.problems == [
+        "acme: subjects.acme/u-bob: 'u-bob-2' is not a handle for this kind of account"
+    ]
+    assert prefixed.proposals == taken.proposals
 
 
 def test_an_accounts_namespace_follows_its_subjects_entry() -> None:

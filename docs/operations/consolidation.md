@@ -181,7 +181,8 @@ subjects: # "<org>/<subject>": rule
   first in the bundle brings an address both hold. Under the Postgres authority a
   document that commits but whose publication is owed counts as written, and the run
   goes on.
-- **Accounts.** An account lands as a claimable password account under its handle.
+- **Accounts.** A password account lands as a claimable one under its handle; a single
+  sign-on account lands as the bullet below says.
   - **Refused handles and emails.** The plan refuses each of these and proposes a new
     handle or `drop`:
     - a handle the target holds as a namespace or a released alias;

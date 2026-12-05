@@ -23,7 +23,7 @@ file (YAML):
       acme/user:42: keep                    # the same end user on the target
       acme/sa:ci-1a2b3c: drop
 
-An account with no rule lands as a claimable password account under its own handle: the
+A password account with no rule lands as a claimable one under its own handle: the
 person's first single sign-on on the target asks for their old Loom password once and
 links it (`docs/operations/sso.md#accounts`), and `loom sso adopt` links it too. A
 claimed or dropped account's namespace goes with it, and a namespaces entry for it refuses
@@ -315,12 +315,13 @@ def _org_problem(org: str) -> str | None:
 
 def legacy_handle(handle: str, sso: bool) -> str:
     """The handle to propose for an account in place of `handle`, which the target refuses:
-    `handle` with `-legacy`, or for a single sign-on account a name of the form single
-    sign-on gives a person, which its row needs to stay an account (`is_account`): 8 hex
-    drawn from `handle` added to it, or in place of its last part where the form takes no
-    more, so a refused proposal yields another."""
+    `handle` with `-legacy` and without single sign-on's prefix, which a password account
+    may not take, or for a single sign-on account a name of the form single sign-on gives
+    a person, which its row needs to stay an account (`is_account`): 8 hex drawn from
+    `handle` added to it, or in place of its last part where the form takes no more, so a
+    refused proposal yields another."""
     if not sso:
-        return f"{handle}-legacy"
+        return f"{handle.removeprefix(SSO_NAMESPACE_PREFIX)}-legacy"
     h = hashlib.sha256(handle.encode()).hexdigest()[:8]
     added = f"{handle}-{h}"
     return added if is_sso_namespace_name(added) else f"{handle.rsplit('-', 1)[0]}-{h}"
@@ -496,7 +497,12 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     # With no password, only a name of single sign-on's form keeps the row an account.
     fits = is_sso_namespace_name(handle) if sso else not handle.startswith(SSO_NAMESPACE_PREFIX)
     if handle != name and not fits:
-        o.problem(f"subjects.{key}: {handle!r} is not a handle for this kind of account")
+        o.problem(
+            f"subjects.{key}: {handle!r} is not a handle for this kind of account",
+            key,
+            "subjects",
+            {"claim": legacy_handle(name, sso)},
+        )
         return
     if o.occupied(handle, name):
         o.problem(
