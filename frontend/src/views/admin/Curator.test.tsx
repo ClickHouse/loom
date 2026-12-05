@@ -286,31 +286,60 @@ describe("CuratorPanel", () => {
     expect(container.textContent).not.toMatch(/\b(admin|writer|viewer)\b/i);
   });
 
-  it("says on the row that a finding's fact is gone or could not be read", async () => {
+  it("says on the row that a finding's fact did not open, and why a read of it failed", async () => {
     await show(FULL);
     const look = "Needs a second look";
     const press = (key: string) => userEvent.click(within(card(look)).getByRole("button", { name: key }));
-    const said = (key: string) => within(rowOf(look, key)).findByRole("status");
+    const said = async (key: string) => (await within(rowOf(look, key)).findByRole("status")).textContent;
+    // The read by id answers no row for a deleted fact, and for a live one whose id a
+    // restored copy the person also reads holds: the line names neither as the cause.
+    const unopened =
+      "This fact can't be opened from here. It may have been deleted; if not, open it by its key in Memories.";
 
-    // No live row carries the id: the fact was deleted after the tab read it.
     vi.mocked(getMemoryById).mockResolvedValueOnce({ ...held("", ""), found: false });
     await press("refund-window");
-    expect(await said("refund-window")).toHaveTextContent("This fact is no longer available.");
+    expect(await said("refund-window")).toBe(unopened);
 
     // A row the id names in another namespace is not the fact the tab listed.
     vi.mocked(getMemoryById).mockResolvedValueOnce(held("id-sla-hours", "sla-hours", { namespace: "restored" }));
     await press("sla-hours");
-    expect(await said("sla-hours")).toHaveTextContent("This fact is no longer available.");
+    expect(await said("sla-hours")).toBe(unopened);
     // One line at a time: the row pressed last says why it did not open.
     expect(within(rowOf(look, "refund-window")).queryByRole("status")).toBeNull();
 
-    vi.mocked(getMemoryById).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    // A failed read says why in the dashboard's words for an error: the wait a limit
+    // names, and the request id.
+    vi.mocked(getMemoryById).mockRejectedValueOnce(
+      new ApiError({
+        status: 429,
+        code: "RATE_LIMITED",
+        message: "namespace 'team' exceeded its rate limit",
+        detail: { category: "capacity", retryable: true, retry_after_s: 4 },
+        requestId: "r7",
+      }),
+    );
     await press("refund-window");
-    expect(await said("refund-window")).toHaveTextContent("This fact could not be read. Try again.");
+    expect(await said("refund-window")).toBe(
+      "Couldn't open this fact: Over a limit for now — namespace 'team' exceeded its rate limit. Try again in 4 s. Request id r7.",
+    );
     expect(within(rowOf(look, "sla-hours")).queryByRole("status")).toBeNull();
+
+    // A failure only a change to the setup clears is not told to try again.
+    vi.mocked(getMemoryById).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "SCHEMA_PENDING",
+        message: "migration 0412 is not applied",
+        detail: { category: "configuration", retryable: false },
+      }),
+    );
+    await press("sla-hours");
+    expect(await said("sla-hours")).toBe(
+      "Couldn't open this fact: Loom's database is not upgraded for this yet — migration 0412 is not applied. Trying again won't help until that's changed.",
+    );
     // Nothing opened, and no key was read in place of an id.
     expect(useStore.getState().inspectedMemoryKey).toBeNull();
-    expect(getMemoryById).toHaveBeenCalledTimes(3);
+    expect(getMemoryById).toHaveBeenCalledTimes(4);
   });
 
   it("says a list holds the first findings when it is as long as the tab asked for", async () => {

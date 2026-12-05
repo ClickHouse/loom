@@ -14,6 +14,7 @@ import {
 } from "../../api/curator";
 import { Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -40,6 +41,10 @@ interface Unopened {
   finding: CuratorFinding;
   text: string;
 }
+
+/** The line for a fact the read by id did not answer in this namespace. */
+const UNOPENED =
+  "This fact can't be opened from here. It may have been deleted; if not, open it by its key in Memories.";
 
 const HEADERS = [{ label: "Fact" }, { label: "Why it is listed" }, { label: "Count", width: "90px" }];
 
@@ -282,11 +287,13 @@ export function CuratorPanel() {
       getMemoryById(identity.org, finding.memory_id, { signal, omit_high_value: true })
         .then((row) => {
           if (!live()) return;
-          // The id can name a row of another namespace, where a restored copy keeps it.
-          if (!row.found || row.namespace !== identity.namespace) say("This fact is no longer available.");
+          // A restored copy keeps the id. The read answers no row for a deleted fact and for
+          // a live one whose copy the person also reads, and the copy's row when only the
+          // copy holds it: the line names none of them as the cause.
+          if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
           else inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
         })
-        .catch(() => say("This fact could not be read. Try again."));
+        .catch((e: unknown) => say(`Couldn't open this fact: ${errorLine(e, { read: true })}`));
     },
     [asked],
   );
