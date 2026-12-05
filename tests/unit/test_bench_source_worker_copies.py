@@ -969,5 +969,5 @@ def test_main_wires_the_composition_root_before_it_connects(tmp_path, monkeypatc
         return build_metrics(config=_config(), environment={}, setup={}, passes=[], errors=[])
 
     monkeypatch.setattr(ch_module, "run_connected", connected)
-    swc.main(_paths(tmp_path))
+    main(_paths(tmp_path))
     assert len(seen) == 1
