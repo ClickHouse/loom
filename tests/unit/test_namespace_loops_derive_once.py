@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -95,9 +95,10 @@ class _TokenStore:
 
 
 @pytest.fixture
-def owner(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
+def owner(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
     """`OWNER` signed in to the dashboard as an admin of org `o`, a writer of every
-    namespace of `NAMED`, with no namespace kind read yet; the grant rows a mint writes."""
+    namespace of `NAMED`, with no namespace kind read yet; the grant rows a mint writes.
+    The kinds a mint reads are dropped after it: they are kept per org for 30 s."""
     granted: list[list[dict[str, Any]]] = []
 
     async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
@@ -135,7 +136,8 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
     monkeypatch.setattr("server.auth.bearer.verify_bearer", AsyncMock(return_value=caller))
-    return granted
+    yield granted
+    namespace_kinds.reset_cache()
 
 
 def _request(body: dict[str, Any]) -> Any:
@@ -171,8 +173,8 @@ async def test_a_token_reads_the_namespaces_it_names_and_is_granted_the_restrict
 async def test_a_token_mint_derives_the_configured_entries_once(
     create: Any, derivations: list[int], owner: list[list[dict[str, Any]]]
 ) -> None:
-    """Each namespace the token names is asked whether it is restricted, for the
-    tracker bound to it, for its role and whether it is a repository."""
+    """Each namespace the token names is asked whether it is restricted, for its role
+    and whether it is a repository, and each restricted one for the tracker bound to it."""
     await _own_token(create)
     assert derivations == [1], f"one mint derived the operator's entries {derivations[0]} times"
 

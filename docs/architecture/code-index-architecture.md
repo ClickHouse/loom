@@ -116,9 +116,10 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   failing tier's entry whether it is restricted;
 - a token mint (`service_accounts.create`, `personal_tokens.create`, `admin/token.mint`),
   which asks each namespace the token names whether it is restricted and whether it is a
-  repository, and the first two for the tracker bound to it;
-- `namespace.list_mine`, which asks each grant a token inherits from its creator whether
-  its entry is restricted;
+  repository; `service_accounts.create` and `personal_tokens.create` also ask each
+  restricted one for the tracker bound to it;
+- `namespace.list_mine`, which reads the configured kinds and asks each grant a token
+  inherits from its creator whether its entry is restricted;
 - `memory.for_file`, which asks each extra namespace and the request's `repo:` tag for
   their trunk, each link for the trunk its memory names, and the gate for each of them;
 - the link recheck that `code.refresh` asks for (`code_link_recheck.recheck_repository`),

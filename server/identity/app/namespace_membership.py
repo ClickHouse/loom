@@ -540,7 +540,8 @@ async def handle_namespace_list_mine(
     # the server serves.
     subjects = await subject_aliases(input.org, caller, ch=ch)
     grant_rows = _one_per_namespace(await _membership_rows(ch, input.org, subjects))
-    # each grant a token inherits is asked whether its entry is restricted
+    # the configured kinds, and each grant a token inherits when `_inherited_rows` asks
+    # whether its entry is restricted
     with derived_once():
         configured = configured_kinds(input.org)
         seen = {r["namespace"] for r in grant_rows}
