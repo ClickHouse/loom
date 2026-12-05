@@ -103,9 +103,12 @@ class MentorBriefOutput(BaseModel):
     computed_at: datetime
     # Distinct client-named sessions of this agent in the window (`-` and `*` not counted).
     sessions: int
-    # Calls per operation by this agent in the window.
+    # Calls per operation by this agent in the window, leaving out a `memory.get` of a
+    # repository's test cost row (key `repo:<id>/test-cost/pytest`), which a coding-agent
+    # plugin's prompt hook sends under the agent.
     usage: dict[str, int] = Field(default_factory=dict)
-    # Every plane the mentor knows, with this agent's calls to it and whether it is available.
+    # Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage`
+    # counts) and whether it is available.
     planes: list[MentorPlane] = Field(default_factory=list)
     # The rules that fired for this agent, each with the counts that fired it; empty when none.
     hints: list[MentorHint] = Field(default_factory=list)
