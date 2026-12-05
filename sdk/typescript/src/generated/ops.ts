@@ -10554,6 +10554,8 @@ export interface SkillGetInput {
   kind?: "team" | "builtin";
   include_files?: boolean;
   path?: string;
+  revision?: number;
+  history?: boolean;
 }
 
 export interface SkillFileEntry {
@@ -10573,6 +10575,23 @@ export interface SkillSource {
   commit?: string;
 }
 
+export interface SkillOpenDraft {
+  revision: number;
+  content_sha256: string;
+  author?: string;
+  source_class?: string;
+  saved_at?: string | null;
+}
+
+export interface SkillHistoryEntry {
+  act: string;
+  revision: number;
+  content_sha256: string;
+  actor?: string;
+  at: string; // date-time
+  note?: string;
+}
+
 export interface SkillGetOutput {
   found?: boolean;
   namespace?: string;
@@ -10585,12 +10604,26 @@ export interface SkillGetOutput {
   files?: SkillFileEntry[];
   origin?: SkillOrigin;
   build_commit?: string;
+  revision?: number;
+  content_sha256?: string;
+  state?: "" | "published" | "unpublished" | "archived";
+  revision_state?: "" | "draft" | "published" | "rejected" | "superseded" | "withdrawn";
+  unserved_content?: string;
+  unserved_files?: SkillFileEntry[];
+  author?: string;
+  contributors?: string[];
+  open_draft?: SkillOpenDraft | null;
+  operations?: SkillOperation[];
+  history?: SkillHistoryEntry[];
 }
 
 export interface SkillListInput {
   org: string;
   namespace: string;
+  namespace_scope?: "this" | "all_mine";
   kind?: "team" | "builtin" | "all";
+  state?: "published" | "unpublished" | "archived" | "all";
+  open_draft_only?: boolean;
   query?: string;
   limit?: number;
   cursor?: string;
@@ -10602,12 +10635,49 @@ export interface SkillRow {
   name: string;
   kind: "team" | "builtin";
   description?: string;
+  state?: "published" | "unpublished" | "archived";
+  published_revision?: number;
+  latest_revision?: number;
+  content_sha256?: string;
+  listed?: boolean;
+  open_draft?: SkillOpenDraft | null;
+  updated_at?: string | null;
 }
 
 export interface SkillListOutput {
   skills?: SkillRow[];
   total?: number;
   next_cursor?: string;
+  namespaces_skipped?: string[];
+}
+
+export interface SkillSaveInput {
+  org: string;
+  namespace: string;
+  files: SkillFile[];
+  expected_revision?: number;
+  note?: string;
+  source?: SkillSource;
+  source_class?: string | null;
+}
+
+export interface SkillCurrent {
+  revision: number;
+  content_sha256: string;
+}
+
+export interface SkillSaveOutput {
+  written: boolean;
+  conflict?: boolean;
+  namespace?: string;
+  name?: string;
+  revision?: number;
+  content_sha256?: string;
+  revision_state?: "" | "draft" | "published" | "rejected" | "superseded" | "withdrawn";
+  refusals?: SkillNote[];
+  findings?: SkillNote[];
+  operations?: SkillOperation[];
+  current?: SkillCurrent | null;
 }
 
 export interface TaskAcceptInput {
@@ -11871,6 +11941,7 @@ export type OpName =
   | "skill.check"
   | "skill.get"
   | "skill.list"
+  | "skill.save"
   | "task.accept"
   | "task.block"
   | "task.cancel"
@@ -12274,6 +12345,7 @@ export interface OpMap {
   "skill.check": { input: SkillCheckInput; output: SkillCheckOutput };
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
+  "skill.save": { input: SkillSaveInput; output: SkillSaveOutput };
   "task.accept": { input: TaskAcceptInput; output: TaskOutput };
   "task.block": { input: TaskBlockInput; output: TaskOutput };
   "task.cancel": { input: TaskReasonInput; output: TaskOutput };
@@ -12677,6 +12749,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "task.accept", group: "task", method: "accept", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.block", group: "task", method: "block", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
@@ -12734,4 +12807,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 400;
+export const GENERATED_OP_COUNT = 401;

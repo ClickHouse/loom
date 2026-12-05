@@ -428,6 +428,9 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # A namespace's guide: free text its writers wrote about the namespace.
     Substrate("loom.namespace_guides", "1", None, "namespace_guides.delete", None),
+    # A namespace's skills: the text of every revision its writers saved. No user
+    # axis: `user_id` is '-' on every row.
+    Substrate("loom.skills", "1", None, "skills.delete", None),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace, no user axis.
     Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),

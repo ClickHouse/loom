@@ -6999,9 +6999,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,
-    # No statement: the built-in skills are files of the image, read once per process.
+    # The built-in skills are files of the image, read once per process. A namespace's
+    # skill is one read of its rows without text and one of a revision's text; a listing
+    # is one read of the fan-out's rows without text.
     "skill.get": 200,
     "skill.list": 200,
+    # The package check (at most 400,000 bytes of text, off the event loop), the claim
+    # on the namespace's skills, two reads and one waited insert.
+    "skill.save": 600,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,
