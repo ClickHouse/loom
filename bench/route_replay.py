@@ -958,6 +958,41 @@ def _print_summary(s: dict[str, Any]) -> None:
         )
 
 
+def validated_summary(
+    results: dict[str, list[ArmResult]], frozen: list[Frozen], a: argparse.Namespace
+) -> dict[str, Any]:
+    """A published comparison must retain the frozen capture's health receipts."""
+    summary = summarize(results)
+    if "strong" in results:
+        # The verdict every arm reads against strong — the
+        # paired clustered bootstrap over MAJORITY verdicts, flip rate beside
+        # it, pass|fail|unresolved against the measured band.
+        for arm in results:
+            if arm == "strong" or "strong" not in results:
+                continue
+            capture_errors = {
+                fz.q.qid: "capture_error"
+                for fz in frozen
+                if fz.search.get("abstain_code") == "capture_error"
+            }
+            g = gate_from_args(
+                a,
+                _labels_of(results["strong"]),
+                _labels_of(results[arm]),
+                expected=[fz.q.qid for fz in frozen],
+                broken_a=capture_errors,
+                broken_b=capture_errors,
+            )
+            summary[f"{arm}_gate"] = g.as_dict()
+            print(f"\n  {arm} vs strong (accuracy gate):")
+            for line in g.lines():
+                print("    " + line)
+    gates = {k: v for k, v in summary.items() if k.endswith("_gate")}
+    if any(g["verdict"] == "withheld" or g["excluded"] for g in gates.values()):
+        return gates
+    return summary
+
+
 async def cmd_replay(a: argparse.Namespace) -> int:
     frozen = _load_frozen(a.frozen, a.limit)
     if not frozen:
@@ -983,19 +1018,7 @@ async def cmd_replay(a: argparse.Namespace) -> int:
                 judge_cost += await _judge(rows, by_qid, a)
             runs.append(rows)
         results[arm] = fold_arm_repeats(runs)
-    summary = summarize(results)
-    if getattr(a, "gate", False):
-        # The verdict every arm reads against strong — the
-        # paired clustered bootstrap over MAJORITY verdicts, flip rate beside
-        # it, pass|fail|unresolved against the measured band.
-        for arm in arms:
-            if arm == "strong" or "strong" not in results:
-                continue
-            g = gate_from_args(a, _labels_of(results["strong"]), _labels_of(results[arm]))
-            summary[f"{arm}_gate"] = g.as_dict()
-            print(f"\n  {arm} vs strong (accuracy gate):")
-            for line in g.lines():
-                print("    " + line)
+    summary = validated_summary(results, frozen, a)
     summary["config"] = {
         "strong": a.strong,
         "cheap": a.cheap,
@@ -1007,7 +1030,8 @@ async def cmd_replay(a: argparse.Namespace) -> int:
         "n": len(frozen),
         "judge_cost_usd": round(judge_cost, 4),
     }
-    _print_summary(summary)
+    if "arms" in summary:
+        _print_summary(summary)
     if a.out:
         Path(a.out).write_text(
             json.dumps(
@@ -1040,14 +1064,15 @@ async def cmd_rejudge(a: argparse.Namespace) -> int:
                 r.verdict, r.detail = "", ""
         judge_cost += await _judge(rs, by_qid, a)
         results[arm] = rs
-    summary = summarize(results)
+    summary = validated_summary(results, frozen, a)
     summary["config"] = {
         **cfg,
         "judge": a.judge,
         "rejudged": True,
         "judge_cost_usd": round(judge_cost, 4),
     }
-    _print_summary(summary)
+    if "arms" in summary:
+        _print_summary(summary)
     out = a.out or a.results
     Path(out).write_text(
         json.dumps(

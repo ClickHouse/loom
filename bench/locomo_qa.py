@@ -617,6 +617,7 @@ class QuestionResult:
     # Agreement and Cohen's kappa over the sample land in the summary, so an
     # accuracy is printed next to how much of it the judge can move.
     second_judge_label: str = ""
+    ingest_errors: int = 0
 
 
 @dataclass
@@ -1624,20 +1625,35 @@ async def fetch_provenance(
 def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = None) -> int:
     rows_a, rows_b = _load_rows(path_a), _load_rows(path_b)
     report = paired_compare(rows_a, rows_b)
-    if args is not None and getattr(args, "gate", False):
-        # The verdict every accuracy gate reads — the paired
-        # clustered bootstrap over the per-question MAJORITY labels (the
-        # `repeat_labels` cells when the CSVs carry them), the flip rate
-        # beside it, and pass|fail|unresolved against the measured band.
-        key = ("sample_id", "question_index") if report["paired_by"] == "sample_id" else "question"
-        gate = gate_from_args(
-            args,
-            labels_by_key(rows_a, key=key),
-            labels_by_key(rows_b, key=key),
-            clusters=group_by(rows_a, key=key, field="sample_id"),
-        )
-        report["gate"] = gate.as_dict()
-        print("\n".join(gate.lines()))
+    # The verdict every accuracy gate reads — the paired
+    # clustered bootstrap over the per-question MAJORITY labels (the
+    # `repeat_labels` cells when the CSVs carry them), the flip rate
+    # beside it, and pass|fail|unresolved against the measured band.
+    key = (
+        ("sample_id", "question_index")
+        if report["paired_by"] == "sample_id"
+        else ("question_index", "question")
+    )
+
+    def broken(rows: list[dict[str, str]]) -> dict[Any, str]:
+        return {
+            tuple(str(r.get(k, "")) for k in key): "failed_ingest"
+            for r in rows
+            if int(r.get("ingest_errors") or 0) > 0
+        }
+
+    gate = gate_from_args(
+        args or argparse.Namespace(),
+        labels_by_key(rows_a, key=key),
+        labels_by_key(rows_b, key=key),
+        clusters=group_by(rows_a, key=key, field="sample_id"),
+        broken_a=broken(rows_a),
+        broken_b=broken(rows_b),
+    )
+    if gate.verdict == "withheld" or gate.excluded:
+        report = {"paired_by": report["paired_by"]}
+    report["gate"] = gate.as_dict()
+    print("\n".join(gate.lines()))
     print(json.dumps(report, indent=1))
     return 0
 
@@ -1839,6 +1855,9 @@ async def run(args: argparse.Namespace) -> int:
                 # nonce; the row's sample_id is the dataset's, so fresh runs pair.
                 for r in conv_results:
                     r.sample_id = sample_id
+                    r.ingest_errors = next(
+                        (len(b.errors) for b in builds if b.namespace == namespace), 0
+                    )
                 results.extend(conv_results)
                 agg = aggregate(list(conv_results))
                 print(
