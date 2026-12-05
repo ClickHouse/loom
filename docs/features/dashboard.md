@@ -213,8 +213,9 @@ when the header's namespace changes, and is read again under the new one.
 
 - A path with a part that starts with a dot, and a `__MACOSX` folder, is not sent. The
   answer lists what was left out.
-- A file that is not UTF-8 text stops the check and is named, and nothing is sent. So
-  does a folder of more than 256 files, or a file larger than 1,600,000 bytes.
+- A file that cannot be read, is not UTF-8 text or holds more than 400,000 characters
+  stops the check and is named, and nothing is sent. So does a folder of more than 256
+  files.
 - The answer has three lists: **Refused** (the rules the folder breaks), **Worth a look**
   (what a reviewer may want to read) and **Operations it names** (an operation the
   server's build does not hold is marked). The name, the description and the content

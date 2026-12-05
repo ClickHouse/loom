@@ -178,7 +178,8 @@ function SkillList() {
       {error !== null && (
         <ListState kind="error" things="skills" error={error} onRetry={() => setRetry((n) => n + 1)} />
       )}
-      {error === null && shown === null && (
+      {/* Also the read in flight after an answer with no rows: there are no rows to mark busy. */}
+      {error === null && current === null && (shown === null || shown.skills.length === 0) && (
         <LoadingSkeleton label="Loading skills">
           <div className="space-y-2">
             <RowSkeleton />
@@ -206,10 +207,15 @@ function SkillList() {
             <section aria-labelledby="skills-builtin">
               <SectionHeading id="skills-builtin" level={2} label="Built into this server" />
               <div className="mb-2 text-sm text-text-muted">
-                These are the skills this server holds. Each one's page says how the server serves it.{" "}
-                <ExternalLink href={docsUrl("features/integrations/standalone-skills.md")}>
-                  Install them without the plugin
-                </ExternalLink>
+                <p className="m-0">
+                  These are the skills this server holds. Each one's page says how the server serves it.
+                </p>
+                {/* On a line of its own: in the sentence, only its colour would tell it from the text. */}
+                <div>
+                  <ExternalLink href={docsUrl("features/integrations/standalone-skills.md")}>
+                    Install them without the plugin
+                  </ExternalLink>
+                </div>
               </div>
               <SkillRows label="Built into this server" rows={builtin} onOpen={open} />
             </section>
@@ -403,15 +409,21 @@ function SkillFiles({ name, files }: { name: string; files: SkillFileEntry[] }) 
         const panel = `skill-file-${i}`;
         return (
           <li key={f.path}>
-            <div className="flex flex-wrap items-baseline gap-x-3">
+            <div className="flex flex-wrap items-center gap-x-3">
               <button
                 type="button"
                 aria-expanded={open}
                 aria-controls={open ? panel : undefined}
                 onClick={() => setPicked(open ? null : f.path)}
-                className="min-w-0 cursor-pointer break-all text-left font-mono text-sm text-text underline-offset-2 hover:underline"
+                className="flex min-w-0 cursor-pointer items-center gap-1 text-left font-mono text-sm text-text underline-offset-2 hover:underline pointer-coarse:min-h-11"
               >
-                {f.path}
+                <Icon
+                  name={open ? "chevron-down" : "chevron-right"}
+                  size="xs"
+                  aria-hidden="true"
+                  className="shrink-0"
+                />
+                <span className="min-w-0 break-all">{f.path}</span>
               </button>
               <span className="text-xs tabular-nums text-text-muted">{formatBytesShort(f.bytes)}</span>
             </div>
@@ -426,7 +438,11 @@ function SkillFiles({ name, files }: { name: string; files: SkillFileEntry[] }) 
                       kind="error"
                       things="this file"
                       error={now.error}
-                      onRetry={() => setRetry((n) => n + 1)}
+                      onRetry={() => {
+                        // The failed read is dropped, so the read in flight shows in its place.
+                        setRead(null);
+                        setRetry((n) => n + 1);
+                      }}
                     />
                   ))}
                 {now && now.error === null && now.text === null && (

@@ -108,10 +108,11 @@ describe("Skills", () => {
     // The heading says what these are and links to the page on installing them.
     expect(screen.getByRole("heading", { name: "Built into this server" })).toBeInTheDocument();
     expect(screen.getByText(/the skills this server holds/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Install them without the plugin/ })).toHaveAttribute(
-      "href",
-      expect.stringContaining("/features/integrations/standalone-skills"),
-    );
+    const install = screen.getByRole("link", { name: /Install them without the plugin/ });
+    expect(install).toHaveAttribute("href", expect.stringContaining("/features/integrations/standalone-skills"));
+    // The link is a line of its own: inside the muted sentence, only its colour would tell
+    // it from the text around it.
+    expect(install.parentElement).toHaveTextContent(/^Install them without the plugin \(opens in a new tab\)$/);
     // The count is the server's total, not the number of rows drawn.
     const toolbar = screen.getByLabelText("Search and filters");
     expect(within(toolbar).getByText("first 3 of 7 skills")).toBeInTheDocument();
@@ -140,12 +141,34 @@ describe("Skills", () => {
   // Fails if a list that could not be read draws as an empty one, or prints a count.
   it("shows the error and no count when the list cannot be read", async () => {
     vi.mocked(listSkills).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
-    render(<Skills />);
+    const { container } = render(<Skills />);
     expect(await screen.findByText("Couldn't load skills")).toBeInTheDocument();
     expect(screen.queryByText(/\d+ skills?/)).toBeNull();
     expect(screen.queryByText("No skills yet")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("list", { name: "Built into this server" })).toBeInTheDocument();
+  });
+
+  // Fails if the area under the toolbar is blank while a read is in flight after an answer
+  // with no rows: nothing on the page would say a read is running.
+  it("shows the loading state for a read in flight after an answer with no rows", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    await screen.findByRole("list", { name: "Built into this server" });
+    await user.type(screen.getByLabelText("Search skills"), "zzz");
+    expect(await screen.findByText(/No skills match/)).toBeInTheDocument();
+
+    let answer: (rows: { skills: SkillRow[]; total: number; next_cursor: string }) => void = () => {};
+    vi.mocked(listSkills).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByRole("status", { name: "Loading skills" })).toBeInTheDocument();
+    expect(screen.queryByText(/No skills match/)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    answer({ skills: BUILTINS, total: 3, next_cursor: "" });
+    expect(await screen.findByRole("list", { name: "Built into this server" })).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading skills" })).toBeNull();
   });
 
   // Fails if the open skill is page state instead of the address: a reload or a copied link
@@ -181,9 +204,10 @@ describe("Skills", () => {
   it("shows one not-found state for a skill that is not there", async () => {
     vi.mocked(getSkill).mockResolvedValue(MISSING);
     at("/skills?skill=builtin/no-such-skill");
-    render(<Skills />);
+    const { container } = render(<Skills />);
     expect(await screen.findByText("No skill with this name on this server.")).toBeInTheDocument();
     expect(screen.queryByText(/no-such-skill/)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
     cleanup();
 
     vi.mocked(getSkill).mockClear();
@@ -238,8 +262,40 @@ describe("Skills", () => {
     expect(screen.queryByText("text of references/impact.md")).toBeNull();
     expect(vi.mocked(getSkill)).toHaveBeenCalledTimes(3);
     expect(vi.mocked(getSkill).mock.lastCall?.[2]).toMatchObject({ path: "references/search.md" });
-    expect(screen.getByRole("button", { name: "references/impact.md" })).toHaveAttribute("aria-expanded", "false");
+    const closed = screen.getByRole("button", { name: "references/impact.md" });
+    expect(closed).toHaveAttribute("aria-expanded", "false");
+    // Each file's toggle shows which way it is with a chevron, and is a full-height target
+    // under a touch pointer.
+    expect(closed.querySelector("svg")).not.toBeNull();
+    expect(closed.className).toContain("pointer-coarse:min-h-11");
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if Retry on a file that could not be read leaves the old error on screen while
+  // the new read runs: nothing would show that Retry did anything.
+  it("shows a file's read in flight after Retry", async () => {
+    at("/skills?skill=builtin/loom-code");
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    await screen.findByRole("list", { name: "Files" });
+    vi.mocked(getSkill).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    await user.click(screen.getByRole("button", { name: "references/impact.md" }));
+    expect(await screen.findByText("Couldn't load this file")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+
+    let answer: (detail: SkillDetail) => void = () => {};
+    vi.mocked(getSkill).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText("Couldn't load this file")).toBeNull());
+    expect(await screen.findByText("Loading file")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+
+    answer({
+      ...DETAIL,
+      files: [{ path: "references/impact.md", bytes: 9, sha256: "c".repeat(64), text: "text of the retried read" }],
+    });
+    expect(await screen.findByText("text of the retried read")).toBeInTheDocument();
+    expect(screen.queryByText("Loading file")).toBeNull();
   });
 
   // Fails if a server of the build before this one, which serves no skill operation, draws

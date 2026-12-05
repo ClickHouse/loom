@@ -120,6 +120,48 @@ describe("Check a folder", () => {
     );
     expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
     expect(within(dialog).queryByRole("heading", { name: /package Loom accepts/ })).toBeNull();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if a file the browser could not read is reported as text in another encoding:
+  // the message would name a cause the page does not know.
+  it("a file that cannot be read stops the check and is not called another encoding", async () => {
+    const gone = picked("deploy-notes/references/steps.md");
+    Object.defineProperty(gone, "arrayBuffer", {
+      value: () => Promise.reject(new DOMException("The file could not be found.", "NotFoundError")),
+    });
+    render(<CheckFolder />);
+    pick([picked("deploy-notes/SKILL.md"), gone]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("references/steps.md could not be read. Nothing was sent.");
+    expect(alert).not.toHaveTextContent("UTF-8");
+    expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if a file with more characters than the server takes is sent: the server refuses
+  // the whole request, and its answer names a place in the request instead of the file.
+  it("a file with more characters than a skill's file holds stops the check", async () => {
+    render(<CheckFolder />);
+    pick([picked("deploy-notes/SKILL.md"), picked("deploy-notes/references/long.md", "a".repeat(400_001))]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "references/long.md is larger than a skill's file can be. Nothing was sent.",
+    );
+    expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
+    expect(await axeViolations(dialog)).toEqual([]);
+
+    // The bound is counted as the server counts it: 400,000 characters pass, and a
+    // character outside the basic plane is one character, not two.
+    pick([
+      picked("deploy-notes/SKILL.md", "a".repeat(400_000)),
+      picked("deploy-notes/references/faces.md", "\u{1F600}".repeat(250_000)),
+    ]);
+    expect(
+      await within(dialog).findByRole("heading", { name: "This folder is a package Loom accepts" }),
+    ).toBeInTheDocument();
+    expect(vi.mocked(checkSkill)).toHaveBeenCalledTimes(1);
   });
 
   // Fails if a refusal is drawn among the findings (a refused folder would read as
@@ -169,15 +211,47 @@ describe("Check a folder", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  // Fails if anything but a refusal keeps a folder from being accepted: a finding is advice,
+  // and a name this build does not hold is a fact about the build.
+  it("accepts a folder with a finding and an operation this build does not hold", async () => {
+    vi.mocked(checkSkill).mockResolvedValue({
+      ...ACCEPTED,
+      findings: [
+        { code: "names_secret", path: "SKILL.md", line: 12, message: "SKILL.md line 12 asks for a credential." },
+      ],
+      operations: [{ name: "memory.teleport", kind: "op", known: false, path: "SKILL.md", line: 9 }],
+    });
+    render(<CheckFolder />);
+    pick([picked("deploy-notes/SKILL.md")]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    expect(
+      await within(dialog).findByRole("heading", { name: "This folder is a package Loom accepts" }),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole("heading", { name: "This folder is not a package Loom accepts" })).toBeNull();
+    expect(within(dialog).queryByRole("list", { name: "Refused" })).toBeNull();
+    const look = within(dialog).getByRole("list", { name: "Worth a look" });
+    expect(within(look).getAllByRole("listitem")).toHaveLength(1);
+    expect(look).toHaveTextContent("SKILL.md line 12 asks for a credential.");
+    const named = within(within(dialog).getByRole("list", { name: "Operations it names" })).getAllByRole("listitem");
+    expect(named).toHaveLength(1);
+    expect(named[0]).toHaveTextContent("memory.teleport");
+    expect(named[0]).toHaveTextContent("not held by this server's build");
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
   // Fails if a check the server could not run draws as a report with nothing refused.
   it("a failed check shows the error, never an accepted folder", async () => {
     vi.mocked(checkSkill).mockRejectedValue(new ApiError({ status: 500, message: "boom" }));
     render(<CheckFolder />);
     pick([picked("deploy-notes/SKILL.md")]);
     const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The folder was not checked");
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("The folder was not checked.");
+    // The lead-in is bold text: a heading here would skip levels under the dialog's title.
+    expect(within(alert).queryByRole("heading")).toBeNull();
     expect(within(dialog).queryByRole("heading", { name: /package Loom accepts/ })).toBeNull();
     expect(within(dialog).queryByRole("list", { name: "Refused" })).toBeNull();
+    expect(await axeViolations(dialog)).toEqual([]);
   });
 
   // Fails if an account with no role on the namespace can start a check the server refuses,
@@ -187,7 +261,7 @@ describe("Check a folder", () => {
       whoami: { authenticated: true, subject: "bob", org: "dev", roles: [], namespaces: [] },
       myNamespaces: [],
     });
-    render(<CheckFolder />);
+    const { container } = render(<CheckFolder />);
     const button = screen.getByRole("button", { name: "Check a folder" });
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAccessibleDescription(/.+/);
@@ -196,5 +270,6 @@ describe("Check a folder", () => {
     expect(opened).not.toHaveBeenCalled();
     opened.mockRestore();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

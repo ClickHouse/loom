@@ -20,9 +20,19 @@ const canPickFolder = "webkitdirectory" in document.createElement("input");
 
 /** The most files one check takes (the server's bound on its input). */
 const MAX_FILES = 256;
-/** The server takes 400,000 characters a file, each four bytes at most: a larger file can
- *  never pass, so it is not read. */
-const MAX_FILE_BYTES = 1_600_000;
+/** The most characters the server takes in one file. */
+const MAX_FILE_CHARS = 400_000;
+/** A character is four bytes at most: a larger file can never pass, so it is not read. */
+const MAX_FILE_BYTES = 4 * MAX_FILE_CHARS;
+
+/** Whether the text holds more characters than `max`, as the server counts them: a
+ *  character outside the basic plane is one, where a string's length counts it twice. */
+function longerThan(text: string, max: number): boolean {
+  if (text.length <= max) return false;
+  let chars = 0;
+  for (const _ of text) if (++chars > max) return true;
+  return false;
+}
 
 /** A folder that cannot be sent as it is: the message names what stopped the check. */
 class Stopped extends Error {}
@@ -30,7 +40,8 @@ class Stopped extends Error {}
 /** A picked folder as the check takes it: each file's path inside the folder and its text,
  *  and the paths left out. The Library's folder rule decides what is left out: a path with a
  *  part that starts with a dot, and a `__MACOSX` folder, each listed once at its topmost
- *  part (a folder ends in `/`). A file that is not UTF-8 text stops the read. */
+ *  part (a folder ends in `/`). A file that cannot be read, is not UTF-8 text or holds more
+ *  than the server takes stops the read. */
 async function readFolder(picked: File[]): Promise<{ files: SkillFile[]; leftOut: string[] }> {
   const kept: { file: File; path: string }[] = [];
   const leftOut = new Set<string>();
@@ -50,14 +61,22 @@ async function readFolder(picked: File[]): Promise<{ files: SkillFile[]; leftOut
   const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const files: SkillFile[] = [];
   for (const { file, path } of kept) {
-    if (file.size > MAX_FILE_BYTES)
-      throw new Stopped(`${path} is larger than a skill's file can be. Nothing was sent.`);
+    const tooLarge = `${path} is larger than a skill's file can be. Nothing was sent.`;
+    if (file.size > MAX_FILE_BYTES) throw new Stopped(tooLarge);
+    // A read that fails and bytes that are not text are two stops: each names its own cause.
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await file.arrayBuffer();
+    } catch {
+      throw new Stopped(`${path} could not be read. Nothing was sent.`);
+    }
     let text: string;
     try {
-      text = utf8.decode(await file.arrayBuffer());
+      text = utf8.decode(bytes);
     } catch {
       throw new Stopped(`${path} is not UTF-8 text. Nothing was sent.`);
     }
+    if (longerThan(text, MAX_FILE_CHARS)) throw new Stopped(tooLarge);
     files.push({ path, text });
   }
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -159,8 +178,11 @@ export function CheckFolder() {
             <Alert
               role="alert"
               state="danger"
-              title="The folder was not checked"
-              text={humanizeError(check.error, { read: true })}
+              text={
+                <>
+                  <strong>The folder was not checked.</strong> {humanizeError(check.error, { read: true })}
+                </>
+              }
             />
           ))}
         {check?.phase === "report" && <Report report={check.report} />}
