@@ -12221,6 +12221,65 @@ type SkillFile struct {
 	Text string `json:"text"`
 }
 
+// SkillFileEntry is a model used by Loom operations.
+type SkillFileEntry struct {
+	Path   string  `json:"path"`
+	Bytes  int64   `json:"bytes"`
+	SHA256 string  `json:"sha256"`
+	Text   *string `json:"text,omitempty"`
+}
+
+// SkillGetInput is the request to skill.get.
+type SkillGetInput struct {
+	Org          string  `json:"org"`
+	Namespace    string  `json:"namespace"`
+	Name         string  `json:"name"`
+	Kind         *string `json:"kind,omitempty"`
+	IncludeFiles *bool   `json:"include_files,omitempty"`
+	Path         *string `json:"path,omitempty"`
+}
+
+// SkillGetOutput is the response from skill.get.
+type SkillGetOutput struct {
+	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                       `json:"mirrored,omitempty"`
+	Degraded    *[]string                   `json:"degraded,omitempty"`
+	Found       *bool                       `json:"found,omitempty"`
+	Namespace   *string                     `json:"namespace,omitempty"`
+	Name        *string                     `json:"name,omitempty"`
+	Kind        *string                     `json:"kind,omitempty"`
+	Description *string                     `json:"description,omitempty"`
+	Frontmatter *map[string]json.RawMessage `json:"frontmatter,omitempty"`
+	Notice      *string                     `json:"notice,omitempty"`
+	Content     *string                     `json:"content,omitempty"`
+	Files       *[]SkillFileEntry           `json:"files,omitempty"`
+	Origin      *SkillOrigin                `json:"origin,omitempty"`
+	BuildCommit *string                     `json:"build_commit,omitempty"`
+}
+
+// SkillListInput is the request to skill.list.
+type SkillListInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Kind      *string `json:"kind,omitempty"`
+	Query     *string `json:"query,omitempty"`
+	Limit     *int64  `json:"limit,omitempty"`
+	Cursor    *string `json:"cursor,omitempty"`
+	CountOnly *bool   `json:"count_only,omitempty"`
+}
+
+// SkillListOutput is the response from skill.list.
+type SkillListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Skills      *[]SkillRow        `json:"skills,omitempty"`
+	Total       *int64             `json:"total,omitempty"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
+}
+
 // SkillNote is a model used by Loom operations.
 type SkillNote struct {
 	Code    string  `json:"code"`
@@ -12239,6 +12298,26 @@ type SkillOperation struct {
 	Toolsets     *[]string `json:"toolsets,omitempty"`
 	Path         string    `json:"path"`
 	Line         int64     `json:"line"`
+}
+
+// SkillOrigin is a model used by Loom operations.
+type SkillOrigin struct {
+	Source *SkillSource `json:"source,omitempty"`
+}
+
+// SkillRow is a model used by Loom operations.
+type SkillRow struct {
+	Namespace   *string `json:"namespace,omitempty"`
+	Name        string  `json:"name"`
+	Kind        string  `json:"kind"`
+	Description *string `json:"description,omitempty"`
+}
+
+// SkillSource is a model used by Loom operations.
+type SkillSource struct {
+	Repo   *string `json:"repo,omitempty"`
+	Path   *string `json:"path,omitempty"`
+	Commit *string `json:"commit,omitempty"`
 }
 
 // SnapshotAuditRow is a model used by Loom operations.
