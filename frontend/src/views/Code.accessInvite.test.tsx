@@ -38,7 +38,7 @@ it("names the handle the server granted, not what was typed", async () => {
   vi.mocked(invites.invite).mockResolvedValue({
     outcome: "granted",
     role: "viewer",
-    subject: "mlex",
+    subject: "robin",
     invite_id: "",
     link_path: "",
     url: "",
@@ -49,7 +49,7 @@ it("names the handle the server granted, not what was typed", async () => {
   render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
   const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
   await waitFor(() => expect(field).toBeEnabled());
-  await user.type(field, "MLex{Enter}");
-  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^mlex is now a /), "ok"));
-  expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "MLex", expect.any(String));
+  await user.type(field, "Robin{Enter}");
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
+  expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "Robin", expect.any(String));
 });

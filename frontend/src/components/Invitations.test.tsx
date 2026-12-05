@@ -66,7 +66,7 @@ describe("OpenInvitations", () => {
 
 describe("isPersonSpelling", () => {
   it("tells a person from a principal", () => {
-    for (const s of ["mlex", "pat@example.com", "Pat"]) expect(isPersonSpelling(s)).toBe(true);
+    for (const s of ["robin", "pat@example.com", "Pat"]) expect(isPersonSpelling(s)).toBe(true);
     for (const s of ["sa:bot", "group:eng", "user:42", "agent:x", "everyone", "Everyone", "*", "acme/user:1"])
       expect(isPersonSpelling(s)).toBe(false);
   });

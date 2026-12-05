@@ -94,9 +94,9 @@ async def is_active(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 
 
 async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None) -> str | None:
-    """The login handle, as stored, of the active account of `org` that signs in as
-    `subject` in any case; None when none does. Read past an account another replica
-    just made."""
+    """The owner, as stored, of an active row of `org` owned under `subject` in any case
+    (an account's own row, or a namespace registered for that owner); None when none is.
+    Read past a row another replica just made."""
     with own_write_reads():
         row = await (ch or _default_client()).query_one(
             """

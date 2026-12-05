@@ -150,13 +150,13 @@ def test_grants_invite_audits_who_got_the_role_never_the_address() -> None:
     from server.identity.api.models_grants import GrantsInviteInput
 
     asked = GrantsInviteInput(org="acme", namespace="team", to="m@example.com", role="writer")
-    granted = {"outcome": "granted", "role": "writer", "subject": "mlex"}
+    granted = {"outcome": "granted", "role": "writer", "subject": "robin"}
     assert _subject("grants.invite", asked, granted) == {
         "org": "acme",
         "namespace": "team",
         "role": "writer",
         "outcome": "granted",
-        "subject": "mlex",
+        "subject": "robin",
     }
     invited = {"outcome": "invited", "role": "writer", "subject": "", "invite_id": "h"}
     subject = _subject("grants.invite", asked, invited)

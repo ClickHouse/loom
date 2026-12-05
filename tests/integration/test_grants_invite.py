@@ -49,24 +49,24 @@ def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
         control_plane_url,
         admin,
         "grants.invite",
-        {"org": org, "namespace": ns, "to": "michael@example.com", "role": "writer"},
+        {"org": org, "namespace": ns, "to": "robin@example.com", "role": "writer"},
     )
     assert r.status_code == 200, r.text
     made = r.json()
     assert made["outcome"] == "invited"
     secret = parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
     listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
-    assert [row["email"] for row in listed.json()["rows"]] == ["michael@example.com"]
+    assert [row["email"] for row in listed.json()["rows"]] == ["robin@example.com"]
 
     # The person signs in under a handle that is not the email.
-    person = _person_token(org=org, subject="mlex", namespaces=[f"home-{ns}"], roles=["viewer"])
+    person = _person_token(org=org, subject="robin", namespaces=[f"home-{ns}"], roles=["viewer"])
     body = {"org": org, "namespace": ns, "secret": secret}
     r = _post(control_plane_url, person, "grants.accept_invite", body)
     assert r.status_code == 200, r.text
     assert r.json() == {"namespace": ns, "role": "writer"}
 
     grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
-    mine = [g for g in grants.json()["rows"] if g["subject"] == "mlex"]
+    mine = [g for g in grants.json()["rows"] if g["subject"] == "robin"]
     assert [(g["role"], g["granted_by"]) for g in mine] == [("writer", "ann-admin")]
 
     # Spent: a second open of the link admits nobody, and it is no longer listed.
@@ -97,20 +97,20 @@ def test_a_handle_an_account_signs_in_as_is_granted_at_once(control_plane_url: s
     org = unique_org("invite")
     ns = f"ns-{uuid.uuid4().hex[:8]}"
     home = f"home-{ns}"
-    person = _person_token(org=org, subject="mlex", namespaces=[home], roles=["admin"])
-    _register(control_plane_url, person, org, home, "mlex")
+    person = _person_token(org=org, subject="robin", namespaces=[home], roles=["admin"])
+    _register(control_plane_url, person, org, home, "robin")
     admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
     _register(control_plane_url, admin, org, ns, "ann-admin")
     r = _post(
         control_plane_url,
         admin,
         "grants.invite",
-        {"org": org, "namespace": ns, "to": "MLex", "role": "viewer"},
+        {"org": org, "namespace": ns, "to": "Robin", "role": "viewer"},
     )
     assert r.status_code == 200, r.text
     assert (r.json()["outcome"], r.json()["subject"], r.json()["link_path"]) == (
         "granted",
-        "mlex",
+        "robin",
         "",
     )
 
@@ -153,14 +153,14 @@ def test_a_cancelled_link_is_unlisted_and_admits_nobody(control_plane_url: str) 
     ns = f"ns-{uuid.uuid4().hex[:8]}"
     admin = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
     _register(control_plane_url, admin, org, ns, "ann-admin")
-    invite_id, secret = _invite(control_plane_url, admin, org, ns, "michael@example.com")
+    invite_id, secret = _invite(control_plane_url, admin, org, ns, "robin@example.com")
 
     body = {"org": org, "namespace": ns, "invite_id": invite_id}
     r = _post(control_plane_url, admin, "grants.cancel_invite", body)
     assert (r.status_code, r.json()) == (200, {"cancelled": True}), r.text
     listed = _post(control_plane_url, admin, "grants.list_invites", {"org": org, "namespace": ns})
     assert listed.json()["rows"] == []
-    person = _person_token(org=org, subject="mlex", namespaces=[f"home-{ns}"], roles=["viewer"])
+    person = _person_token(org=org, subject="robin", namespaces=[f"home-{ns}"], roles=["viewer"])
     accept = {"org": org, "namespace": ns, "secret": secret}
     assert _post(control_plane_url, person, "grants.accept_invite", accept).status_code == 404
 
@@ -170,7 +170,7 @@ def test_a_link_stops_when_its_maker_loses_admin(control_plane_url: str) -> None
     ns = f"ns-{uuid.uuid4().hex[:8]}"
     ann = _person_token(org=org, subject="ann-admin", namespaces=[ns], roles=["admin"])
     _register(control_plane_url, ann, org, ns, "ann-admin")  # ann's admin is her own grant
-    _, secret = _invite(control_plane_url, ann, org, ns, "michael@example.com")
+    _, secret = _invite(control_plane_url, ann, org, ns, "robin@example.com")
 
     # Another admin stays, so ann's grant can go.
     grant = {"org": org, "namespace": ns, "subject": "bea-admin", "role": "admin"}
@@ -180,7 +180,7 @@ def test_a_link_stops_when_its_maker_loses_admin(control_plane_url: str) -> None
     r = _post(control_plane_url, bea, "grants.revoke", revoke)
     assert r.status_code == 200 and r.json()["revoked"] is True, r.text
 
-    person = _person_token(org=org, subject="mlex", namespaces=[f"home-{ns}"], roles=["viewer"])
+    person = _person_token(org=org, subject="robin", namespaces=[f"home-{ns}"], roles=["viewer"])
     accept = {"org": org, "namespace": ns, "secret": secret}
     r = _post(control_plane_url, person, "grants.accept_invite", accept)
     assert r.status_code == 404, r.text

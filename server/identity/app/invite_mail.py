@@ -46,10 +46,8 @@ def _send(msg: EmailMessage) -> None:
         client = smtplib.SMTP_SSL(
             host, u.port or 465, context=tls, timeout=settings.smtp_timeout_seconds
         )
-    elif u.scheme == "smtp":
+    else:  # smtp://, the only other scheme the setting takes
         client = smtplib.SMTP(host, u.port or 587, timeout=settings.smtp_timeout_seconds)
-    else:
-        raise ValueError("smtp_url must start with smtp:// or smtps://")
     with client:
         if u.scheme == "smtp":
             client.ehlo()

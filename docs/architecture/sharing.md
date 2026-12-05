@@ -220,6 +220,13 @@ provider verifies every account's email, so an email no account holds is granted
 through `grants.create` instead, and reaches that person at their first sign-in. There is
 no link to pass on.
 
+For a person whose tokens Loom does not mint at sign-in (an upstream gateway's,
+`loom mint-token`'s, or a trusted caller's on their behalf), an email gets a link too,
+accepted by whoever opens it signed in, and a handle Loom has not seen yet is refused.
+`grants.create` grants either as typed, for a subject the token's minter names. The
+`gateway` identity provider does not mark such a server: a password server with sign-up
+off infers it too, and there a grant by email would reach nobody.
+
 The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
 at most 20 invitations an hour per inviter and 3 a day per address, counted in
 `loom.auth_attempts` across the deployment (`server.auth.attempts`). Past either limit

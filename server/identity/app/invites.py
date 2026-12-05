@@ -39,7 +39,13 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.logging_config import log_value
-from server.core.principals import has_aliases, is_reserved_subject
+from server.core.principals import (
+    USER,
+    end_user_revocation_subject,
+    has_aliases,
+    is_reserved_subject,
+    principal_id,
+)
 from server.core.shielded import finish_cleanup
 from server.identity.api.models_grants import (
     GrantsAcceptInviteInput,
@@ -109,8 +115,10 @@ async def _held(org: str, person: str) -> str | None:
     """The subject an account signs in as for `person`, as stored; None when there is
     none. An email counts only through the handle it is verified for: a row's
     `owner_email` and a grant's subject are whatever their writer typed. A handle counts
-    when an account's row is owned under it or a live grant in the org is stored under it
-    (a person whose tokens Loom did not mint at sign-in has no account row)."""
+    when an active row is owned under it or a live grant in the org is stored under it
+    (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
+    refuses such a name (`self_signup._refuse_empowered`), so no later account takes
+    a grant meant for it."""
     from server.auth.aliases import canonical_subject
 
     subject = await canonical_subject(org, person)
@@ -127,11 +135,11 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     _enforce_principal_target(input.namespace, person)
     subject = await _held(input.org, person)
     if subject is not None:
-        return await _granted(input, person, subject)
+        return await _granted(input, subject)
     maker = _maker()
     if not maker:
         # A request with no token, which only auth off serves: no one signs in to accept.
-        return await _granted(input, person, person)
+        return await _granted(input, person)
     if "@" not in person:
         raise NotFoundError(
             f"no account in {input.org} signs in as {person!r}: check the login handle, "
@@ -141,7 +149,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
         # One plain address, so it names one recipient and keys its own mail limit.
         raise ValidationError(f"{person!r} is not an email address")
     if settings.oauth_login_provider == "oidc":
-        return await _granted(input, person, person)
+        return await _granted(input, person)
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
     if not await namespaces_repo.is_active(input.org, input.namespace):
         raise NotFoundError(
@@ -151,7 +159,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     return await _invite(input, person.lower(), maker)
 
 
-async def _granted(input: GrantsInviteInput, person: str, subject: str) -> GrantsInviteOutput:
+async def _granted(input: GrantsInviteInput, subject: str) -> GrantsInviteOutput:
     await create_grant(
         GrantsCreateInput(
             org=input.org, namespace=input.namespace, subject=subject, role=input.role
@@ -164,7 +172,14 @@ async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> b
     """Whether `maker` still stands behind a link made at `made_at` (Unix seconds), as a
     delegated token's creator stands behind it: `_maker_admin`, and neither they nor
     tokens of theirs that old are revoked."""
-    return await _maker_admin(org, namespace, maker) and not is_revoked(maker, issued_at=made_at)
+    return await _maker_admin(org, namespace, maker) and not _revoked(org, maker, made_at)
+
+
+def _revoked(org: str, maker: str, made_at: int) -> bool:
+    """Whether `maker`'s tokens as old as `made_at` are revoked, under the subject the
+    token check reads: an end user's is `<org>/user:<id>`."""
+    key = end_user_revocation_subject(org, maker) if principal_id(maker, USER) else maker
+    return is_revoked(key, issued_at=made_at)
 
 
 async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
@@ -250,7 +265,7 @@ async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsLis
             )
             for r in rows
             if admin[r.created_by]
-            and not is_revoked(r.created_by, issued_at=int(r.created_at.timestamp()))
+            and not _revoked(input.org, r.created_by, int(r.created_at.timestamp()))
             and (role := _role(r.role)) is not None
         ]
     )

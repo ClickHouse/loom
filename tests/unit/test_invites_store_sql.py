@@ -68,7 +68,7 @@ async def test_a_held_handle_comes_back_as_stored(tmp_path: Path) -> None:
         ddl("namespaces"),
         ddl("namespace_grants"),
         "INSERT INTO loom.namespaces (org, namespace, owner_email, active, created_at,"
-        " updated_at) VALUES ('acme', 'mlex', 'MLex', 1, now(), now()),"
+        " updated_at) VALUES ('acme', 'robin', 'Robin', 1, now(), now()),"
         " ('acme', 'gone', 'Gone', 0, now(), now())",
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by,"
         " version) VALUES ('acme', 'team', 'Carol', 'writer', 'active', 'op', 1),"
@@ -77,9 +77,9 @@ async def test_a_held_handle_comes_back_as_stored(tmp_path: Path) -> None:
         " revoked_at, version) VALUES ('acme', 'team', 'eve', 'writer', 'active', 'op',"
         " now(), 1)",
     )
-    assert await namespaces_repo.account_handle("acme", "mlex", ch=ch) == "MLex"  # type: ignore[arg-type]
+    assert await namespaces_repo.account_handle("acme", "robin", ch=ch) == "Robin"  # type: ignore[arg-type]
     assert await namespaces_repo.account_handle("acme", "gone", ch=ch) is None  # type: ignore[arg-type]
-    assert await namespaces_repo.account_handle("other", "mlex", ch=ch) is None  # type: ignore[arg-type]
+    assert await namespaces_repo.account_handle("other", "robin", ch=ch) is None  # type: ignore[arg-type]
     assert await grants_repo.granted_spelling("acme", "carol", ch=ch) == "Carol"  # type: ignore[arg-type]
     assert await grants_repo.granted_spelling("acme", "dan", ch=ch) is None  # type: ignore[arg-type]
     assert await grants_repo.granted_spelling("acme", "eve", ch=ch) is None  # type: ignore[arg-type]

@@ -74,8 +74,8 @@ describe("MembersDialog invites a person", () => {
   });
 
   it("grants an account's handle at once, under the subject the server names", async () => {
-    vi.mocked(invites.invite).mockResolvedValue({ ...invited, outcome: "granted", subject: "mlex", invite_id: "" });
-    await add("MLex");
+    vi.mocked(invites.invite).mockResolvedValue({ ...invited, outcome: "granted", subject: "robin", invite_id: "" });
+    await add("Robin");
     await waitFor(() => expect(invites.invite).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
