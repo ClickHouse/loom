@@ -16,10 +16,12 @@ import {
 import { useStore } from "../lib/state";
 import { holdsAdminGrant } from "../lib/role";
 import { needsRole } from "../lib/namespaceRole";
-import { needsMaintainer, scopedUnseen, serverDecides } from "../lib/callReason";
+import { manageLine } from "../lib/callReason";
+import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
+import { SubjectHelp } from "../components/SubjectHelp";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
@@ -174,6 +176,8 @@ interface Props {
   inherited?: InheritedAccess[] | null;
   /** Where the focus goes as the dialog closes; unset, back to the control that opened it. */
   onCloseAutoFocus?: (e: Event) => void;
+  /** Open on the add field, for an Invite button: the members list stays above it. */
+  startAdding?: boolean;
 }
 
 /** A collection holds documents: its roles say what they let one do with them. */
@@ -186,6 +190,10 @@ const COLLECTION_ROLES: Array<{ value: GrantRole; label: string; desc: string }>
     desc: "What a writer does, and manage its members and sources, move it and delete it",
   },
 ];
+
+// The add field's error and help, which its description names.
+const ADD_ERROR_ID = "add-member-error";
+const ADD_HELP_ID = "add-member-help";
 
 const ROLES: Array<{ value: GrantRole; label: string; desc: string }> = [
   { value: "viewer", label: "Viewer", desc: "Read only" },
@@ -205,12 +213,15 @@ export function MembersDialog({
   manage,
   inherited = [],
   onCloseAutoFocus,
+  startAdding = false,
 }: Props) {
   const whoami = useStore((s) => s.whoami);
   const isCode = kind === "code";
+  // A collection is also shared with a group, an agent or everyone (`grants.create`).
+  const isCollection = isCollectionName(namespace);
   // A code index has two roles: readers (viewer) and maintainers (admin); an org admin or a
   // maintainer of it names a maintainer (the server enforces the ceiling — ROLE_CEILING).
-  const roles = isCollectionName(namespace)
+  const roles = isCollection
     ? COLLECTION_ROLES
     : isCode
       ? ROLES.filter((r) => r.value === "viewer" || r.value === "admin").map((r) =>
@@ -223,7 +234,7 @@ export function MembersDialog({
   const [rows, setRows] = useState<GrantEntry[] | null>(null);
   // More members followed than the pages read.
   const [cut, setCut] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(startAdding);
   const [newSubject, setNewSubject] = useState("");
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
@@ -292,14 +303,12 @@ export function MembersDialog({
       ? null
       : manage === false
         ? needsRole("admin", name)
-        : scopedUnseen(
-              whoami,
-              rows.some((r) => namesMe(r, me)),
-            )
-          ? serverDecides(name)
-          : isCode
-            ? needsMaintainer(name)
-            : needsRole("admin", name);
+        : manageLine(
+            whoami,
+            rows.some((r) => namesMe(r, me)),
+            isCode,
+            name,
+          );
 
   const onAdd = async () => {
     const subj = newSubject.trim();
@@ -367,7 +376,7 @@ export function MembersDialog({
           through,
           unknownAbove,
           noParents: inherited !== null && inherited.length === 0,
-          collection: isCollectionName(namespace),
+          collection: isCollection,
         }),
         confirmLabel: toEveryone ? "Stop sharing" : "Remove",
         danger: true,
@@ -442,7 +451,8 @@ export function MembersDialog({
       open={open}
       onOpenChange={(v) => {
         if (!v) {
-          setAdding(false);
+          // The next open, if the caller keeps the dialog mounted, starts where this one did.
+          setAdding(startAdding);
           setErr(null);
         }
         onOpenChange(v);
@@ -473,7 +483,9 @@ export function MembersDialog({
             {inheritedSeen
               ? "No one is named here; who can see it comes from the collections it sits in."
               : "No members yet."}
+            {/* While the add field is open, the Add button it names is hidden. */}
             {canManage &&
+              !adding &&
               ` Click ${addLabel} below to ${inheritedSeen ? "name someone here" : "invite the first one"}.`}
           </div>
         )}
@@ -561,6 +573,9 @@ export function MembersDialog({
                           try {
                             await cancelNamespaceRequest(org, namespace);
                             toast(`Withdrew ${r.requested_role} request`, "ok");
+                            // The shared list_mine read still holds the request, which the
+                            // pending-request notice and the picker show.
+                            invalidateShared("mine:");
                             load();
                           } catch (e) {
                             toastError("Cancel failed", e);
@@ -659,18 +674,23 @@ export function MembersDialog({
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <TextField
-                aria-label="Login handle, verified email or subject of the member to add"
+                aria-label={
+                  isCollection
+                    ? "Login handle, email, group, agent or everyone to share with"
+                    : `Login handle or email of the ${isCode ? "reader" : "member"} to add`
+                }
                 value={newSubject}
                 onChange={(value) => setNewSubject(value)}
-                placeholder="login handle (sign-in namespace), verified email or service-account subject"
+                placeholder={isCollection ? "login handle, email, group:, agent: or everyone" : "login handle or email"}
                 autoFocus
                 onKeyDown={(e) => e.key === "Enter" && onAdd()}
-                {...fieldError("add-member-error", err)}
+                {...fieldError(ADD_ERROR_ID, err)}
+                aria-describedby={err ? `${ADD_ERROR_ID} ${ADD_HELP_ID}` : ADD_HELP_ID}
               />
             </div>
             <div className="w-36 shrink-0">
               <Select
-                triggerProps={{ "aria-label": "Role for the new member" }}
+                triggerProps={{ "aria-label": `Role for the new ${isCode ? "reader" : "member"}` }}
                 value={newRole}
                 onSelect={(value) => {
                   const role = oneOf(roleValues, value);
@@ -681,6 +701,9 @@ export function MembersDialog({
             </div>
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
+          {/* An email no verified account holds is stored as typed and reaches nobody: say so
+              before the add, not after. */}
+          <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
         </div>
       )}
 
