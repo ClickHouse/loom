@@ -1262,7 +1262,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access = 'namespace' AND worker_subject != ''`.
     The mixed-version gate does not check this rule.
 
-82. **Stewardship** (`loom.stewardship_events`, migration `125_stewardship_events.sql`):
+82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
+    computes them from tables both builds hold and writes nothing. N-1 refuses a
+    `sections` list that names one of them with a validation error, and its answer
+    holds no field for them. A client that wants every section sends the empty list,
+    which both builds accept, and reads a section missing from the answer as not
+    computed; `loom curator status` does both. No gate holds the rollout, and a rollback
+    leaves nothing behind. `tests/unit/test_curator_status.py` and
+    `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
+    check this rule.
+
+83. **Stewardship** (`loom.stewardship_events`, migration `125_stewardship_events.sql`):
     N-1's erasure saga has no step for the table. So while any live replica's schema
     version is below 125, or no heartbeat has been read, N refuses `stewardship.assign`
     with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are

@@ -857,6 +857,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorPrimer is a model used by Loom operations.
+type CuratorPrimer = wire.CuratorPrimer
+
 // CuratorProposals is a model used by Loom operations.
 type CuratorProposals = wire.CuratorProposals
 
@@ -1525,6 +1528,12 @@ type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput = wire.KnowledgeSourceUpdateOutput
+
+// KnowledgeSourceWorkerAccountsInput is the request to knowledge.source.worker_accounts.
+type KnowledgeSourceWorkerAccountsInput = wire.KnowledgeSourceWorkerAccountsInput
+
+// KnowledgeSourceWorkerAccountsOutput is the response from knowledge.source.worker_accounts.
+type KnowledgeSourceWorkerAccountsOutput = wire.KnowledgeSourceWorkerAccountsOutput
 
 // KnowledgeSourceWorkerApproveInput is the request to knowledge.source.worker_approve.
 type KnowledgeSourceWorkerApproveInput = wire.KnowledgeSourceWorkerApproveInput
@@ -3361,6 +3370,15 @@ type WebhookRemoveInput = wire.WebhookRemoveInput
 
 // WebhookRemoveOutput is the response from webhook.remove.
 type WebhookRemoveOutput = wire.WebhookRemoveOutput
+
+// WorkerAccountChoice is a model used by Loom operations.
+type WorkerAccountChoice = wire.WorkerAccountChoice
+
+// WorkerAccountsInput is a model used by Loom operations.
+type WorkerAccountsInput = wire.WorkerAccountsInput
+
+// WorkerAccountsOutput is a model used by Loom operations.
+type WorkerAccountsOutput = wire.WorkerAccountsOutput
 
 // WorkerApproveInput is a model used by Loom operations.
 type WorkerApproveInput = wire.WorkerApproveInput
@@ -6103,6 +6121,19 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
+}
+
+// SourceWorkerAccounts calls knowledge.source.worker_accounts.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceWorkerAccounts(ctx context.Context, opts ...Option[KnowledgeSourceWorkerAccountsInput]) (*KnowledgeSourceWorkerAccountsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerAccountsOutput](s.client, ctx, "knowledge.source.worker_accounts", in)
 }
 
 // SourceWorkerApprove calls knowledge.source.worker_approve.

@@ -155,7 +155,7 @@ an admin ends it. Loom deletes only what its writer asked to delete.
 A build without the table has no erasure step for it. So `stewardship.assign` refuses
 while any live replica's schema version is below the table's migration, or no heartbeat
 has been read (`require_fleet`, `STEWARDSHIP_MIGRATION`); the two reads are served
-([rolling upgrades](rolling-upgrades.md), rule 82). After a rollback, an erasure the
+([rolling upgrades](rolling-upgrades.md), rule 83). After a rollback, an erasure the
 older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
 

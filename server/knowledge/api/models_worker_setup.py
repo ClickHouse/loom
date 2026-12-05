@@ -1,7 +1,7 @@
 """Source worker setup: for a collection administrator, the operator's provisioned
-profiles and the collection's approval of one; for a collection member, linking their
-own worker account; for a collection writer, previewing and registering a worker source
-on that account."""
+profiles and the collection's approval of one; for a collection member, the approved
+profiles with their own account on each and linking that account; for a collection
+writer, previewing and registering a worker source on that account."""
 
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -97,6 +97,62 @@ class WorkerProfilesOutput(BaseModel):
     profiles: list[WorkerProfileChoice] = Field(
         default_factory=list,
         description="Provisioned profiles and approvals of removed ones, by worker and digest.",
+    )
+    next_page: WorkerProfileCursor | None = Field(
+        default=None, description="Cursor of the next page; none on the last."
+    )
+
+
+class WorkerAccountsInput(BaseModel):
+    """List the worker profiles the collection approves, with the caller's own account."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection whose approved profiles are read.")
+    limit: Annotated[int, Field(ge=1, le=MAX_WORKER_PROFILE_PAGE, strict=True)] = Field(
+        default=20, description="Profiles per page, 1 to 50; 20 by default."
+    )
+    after: WorkerProfileCursor | None = Field(
+        default=None, description="The previous page's `next_page`; omit for the first page."
+    )
+
+
+class WorkerAccountChoice(BaseModel):
+    worker_id: UUID = Field(description="Opaque worker identifier.")
+    profile_digest: _ProfileDigest = Field(description="Opaque profile digest.")
+    approved_modes: list[WorkerMode] = Field(
+        description="Modes the collection approves that the operator still allows."
+    )
+    approved_team_access: bool = Field(
+        description="Whether the collection approves team reads that the operator still allows."
+    )
+    enrollment_configured: bool = Field(description="Whether the worker can enroll accounts.")
+    account_linked: bool = Field(
+        description="Whether the caller has a linked account on this profile here."
+    )
+    connection_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The caller's account on this profile: the linked one written last, else the one"
+            " written last; none without one."
+        ),
+    )
+    connection_generation: _Generation = Field(
+        description="Exact decimal generation of that account; 0 when there is none."
+    )
+
+
+class WorkerAccountsOutput(BaseModel):
+    status: Literal["ok", "denied", "unavailable"] = Field(
+        description=(
+            "`ok` carries the page; `denied` when the caller cannot read this collection's"
+            " worker setup; `unavailable` when the deployment provisions no source workers."
+        )
+    )
+    profiles: list[WorkerAccountChoice] = Field(
+        default_factory=list,
+        description="Approved, still provisioned profiles, by worker and digest.",
     )
     next_page: WorkerProfileCursor | None = Field(
         default=None, description="Cursor of the next page; none on the last."
