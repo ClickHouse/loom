@@ -101,8 +101,9 @@ a failure: the extraction skips that fact, reports it in `refused` with the verd
 `forgotten`, and writes the other facts, so the capture ends `done` with no attempt spent.
 The check costs one policy read per user of the write and, inside a group that matches,
 reads by halves until each refused fact is found (`refusals.refused_rows`). A value too
-large to verify and an unfinished erasure that may reach the write still fail it. The fence remains the authority: a deletion that lands between this
-check and the insert refuses the batch once, and the next replay skips the fact.
+large to verify and an unfinished erasure that may reach the write still fail it. The
+fence remains the authority: a deletion that lands between this check and the insert
+refuses the batch once, and the next replay skips the fact.
 `memory.set`, `memory.bulk_set` and `memory.import` state their values themselves and
 answer 422 with the reason `forgotten`.
 

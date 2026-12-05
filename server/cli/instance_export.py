@@ -70,7 +70,8 @@ async def stream_rows(
     ch: Any, sql: str, params: dict[str, Any], *, settings: dict[str, Any] | None = None
 ) -> AsyncIterator[dict[str, Any]]:
     """A SELECT's rows one at a time off one streamed JSONEachRow response: a table of
-    millions of rows is read once, never paged and never held."""
+    millions of rows is read once, never paged and never held, with no time limit. A
+    short keyed lookup takes `ch.query_all` and its limits instead."""
     buf = bytearray()
     async with ch.raw_stream(
         f"{sql}\nFORMAT JSONEachRow", params, settings={**_STREAM_SETTINGS, **(settings or {})}

@@ -502,6 +502,10 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
     parts: list[tuple[str, list[str]]] = []
 
     async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        if "keys" in params:  # a held-key read: its namespace, and a part of the keys
+            parts.append(("keys", params["keys"]))
+            key = params["keys"][0]
+            return [{"agent": "a", "user_id": "-", "session_id": "-", "memory_key": key}]
         ((name, values),) = params.items()
         parts.append((name, values))
         first = values[0]
@@ -516,11 +520,6 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
             }
         ]
 
-    async def stream_rows(ch: Any, sql: str, params: dict[str, Any], **_: Any) -> Any:
-        parts.append(("keys", params["keys"]))
-        yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": params["keys"][0]}
-
-    monkeypatch.setattr(imp, "stream_rows", stream_rows)
     ch: Any = SimpleNamespace(query_all=query_all)
     many = [f"subject-{i:06d}" for i in range(20_000)]
     long_keys = [f"{i:03d}" + "k" * 3000 for i in range(100)]  # a key has no length cap
@@ -1073,6 +1072,8 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
 ) -> None:
     """Under the Postgres authority a head committed since its last publication is in the
     authority only, deleted ones too: a resumed import counts them as written."""
+    from types import SimpleNamespace
+
     from server.cli import instance_import as imp
     from server.core import pg
     from server.knowledge.store import pg_documents
@@ -1086,21 +1087,23 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     ) -> Any:
         return [h for h in heads if (after is None or h[0] > after) and h[0][3] in keys][:limit]
 
-    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
-        for agent, key, uri, kind in (
-            ("a", "k-ch", "ch.md", "fact"),
-            ("a", "k1", "held.md", "fact"),
-            ("-", "k-def", "def.md", "definition"),
-        ):
-            if key in params.get("keys", [key]) and uri in params.get("uris", [uri]):
-                yield {
-                    "agent": agent,
-                    "user_id": "-",
-                    "session_id": "-",
-                    "memory_key": key,
-                    "memory_type": kind,
-                    "v": uri,
-                }
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "agent": agent,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": key,
+                "memory_type": kind,
+                "v": uri,
+            }
+            for agent, key, uri, kind in (
+                ("a", "k-ch", "ch.md", "fact"),
+                ("a", "k1", "held.md", "fact"),
+                ("-", "k-def", "def.md", "definition"),
+            )
+            if key in params.get("keys", [key]) and uri in params.get("uris", [uri])
+        ]
 
     async def held_uris(org: str, ns: str, uris: list[str]) -> set[str]:
         return {u for u in uris if u == "held.md"}
@@ -1109,13 +1112,13 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(pg_memory, "held_in", held_in)
     monkeypatch.setattr(imp, "PG_PAGE", 2)  # a full page reads on; a short one is the last
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
-    monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    ch: Any = SimpleNamespace(query_all=query_all)
     every = ["k-ch", "k-def", "k0", "k1", "k2", "k3", "k-none"]
-    held = await imp._held_keys(None, "o", "n", keys=every)
+    held = await imp._held_keys(ch, "o", "n", keys=every)
     assert {k[3] for k in held} == {"k-ch", "k-def", "k0", "k1", "k2", "k3"}
     assert {k[3] for k, definition in held.items() if definition} == {"k-def", "k3"}
-    assert {k[3] for k in await imp._held_keys(None, "o", "n", keys=["k1"])} == {"k1"}
-    assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"held.md"}
+    assert {k[3] for k in await imp._held_keys(ch, "o", "n", keys=["k1"])} == {"k1"}
+    assert await imp._held_uris(ch, "o", "n", ["held.md", "new.md"]) == {"held.md"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1548,6 +1551,8 @@ async def test_the_held_reads_run_on_the_production_tables(
 ) -> None:
     """On the production tables a key's latest version says whether it is a namespace
     definition, and each read returns only what it is asked for, of its own namespace."""
+    from types import SimpleNamespace
+
     from server.cli import instance_import as imp
     from server.core import pg
 
@@ -1571,19 +1576,18 @@ async def test_the_held_reads_run_on_the_production_tables(
         "('o', 'n', 'held.md'), ('o', 'n', 'other.md'), ('o', 'other', 'new.md')",
     ]
 
-    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
-        for r in run(setup, sql, params):
-            yield r
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        return run(setup, sql, params)
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    assert await imp._held_keys(None, "o", "n", keys=["k-was", "k-def", "k-x"]) == {
+    ch: Any = SimpleNamespace(query_all=query_all)
+    assert await imp._held_keys(ch, "o", "n", keys=["k-was", "k-def", "k-x"]) == {
         ("-", "-", "-", "k-was"): False,
         ("-", "-", "-", "k-def"): True,
         ("a", "-", "-", "k-def"): False,
     }
-    assert await imp._held_keys(None, "o", "n", keys=["k-was"]) == {("-", "-", "-", "k-was"): False}
-    assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"held.md"}
+    assert await imp._held_keys(ch, "o", "n", keys=["k-was"]) == {("-", "-", "-", "k-was"): False}
+    assert await imp._held_uris(ch, "o", "n", ["held.md", "new.md"]) == {"held.md"}
 
 
 async def test_an_original_changed_after_the_dry_run_stops_its_document(

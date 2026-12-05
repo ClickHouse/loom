@@ -863,11 +863,10 @@ async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[
 
     held = {
         str(r["v"])
-        async for r in stream_rows(
-            ch,
+        for r in await ch.query_all(
             "SELECT DISTINCT source_uri AS v FROM loom.documents WHERE org = {org:String} "
             "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
-            {"org": org, "ns": namespace, "uris": uris},
+            params={"org": org, "ns": namespace, "uris": uris},
         )
     }
     if pg.enabled():
@@ -1108,8 +1107,7 @@ async def _held_keys(
     )
     held: dict[KeyInNamespace, bool] = {}
     for part in chunks(keys):  # a key has no length cap
-        params = {"org": org, "ns": namespace, "keys": part}
-        async for r in stream_rows(ch, sql, params):
+        for r in await ch.query_all(sql, params={"org": org, "ns": namespace, "keys": part}):
             held[key_in_namespace(r)] = is_namespace_definition(r)
     if pg.enabled():
         after = None
