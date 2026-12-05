@@ -327,9 +327,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`retrieval_defaults` ({search_mode, top_k, auto_touch, "
         "include_tags, bodies, reinforcement_weight}) sets what a search "
         "that leaves those fields unset runs on this namespace; an "
-        "explicit field on the call always wins. `curator_mode` (`off` or "
-        "`findings`) records whether the curator's scheduled pass reads "
-        "the namespace; a person's own namespace takes only `off`."
+        "explicit field on the call always wins. `curator_mode` (`off`, "
+        "`findings` or `assist`) records whether the curator's scheduled "
+        "pass reads the namespace; under `assist` the pass also sends the "
+        "namespace's guide and the text of its pending shared-scope "
+        "proposals not marked `high` to the deployment's model provider. "
+        "A person's own namespace takes only `off`."
     ),
     "namespace.list": (
         "Enumerate every namespace the caller can see (own + granted + "

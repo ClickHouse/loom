@@ -131,7 +131,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `default_conflict_policy` | `str \| None` | How close writes are settled: `auto_reinforce` (the default when unset), `manual_review`, `newest_wins` or `append_only`. |
 | `proposal_policy` | `ProposalPolicy \| None` | The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one; the manual default when unset. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
-| `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, or a mode a newer build stored, served as it is). |
+| `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
 | `tag_registry` | `list[dict[str, Any]] \| None` | Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy); empty when none are registered. |
 | `classification` | `Literal['standard', 'restricted'] \| None` | `standard` or `restricted` (loom.namespaces.classification). |
 | `guide_revision` | `int \| None` | The current revision of the namespace's guide, the `expected_revision` of its next `namespace.guide_set`; 0 when it never had one. |
@@ -384,7 +384,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `default_conflict_policy` | `Literal['auto_reinforce', 'manual_review', 'newest_wins', 'append_only'] \| None` | `None` | fresh: auto_reinforce |
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
-| `curator_mode` | `Literal['off', 'findings'] \| None` | `None` | Whether the curator's scheduled pass reads this namespace: `off` (a fresh row) or `findings`, which reports what `curator.status` reports and calls no model. |
+| `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide and the text of each pending proposal of its shared scope that is not… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

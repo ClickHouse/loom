@@ -2,6 +2,7 @@
 // the query text it sends, and the order it shows rows in — the memories whose text
 // holds the query (memory.list `contains`, newest first), then the ranked hits they do
 // not already hold.
+import { useStore } from "./state";
 
 /** Keyword matches a search shows ahead of the ranked hits (a viewer's list page is 100). */
 export const KEYWORD_PAGE = 100;
@@ -40,19 +41,11 @@ export function toggleQueryToken(query: string, token: string): string {
   return (kept.length < tokens.length ? kept : [...tokens, token]).join(" ");
 }
 
-// A search another surface opens Memories with (an assistant card's `agent:<name>`), taken
-// by the list once it draws.
-let pendingSearch: string | null = null;
-
-/** Open Memories searching for `query`, in place of what its search held. */
+/** Open Memories searching for `query` (an assistant card's `agent:<name>`), in place of
+ *  what its search held: the list takes the search from the store once it draws. It is set
+ *  after the navigation, as the store's own open actions set theirs, so a page that asks
+ *  before it is left puts it back when the answer is to stay. */
 export function openMemoriesSearching(query: string, navigate: () => void): void {
-  pendingSearch = query;
   navigate();
-}
-
-/** The search Memories was opened with, once. */
-export function takePendingSearch(): string | null {
-  const q = pendingSearch;
-  pendingSearch = null;
-  return q;
+  useStore.setState({ pendingMemoriesSearch: query });
 }

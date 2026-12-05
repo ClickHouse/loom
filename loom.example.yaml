@@ -4097,6 +4097,11 @@ settings:
   # 300 s which namespaces are due. [live]
   # curator_cadence_seconds: 86400
 
+  # The share of a namespace's daily LLM cost cap the curator may spend on the model
+  # calls of a pass in `assist` mode, counted over its own calls; the rest stays for the
+  # requests. [live]
+  # curator_cap_share: 0.25
+
   # --- memory chunks ---
 
   # Max ~800-char verbatim chunks one set_from_messages call writes (512 ≈ 400K chars;
