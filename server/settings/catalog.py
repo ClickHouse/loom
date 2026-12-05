@@ -747,8 +747,9 @@ class ClickHouseSettings(BaseModel):
     # reconnect can land on the replica that just failed, so a single retry is not enough.
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
-    # pattern or globs, memory.aggregate, memory.record.query). A ceiling only
-    # lowers the statement's own value, so no request can widen it; 0 = none.
+    # pattern or globs, memory.aggregate, memory.record.query, run.reliance). A
+    # ceiling only lowers the statement's own value, so no request can widen it;
+    # 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -1842,7 +1843,9 @@ class CodeSettings(BaseModel):
     # The `retrieval_confidence` from which a code.search result reads `retrieval_risk`
     # "low": the best cosine is close to that of a confident hit. A prompt about other
     # code usually scores lower, but about one in five sent to another repository's
-    # index still read low. The coding-agent plugins send their prompt pointers from it.
+    # index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent
+    # plugins send their prompt pointers from it and, for a bug report, below it the
+    # first pick of an answer the pick model words `high` or `medium`.
     code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
@@ -6907,6 +6910,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.get": 300,
     "run.grade": 800,
     "run.list": 200,
+    # One point read and one grouped read of the namespace's receipts by the run_id index.
+    "run.reliance": 300,
     # Reads before the claim, a drain that can wait for an in-flight flush, then under the
     # claim one grouped read (a run's by the run_id index, a window's by the credited_at
     # and actor indexes) and one fenced insert.

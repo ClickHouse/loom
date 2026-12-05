@@ -71,7 +71,7 @@ M_COORD = "hasAny(splitByChar('/', lower(m.memory_key))"
 M_EPI = "length(value) > {episodic_chars:UInt32}"
 M_VER = "FROM loom.memory_versions FINAL"
 # The one read after the checks: the live revision of every sampled row.
-M_CITE = "IN {identities:Array(Tuple(String, String, String, String))}"
+M_CITE = "toString(memory_id) AS id, version, sensitivity"
 M_VALUE = "IN {keys:Array(Tuple(String, String, String, String))}"
 
 
@@ -840,7 +840,7 @@ async def test_findings_carry_the_contract_and_cite_the_live_revisions(
     # One citation read for the whole report, bound to the sampled rows' ids only.
     cites = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_CITE in sql]
     assert len(cites) == 1 and cites[0]["ids"] == sorted([_mid("a"), _mid("b")])
-    assert cites[0]["identities"] == []
+    assert "identities" not in cites[0]
     # Summary reads are rules the findings depend on.
     assert out.coverage.complete
     assert out.coverage.rules_run == [*na._SUMMARY_STEPS, *na.FINDING_CODES, "evidence"]
