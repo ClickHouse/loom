@@ -957,17 +957,17 @@ def test_a_worker_request_a_turn_makes_is_recorded_with_its_outcome(monkeypatch)
 
 def test_main_wires_the_composition_root_before_it_connects(tmp_path, monkeypatch):
     # Without the wiring no namespace directory exists and every turn refuses its source.
+    import server.auth.directory as directory_module
     import server.cli._ch as ch_module
-    import server.wiring as wiring
 
-    order: list[str] = []
     _harness(tmp_path)
-    monkeypatch.setattr(wiring, "wire", lambda: order.append("wire"))
+    monkeypatch.setattr(directory_module, "_directory", None)
+    seen: list[object] = []
 
     def connected(command, *, orgs):
-        order.append("connect")
+        seen.append(directory_module.directory())  # raises DirectoryNotWired if unwired
         return build_metrics(config=_config(), environment={}, setup={}, passes=[], errors=[])
 
     monkeypatch.setattr(ch_module, "run_connected", connected)
     swc.main(_paths(tmp_path))
-    assert order == ["wire", "connect"]
+    assert len(seen) == 1
