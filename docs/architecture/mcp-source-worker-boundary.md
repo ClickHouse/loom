@@ -151,8 +151,8 @@ enrolls a specific connection for the current selection. A different connection 
 the same endpoint or profile cannot stand in for it. The owner and reader
 connections must share a verified resource realm before the reader can request
 access to the selected identity.
-The bundled source worker attests no resource realm, so with it a team read always
-refuses and no team source can be set up yet.
+The bundled source worker attests a resource realm only for a connection record that
+declares one, and no team source can be set up yet, so a team read always refuses.
 
 The worker validates the current connection before upstream use and before return. Loom
 checks current source, selection, connection and reader standing again before delivering
@@ -226,21 +226,23 @@ document is beyond the live size limits or the source cannot serve it.
 ## Account enrollment
 
 An authenticated owner selects an externally provisioned connection. Loom issues a short
-challenge for its exact organization, owner, worker, profile, nonce, opaque connection
-ID and generation, and records it under the collection whose approval it checks; neither
-the challenge the worker receives nor its signed statement names the collection. The
-worker signs its statement about the current account with its enrollment key. Neither
-the challenge nor the statement includes the token or endpoint, and the statement
-carries opaque connection metadata only. Loom verifies the statement, checks the
-approval again under the same store locks as it consumes the challenge, and never uses
-an enrollment statement to authorize a read. An enrollment that fails after its
-challenge was issued spends that challenge, so the owner can usually retry at once; a
-spend that fails leaves it to expire. A newer connection generation replaces older
-authority without erasing a copy or moving it to another account, and a retired
-generation cannot be restored by replaying a statement. Team readers enroll their own
-accounts separately for the selected source. A statement may attest the account's
-resource realm, which team access requires; the bundled source worker attests none, so
-no team source can be set up with it yet.
+challenge for its exact organization, owner, worker, profile, nonce, opaque connection ID
+and generation, and records it under the collection whose approval it checks; neither the
+challenge the worker receives nor its signed statement names the collection. The worker
+signs its statement about the current account with its enrollment key. Neither the challenge
+nor the statement includes the token or endpoint, and the statement carries opaque
+connection metadata only. Loom verifies the statement, checks the approval again under the
+same store locks as it consumes the challenge, and never uses an enrollment statement to
+authorize a read. An enrollment that fails after its challenge was issued spends that
+challenge, so the owner can usually retry at once; a spend that fails leaves it to expire. A
+newer connection generation replaces older authority without erasing a copy or moving it to
+another account, and a retired generation cannot be restored by replaying a statement. Team
+readers enroll their own accounts separately for the selected source. A statement may attest
+the account's resource realm as a digest, which team access requires; the bundled source
+worker attests one for a connection record that declares a realm. The digest keeps the realm
+itself off the wire, but anyone who can read the account rows can confirm a guessed realm.
+Loom keeps the digest an account was first enrolled with, so a connection ID cannot gain,
+change or lose a realm.
 
 The experimental
 [`knowledge.source.worker_enroll`](../reference/operations/knowledge.md#knowledgesourceworker_enroll)
