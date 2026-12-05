@@ -404,7 +404,8 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         value="the office is in Paris",
     )
     # On its team erin asked to join, which grants nothing, and a revocation spelled
-    # otherwise is dave's.
+    # otherwise is dave's. Its alice holds a grant on a notes it has no row of: the name is
+    # in use, so the source's notes cannot be created there.
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = {"org": dst_org, "namespace": "team", "role": "viewer", "granted_at": now}
     row |= {"granted_by": "test-suite", "version": 1}
@@ -415,6 +416,8 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
             | {"pending_since": now},
             {**row, "subject": "Dave@Src.Test", "status": "active", "revoked_at": now}
             | {"pending_since": None},
+            {**row, "namespace": "notes", "subject": "alice", "status": "active"}
+            | {"revoked_at": None, "pending_since": None},
         ],
     )
 
@@ -431,7 +434,10 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert refused.returncode == 1, refused.stderr
     proposals = yaml.safe_load(refused.stdout.split("plan again):\n", 1)[1])
     assert proposals == {
-        "namespaces": {f"{src_org}/team": {"rename": "team-legacy"}},
+        "namespaces": {
+            f"{src_org}/team": {"rename": "team-legacy"},
+            f"{src_org}/notes": {"rename": "notes-legacy"},  # in use, with no row
+        },
         "subjects": {
             f"{src_org}/alice": {"claim": "alice-legacy"},  # the target's alice
             f"{src_org}/bob": {"claim": "bob-legacy"},  # a grant there names bob
@@ -603,16 +609,15 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     )
 
     audit = (
-        "SELECT event_type, namespace, JSONExtractString(subject, 'name') AS name, "
-        "JSONExtractString(subject, 'plan') AS plan FROM loom.audit_log "
-        "WHERE org = {org:String} AND event_type LIKE 'instance.import%' "
-        "ORDER BY event_type, name" + SEQ
+        "SELECT event_type, namespace, JSONExtractString(subject, 'plan') AS plan "
+        "FROM loom.audit_log WHERE org = {org:String} AND event_type LIKE 'instance.import%' "
+        "ORDER BY event_type, namespace" + SEQ
     )
     landed = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
     assert landed == [
-        *[("instance.import", n, n, digest[1]) for n in created],
-        *[("instance.import.done", n, n, digest[1]) for n in sorted((*created, "team"))],
-        ("instance.import.merge", "team", "team", digest[1]),
+        *[("instance.import", n, digest[1]) for n in created],
+        *[("instance.import.done", n, digest[1]) for n in sorted((*created, "team"))],
+        ("instance.import.merge", "team", digest[1]),
     ]
 
     # Resumed part way: every landing recorded, none finished.

@@ -62,9 +62,6 @@ from server.identity.domain.join_policy import OPEN, effective_join_policy
 
 NsAction = Literal["create", "merge", "skip"]
 SubjectAction = Literal["claim", "map", "keep", "drop"]
-# Service accounts sign with credentials the source issued: their owners make new ones on
-# the target, so their grants are not carried.
-DROPPED_PREFIXES = (SERVICE_ACCOUNT,)
 
 
 def is_email(subject: str) -> bool:
@@ -628,8 +625,10 @@ def _plan_subject(o: _Org, subject: str) -> None:
             note = "revoked on the source: its grants stay behind" if revoked else ""
             o.subject(SubjectDecision(o.org, subject, "keep", subject, note=note))
         return
-    # A grant to `SA:ci` admits the `sa:ci` token: the gate folds case.
-    if subject.lower().startswith(DROPPED_PREFIXES):
+    # Service accounts sign with credentials the source issued: their owners make new ones
+    # on the target, so their grants are not carried. A grant to `SA:ci` admits the `sa:ci`
+    # token: the gate folds case.
+    if subject.lower().startswith(SERVICE_ACCOUNT):
         if action == "keep":
             o.problem(
                 f"{subject!r} is a service account, whose credentials do not move: its owner "

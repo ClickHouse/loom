@@ -96,14 +96,14 @@ def _finish(w: BundleWriter, meta: dict[str, Any]) -> dict[str, Any]:
     return w.finish({"left_behind": nothing, **meta})
 
 
-def _in_use(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
-    """The target's directory finds `names` in use, and no other name."""
+def _in_use(monkeypatch: pytest.MonkeyPatch, *taken: tuple[str, str]) -> None:
+    """The target's directory finds the (org, name) pairs `taken` in use, and no other."""
     from types import SimpleNamespace
 
     from server.auth import directory
 
     async def in_use(org: str, namespace: str, **_: Any) -> bool:
-        return namespace in names
+        return (org, namespace) in taken
 
     monkeypatch.setattr(directory, "directory", lambda: SimpleNamespace(in_use=in_use))
 
@@ -882,12 +882,12 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "('cy', '2100-01-01'), ('wes', '2100-01-01')"
     )
     await ch.execute(f"INSERT INTO loom.scim_users (id, active) VALUES ('{user_id('dan@x')}', 0)")
-    landed = [
-        {"name": n, "source": f"s/o/{n}", "created_at": "2026-01-01"} for n in ("cy", "alice")
-    ]
+    landed = {n: {"source": f"s/o/{n}", "created_at": "2026-01-01"} for n in ("cy", "alice")}
     await ch.execute(
-        "INSERT INTO loom.audit_log (event_type, org, subject) VALUES "
-        + ", ".join(f"('instance.import', 't', '{json.dumps(s)}')" for s in landed)
+        "INSERT INTO loom.audit_log (event_type, org, namespace, subject) VALUES "
+        + ", ".join(
+            f"('instance.import', 't', '{n}', '{json.dumps(s)}')" for n, s in landed.items()
+        )
     )
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "
@@ -2376,9 +2376,12 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
 ) -> None:
     """The apply refuses a name the target holds data or state of with no namespace row, at
     every run: the dry run names it, with a name to land under instead, keyed by the source
-    name. A name with a row is this import's own (the plan refused any other), and a
-    finished landing is not tested again."""
+    name. It reads the target org, as does the access check of a handle. A name with a row
+    is this import's own (the plan refused any other), and a finished landing is not
+    tested again."""
     from types import SimpleNamespace
+
+    from fastapi import HTTPException
 
     from server.auth import self_signup
     from server.cli import instance_import as imp
@@ -2388,22 +2391,26 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         return []
 
     async def empowered(ch: Any, org: str, name: str) -> None:
-        return None
+        if (org, name) == ("corp", "fay"):
+            raise HTTPException(409)
 
     monkeypatch.setattr(self_signup, "refuse_empowered", empowered)
-    _in_use(monkeypatch, "notes", "docs-x", "eve", "old", "kept")
+    taken = ("notes", "docs-x", "eve", "old", "kept")
+    # The source org's names are free: only the target org's count.
+    _in_use(monkeypatch, *(("corp", n) for n in taken), ("acme", "team"), ("acme", "fay"))
     w = BundleWriter(tmp_path / "b")
     _finish(w, {"source": {"deployment_id": SOURCE}})
     p = Plan(
         bundle="b",
-        orgs={"acme": "acme"},
+        orgs={"acme": "corp"},
         namespaces=[
-            NsDecision("acme", "notes", "acme", "notes", "create"),
-            NsDecision("acme", "docs", "acme", "docs-x", "create"),  # the map renamed it
-            NsDecision("acme", "team", "acme", "team", "create"),
-            NsDecision("acme", "eve", "acme", "eve", "create", account="claim"),
-            NsDecision("acme", "old", "acme", "old", "create"),
-            NsDecision("acme", "kept", "acme", "kept", "create"),
+            NsDecision("acme", "notes", "corp", "notes", "create"),
+            NsDecision("acme", "docs", "corp", "docs-x", "create"),  # the map renamed it
+            NsDecision("acme", "team", "corp", "team", "create"),
+            NsDecision("acme", "eve", "corp", "eve", "create", account="claim"),
+            NsDecision("acme", "fay", "corp", "fay", "create", account="claim"),
+            NsDecision("acme", "old", "corp", "old", "create"),
+            NsDecision("acme", "kept", "corp", "kept", "create"),
         ],
         subjects=[],
         problems=[],
@@ -2415,7 +2422,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         done=frozenset({("old", f"{SOURCE}/acme/old")}),
     )
     ch: Any = SimpleNamespace(query_all=query_all)
-    await imp.check(ch, Bundle.open(tmp_path / "b"), p, {"acme": target})
+    await imp.check(ch, Bundle.open(tmp_path / "b"), p, {"corp": target})
     why = (
         "is in use on the target with no namespace row (it holds data, or a grant, a "
         "source, an erasure or a setting names it)"
@@ -2424,13 +2431,15 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         f"acme: namespace 'notes': 'notes' {why}",
         f"acme: namespace 'docs': 'docs-x' {why}",
         f"acme: account 'eve': 'eve' {why}",
+        "acme: account 'fay': 'fay' already holds access on the target (a grant, a namespace, "
+        "a token, a task or a setting names it)",
     ]
     assert p.proposals == {
         "namespaces": {
             "acme/notes": {"rename": "notes-legacy"},
             "acme/docs": {"rename": "docs-x-legacy"},
         },
-        "subjects": {"acme/eve": {"claim": "eve-legacy"}},
+        "subjects": {"acme/eve": {"claim": "eve-legacy"}, "acme/fay": {"claim": "fay-legacy"}},
     }
 
 

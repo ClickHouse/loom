@@ -122,7 +122,7 @@ async def load_target(
         params=p,
     )
     landings = await ch.query_all(
-        "SELECT DISTINCT event_type, org, JSONExtractString(subject, 'name') AS name, "
+        "SELECT DISTINCT event_type, org, namespace AS name, "
         "JSONExtractString(subject, 'source') AS source, "
         "JSONExtractString(subject, 'created_at') AS created_at FROM loom.audit_log "
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
@@ -540,11 +540,11 @@ class _Run:
         return None if t is None else t.removeprefix(USER)
 
     async def audit(
-        self, event: str, org: str, namespace: str, name: str, source: str, created_at: str = ""
+        self, event: str, org: str, namespace: str, source: str, created_at: str = ""
     ) -> None:
         from server.observability import audit
 
-        subject = {"name": name, "source": source, **self.digests}
+        subject = {"source": source, **self.digests}
         if created_at:
             subject["created_at"] = created_at
         await audit.emit_strict(
@@ -582,7 +582,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
     target = run.targets[d.target_org]
     if d.action == "merge":
         if (d.target, key) not in target.merged:
-            await run.audit(MERGED, d.target_org, d.target, d.target, key)
+            await run.audit(MERGED, d.target_org, d.target, key)
         return
     recorded = target.landed.get((d.target, key))
     in_use = SystemExit(f"{d.target_org}/{d.target} is in use on the target: plan again")
@@ -616,7 +616,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             # The row's created_at tells a later plan this landing's row from one a name
             # registered since has, whichever bundle it reads.
             recorded = str(row["created_at"])
-            await run.audit(LANDED, d.target_org, d.target, d.target, key, created_at=recorded)
+            await run.audit(LANDED, d.target_org, d.target, key, created_at=recorded)
         owner = d.target if d.account else (run.subject(d.source_org, row["owner_email"]) or "")
         new = {**row, **_CLEARED, "org": d.target_org, "namespace": d.target}
         new.update(owner_email=owner or run.actor, updated_at=run.now, created_at=recorded)
@@ -1415,7 +1415,7 @@ async def apply(
     content = carried(bundle)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
         if (d.source_org, d.source) in content:
-            await run.audit(DONE, d.target_org, d.target, d.target, run.key(d.source_org, d.source))
+            await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
     return {
         **run.digests,
         "counts": run.counts,
