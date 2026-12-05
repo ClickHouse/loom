@@ -58,7 +58,14 @@ def _record_success_telemetry(call: _AdmittedCall, result: Any, elapsed_ms: int)
         # documented click-through (namespace + abstain) finds them.
         _otel.set_loom_attributes(
             **_span_identity(
-                op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+                op,
+                input_obj,
+                auth,
+                request_id,
+                mcp_session_id,
+                call.arguments,
+                org=rl_org,
+                namespace=rl_ns,
             ),
             capture_level=genai.current_capture_level(),
         )
@@ -268,7 +275,14 @@ def _handler_failed(
         # Scope the FAILING span too, so MCP errors filter by tenant.
         _otel.set_loom_attributes(
             **_span_identity(
-                op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns or ""
+                op,
+                input_obj,
+                auth,
+                request_id,
+                mcp_session_id,
+                arguments,
+                org=rl_org,
+                namespace=rl_ns or "",
             ),
             capture_level=genai.current_capture_level(),
         )
@@ -381,7 +395,8 @@ def _span_identity(
     input_obj: Any,
     auth: Any,
     request_id: Any,
-    mcp_session_id: str = "",
+    mcp_session_id: str,
+    arguments: dict[str, Any],
     *,
     org: str = "",
     namespace: str = "",
@@ -391,13 +406,19 @@ def _span_identity(
     `org` / `namespace` are the tenant the gate authorized (the input's, else
     a code.* / tracker.* op's plane default), as HTTP's span and capture
     consent read them; the input's own fields only when none is given.
-    Mirrors transport/http.py, including its fallback to `auth.subject` when the
-    payload user_id is empty or the SENTINEL "-" — that fallback exists so
-    federated tokens still tag traces with the real user; without it every MCP
-    request from a federated-JWT agent would carry no `enduser.id`, and
-    per-user trace filtering would cover HTTP traffic only.
+    `agent`, `user_id` and `session_id` are the validated input's. A field the
+    input lacks (`knowledge.get`'s has none of the three) is the one the call's
+    op ledger row names (`ledger_identity`): what `arguments` name, and for the
+    bound token (`current_auth()`, one object with `auth` in a call) pinned to a
+    user that user, whatever they name.
+    An empty or "-" user falls back to `auth.subject`, as in transport/http.py —
+    that fallback exists so federated tokens still tag traces with the real user;
+    without it every MCP request from a federated-JWT agent would carry no
+    `enduser.id`, and per-user trace filtering would cover HTTP traffic only.
     """
-    uid = str(getattr(input_obj, "user_id", "") or "")
+    # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
+    filed = ledger_identity(arguments)
+    uid = str(getattr(input_obj, "user_id", filed["user_id"]) or "")
     if (not uid or uid == "-") and auth is not None:
         uid = str(getattr(auth, "subject", "") or "")
     # The conversation session the caller sent. "-" is the unset sentinel and must
@@ -407,7 +428,7 @@ def _span_identity(
     # is what an operator means by "this conversation". `Mcp-Session-Id` is the
     # transport connection, which is still far better than nothing: it groups one
     # client's tool calls together.
-    sid = str(getattr(input_obj, "session_id", "") or "")
+    sid = str(getattr(input_obj, "session_id", filed["session_id"]) or "")
     if sid == "-":
         sid = ""
     if not sid:
@@ -416,7 +437,7 @@ def _span_identity(
         "op_name": getattr(op, "name", "") or "",
         "org": str(org or getattr(input_obj, "org", "") or "-"),
         "namespace": str(namespace or getattr(input_obj, "namespace", "") or "-"),
-        "agent": str(getattr(input_obj, "agent", "") or "-"),
+        "agent": str(getattr(input_obj, "agent", filed["agent"]) or "-"),
         "user_id": uid or None,
         "request_id": str(request_id or ""),
         "session_id": sid or None,

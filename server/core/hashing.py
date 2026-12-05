@@ -10,8 +10,9 @@ can drift. A memory read's precondition token hashes its native JSON projection 
 rolling builds agree; stored content and attestation hashes cover the full value.
 
 The text forms those hashes and comparisons read live here too: `canonical_document_text`
-for documents and chunks, and `query_text` and `valid_unicode` for a query, which the
-knowledge-gap grouping and the term leg read alike.
+for documents and chunks, `query_text` and `valid_unicode` for a query, which the
+knowledge-gap grouping and the term leg read alike, and `as_valid_unicode` for text a
+store or a printed line must be able to encode.
 """
 
 from __future__ import annotations
@@ -109,6 +110,12 @@ def valid_unicode(text: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def as_valid_unicode(text: str) -> str:
+    """`text` with each lone surrogate (JSON can hold one; UTF-8 cannot) as `?`, so
+    `valid_unicode` holds of it."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def sha256_document_text(text: str) -> str:

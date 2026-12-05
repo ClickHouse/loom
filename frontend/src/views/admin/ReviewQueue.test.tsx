@@ -38,6 +38,7 @@ vi.mock("../../api", async (importOriginal) => {
     listUnsuperseded: vi.fn(),
     restoreMemory: vi.fn(),
     getMemoryById: vi.fn(),
+    memoryHistory: vi.fn(),
     listProposals: vi.fn(async () => ({ proposals: [], total: 0 })),
     proposeRevision: vi.fn(),
     listMemoryDuplicates: vi.fn(async () => ({ clusters: [] })),
@@ -51,6 +52,10 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
+// The Definitions tab's read, which no other tab makes.
+vi.mock("../../api/definitions", () => ({
+  listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
+}));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
@@ -58,9 +63,11 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
+import { listDefinitions } from "../../api/definitions";
 import {
   countReview,
   getMemoryById,
+  memoryHistory,
   listAllowlist,
   listAutoResolved,
   listConflicts,
@@ -78,6 +85,9 @@ import {
 
 const ORG = "dev";
 const WAIT = { timeout: 5000 };
+const QUEUE = "/admin/review_queue";
+const address = () => window.location.pathname + window.location.search;
+const selected = (name: RegExp) => expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
 
 const conflict = (key: string): ConflictRow => ({
   memory_id: `id-${key}`,
@@ -176,10 +186,14 @@ const panelReads = () => vi.mocked(listAutoResolved).mock.calls.filter(([, o]) =
 
 describe("ReviewQueue", () => {
   beforeEach(() => {
+    window.history.replaceState(null, "", QUEUE);
     vi.mocked(listConflicts).mockReset();
     vi.mocked(listAllowlist).mockReset();
     vi.mocked(listLearnings).mockReset();
     vi.mocked(listProposals).mockReset();
+    // A test that opens Duplicates as an admin reads them; the next one starts from none.
+    vi.mocked(listMemoryDuplicates).mockClear();
+    vi.mocked(listDocumentDuplicates).mockClear();
     vi.mocked(listAllowlist).mockResolvedValue({ rows: [] });
     vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
     vi.mocked(listAutoResolved).mockReset();
@@ -190,6 +204,8 @@ describe("ReviewQueue", () => {
     invalidateShared();
     vi.mocked(listUnsuperseded).mockResolvedValue(new Map());
     vi.mocked(getMemoryById).mockReset();
+    vi.mocked(memoryHistory).mockReset();
+    vi.mocked(memoryHistory).mockResolvedValue({ rows: [] });
     vi.mocked(getMemoryById).mockResolvedValue({
       found: false,
       memory_id: "",
@@ -224,6 +240,8 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     const tab = (name: RegExp) => screen.getByRole("tab", { name });
     await waitFor(() => expect(tab(/Proposals/)).toHaveAttribute("aria-selected", "true"), WAIT);
+    // The page's own move is not a pick: the address names no tab.
+    expect(address()).toBe(QUEUE);
     // The person's pick stays: Conflicts reads its count again and the tab does not move.
     await user.click(tab(/Conflicts/));
     await waitFor(() => expect(countReview).toHaveBeenCalledTimes(2), WAIT);
@@ -262,6 +280,163 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
   });
 
+  // The address carries the open tab, so a link, a reload and Back reopen it.
+  it("a tab in the address opens that tab, and the first count does not move it", async () => {
+    let first: (r: ReviewCounts) => void = () => {};
+    vi.mocked(countReview).mockImplementationOnce(() => new Promise<ReviewCounts>((r) => (first = r)));
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=conflicts`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("No conflicts", {}, WAIT);
+    // The count that moves a page asked for no tab to Proposals.
+    await act(async () => first({ total: 0, proposals: 2 }));
+    selected(/Conflicts/);
+    // Back to an entry that names another tab opens it.
+    window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => selected(/Duplicates/), WAIT);
+    cleanup();
+    // A reload of that address opens the tab at once.
+    render(<ReviewQueue />);
+    selected(/Duplicates/);
+  });
+
+  it("Back to an address that names no tab leaves the open tab as it is", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(countReview).mockResolvedValue({ total: 0, proposals: 2 });
+    onTestFinished(() => {
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // The first count moves the page to Proposals and writes no tab.
+    await waitFor(() => selected(/Proposals/), WAIT);
+    expect(address()).toBe(QUEUE);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    selected(/Proposals/);
+    expect(address()).toBe(QUEUE);
+  });
+
+  it("a picked tab is written to the address, Conflicts included", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    seed("ns-a", "admin");
+    const length = window.history.length;
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Proposals/ }, WAIT));
+    expect(address()).toBe(`${QUEUE}?tab=proposals`);
+    await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    expect(address()).toBe(`${QUEUE}?tab=conflicts`);
+    // A pick writes to the entry it is on: Back leaves the page.
+    expect(window.history.length).toBe(length);
+  });
+
+  it("a key in the address opens Proposals", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [proposal], total: 1 });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      found: true,
+      memory_id: proposal.memory_id,
+      namespace: "ns-a",
+      memory_key: proposal.memory_key,
+      agent: proposal.agent,
+      user_id: "proposal-user",
+      session_id: "proposal-session",
+      content_sha256: "d".repeat(64),
+      value: "Read projection",
+      version: 1,
+      pinned: false,
+      created_at: null,
+    });
+    vi.mocked(memoryHistory).mockResolvedValue({
+      rows: [
+        {
+          memory_id: proposal.memory_id,
+          content_sha256: proposal.content_sha256,
+          value: "Deploys run on Tuesdays",
+          version: 1,
+          status: "proposed",
+          tombstoned_at: null,
+          redacted_at: null,
+          source_trace: "",
+          created_at: "2000-01-01 00:00:00",
+        },
+      ],
+    });
+    window.history.replaceState(null, "", `${QUEUE}?key=deploy_window`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    selected(/Proposals/);
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" }, WAIT);
+    expect(await within(dialog).findByText("Deploys run on Tuesdays", {}, WAIT)).toBeInTheDocument();
+    expect(memoryHistory).toHaveBeenCalledWith(
+      { org: ORG, namespace: "ns-a", agent: proposal.agent, user_id: "proposal-user", session_id: "proposal-session" },
+      proposal.memory_key,
+      1,
+      proposal.memory_id,
+    );
+    expect(address()).toBe(`${QUEUE}?key=deploy_window`);
+  });
+
+  it("a probed tab in the address opens when its probe finds rows, and falls back to Conflicts when it finds none", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    let answer: (v: { rows: LearningEntry[] }) => void = () => {};
+    vi.mocked(listLearnings).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    window.history.replaceState(null, "", `${QUEUE}?tab=learnings`);
+    seed("ns-a");
+    render(<ReviewQueue />);
+    // Held while the probe is out: Conflicts shows, and the address keeps the tab.
+    await screen.findByText("No conflicts", {}, WAIT);
+    expect(address()).toBe(`${QUEUE}?tab=learnings`);
+    await act(async () => answer({ rows: [learning("a/learned")] }));
+    await waitFor(() => selected(/Learnings/), WAIT);
+    expect(await screen.findByText("a/learned", {}, WAIT)).toBeInTheDocument();
+    cleanup();
+
+    // A probe that finds none hands the page to Conflicts, in the address too.
+    render(<ReviewQueue />);
+    await waitFor(() => expect(address()).toBe(QUEUE), WAIT);
+    selected(/Conflicts/);
+    expect(screen.queryByRole("tab", { name: /Learnings/ })).toBeNull();
+  });
+
+  it("a tab of another page in the address is dropped", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=memory`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("No conflicts", {}, WAIT);
+    selected(/Conflicts/);
+    expect(address()).toBe(QUEUE);
+  });
+
+  it("leaving Proposals drops the key", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    window.history.replaceState(null, "", `${QUEUE}?tab=proposals&key=gone_key`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("No pending proposal has this key.", {}, WAIT);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+  });
+
+  it("a namespace switch drops the tab from the address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // The mount keeps the tab the address asked for.
+    await waitFor(() => expect(listLearnings).toHaveBeenCalled(), WAIT);
+    selected(/Duplicates/);
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    seed("ns-b", "admin");
+    await waitFor(() => selected(/Conflicts/), WAIT);
+    expect(address()).toBe(QUEUE);
+  });
+
   it("shows Duplicates to every role, read for an admin only; Proposals to a reader; none read for an unknown role", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     seed("ns-a");
@@ -273,6 +448,8 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
     expect(listProposals).not.toHaveBeenCalled();
     cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
 
     seed("ns-a", "writer");
     const user = userEvent.setup();
@@ -285,6 +462,7 @@ describe("ReviewQueue", () => {
     expect(listMemoryDuplicates).not.toHaveBeenCalled();
     expect(listDocumentDuplicates).not.toHaveBeenCalled();
     cleanup();
+    window.history.replaceState(null, "", QUEUE);
 
     seed("ns-a", "admin");
     render(<ReviewQueue />);
@@ -305,6 +483,40 @@ describe("ReviewQueue", () => {
     resetNamespaceRoleCache();
     expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows Definitions to every role, read for an admin only", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(listDefinitions).mockClear();
+    const user = userEvent.setup();
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    // An unknown role sees the tab and why it shows nothing.
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("tab", { name: /Definitions/ }, WAIT));
+    expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    cleanup();
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // Read when the tab opens, not with the page.
+    await screen.findByText("value of city", {}, WAIT);
+    expect(listDefinitions).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText("No shared definitions", {}, WAIT)).toBeInTheDocument();
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
   });
 
   it("offers no suggestion on a sensitive conflict", async () => {

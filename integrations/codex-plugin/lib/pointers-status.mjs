@@ -58,7 +58,10 @@ function searchedIn(entry, standing, search) {
     const stage = stageWords(entry);
     return ["WARN", `${where}, which is still being indexed${stage ? ` (${stage})` : ""}; ${read}`];
   }
-  return ["PASS", `${where}; ${read}; a prompt gets pointers when its own answer reads low`];
+  return [
+    "PASS",
+    `${where}; ${read}; with \`LOOM_PROMPT_PACK_MIN_CONF\` unset a prompt gets pointers when its own answer reads low, a bug report also when the server's pick words its answer high or medium`,
+  ];
 }
 
 /**
