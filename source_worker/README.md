@@ -315,16 +315,18 @@ refuses as `denied` an enrollment of the same connection ID that attests
 another. To add, change or remove a realm, write a record under a new
 `connection_id` and enroll that connection. A worker source stays bound to the
 connection it was registered on, so register each source of the old connection
-again on the new one, then remove the old source, which retires its copies, and
-revoke the old record.
+again on the new one under another name: registration answers `name_taken` for a
+name an active source holds, and a removed worker source keeps its name. Then
+remove the old source, which retires its copies, and revoke the old record.
 
 Upgrade every worker replica before writing a realm into any record: a worker
 build that does not know `resource_realm` answers `unavailable` for every read
 and enrollment of a record that carries it. A rollback to such a build stops
 every source on those connections the same way. Before rolling back, either move
 each of them to a new connection ID whose record has no realm and register its
-sources again there, as above, or accept that they stop. The [rolling-upgrade
-rules](../docs/architecture/rolling-upgrades.md) hold this as rule 89.
+sources again there under other names, as above, or accept that they stop. The
+[rolling-upgrade rules](../docs/architecture/rolling-upgrades.md) hold this as
+rule 90.
 
 Use the same profile digest in this grant payload. The issuer must derive each
 field from current authority and selection, and use a fresh request UUID.
