@@ -217,12 +217,9 @@ class OpsIncidentSources(BaseModel):
     Those every reader of their namespace sees, never a mirrored one, in the namespaces
     and the collections the caller reads. A source's failure is its own (its
     `sync.status` in `knowledge.source.list`), so it never makes `status` `degraded` by
-    itself: a revoked credential is its org's to fix, not a Loom outage. The sync worker
-    becomes an incident after 3 failed passes in a row: a pass that fails outright, one
-    in which most orgs' sources fail (an outage, or a deployment where one org holds
-    every synced source), one in which most orgs' tried documents fail to mine, or one
-    whose retirement of removed sources fails for most of the orgs it retired for. While
-    auth is on, a pass that runs a mirrored source's turn leaves the streak as it was."""
+    itself: a revoked credential is its org's to fix, not a Loom outage. The Knowledge
+    page, under "Source failures and the worker's health", says when the sync worker
+    itself is listed."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0

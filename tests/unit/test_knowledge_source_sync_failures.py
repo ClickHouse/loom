@@ -394,6 +394,26 @@ def test_one_mirrored_failure_of_three_notes_no_pass_failure(
     assert ctx.count == 0
 
 
+def test_a_worker_copys_failure_counts_with_the_one_mirrored_code(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An owner's worker copy is written into the mirror like a mirrored source: a turn
+    whose state write raises is tallied under `SYNC_FAILED`, never its exception's class."""
+    from server.settings import settings
+    from tests.unit.test_worker_source_copies import _source as _worker_source
+
+    monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+    src = _worker_source()
+    world.sources = [src]
+    _turns(monkeypatch, {src.name}, how="raises")
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert result.private_work and ctx.private_work
+    assert result.errors == [f"{src.org}/{src.namespace}/{src.name}: SYNC_FAILED"]
+    assert ctx.failures == _noted("sync", "SYNC_FAILED")
+
+
 def test_a_failed_store_read_every_source_shares_notes_once(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
