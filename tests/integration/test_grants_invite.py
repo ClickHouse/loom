@@ -226,7 +226,7 @@ def test_a_link_stops_when_its_maker_loses_admin(
     accept = {"org": org, "namespace": ns, "secret": secret}
     r = _post(control_plane_url, person, "grants.accept_invite", accept)
     assert r.status_code == 404, r.text
-    assert "no longer administers" in r.text
+    assert "no longer stands behind it" in r.text
 
     # It still holds the name: listed as stopped, for another admin to cancel.
     scope = {"org": org, "namespace": ns}

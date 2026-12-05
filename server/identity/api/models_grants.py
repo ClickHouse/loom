@@ -264,9 +264,9 @@ class _InviteEntry(BaseModel):
     created_by: str
     created_at: datetime
     expires_at: datetime
-    # True while its maker does not stand (no admin grant, a disabled account or a revoked
-    # subject): the link admits nobody until they stand again, and holds the name until it
-    # is cancelled or expires.
+    # True when the link admits nobody now: its maker holds no admin grant there, their
+    # account is disabled, or their subject or tokens as old as the link are revoked. It
+    # holds the name until it is cancelled or expires.
     stopped: bool = False
 
 

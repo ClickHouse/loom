@@ -122,7 +122,7 @@ export function OpenInvitations({
                 <span className="min-w-0 flex-1 truncate">{r.email}</span>
                 <span className="text-xs text-text-muted">
                   {r.stopped
-                    ? `stopped: made by ${subjectLabel(r.created_by, scope.org)}, who cannot make links here now`
+                    ? `stopped: made by ${subjectLabel(r.created_by, scope.org)}, and admits nobody now`
                     : `${r.role}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}
                 </span>
                 <Button

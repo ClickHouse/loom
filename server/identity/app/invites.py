@@ -87,8 +87,8 @@ _mail_by_org = Attempts("invite.mail.org", 100, 3600)
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
 _GONE = (
-    "this invitation link is used, cancelled or expired, or whoever made it no longer "
-    "administers the namespace: ask for a new one"
+    "this invitation link is used, cancelled or expired, or its maker's admin no longer "
+    "stands behind it: ask for a new one"
 )
 
 

@@ -642,7 +642,7 @@ async def test_an_invitation_never_outlasts_its_makers_admin(world: World) -> No
     secret = secret_of((await invite("robin@example.com")).link_path)
     world.maker_roles["admin-ann"] = Role.WRITER  # lowered, or None when revoked
     signed_in("robin")
-    with pytest.raises(NotFoundError, match="no longer administers"):
+    with pytest.raises(NotFoundError, match="no longer stands behind it"):
         await accept(secret)
     assert world.invites[domain.invite_id(secret)].state == "open"
     assert world.grants == []
@@ -654,7 +654,7 @@ async def test_a_stopped_link_admits_again_once_its_maker_is_admin_again(world: 
     secret = secret_of((await invite("robin@example.com")).link_path)
     world.maker_roles["admin-ann"] = Role.WRITER
     signed_in("robin")
-    with pytest.raises(NotFoundError, match="no longer administers"):
+    with pytest.raises(NotFoundError, match="no longer stands behind it"):
         await accept(secret)
     world.maker_roles["admin-ann"] = Role.ADMIN
     assert (await accept(secret)).role == "writer"
@@ -679,7 +679,7 @@ async def test_a_delegated_tokens_link_stands_on_its_creators_admin(world: World
     assert world.mail_asked == [("o", "admin-ann", "robin@example.com")]
     world.maker_roles["admin-ann"] = None  # the creator's admin revoked
     signed_in("robin")
-    with pytest.raises(NotFoundError, match="no longer administers"):
+    with pytest.raises(NotFoundError, match="no longer stands behind it"):
         await accept(secret_of(out.link_path))
     assert world.grants == []
 
@@ -712,7 +712,7 @@ async def test_a_link_stops_with_its_makers_account(world: World, ended: str) ->
     secret = secret_of((await invite("robin@example.com")).link_path)
     getattr(world, ended).add("admin-ann")
     signed_in("robin")
-    with pytest.raises(NotFoundError, match="no longer administers"):
+    with pytest.raises(NotFoundError, match="no longer stands behind it"):
         await accept(secret)
     assert world.grants == [] and world.invites[domain.invite_id(secret)].state == "open"
 
@@ -838,7 +838,7 @@ async def test_a_makers_cutoff_ends_only_the_links_made_before_it(
     if stands:
         assert (await accept(secret)).role == "writer"
     else:
-        with pytest.raises(NotFoundError, match="no longer administers"):
+        with pytest.raises(NotFoundError, match="no longer stands behind it"):
             await accept(secret)
 
 
@@ -852,7 +852,7 @@ async def test_an_end_users_links_stop_with_their_revocation(world: World) -> No
     listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
     assert [r.stopped for r in listed.rows] == [True]
     signed_in("robin")
-    with pytest.raises(NotFoundError, match="no longer administers"):
+    with pytest.raises(NotFoundError, match="no longer stands behind it"):
         await accept(secret)
     assert world.grants == []
 
