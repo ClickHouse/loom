@@ -325,6 +325,47 @@ end
     ]
 
 
+def test_a_relative_constant_names_the_class_the_enclosing_namespaces_hold() -> None:
+    # Ruby looks a constant up from the innermost namespace out; the file's own
+    # definitions above the reference settle it, else the innermost namespace
+    src = b"""class Item
+end
+module Plain
+  Item.class_eval { def top; end }
+end
+module Outer
+  class Item
+  end
+  Item.class_eval do
+    def made; end
+  end
+  def Item.build; end
+  class << Item
+    def make; end
+  end
+  class Inner
+    Item.instance_eval { def seen; end }
+  end
+  Widget.class_eval { def known; end }
+  ::Item.class_eval { def rooted; end }
+end
+"""
+    assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
+        "root.a::Item",
+        "root.a::Plain",
+        "root.a::Item#top",
+        "root.a::Outer",
+        "root.a::Outer::Item",
+        "root.a::Outer::Item#made",
+        "root.a::Outer::Item.build",
+        "root.a::Outer::Item.make",
+        "root.a::Outer::Inner",
+        "root.a::Outer::Item.seen",
+        "root.a::Outer::Widget#known",
+        "root.a::Item#rooted",
+    ]
+
+
 def test_requires_are_include_specifiers_and_dynamic_ones_are_not() -> None:
     pf = parse_ruby("lib/billing.rb", BILLING)
     # `require_relative "x"` keeps a leading `./` so it resolves beside the file

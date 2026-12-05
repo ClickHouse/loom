@@ -279,6 +279,7 @@ class _Reader:
     def __init__(self, pf: ParsedFile) -> None:
         self.pf, self.source, self.scope = pf, pf.source, ruby_scope(pf.path)
         self.requires: list[str] = []
+        self.defined: set[tuple[str, ...]] = set()  # the classes and modules read so far
 
     def read(self, root: Any) -> None:
         # (node, context, doc comment, the siblings before a class body)
@@ -314,8 +315,8 @@ class _Reader:
             value = node.child_by_field_name("value")
             if value is not None and value.type == "self":
                 return None if self_is == _INSTANCE else (names, True, _META)
-            owner = _const_parts(value, self.source)[0] if value is not None else []
-            return (tuple(owner), True, _META) if owner else None
+            owner = self._owner(value, names)
+            return (owner, True, _META) if owner else None
         if t == "method":
             self._method(node, names, single, doc)
             return names, single, _CLASS if single else _INSTANCE
@@ -348,7 +349,7 @@ class _Reader:
             if self_is == _INSTANCE:
                 return None
             return names, self_is == _META or on_singleton, self_is
-        owner = tuple(_const_parts(receiver, self.source)[0])
+        owner = self._owner(receiver, names)
         return (owner, on_singleton, _CLASS) if owner else None
 
     def _built_class(self, call: Any, names: tuple[str, ...]) -> _Context | None:
@@ -366,7 +367,24 @@ class _Reader:
         parent = node.parent
         left = parent.child_by_field_name("left") if parent.type in _ASSIGNMENTS else None
         parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
-        return ((*parts,) if rooted else (*names, *parts), False, _CLASS) if parts else None
+        if not parts:
+            return None
+        built = (*parts,) if rooted else (*names, *parts)
+        self.defined.add(built)
+        return built, False, _CLASS
+
+    def _owner(self, node: Any, names: tuple[str, ...]) -> tuple[str, ...]:
+        """The class a constant names where the reader stands, () for any other expression.
+        Ruby looks it up from the innermost namespace out: the first this file defined above
+        wins, else the innermost one. `::X` is the top level."""
+        parts, rooted = _const_parts(node, self.source)
+        if rooted or not parts:
+            return tuple(parts)
+        for depth in range(len(names), -1, -1):
+            owner = (*names[:depth], *parts)
+            if owner in self.defined:
+                return owner
+        return (*names, *parts)
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
         self.pf.symbols.append(
@@ -390,6 +408,7 @@ class _Reader:
         if not parts:
             return ctx
         inner = (*parts,) if rooted else (*ctx[0], *parts)
+        self.defined.add(inner)
         sup = node.child_by_field_name("superclass")
         sig = f"{node.type} {node_text(name_node, self.source)}"
         if sup is not None and sup.named_children:
@@ -421,7 +440,7 @@ class _Reader:
             owner = None if self_is == _INSTANCE or target is None else names
             body_self = self_is
         else:
-            owner = tuple(_const_parts(target, self.source)[0]) or None
+            owner = self._owner(target, names) or None
             body_self = _INSTANCE if owner is None else _CLASS
         if name_node is not None and owner is not None:
             name = node_text(name_node, self.source)
