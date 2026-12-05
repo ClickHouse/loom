@@ -28,7 +28,7 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
       </p>
       <div className="flex items-center gap-2">
         <code className="code-inline min-w-0 flex-1 truncate text-xs">{link}</code>
-        <CopyButton text={link} label="Copy link" />
+        <CopyButton text={link} label="Copy link" className="shrink-0" />
       </div>
       <p className="text-xs text-text-muted">
         It works once, until {absoluteTime(result.expires_at)}: whoever opens it signed in gets the role, under the

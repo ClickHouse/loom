@@ -43,6 +43,11 @@ describe("InviteSent", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Emailed an invitation to pat@example.com.");
     expect(screen.getByText("https://loom.example.com/spaces#x")).toBeInTheDocument();
   });
+
+  it("keeps Copy link in the link's row, not placed over the dialog", () => {
+    render(<InviteSent email="pat@example.com" result={sent} />);
+    expect(screen.getByRole("button", { name: /Copy link/ })).not.toHaveClass("absolute");
+  });
 });
 
 const open = {
