@@ -30,7 +30,8 @@ and every resource answers normally, so setup's proof and the first copies succe
 `{"<resource id>": "denied" | "unsupported" | "timeout" | "unavailable" | "slow"}`.
 `denied` answers the read itself with HTTP 403 (the upstream's access refusal),
 `unavailable` with 503, `timeout` stalls past the worker's read deadline, `slow` adds
-`--slow-ms`, and `unsupported` returns an empty document. The file is read again when it changes.
+`--slow-ms`, and `unsupported` returns an empty document. The file is read again when it
+changes.
 """
 
 from __future__ import annotations
@@ -403,6 +404,12 @@ def _sdk_server(kind: str, faults: _Faults) -> StreamableHTTPSessionManager:
         return "" if faults.of(resource_id) == "unsupported" else text_of(resource_id)
 
     if kind == "resource":
+        # The SDK announces the resources capability only with a list handler, and the
+        # worker reads no resource from a server that does not announce it.
+
+        @sdk.list_resources()
+        async def list_resources() -> list[types.Resource]:
+            return []
 
         @sdk.read_resource()
         async def read_resource(uri: AnyUrl) -> str:
