@@ -366,7 +366,7 @@ async def _check_authorized_claims(
             raise _scoped_refusal(required_role, org, namespace, role, capped=capped)
 
     covered, registry_unread = (
-        await _claim_coverage(auth, required_role, org, namespace, cap, known_grant)
+        await _claim_or_platform_coverage(auth, required_role, org, namespace, cap, known_grant)
         if org is not None and namespace is not None
         else (False, False)
     )
@@ -642,7 +642,7 @@ def _platform_repository_read(
     )
 
 
-async def _claim_coverage(
+async def _claim_or_platform_coverage(
     auth: AuthorizationClaims,
     required_role: Role,
     org: str,
