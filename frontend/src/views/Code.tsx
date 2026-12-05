@@ -3047,7 +3047,9 @@ export function AccessTab({
   const [subject, setSubject] = useState("");
   // The invitation an add just made, with its link to copy; and how many, which reads the
   // open invitations again.
-  const [sent, setSent] = useState<{ email: string; result: InviteResult } | null>(null);
+  // Shown only on the repository it was made for.
+  const [sent, setSent] = useState<{ key: string; email: string; result: InviteResult } | null>(null);
+  const sentKey = `${id.org}/${id.namespace}`;
   const [invited, setInvited] = useState(0);
   const [role, setRole] = useState<GrantRole>("viewer");
   const [busy, setBusy] = useState<string | null>(null);
@@ -3200,7 +3202,7 @@ export function AccessTab({
       if (isPersonSpelling(s)) {
         const out = await invite(id, s, role);
         if (out.outcome === "invited") {
-          setSent({ email: s, result: out });
+          setSent({ key: sentKey, email: s, result: out });
           setInvited((n) => n + 1);
           setSubject("");
           return;
@@ -3611,7 +3613,7 @@ export function AccessTab({
                   Adding someone by name works under every rule. Agents read with a token that names this repository.
                 </p>
               </div>
-              {sent && (
+              {sent?.key === sentKey && (
                 <div className="basis-full">
                   <InviteSent email={sent.email} result={sent.result} />
                 </div>

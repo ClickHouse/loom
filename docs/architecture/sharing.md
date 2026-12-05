@@ -258,7 +258,9 @@ revoked, as for a token they delegated (`delegation.creator_account_active`,
 not made, or admits nobody; a failed read answers 503, so the dashboard keeps the link. An
 admin whose token alone makes them one (a platform admin, an operator's token) holds no
 grant that a later read could tell from a revoked one, so they cannot make a link: an
-admin through a grant invites the person. The open invitations name each maker.
+admin through a grant invites the person. The open invitations name each maker, and
+`grants.list_invites` marks a link whose maker no longer stands `stopped`: it admits
+nobody, and still holds the name until it is cancelled or expires.
 
 Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
 namespace of another org is accepted by an account an operator made there.

@@ -58,6 +58,8 @@ class World:
         # Handles a live grant in the org is stored under, as stored.
         self.granted = {"Carol", "bob@example.com"}
         self.verified = {"sso@example.com": "sso-handle"}
+        # Verified emails that are themselves an account's login handle.
+        self.email_handles = {"robin@corp.example"}
         self.grants: list[tuple[GrantsCreateInput, str | None]] = []
         self.grant_error: BaseException | None = None
         # The grant row lands before `grant_error` is raised (a lost reply).
@@ -114,6 +116,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     async def canonical(org: str, subject: str, **_: Any) -> str:
         return w.verified.get(subject.lower(), subject)
+
+    async def verified_tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        return [subject], subject.lower() in w.verified or subject.lower() in w.email_handles
 
     async def create_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> None:
         # Written under the handle a verified email ties to, as the real one writes it.
@@ -173,6 +178,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.grants_repo, "granted_spelling", granted_spelling)
     monkeypatch.setattr(mod.namespaces_repo, "is_active", is_active)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
+    monkeypatch.setattr("server.auth.aliases.verified_tie", verified_tie)
     monkeypatch.setattr(mod, "create_grant", create_grant)
     monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
     monkeypatch.setattr(mod, "creator_account_active", account_active)
@@ -334,6 +340,13 @@ async def test_a_mail_limit_that_cannot_be_read_leaves_no_link_listed(world: Wor
 
 
 @pytest.mark.asyncio
+async def test_a_verified_email_an_account_signs_in_as_is_granted_at_once(world: World) -> None:
+    out = await invite("robin@corp.example")
+    assert (out.outcome, out.subject, out.link_path) == ("granted", "robin@corp.example", "")
+    assert [g.subject for g, _ in world.grants] == ["robin@corp.example"]
+
+
+@pytest.mark.asyncio
 async def test_an_email_no_account_holds_gets_a_link_kept_only_as_its_hash(world: World) -> None:
     out = await invite("Robin@Example.com")
     assert out.outcome == "invited" and out.emailed is True
@@ -371,6 +384,10 @@ async def test_mail_waits_for_the_settings_then_counts_inviter_and_address(
         def __init__(self, name: str, answer: bool) -> None:
             self.name, self.answer = name, answer
 
+        async def blocked(self, key: str) -> bool:
+            asked.append((f"{self.name} blocked", key))
+            return False
+
         async def allow(self, key: str) -> bool:
             asked.append((self.name, key))
             return self.answer
@@ -382,7 +399,11 @@ async def test_mail_waits_for_the_settings_then_counts_inviter_and_address(
     assert asked == []
     monkeypatch.setattr(invite_mail, "can_send", lambda: True)
     assert await mod._may_mail("o", "ann", "m@example.com") is False
-    assert asked == [("inviter", "o/ann"), ("address", "m@example.com")]
+    assert asked == [
+        ("address blocked", "m@example.com"),
+        ("inviter", "o/ann"),
+        ("address", "m@example.com"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -394,6 +415,9 @@ async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_addr
     assert to_one == [True, True, True, False]
     by_one = [await mod._may_mail("o", "bea", f"p{i}@example.com") for i in range(21)]
     assert by_one == [True] * 20 + [False]
+    # An address at its limit spends none of an inviter's.
+    assert [await mod._may_mail("o", "cid", "m@example.com") for _ in range(20)] == [False] * 20
+    assert await mod._may_mail("o", "cid", "fresh@example.com") is True
 
 
 @pytest.mark.asyncio
@@ -678,16 +702,19 @@ async def test_a_list_past_its_cap_says_it_was_cut(world: World) -> None:
 
 @pytest.mark.parametrize("ended", ["lowered", "disabled", "revoked"])
 @pytest.mark.asyncio
-async def test_a_link_whose_maker_no_longer_stands_is_not_listed(world: World, ended: str) -> None:
-    """It admits nobody, so the members dialog does not show it as open."""
-    await invite("robin@example.com")
+async def test_a_link_whose_maker_no_longer_stands_is_listed_stopped(
+    world: World, ended: str
+) -> None:
+    """It admits nobody but still holds the name, so it is listed, marked, to cancel."""
+    made = await invite("robin@example.com")
     scope = GrantsListInvitesInput(org="o", namespace="ns")
-    assert len((await mod.handle_grants_list_invites(scope)).rows) == 1
+    assert [r.stopped for r in (await mod.handle_grants_list_invites(scope)).rows] == [False]
     if ended == "lowered":
         world.maker_roles["admin-ann"] = Role.WRITER
     else:
         getattr(world, ended).add("admin-ann")
-    assert (await mod.handle_grants_list_invites(scope)).rows == []
+    listed = (await mod.handle_grants_list_invites(scope)).rows
+    assert [(r.invite_id, r.stopped) for r in listed] == [(made.invite_id, True)]
 
 
 @pytest.mark.parametrize(("cut", "stands"), [(60, False), (-60, True)])
@@ -704,7 +731,7 @@ async def test_a_makers_cutoff_ends_only_the_links_made_before_it(
     world.invites[key] = replace(world.invites[key], created_at=made)
     monkeypatch.setattr(revocation, "_cut_off", {"admin-ann": int(made.timestamp()) + cut})
     listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
-    assert len(listed.rows) == (1 if stands else 0)
+    assert [r.stopped for r in listed.rows] == [not stands]
     signed_in("robin")
     if stands:
         assert (await accept(secret)).role == "writer"
@@ -721,7 +748,7 @@ async def test_an_end_users_links_stop_with_their_revocation(world: World) -> No
     secret = secret_of((await invite("robin@example.com")).link_path)
     world.revoked.add("o/user:42")
     listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
-    assert listed.rows == []
+    assert [r.stopped for r in listed.rows] == [True]
     signed_in("robin")
     with pytest.raises(NotFoundError, match="no longer administers"):
         await accept(secret)

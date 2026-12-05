@@ -3441,6 +3441,7 @@ export interface InviteEntry {
   created_by: string;
   created_at: string; // date-time
   expires_at: string; // date-time
+  stopped?: boolean;
 }
 
 export interface GrantsListInvitesOutput {

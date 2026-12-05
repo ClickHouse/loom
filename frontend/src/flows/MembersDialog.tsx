@@ -240,7 +240,8 @@ export function MembersDialog({
   const [newSubject, setNewSubject] = useState("");
   // The invitation an add just made, with its link to copy; and how many it has made, which
   // reads the open invitations again.
-  const [sent, setSent] = useState<{ email: string; result: InviteResult } | null>(null);
+  // Shown only on the namespace it was made for.
+  const [sent, setSent] = useState<{ key: string; email: string; result: InviteResult } | null>(null);
   const [invited, setInvited] = useState(0);
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
@@ -318,7 +319,8 @@ export function MembersDialog({
 
   const onAdd = async () => {
     const subj = newSubject.trim();
-    if (!subj) return;
+    // Enter while an add is in flight would make a second invitation and email.
+    if (!subj || busy === "__add__") return;
     setBusy("__add__");
     setErr(null);
     try {
@@ -328,7 +330,7 @@ export function MembersDialog({
         const out = await invite({ org, namespace }, subj, newRole);
         if (out.outcome === "invited") {
           // The link stays on screen to copy, and the add field open for the next person.
-          setSent({ email: subj, result: out });
+          setSent({ key: rowsKey, email: subj, result: out });
           setInvited((n) => n + 1);
           setNewSubject("");
           return;
@@ -725,7 +727,7 @@ export function MembersDialog({
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
           <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
-          {sent && <InviteSent email={sent.email} result={sent.result} />}
+          {sent?.key === rowsKey && <InviteSent email={sent.email} result={sent.result} />}
         </div>
       )}
 
@@ -749,6 +751,7 @@ export function MembersDialog({
                   setAdding(false);
                   setNewSubject("");
                   setErr(null);
+                  setSent(null);
                 }}
               >
                 Cancel

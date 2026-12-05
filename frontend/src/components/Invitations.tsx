@@ -104,7 +104,11 @@ export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; ve
             {rows.map((r) => (
               <li key={r.invite_id} className="flex items-center gap-2 text-sm">
                 <span className="min-w-0 flex-1 truncate">{r.email}</span>
-                <span className="text-xs text-text-muted">{`${r.role}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}</span>
+                <span className="text-xs text-text-muted">
+                  {r.stopped
+                    ? `stopped: ${subjectLabel(r.created_by, scope.org)} no longer administers this namespace`
+                    : `${r.role}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}
+                </span>
                 <Button
                   type="secondary"
                   htmlType="button"

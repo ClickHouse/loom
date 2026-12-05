@@ -264,11 +264,14 @@ class _InviteEntry(BaseModel):
     created_by: str
     created_at: datetime
     expires_at: datetime
+    # True when its maker no longer administers the namespace: the link admits nobody, and
+    # still holds the name until it is cancelled or expires.
+    stopped: bool = False
 
 
 class GrantsListInvitesOutput(BaseModel):
-    # The namespace's open links that still admit someone (not accepted, cancelled or
-    # expired, and with a maker who still stands), newest first, from the newest 200 read.
+    # The namespace's open links (not accepted, cancelled or expired), newest first, from
+    # the newest 200 read.
     rows: list[_InviteEntry]
     # True when more than 200 links are open: the older ones were not read.
     truncated: bool = False

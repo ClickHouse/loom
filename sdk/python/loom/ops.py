@@ -10752,6 +10752,7 @@ class InviteEntry(TypedDict, total=False):
     created_by: Required[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
+    stopped: NotRequired[bool]
 
 
 class GrantsPendingForMeInput(TypedDict, total=False):

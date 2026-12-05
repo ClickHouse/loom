@@ -4,38 +4,16 @@ import { setSavedNamespace } from "../api";
 import { acceptInvite } from "../api/invites";
 import { Alert } from "../components/ui";
 import { toast } from "../components/Toast";
-import { INVITE_LINK, type InviteLink, takeInviteLink } from "../lib/inviteLink";
+import { dropInviteLink as drop, keptInviteLink, type InviteLink, takeInviteLink } from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { isCollectionName } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
-function kept(): InviteLink | null {
-  try {
-    const v = JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null") as Partial<InviteLink> | null;
-    if (v && typeof v.secret === "string" && typeof v.org === "string" && typeof v.namespace === "string") {
-      return { secret: v.secret, org: v.org, namespace: v.namespace };
-    }
-  } catch {
-    /* unreadable or no session storage */
-  }
-  return null;
-}
-
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
-  return takeInviteLink() ?? kept();
-}
-
-/** Forget `secret`'s link, and not one pasted since. */
-function drop(secret: string): void {
-  if (kept()?.secret !== secret) return;
-  try {
-    sessionStorage.removeItem(INVITE_LINK);
-  } catch {
-    /* no session storage: nothing was kept */
-  }
+  return takeInviteLink() ?? keptInviteLink();
 }
 
 /** The invitation link this tab opened, for the signed-in person to accept. */

@@ -65,6 +65,7 @@ describe("MembersDialog invites a person", () => {
             created_by: "ann",
             created_at: "2026-12-04T12:00:00Z",
             expires_at: "2026-12-11T12:00:00Z",
+            stopped: false,
           },
         ],
         truncated: false,
@@ -86,6 +87,40 @@ describe("MembersDialog invites a person", () => {
     expect(invites.invite).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
+  });
+
+  it("makes one invitation for an Enter pressed again while it is in flight", async () => {
+    let answer: (v: typeof invited) => void = () => {};
+    vi.mocked(invites.invite).mockImplementation(() => new Promise((r) => (answer = r)));
+    const user = userEvent.setup();
+    render(<MembersDialog open onOpenChange={() => {}} org="dev" namespace="team" kind="memory" />);
+    await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
+    const field = await screen.findByRole("textbox", { name: /member to add/ });
+    await user.type(field, "pat@example.com{Enter}");
+    await user.type(field, "{Enter}");
+    answer(invited);
+    await screen.findByRole("status");
+    expect(invites.invite).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a link only on the namespace it was made for, and not after Cancel", async () => {
+    vi.mocked(invites.invite).mockResolvedValue(invited);
+    const user = userEvent.setup();
+    const dialog = (namespace: string) => (
+      <MembersDialog open onOpenChange={() => {}} org="dev" namespace={namespace} kind="memory" />
+    );
+    const { rerender } = render(dialog("team"));
+    await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
+    await user.type(await screen.findByRole("textbox", { name: /member to add/ }), "pat@example.com{Enter}");
+    const link = /Emailed an invitation to pat@example\.com/;
+    await screen.findByText(link);
+    rerender(dialog("other"));
+    expect(screen.queryByText(link)).toBeNull();
+    rerender(dialog("team"));
+    expect(screen.getByText(link)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
+    expect(screen.queryByText(link)).toBeNull();
   });
 
   it("grants a service account through grants.create, as typed", async () => {

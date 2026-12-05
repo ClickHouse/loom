@@ -11,6 +11,9 @@ export interface InviteLink {
   namespace: string;
 }
 
+// Where session storage refuses the link, the page holds it until it reloads.
+let held: InviteLink | null = null;
+
 /** Take an invitation link out of the address into this tab's session, and return it. */
 export function takeInviteLink(): InviteLink | null {
   const { hash, pathname, search } = window.location;
@@ -22,8 +25,37 @@ export function takeInviteLink(): InviteLink | null {
   const link = { secret, org, namespace };
   try {
     sessionStorage.setItem(INVITE_LINK, JSON.stringify(link));
+    held = null;
   } catch {
-    /* no session storage: the card holds it until the page goes */
+    held = link;
   }
   return link;
+}
+
+/** The link this tab keeps for a later visit, if any. */
+export function keptInviteLink(): InviteLink | null {
+  if (held) return held;
+  try {
+    const v = JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null") as Partial<InviteLink> | null;
+    if (v && typeof v.secret === "string" && typeof v.org === "string" && typeof v.namespace === "string") {
+      return { secret: v.secret, org: v.org, namespace: v.namespace };
+    }
+  } catch {
+    /* unreadable or no session storage */
+  }
+  return null;
+}
+
+/** Forget `secret`'s link, and not one opened since. */
+export function dropInviteLink(secret: string): void {
+  if (keptInviteLink()?.secret !== secret) return;
+  if (held) {
+    held = null;
+    return;
+  }
+  try {
+    sessionStorage.removeItem(INVITE_LINK);
+  } catch {
+    /* no session storage: nothing was kept */
+  }
 }

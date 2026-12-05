@@ -30,6 +30,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  vi.mocked(invites.invite).mockReset();
   useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["ADMIN"] } });
 });
 afterEach(() => cleanup());
@@ -52,4 +53,42 @@ it("names the handle the server granted, not what was typed", async () => {
   await user.type(field, "Robin{Enter}");
   await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
   expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "Robin", expect.any(String));
+});
+
+const invited = {
+  outcome: "invited" as const,
+  role: "viewer" as const,
+  subject: "",
+  invite_id: "abc",
+  link_path: "/spaces#invite=s3cret&org=dev&namespace=code-app",
+  url: "",
+  expires_at: "2026-12-11T12:00:00Z",
+  emailed: false,
+};
+
+it("makes one invitation for a submit while one is in flight", async () => {
+  let answer: (v: typeof invited) => void = () => {};
+  vi.mocked(invites.invite).mockImplementation(() => new Promise((r) => (answer = r)));
+  const user = userEvent.setup();
+  render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
+  await waitFor(() => expect(field).toBeEnabled());
+  await user.type(field, "pat@example.com{Enter}");
+  await user.type(field, "{Enter}");
+  answer(invited);
+  await screen.findByRole("status");
+  expect(invites.invite).toHaveBeenCalledTimes(1);
+});
+
+it("shows a link only on the repository it was made for", async () => {
+  vi.mocked(invites.invite).mockResolvedValue(invited);
+  const user = userEvent.setup();
+  const { rerender } = render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
+  await waitFor(() => expect(field).toBeEnabled());
+  await user.type(field, "pat@example.com{Enter}");
+  const link = /has verified pat@example\.com/;
+  await screen.findByText(link);
+  rerender(<AccessTab id={{ org: "dev", namespace: "code-web" }} />);
+  expect(screen.queryByText(link)).toBeNull();
 });

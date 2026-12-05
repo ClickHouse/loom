@@ -132,13 +132,15 @@ async def _held(org: str, person: str) -> str | None:
     (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
     refuses such a name (`self_signup._refuse_empowered`), so no later account takes
     a grant meant for it."""
-    from server.auth.aliases import canonical_subject
+    from server.auth.aliases import canonical_subject, verified_tie
 
     subject = await canonical_subject(org, person)
     if subject != person:
         return subject
     if "@" in person:
-        return None
+        # Verified for an account whose login handle is itself an email: held as typed,
+        # the subject grants.create writes it under.
+        return person if (await verified_tie(org, person))[1] else None
     handle = await namespaces_repo.account_handle(org, person)
     return handle or await grants_repo.granted_spelling(org, person)
 
@@ -257,13 +259,18 @@ async def _may_mail(org: str, inviter: str, email: str) -> bool:
     inviter nor the address is past its limit."""
     if not invite_mail.can_send():
         return False
+    # An address at its limit is refused before the inviter's attempt is counted, and an
+    # inviter at theirs before the address's is.
+    if await _mail_by_address.blocked(email):
+        return False
     return await _mail_by_inviter.allow(f"{org}/{inviter}") and await _mail_by_address.allow(email)
 
 
 async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsListInvitesOutput:
     read = await invites_repo.open_on(input.org, input.namespace, int(time.time()), _LISTED + 1)
     rows = read[:_LISTED]
-    # A link whose maker no longer stands admits nobody, so it is not listed as open.
+    # A link whose maker no longer stands admits nobody but still holds the name, so it is
+    # listed, marked, for an admin to cancel.
     admin = {
         m: await _maker_admin(input.org, input.namespace, m) for m in {r.created_by for r in rows}
     }
@@ -276,11 +283,11 @@ async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsLis
                 created_by=r.created_by,
                 created_at=r.created_at,
                 expires_at=datetime.fromtimestamp(r.expires_at, UTC),
+                stopped=not admin[r.created_by]
+                or _revoked(input.org, r.created_by, int(r.created_at.timestamp())),
             )
             for r in rows
-            if admin[r.created_by]
-            and not _revoked(input.org, r.created_by, int(r.created_at.timestamp()))
-            and (role := _role(r.role)) is not None
+            if (role := _role(r.role)) is not None
         ],
         truncated=len(read) > _LISTED,
     )

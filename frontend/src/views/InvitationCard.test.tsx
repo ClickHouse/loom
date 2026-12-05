@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listMine } from "../api";
 import { acceptInvite } from "../api/invites";
-import { INVITE_LINK, takeInviteLink } from "../lib/inviteLink";
+import { dropInviteLink, INVITE_LINK, takeInviteLink } from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
@@ -194,6 +194,27 @@ describe("InvitationCard", () => {
       expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
     } finally {
       refuse.mockRestore();
+      dropInviteLink("s3cret");
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("keeps a link set aside with Not now for the next visit where session storage is refused", async () => {
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      const user = userEvent.setup();
+      const first = render(<InvitationCard />);
+      await user.click(screen.getByRole("button", { name: "Not now" }));
+      expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+      first.unmount();
+      render(<InvitationCard />);
+      expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
+    } finally {
+      refuse.mockRestore();
+      dropInviteLink("s3cret");
       history.replaceState(null, "", "/");
     }
   });
@@ -209,6 +230,7 @@ describe("InvitationCard", () => {
       expect(window.location.hash).toBe("");
     } finally {
       refuse.mockRestore();
+      dropInviteLink("s3cret");
       history.replaceState(null, "", "/");
     }
   });
