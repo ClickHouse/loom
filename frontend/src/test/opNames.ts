@@ -1,9 +1,10 @@
+import { PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { OP_MIN_ROLE } from "../lib/canCall";
 
 // Every op the registry serves: the SDK's generated table
 // (`sdk/typescript/src/generated/ops.ts`, written by `scripts/codegen/sdk_ts_gen.py` from
 // `server.operations.registry`), together with the ops the dashboard gates on
-// (`OP_MIN_ROLE`), which is all a frontend-only checkout has.
+// (`OP_MIN_ROLE` and `PAGE_OP_MIN_ROLE`), which is all a frontend-only checkout has.
 
 // Vite serves a file outside the project's root under `/@fs/`, URL-encoded, which is not a
 // path on disk.
@@ -27,7 +28,7 @@ export async function repositoryText(tree: string, file: string): Promise<string
 export const generatedOpsText = () => repositoryText("sdk/typescript", "src/generated/ops.ts");
 
 export async function opNames(): Promise<{ names: Set<string>; fromRegistry: boolean }> {
-  const names = new Set(Object.keys(OP_MIN_ROLE).filter((op) => op.includes(".")));
+  const names = new Set(Object.keys({ ...OP_MIN_ROLE, ...PAGE_OP_MIN_ROLE }).filter((op) => op.includes(".")));
   const text = await generatedOpsText();
   if (text === null) return { names, fromRegistry: false };
   for (const m of text.matchAll(/\{ name: "([a-z0-9_.]+)",/g)) names.add(m[1]);

@@ -65,7 +65,9 @@ if (!wording) problems.push("lib/staleChunk.ts declares no WORDING_CHUNK");
 else if (!fs.readdirSync(assets).some((f) => f.startsWith(`${wording}-`) && f.endsWith(".js")))
   problems.push(`no ${wording}-*.js chunk: the build no longer names the wording's file after WORDING_CHUNK`);
 if (code.length > INDEX_BUDGET_BYTES)
-  problems.push(`index chunk ${(code.length / 1024).toFixed(1)} kB over the ${INDEX_BUDGET_BYTES / 1024} kB budget`);
+  problems.push(
+    `index chunk ${(code.length / 1024).toFixed(1)} kB over the ${INDEX_BUDGET_BYTES / 1024} kB budget. Code only a page uses loads with that page: a client function in a module under src/api/ that src/api.ts re-exports, a role entry in PAGE_OP_MIN_ROLE (src/lib/callReason.ts)`,
+  );
 const css = [...html.matchAll(/<link rel="stylesheet"[^>]*href="[^"]*\/assets\/([^"/]+\.css)"/g)].map((m) => m[1]);
 const cssGzip = css.reduce((n, f) => n + zlib.gzipSync(fs.readFileSync(path.join(assets, f)), { level: 9 }).length, 0);
 console.log(`bundle-budget: stylesheets ${(cssGzip / 1024).toFixed(1)} kB gzipped (${css.join(", ")})`);
