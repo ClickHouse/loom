@@ -1697,8 +1697,9 @@ class _Mined:
     extracted: int = 0
     flagged: int = 0
     unextracted: int = 0
-    # Each failed document's reason (a code, never a text), and the first one.
+    # Each failed document's reason (a code, never a text).
     reasons: Counter[str] = field(default_factory=Counter)
+    # The first failed document's reason.
     error: str = ""
     # Why the turn left documents for a later pass (`over_cap`, `held:<code>`,
     # `pass_bound`).

@@ -21,7 +21,7 @@ import pytest
 from server.knowledge.app import source_sync
 from server.knowledge.domain.sources import KnowledgeSource
 from server.workers import pass_context
-from tests.unit.test_knowledge_source_sync import NS, ORG, _detail, _source, _World
+from tests.unit.test_knowledge_source_sync import FOLDER, NS, ORG, _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import _mirrored
 
@@ -62,11 +62,13 @@ def _turns(monkeypatch: pytest.MonkeyPatch, failing: set[str], *, how: str = "st
     monkeypatch.setattr(source_sync, "_write_state", state)
 
 
-async def _supervised() -> tuple[source_sync.PassResult, pass_context.PassContext]:
+async def _supervised(
+    *, full: bool = False
+) -> tuple[source_sync.PassResult, pass_context.PassContext]:
     """One pass under a pass context, as the supervisor binds it."""
     ctx = pass_context.begin(source_sync.WORKER)
     try:
-        return await source_sync.run_sync(), ctx
+        return await source_sync.run_sync(full=full), ctx
     finally:
         pass_context.clear()
 
@@ -329,6 +331,17 @@ def test_half_the_sources_failing_is_not_most_of_them(
     result, ctx = asyncio.run(_supervised())
 
     assert ctx.count == 0 and result.failed == 1
+
+
+def test_a_lost_folder_counts_toward_the_sync_leg(world: _World) -> None:
+    """A folder the account no longer sees ends its source's turn `failed`, which counts as
+    a provider's error does: it is not a refused credential (`PassResult.refused_orgs`)."""
+    world.lost_folders = {FOLDER}
+
+    result, ctx = asyncio.run(_supervised(full=True))
+
+    assert _detail(world)["status"] == "failed" and result.refused_orgs == set()
+    assert ctx.failures == _noted("sync", "failed")
 
 
 def test_a_source_another_copy_holds_is_not_counted(
@@ -643,6 +656,37 @@ def test_the_only_document_mined_in_a_pass_failing_is_not_the_workers_failure(
     result, ctx = asyncio.run(_supervised())
 
     assert len(world.mined) == 1 and result.failed == 1
+    assert ctx.failures == []
+
+
+def test_orgs_the_document_bound_left_waiting_have_not_failed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One org's backlog takes every try of the pass while the model is down: the orgs the
+    bound left waiting have not failed, so one org's failing backlog never fails the
+    worker, and the outage is not noted (each source's `extract_error` shows it)."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    world.sources = [
+        _source("a"),
+        dataclasses.replace(_source("b"), org="o2"),
+        dataclasses.replace(_source("c"), org="o3"),
+    ]
+    _turns(monkeypatch, set())
+
+    async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
+        return [
+            {"source_uri": f"https://docs.example.com/{at}/{i}", "source_revision": "r1"}
+            for i in range(100 if at == ORG else 5)
+        ]
+
+    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
+    world.mine_answer = lambda uri: ExtractReport(uri, False, error="model down")
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert world.mined and all(f"/{ORG}/" in uri for uri, _, _ in world.mined)
+    assert result.extract_deferred == 3  # the rest of a's backlog, and b's and c's documents
     assert ctx.failures == []
 
 

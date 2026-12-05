@@ -1196,19 +1196,6 @@ def test_a_full_listing_of_a_folder_the_account_lost_retires_nothing(world: _Wor
     assert _detail(world)["status"] == "failed"
 
 
-def test_a_lost_folder_counts_in_the_sync_tally(world: _World) -> None:
-    """A folder the account no longer sees ends its turn `failed`, which the tally counts as
-    it does a provider's error: it is not a refused credential (`PassResult.refused_orgs`)."""
-    world.lost_folders = {FOLDER}
-    result = asyncio.run(source_sync.run_sync(full=True))
-    assert _detail(world)["status"] == "failed"
-    assert (result.turns.ran, result.turns.failed, result.refused_orgs) == (
-        {ORG: 1},
-        {ORG: 1},
-        set(),
-    )
-
-
 def test_a_write_cut_before_its_chunks_is_done_again(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

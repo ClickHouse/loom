@@ -716,12 +716,18 @@ the worker's failure streak only as part of an outage of most orgs:
 - A folder or shared drive the account no longer sees ends its turn `failed`, as a
   provider's error does, and counts: Loom asking for an item by a wrong id gets the same
   answer. The cost: a lost folder fails every turn of its source until it is shared
-  again or the source is removed, so on a deployment where most orgs lost most of their
-  sources' folders, at once or one by one, the sync leg fails every pass.
+  again or the source is removed, so on a deployment where, in most orgs, most sources
+  each lost a folder or shared drive, at once or one by one, the sync leg fails every
+  pass.
 - The mining leg is judged from two documents tried in the pass, or from one source that
   failed whole: its documents unread, its record unwritten, or its mining raised. The
-  only document a pass tries failing to mine is that document's, and a model outage
-  while fewer than half the orgs have changed documents is not counted.
+  only document a pass tries failing to mine is that document's. An org with nothing to
+  mine has not failed, nor has one whose documents the pass's document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, which the sync's fetches spend
+  first) left waiting. So a model outage is not counted while the pass tries documents
+  for fewer than half the orgs: while fewer than half have changed documents, while one
+  org's backlog takes the bound, and always on a deployment of at least twice as many
+  orgs as the bound.
 - A pass that runs any mirrored turn is private, and the worker's streak stays as it
   was: while auth is on, on a deployment with an active mirrored source, no leg's failure
   reaches the streak, and a pass with a failed leg reads `SYNC_FAILED` in its status row.
