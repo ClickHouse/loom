@@ -363,9 +363,9 @@ restricted to one user or session.
 
 ## Command line
 
-`loom knowledge source worker-profiles`, `worker-approve`, `worker-enroll`,
-`worker-preview` and `worker-register` call these five operations on a running server
-with the CLI's token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each
+`loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
+`worker-enroll`, `worker-preview` and `worker-register` call these six operations on a
+running server with the CLI's token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each
 prints the answer as JSON and exits 1 when its `status` is not `ok`. The preview and the
 registration read the selection from a JSON file (`--selection-file`), and the
 registration reads the fingerprint and evidence from the preview's saved answer

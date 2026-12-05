@@ -4,6 +4,7 @@ counts bind their keys in slices, and the answer is the one-statement listing's.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import MemoryProposalsInput, MemoryProposalsOutput
 from server.memory.app import proposals, proposals_ops
+from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
 from tests.unit.ch_fake import RecordingCH
@@ -27,6 +29,8 @@ _HASH = "ab" * 32
 _OWN_USER = ReadFilters(scope="own_user", user_id="u", session_id=None)
 _OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s1")
 _POLICY = ProposalPolicy(mode="auto", min_passes=2, max_fails=0, reject_after_fails=2)
+# When the listing is read: every fixture row has waited more than 14 days.
+_NOW = datetime(2026, 2, 1)
 # 600 bytes of two-byte characters, then enough to pass the stored preview's 2,048 bytes.
 _LONG_VALUE = "é" * 300 + "x" * 2000
 
@@ -172,6 +176,10 @@ _ONE_STATEMENT = """
 """
 
 
+def _reasons(*codes: str) -> list[dict[str, str]]:
+    return [{"code": code, "title": REASON_TITLES[code]} for code in codes]
+
+
 def _answer(
     mid: str,
     key: str,
@@ -181,9 +189,11 @@ def _answer(
     graded: tuple[int, int] = (0, 0),
     used: tuple[int, int] = (0, 0),
     ready: str = "",
+    advice: str = "",
+    reasons: tuple[str, ...] = ("untested", "stale"),
     **fields: Any,
 ) -> dict[str, Any]:
-    """One proposal as the one-statement listing answers it."""
+    """One proposal as the one-statement listing answers it, with the advice on it."""
     return {
         "memory_key": key,
         "memory_id": mid,
@@ -202,6 +212,8 @@ def _answer(
         "harm_count": used[1],
         "ready": ready,
         "conflict_with": [],
+        "advice": advice,
+        "advice_reasons": _reasons(*reasons),
     } | fields
 
 
@@ -216,6 +228,8 @@ _ANSWERS = {
         graded=(2, 0),
         used=(3, 1),
         ready="accept",
+        # At the pass threshold, and blocked twice.
+        reasons=("policy_ready", "contradicts_fact", "harm_reported"),
         tags=["deploy", "ops"],
         conflict_with=[_MINE, _THEIRS],
     ),
@@ -227,6 +241,7 @@ _ANSWERS = {
         content_sha256="",
         actor="process:session_contrast",
         sensitivity="high",
+        reasons=("sensitive", "untested", "stale"),
     ),
     "fact_tea": _answer(
         _TEA,
@@ -236,17 +251,30 @@ _ANSWERS = {
         graded=(0, 2),
         used=(1, 0),
         ready="reject",
+        advice="reject",
+        reasons=("policy_reject",),
         agent="b",
         actor="human:bob",
         memory_type="fact",
     ),
     # 400 bytes of the value: 200 of its two-byte characters.
-    "lesson_long": _answer(_LONG, "lesson_long", "é" * 200, "2026-01-02 00:00:00", graded=(1, 0)),
+    "lesson_long": _answer(
+        _LONG,
+        "lesson_long",
+        "é" * 200,
+        "2026-01-02 00:00:00",
+        graded=(1, 0),
+        reasons=("policy_unmet", "stale"),
+    ),
 }
 # A row of another user is not named to a caller bound to user `u`, and a run in the
 # caller's other session is not counted under `own_session`.
 _OWN_USER_DEPLOY = _ANSWERS["lesson_deploy"] | {"conflict_with": [_MINE]}
-_OWN_SESSION_DEPLOY = _OWN_USER_DEPLOY | {"graded_passes": 1, "ready": ""}
+_OWN_SESSION_DEPLOY = _OWN_USER_DEPLOY | {
+    "graded_passes": 1,
+    "ready": "",
+    "advice_reasons": _reasons("contradicts_fact", "harm_reported", "policy_unmet"),
+}
 _EVERY = list(_ANSWERS.values())
 _UNCHANGED: list[tuple[str, ReadFilters, dict[str, Any], list[dict[str, Any]], int]] = [
     ("every proposal", WHOLE_NAMESPACE, {}, _EVERY, 4),
@@ -271,9 +299,9 @@ _PAIRS = "{pairs:Array(Tuple(UUID, UInt64))}"
 
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Runs the handler on `ch` under `scope` and the fixture's policy. `graded` answers
-    the graded counts in place of their statement; the usage counters read empty unless
-    `usage` leaves them to their statement."""
+    """Runs the handler on `ch` under `scope` and the fixture's policy, at `_NOW`. `graded`
+    answers the graded counts in place of their statement; the usage counters read empty
+    unless `usage` leaves them to their statement."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return _POLICY
@@ -282,6 +310,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
         return {}
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
+    monkeypatch.setattr(proposals_ops, "_now", lambda: _NOW)
 
     async def read(
         ch: Any,
