@@ -65,17 +65,21 @@ class Caller:
     session_id: str = "-"
 
     @classmethod
-    def of_call(cls, auth: Any, arguments: dict[str, Any]) -> Caller | None:
-        """The caller as the call's read scope resolves it, so the run row stays
-        inside that scope; None when it does not resolve."""
+    def of_call(cls, auth: Any, op: Any, arguments: dict[str, Any]) -> Caller | None:
+        """The caller the read scope gate's scope resolves to (`gates.read_scope`), so
+        the run row stays inside that scope; None when the gate resolves none. The gate
+        reads the op's input, so a key the input does not declare is not read here
+        either: it never changes who the caller is."""
         from server.core.errors import AuthInsufficientError, IdentityIncompleteError
         from server.identity.domain.read_scope import resolve_read_filters
 
+        declared = op.input_model.model_fields
+        named = {k: v for k, v in arguments.items() if k in declared}
         try:
             scope = resolve_read_filters(
-                requested=arguments.get("read_scope"),
-                user_id=arguments.get("user_id"),
-                session_id=arguments.get("session_id"),
+                requested=named.get("read_scope"),
+                user_id=named.get("user_id"),
+                session_id=named.get("session_id"),
                 auth=auth,
             )
         except (AuthInsufficientError, IdentityIncompleteError):

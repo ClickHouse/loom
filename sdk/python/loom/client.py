@@ -1376,6 +1376,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.bulk_delete", body, **options),
         )
 
+    async def citations_check(
+        self, body: _ops.KnowledgeCitationsCheckBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCitationsCheckOutput:
+        """`knowledge.citations.check`."""
+        return cast(
+            "_ops.KnowledgeCitationsCheckOutput",
+            await self._agent.call("knowledge.citations.check", body, **options),
+        )
+
     async def dataset_approve(
         self, body: _ops.KnowledgeDatasetApproveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeDatasetApproveOutput:

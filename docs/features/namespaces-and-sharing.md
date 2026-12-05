@@ -444,9 +444,12 @@ erasure deletes every revision of its guide.
 ## The mentor
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
-the planes the namespace offers, and each hint with the counts that fired it. `context.pack` renders up to three hints
-at session start, and a successful response carries at most one (`hint` on MCP, `X-Loom-Hint` on HTTP), capped by
-`LOOM_MENTOR_MAX_HINTS_PER_SESSION`. `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
+the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
+leave out a coding-agent plugin's read of a repository's test cost row (key `repo:<id>/test-cost/pytest`), which its
+prompt hook sends under the session's agent; the ladder below counts it, as a row the ledger records under the agent.
+`context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
+MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
+`loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with

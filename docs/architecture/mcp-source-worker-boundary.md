@@ -424,7 +424,9 @@ a turn the bound cuts reads `pass bound reached`, and a source the phase does no
 keeps its last state. A `selected_refresh` copy is read again at most once a pass and
 spends the mirror document bound even when its digest is unchanged, so
 `interval_seconds` is the least time between copies, not a schedule. This feature is
-experimental and off by default.
+experimental and off by default. A dispatched workflow measures the bound on one hosted
+runner ([source worker copy
+capacity](../benchmarks/running.md#source-worker-copy-capacity)).
 
 Of the worker's answers, only its report that the upstream refused the account retires a
 copy at once: a `403` whose body is exactly

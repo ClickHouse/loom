@@ -1160,6 +1160,28 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`structured=false` means the document has no headings; fall back to "
         "knowledge.get or loom_search."
     ),
+    # The first sentence is the op's row in the help catalog: it carries the shape of one
+    # citation, which the row's argument list cannot show for a list of objects.
+    "knowledge.citations.check": (
+        "Verify document citations without a model: is each exact quote in the revision "
+        "it cites; citations=[{ref:{key,version},quote}]. "
+        "Build `ref` from a knowledge hit: `key` is the hit's `source_uri`, `version` its "
+        "`revision`, and `namespace` its `namespace` when the hit names one. One "
+        'citation: {"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": '
+        '"keeps every pinned row"}.\n'
+        "Each citation answers `found`, `not_in_cited_revision`, or `unchecked` with a "
+        "`reason`. The match is exact and on whole words at the quote's edges, after runs "
+        "of whitespace and Unicode compatibility forms are folded (superscripts and "
+        "subscripts are kept): copy the quote from the hit's `content`, in whole words. A "
+        "retyped or paraphrased quote reads `not_in_cited_revision`, with the reason "
+        "`partial_word` when its characters are there only inside longer words. `found` "
+        "means the words are in the document, not that they support the claim. "
+        "`missing` means Loom stores no live document at that address in the namespace; "
+        "a connected source's documents are not compared.\n"
+        "Keep `recheck` and `text_sha256` of a `found` answer to check again without the "
+        "quote: send `recheck` in place of `quote`, and `text_sha256` as `ref.sha256`.\n"
+        "Code citations go to code.verify_citations."
+    ),
     "knowledge.bulk_add": (
         "Ingest many documents in one call. Use for genuine bulk "
         "imports (a folder of policies, a docs site dump) — not for "
