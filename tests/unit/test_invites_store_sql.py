@@ -89,20 +89,3 @@ async def test_a_held_handle_comes_back_as_stored(tmp_path: Path) -> None:
     assert await grants_repo.granted_spelling("acme", "carol", ch=ch) == "Carol"  # type: ignore[arg-type]
     assert await grants_repo.granted_spelling("acme", "dan", ch=ch) is None  # type: ignore[arg-type]
     assert await grants_repo.granted_spelling("acme", "eve", ch=ch) is None  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
-async def test_the_held_handle_reads_see_another_replicas_write() -> None:
-    """`grants.invite` reads a handle right after a grant or a sign-up another replica
-    took: both reads run with sequential consistency."""
-    from server.core.ch import sequential_reads_active
-
-    seen: list[bool] = []
-
-    class _CH:
-        async def query_one(self, *_a: object, **_k: object) -> None:
-            seen.append(sequential_reads_active())
-
-    await namespaces_repo.account_handle("acme", "robin", ch=_CH())  # type: ignore[arg-type]
-    await grants_repo.granted_spelling("acme", "robin", ch=_CH())  # type: ignore[arg-type]
-    assert seen == [True, True]

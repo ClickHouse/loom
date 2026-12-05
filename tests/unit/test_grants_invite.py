@@ -26,6 +26,7 @@ from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
+    IdentityIncompleteError,
     NotFoundError,
     ValidationError,
 )
@@ -610,6 +611,42 @@ async def test_a_repository_takes_only_its_own_roles_by_invitation(
     secret = secret_of((await invite("robin@example.com", role)).link_path)
     signed_in("robin")
     assert (await accept(secret)).role == "viewer"
+
+
+@pytest.mark.asyncio
+async def test_the_held_handle_reads_see_another_replicas_write() -> None:
+    """`grants.invite` reads a handle right after a grant or a sign-up another replica
+    took: both reads run with sequential consistency."""
+    seen: list[bool] = []
+
+    class _CH:
+        async def query_one(self, *_a: object, **_k: object) -> None:
+            seen.append(sequential_reads_active())
+
+    await mod.namespaces_repo.account_handle("acme", "robin", ch=_CH())  # type: ignore[arg-type]
+    await mod.grants_repo.granted_spelling("acme", "robin", ch=_CH())  # type: ignore[arg-type]
+    assert seen == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_scoped_token_is_refused_at_the_gate() -> None:
+    """The gate checks no namespace role for an accept, and a namespace-scoped token's
+    authority is per namespace: it answers 400, as for every such op."""
+    from server.auth.authz import check_authorized
+    from server.operations.registry import ALL_OPERATIONS
+
+    op = next(o for o in ALL_OPERATIONS if o.name == "grants.accept_invite")
+    assert op.skip_namespace_authz and not (op.row_scoped or op.deployment_scoped)
+    scoped = AuthInfo(
+        subject="robin",
+        org="o",
+        namespaces=("home",),
+        roles=(),
+        is_service_account=False,
+        ns_roles=(("home", "admin"),),
+    )
+    with pytest.raises(IdentityIncompleteError):
+        await check_authorized(scoped, op.required_role, org="o")
 
 
 @pytest.mark.asyncio

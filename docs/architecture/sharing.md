@@ -235,13 +235,16 @@ the invitation is still made, and its link is the inviter's to pass on.
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
 token accepts: a service account, a grant principal or a token of another org is refused.
-Under a lease per invitation (`grant_claims.invite_change`) it checks that the link is
-open, the namespace active and the maker still an admin, and marks the invitation
-accepted. It grants after leaving the lease, so the grant's own claims, and an admin
-grant's fan-out to a repository's branches, are never taken under it. One link never
-admits two people: after a failed grant the link opens again only when no grant at or
-above its role stands, so a failure after the grant row landed (a lost reply, a step after
-the write) leaves it used. A higher role the caller holds already stands.
+A namespace-scoped token (one with `ns_roles`) is answered 400 `IDENTITY_INCOMPLETE` at
+the gate, as for every op that checks no namespace role there: the person accepts signed
+in, or with a token that carries no namespace roles. Under a lease per invitation
+(`grant_claims.invite_change`) it checks that the link is open, the namespace active and
+the maker still an admin, and marks the invitation accepted. It grants after leaving the
+lease, so the grant's own claims, and an admin grant's fan-out to a repository's branches,
+are never taken under it. One link never admits two people: after a failed grant the link
+opens again only when no grant at or above its role stands, so a failure after the grant
+row landed (a lost reply, a step after the write) leaves it used. A higher role the caller
+holds already stands.
 
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to
