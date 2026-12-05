@@ -1,16 +1,22 @@
 // The New suite dialog: a name, what the suite covers and its first case, published as
 // the suite's first revision. More cases are added on the suite's page.
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { publishSuite, type SuiteCase } from "../../api/suites";
 import { Alert, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity } from "../../lib/state";
-import { caseErrors, SUITE_NAME } from "../../lib/suiteChanges";
-import { CaseFields, described, finished, NEW_CASE } from "./SuiteCaseForm";
-import { SelectionField } from "./SuiteSelection";
+import { caseErrors, documentProblem, sameCase, SUITE_NAME } from "../../lib/suiteChanges";
+import { useLeaveGuard } from "../../lib/useLeaveGuard";
+import { CaseFields, described, discardTyped, finished, NEW_CASE } from "./SuiteCaseForm";
+import { SELECTION, SelectionField } from "./SuiteSelection";
+
+/** What the page, and this dialog, say on a server that does not serve suites (a replica
+ *  of the build before this one, during a rolling upgrade). */
+export const NOT_SERVED = "Regression suites are not available on this deployment yet.";
 
 const without = (names: string[], name: string) => names.filter((n) => n !== name);
 
@@ -38,7 +44,20 @@ export function NewSuiteDialog({
   const firstCase = finished(first);
   const errors = caseErrors(firstCase, []);
   const nameError = SUITE_NAME.test(suite) ? null : "Use lower-case letters, digits, _ . and -, at most 64 characters.";
-  const coverError = keys.length + prefixes.length > 0 ? null : "Add at least one memory key or key prefix.";
+  const suiteDocument = { memory_keys: keys, memory_key_prefixes: prefixes, cases: [firstCase] };
+  const coverError =
+    keys.length + prefixes.length > 0 ? documentProblem(suiteDocument) : "Add at least one memory key or key prefix.";
+
+  // Typed text is dropped only on a yes: by Escape, a click beside the dialog or Close,
+  // and by leaving the page. Cancel says so itself.
+  const typed = name !== "" || keys.length + prefixes.length > 0 || first.case_id !== "" || !sameCase(first, NEW_CASE);
+  // Once the suite is created nothing typed is unsent: opening its page asks nothing.
+  const created = useRef(false);
+  const discard = () => (created.current ? Promise.resolve(true) : discardTyped("for the new suite"));
+  useLeaveGuard(typed, discard);
+  const dismiss = async () => {
+    if (!busy && (!typed || (await discard()))) onClose();
+  };
 
   const create = async () => {
     setChecked(true);
@@ -46,23 +65,22 @@ export function NewSuiteDialog({
     setBusy(true);
     setRefusal(null);
     try {
-      const answer = await publishSuite(identity, suite, 0, {
-        memory_keys: keys,
-        memory_key_prefixes: prefixes,
-        cases: [firstCase],
-      });
+      const answer = await publishSuite(identity, suite, 0, suiteDocument);
       // A suite of this name with another document: nothing was written.
       if (answer.conflict) setRefusal(`A suite named ${suite} already exists in this namespace. Choose another name.`);
-      else onCreated(suite, answer.revision);
+      else {
+        created.current = true;
+        onCreated(suite, answer.revision);
+      }
     } catch (e) {
-      setRefusal(`Couldn't create the suite: ${errorLine(e)}`);
+      setRefusal(isOpAbsent(e) ? NOT_SERVED : `Couldn't create the suite: ${errorLine(e)}`);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Modal open onOpenChange={(open) => !open && !busy && onClose()} title="New suite" className="w-full max-w-[640px]">
+    <Modal open onOpenChange={(open) => !open && void dismiss()} title="New suite" className="w-full max-w-[640px]">
       <form
         noValidate
         className="space-y-4"
@@ -86,15 +104,13 @@ export function NewSuiteDialog({
         </div>
         <div className="space-y-3">
           <SelectionField
-            label="Memory keys"
-            addLabel="Add a memory key"
+            {...SELECTION.keys}
             names={keys}
             onAdd={(n) => setKeys((was) => [...without(was, n), n])}
             onRemove={(n) => setKeys((was) => without(was, n))}
           />
           <SelectionField
-            label="Key prefixes"
-            addLabel="Add a key prefix"
+            {...SELECTION.prefixes}
             names={prefixes}
             onAdd={(n) => setPrefixes((was) => [...without(was, n), n])}
             onRemove={(n) => setPrefixes((was) => without(was, n))}

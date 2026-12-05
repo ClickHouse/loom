@@ -330,12 +330,20 @@ export function HeaderSearch({
 
   // A namespace switch keeps the page: the view re-reads under the new namespace, and the
   // toast says what changed (a switch never also moves the person to another view). The
-  // switch itself drops the URL keys that name an object of the namespace left.
+  // switch itself drops the URL keys that name an object of the namespace left. The toast
+  // follows the namespace changing, not the request: a page that holds unsent work asks
+  // first, and may keep its namespace.
+  const switchingTo = useRef<string | null>(null);
+  const namespace = identity?.namespace;
+  useEffect(() => {
+    if (namespace && switchingTo.current === namespace) toast(`Switched to ${namespace}`, "info");
+    switchingTo.current = null;
+  }, [namespace]);
   const switchNs = (ns: string) => {
     if (!identity) return;
+    switchingTo.current = ns;
     setIdentity({ ...identity, namespace: ns });
     setSavedNamespace(ns);
-    toast(`Switched to ${ns}`, "info");
     setOpen(false);
     setQ("");
   };

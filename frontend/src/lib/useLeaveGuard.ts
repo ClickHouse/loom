@@ -1,6 +1,10 @@
 import { useEffect, useRef } from "react";
 import { setSavedNamespace } from "../api";
-import { useStore } from "./state";
+import { navigationHref, useStore } from "./state";
+
+type Store = ReturnType<typeof useStore.getState>;
+
+const address = () => window.location.pathname + window.location.search;
 
 /** While `dirty`, a page that holds unsent work is asked about before it is left: `ask`
  *  answers true to leave and lose the work, false to stay. It covers the four ways out:
@@ -8,10 +12,15 @@ import { useStore } from "./state";
  *  - a reload or a closed tab: the browser's own prompt (`beforeunload`);
  *  - a navigation (the sidebar, a link, the header search) and a namespace switch: the
  *    store's `navigate` and `setIdentity` wait for the answer. They are wrapped here, for
- *    as long as the page is dirty, so the shell every page boots with carries no guard;
- *  - Back and Forward: the address has moved by the time a page hears of it, so the move
- *    is kept from every other listener until the answer. Leaving hands it on; staying
- *    puts the page's address back as a new entry. */
+ *    as long as the page is dirty, so the shell every page boots with carries no guard.
+ *    A navigation to the page's own address leaves nothing and is not asked about. A
+ *    caller goes on as soon as the call returns: what it then sets in the store (the
+ *    document or thread an open action hands to the page it navigates to) is put back
+ *    when the answer is to stay;
+ *  - Back and Forward: the address has moved by the time a page hears of it. The move is
+ *    kept from every other listener and the page's address is put back as a new entry
+ *    before the question, so nothing drawn while it is open reads the other address.
+ *    Leaving goes back from that entry to the one the move reached. */
 export function useLeaveGuard(dirty: boolean, ask: () => Promise<boolean>): void {
   const asking = useRef(ask);
   asking.current = ask;
@@ -22,7 +31,18 @@ export function useLeaveGuard(dirty: boolean, ask: () => Promise<boolean>): void
 
     const { navigate, setIdentity } = useStore.getState();
     useStore.setState({
-      navigate: (view, opts) => void asking.current().then((leave) => leave && navigate(view, opts)),
+      navigate: (view, opts) => {
+        if (navigationHref(view, opts?.query) === address()) return navigate(view, opts);
+        const before = useStore.getState();
+        const undo: Partial<Store> = {};
+        // After the caller's own code has run, and before any answer.
+        queueMicrotask(() => {
+          const now = useStore.getState();
+          for (const key of Object.keys(now) as Array<keyof Store>)
+            if (now[key] !== before[key]) Object.assign(undo, { [key]: before[key] });
+        });
+        void asking.current().then((leave) => (leave ? navigate(view, opts) : useStore.setState(undo)));
+      },
       setIdentity: (next) => {
         const now = useStore.getState().identity;
         if (!now || !next || (now.org === next.org && now.namespace === next.namespace)) return setIdentity(next);
@@ -35,18 +55,22 @@ export function useLeaveGuard(dirty: boolean, ask: () => Promise<boolean>): void
       },
     });
 
-    const here = { address: window.location.pathname + window.location.search, state: window.history.state };
-    let handingOn = false;
+    const here = { address: address(), state: window.history.state };
+    // The one move the guard makes itself, after the answer to leave, passes.
+    let leaving = false;
     const onMove = (e: PopStateEvent) => {
+      if (leaving) {
+        leaving = false;
+        return;
+      }
       // An entry over this page (the assistant's phone sheet) closing is not a way out.
-      if (handingOn || window.location.pathname + window.location.search === here.address) return;
+      if (address() === here.address) return;
       e.stopImmediatePropagation();
-      const state: unknown = e.state;
+      window.history.pushState(here.state, "", here.address);
       void asking.current().then((leave) => {
-        if (!leave) return window.history.pushState(here.state, "", here.address);
-        handingOn = true;
-        window.dispatchEvent(new PopStateEvent("popstate", { state }));
-        handingOn = false;
+        if (!leave) return;
+        leaving = true;
+        window.history.back();
       });
     };
     // Capturing: before the shell's listener and the page's own, which were added first.

@@ -1,14 +1,15 @@
 // One case of a regression suite as a form: the fields the New suite dialog and the case
 // dialog share, and the case dialog. What a case may not hold is checked by
 // `caseErrors`; every other refusal is the server's at Publish.
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { SuiteCase, SuiteCaseKind } from "../../api/suites";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { ChoiceGroup, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { caseErrors, type CaseErrors } from "../../lib/suiteChanges";
+import { caseErrors, sameCase, type CaseErrors } from "../../lib/suiteChanges";
 
 /** A case's kind in words, in the order the counts are read. */
 export const KINDS: ReadonlyArray<[SuiteCaseKind, string]> = [
@@ -43,6 +44,17 @@ export const finished = (c: SuiteCase): SuiteCase => ({
   case_id: c.case_id.trim(),
   withdrawn: c.kind === "must_not_state" ? c.withdrawn : "",
 });
+
+/** Asked before a dialog drops text typed into it (Escape, a click beside it, Close, or
+ *  leaving the page): true to drop it. `where` follows "What you typed". */
+export const discardTyped = (where: string) =>
+  confirmAction({
+    title: "Discard changes?",
+    message: `What you typed ${where} is not saved.`,
+    confirmLabel: "Discard",
+    cancelLabel: "Keep editing",
+    danger: true,
+  });
 
 /** A field's error with its hint: both describe the input. */
 export function described(hint: string, error: ReturnType<typeof fieldError>) {
@@ -138,6 +150,7 @@ export function SuiteCaseForm({
   others,
   onSave,
   onClose,
+  onDrafting,
 }: {
   suiteCase: SuiteCase | null;
   /** A published revision holds the case, so its id is fixed. */
@@ -146,16 +159,30 @@ export function SuiteCaseForm({
   others: readonly string[];
   onSave: (next: SuiteCase) => void;
   onClose: () => void;
+  /** Whether the form holds typed text that is not saved: the page then asks before it
+   *  is left. */
+  onDrafting: (drafting: boolean) => void;
 }) {
-  const [draft, setDraft] = useState<SuiteCase>(suiteCase ?? NEW_CASE);
+  const opened = suiteCase ?? NEW_CASE;
+  const [draft, setDraft] = useState<SuiteCase>(opened);
   // Errors show from the first Save on, not while the first value is being typed.
   const [checked, setChecked] = useState(false);
   const next = finished(draft);
   const errors = caseErrors(next, others);
+  const typed = draft.case_id !== opened.case_id || !sameCase(draft, opened);
+  useEffect(() => {
+    onDrafting(typed);
+    return () => onDrafting(false);
+  }, [typed, onDrafting]);
+  // Escape, a click beside the dialog and Close ask before typed text is dropped. Cancel
+  // says so itself.
+  const dismiss = async () => {
+    if (!typed || (await discardTyped("in this case"))) onClose();
+  };
   return (
     <Modal
       open
-      onOpenChange={(open) => !open && onClose()}
+      onOpenChange={(open) => !open && void dismiss()}
       title={suiteCase ? `Edit case ${suiteCase.case_id}` : "Add case"}
       className="w-full max-w-[640px]"
     >

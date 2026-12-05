@@ -182,6 +182,30 @@ async function makeChanges(user: User) {
   expect(await screen.findByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
 }
 
+/** A case added in the page and not published. */
+async function addCase(user: User, id: string) {
+  await user.click(screen.getByRole("button", { name: "Add case" }));
+  const form = await screen.findByRole("dialog", { name: "Add case" });
+  await fill(user, within(form).getByLabelText("Case id"), id);
+  await fill(user, within(form).getByLabelText("Prompt"), "What is the tax rate?");
+  await fill(user, within(form).getByLabelText("Expected behaviour or rubric"), "Twenty percent.");
+  await user.click(within(form).getByRole("button", { name: "Add case" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
+/** Remove, chosen in a case's menu. */
+async function chooseRemove(user: User, caseId: string) {
+  await user.click(screen.getByRole("button", { name: `Actions for ${caseId}` }));
+  // The id opens the form, so the menu does not repeat it.
+  expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+  await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+}
+
+const caseRow = (caseId: string) =>
+  within(screen.getByRole("table", { name: "Cases" }))
+    .getByText(caseId)
+    .closest("tr");
+
 /** Publish, confirmed in its dialog. */
 async function publishNow(user: User, label: string) {
   await user.click(screen.getByRole("button", { name: label }));
@@ -205,7 +229,7 @@ describe("Suites", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    useStore.setState({ whoami: null, myNamespaces: null });
+    useStore.setState({ whoami: null, myNamespaces: null, pendingDocSourceUri: null });
   });
 
   // Fails if a suite with both selections empty draws as covering something, loses its
@@ -512,6 +536,10 @@ describe("Suites", () => {
     ])
       expect(within(within(dialog).getByRole("list", { name: group })).getByText(name)).toBeInTheDocument();
     expect(within(dialog).getAllByRole("list")).toHaveLength(5);
+    // What a publish costs: the results recorded for the revision it replaces.
+    expect(dialog).toHaveAccessibleDescription(
+      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting.",
+    );
     expect(await axeViolations(dialog)).toEqual([]);
     expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
 
@@ -647,8 +675,19 @@ describe("Suites", () => {
     await user.click(screen.getByRole("button", { name: "Back to Regression suites" }));
     const ask = await leaveDialog();
     expect(within(ask).getByText("finance has 2 unpublished changes. Leaving this page discards them.")).toBeVisible();
+    // While the question is open the address is the suite's, so the page drawn again (the
+    // shell draws on a sign-in check) is still the suite's page, with its changes.
+    expect(suiteAddress()).toBe("finance");
+    act(() => useStore.setState((s) => ({ navSeq: s.navSeq + 1 })));
     await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(suiteAddress()).toBe("finance");
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+
+    // The page's own sidebar item navigates to the address the page is at: nothing is
+    // left, so nothing is asked.
+    act(() => useStore.getState().navigate("admin:suites"));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(suiteAddress()).toBe("finance");
     expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
 
@@ -849,5 +888,216 @@ describe("Suites", () => {
     await user.click(blocked);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(/^Covers nothing/)).toBeNull();
+  });
+
+  // Fails if a name or a text over a bound of the server is taken as a change: the
+  // server's refusal of it names no case, field or limit.
+  it("refuses a name or a text over the server's bound in its own field", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    const key = screen.getByRole("textbox", { name: "Add a memory key" });
+    await fill(user, key, "k".repeat(1025));
+    await user.keyboard("{Enter}");
+    expect(key).toHaveAttribute("aria-invalid", "true");
+    expect(key).toHaveAccessibleDescription("A memory key is at most 1,024 characters; this has 1,025.");
+    // The name stays in the field to be shortened, and is not a change.
+    expect(key).toHaveValue("k".repeat(1025));
+    expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+    await fill(user, key, "k".repeat(1024));
+    expect(key).not.toHaveAttribute("aria-invalid");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name: "Publish (1)" })).toBeInTheDocument();
+
+    const prefix = screen.getByRole("textbox", { name: "Add a key prefix" });
+    await fill(user, prefix, "p".repeat(257));
+    await user.keyboard("{Enter}");
+    expect(prefix).toHaveAccessibleDescription("A key prefix is at most 256 characters; this has 257.");
+    await user.clear(prefix);
+
+    await user.click(screen.getByRole("button", { name: "refund-window" }));
+    const form = await screen.findByRole("dialog", { name: "Edit case refund-window" });
+    const rubric = within(form).getByLabelText("Expected behaviour or rubric");
+    await fill(user, rubric, "r".repeat(4001));
+    await user.click(within(form).getByRole("button", { name: "Save case" }));
+    expect(rubric).toHaveAccessibleDescription("At most 4,000 characters; this has 4,001.");
+    expect(screen.getByRole("dialog", { name: "Edit case refund-window" })).toBeInTheDocument();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if Remove drops text that was never published without a question: an added
+  // case leaves the table, and Restore brings an edited case back without its edit.
+  it("Remove asks before it discards a case's unpublished text", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    await chooseRemove(user, "refund-window");
+    const edited = await screen.findByRole("dialog", { name: "Remove refund-window?" });
+    expect(
+      within(edited).getByText("Its unpublished edit is discarded: Restore brings back the published case."),
+    ).toBeVisible();
+    await user.click(within(edited).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(caseRow("refund-window")).toHaveTextContent("Edited");
+
+    await chooseRemove(user, "refund-window");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(caseRow("refund-window")).toHaveTextContent("Removed"));
+
+    await addCase(user, "tax-rate");
+    await chooseRemove(user, "tax-rate");
+    const added = await screen.findByRole("dialog", { name: "Remove tax-rate?" });
+    expect(within(added).getByText("This case is not published, so removing it discards its text.")).toBeVisible();
+    await user.click(within(added).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(caseRow("tax-rate")).toHaveTextContent("Added");
+    await chooseRemove(user, "tax-rate");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.queryByText("tax-rate")).toBeNull());
+
+    // A published case with no unpublished text goes at once: Restore brings all of it back.
+    await chooseRemove(user, "plan-secrets");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(caseRow("plan-secrets")).toHaveTextContent("Removed");
+  });
+
+  // Fails if Escape or Close drops a case being written without a question, or the
+  // browser's Back leaves the page while the only unsaved text is in the open form.
+  it("a form with typed text asks before it is closed or the page is left", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    // Untouched, the form closes at once.
+    await user.click(screen.getByRole("button", { name: "Add case" }));
+    await screen.findByRole("dialog", { name: "Add case" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const prompt = () => within(screen.getByRole("dialog", { name: "Add case" })).getByLabelText("Prompt");
+    const stay = async (title: string) => {
+      const ask = await screen.findByRole("dialog", { name: title });
+      await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: title })).toBeNull());
+      expect(prompt()).toHaveValue("What is the tax rate?");
+    };
+    await user.click(screen.getByRole("button", { name: "Add case" }));
+    await screen.findByRole("dialog", { name: "Add case" });
+    await fill(user, prompt(), "What is the tax rate?");
+    await user.keyboard("{Escape}");
+    expect(await screen.findByText("What you typed in this case is not saved.")).toBeVisible();
+    await stay("Discard changes?");
+    await user.click(within(screen.getByRole("dialog", { name: "Add case" })).getByRole("button", { name: "Close" }));
+    await stay("Discard changes?");
+
+    // Nothing is saved to the page yet, and Back still asks.
+    window.history.back();
+    expect(
+      await screen.findByText("finance has a case that is not saved. Leaving this page discards it."),
+    ).toBeVisible();
+    await stay("Discard unpublished changes?");
+    expect(suiteAddress()).toBe("finance");
+
+    await user.keyboard("{Escape}");
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Discard changes?" })).getByRole("button", { name: "Discard" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+    // With the form closed there is nothing to ask about.
+    act(() => useStore.getState().navigate("memories"));
+    expect(useStore.getState().view).toBe("memories");
+  });
+
+  // Fails if an action that opens something on another page leaves its target set after
+  // the answer was to stay (the Library would open the document on a later visit), or
+  // drops it when the answer is to leave.
+  it("a navigation that stays puts back what its caller set", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    act(() => useStore.getState().openDocument("s3://bucket/a.pdf"));
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useStore.getState().pendingDocSourceUri).toBeNull();
+    expect(useStore.getState().view).toBe("admin:suites");
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+
+    act(() => useStore.getState().openDocument("s3://bucket/a.pdf"));
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(useStore.getState().view).toBe("knowledge"));
+    expect(useStore.getState().pendingDocSourceUri).toBe("s3://bucket/a.pdf");
+  });
+
+  // Fails if a suite erased while it was edited turns into the not-found state with no
+  // word that the changes went nowhere.
+  it("says the changes were not published when the suite no longer exists", async () => {
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: false, conflict: true, revision: 0 });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    vi.mocked(getSuite).mockResolvedValue(MISSING);
+    await publishNow(user, "Publish (2)");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This suite no longer exists in this namespace, so your changes were not published.",
+    );
+    expect(screen.queryByRole("button", { name: /^Publish/ })).toBeNull();
+    expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1);
+    // Nothing is left to discard, so leaving is not asked about.
+    act(() => useStore.getState().navigate("memories"));
+    expect(useStore.getState().view).toBe("memories");
+  });
+
+  // Fails if the alert about a publish made in between comes back for a later edit that
+  // has nothing to do with it.
+  it("the alert about a newer revision goes with the changes it was about", async () => {
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: false, conflict: true, revision: 4 });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    // The newer revision holds both changes, and a key of its own.
+    vi.mocked(getSuite).mockResolvedValue({
+      ...DETAIL,
+      revision: 4,
+      memory_keys: ["billing/invoice-day", "billing/refund-window", "billing/tax"],
+      cases: [DETAIL.cases[0], DETAIL.cases[1], { ...DETAIL.cases[2], prompt: REWORDED }],
+    });
+    await publishNow(user, "Publish (2)");
+    expect(await screen.findByText("Revision 4 already holds these changes.")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+    await user.type(screen.getByRole("textbox", { name: "Add a memory key" }), "billing/vat{Enter}");
+    expect(await screen.findByRole("button", { name: "Publish (1)" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if New suite words a publish this replica does not serve as a missing thing, or
+  // closes and drops what was typed.
+  it("New suite says suites are not available when the publish is not served", async () => {
+    vi.mocked(publishSuite).mockRejectedValue(absent());
+    const user = userEvent.setup();
+    page();
+    await table();
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    await fill(user, within(dialog).getByLabelText("Name"), "tax");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a key prefix" }), "tax/{Enter}");
+    await fill(user, within(dialog).getByLabelText("Case id"), "tax-rate");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What is the tax rate?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Twenty percent.");
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(NOT_SERVED);
+    expect(within(dialog).getByRole("alert").textContent).toBe(NOT_SERVED);
+    expect(within(dialog).getByLabelText("Name")).toHaveValue("tax");
+
+    // What was typed is dropped only on a yes.
+    await user.keyboard("{Escape}");
+    const ask = await screen.findByRole("dialog", { name: "Discard changes?" });
+    expect(within(ask).getByText("What you typed for the new suite is not saved.")).toBeVisible();
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Discard changes?" })).toBeNull());
+    expect(within(screen.getByRole("dialog", { name: "New suite" })).getByLabelText("Name")).toHaveValue("tax");
+    await user.keyboard("{Escape}");
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Discard changes?" })).getByRole("button", { name: "Discard" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(suiteAddress()).toBeNull();
   });
 });

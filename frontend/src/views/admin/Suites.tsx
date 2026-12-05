@@ -52,14 +52,13 @@ import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
-import { NewSuiteDialog } from "./NewSuiteDialog";
+import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
 import { KINDS, kindLabel, SuiteCaseForm } from "./SuiteCaseForm";
-import { SelectionField } from "./SuiteSelection";
+import { SELECTION, SelectionField } from "./SuiteSelection";
 
 const PAGE = "Regression suites";
 /** The keys, or the prefixes, a list row names before it counts the rest. */
 const ROW_NAMES = 3;
-const NOT_SERVED = "Regression suites are not available on this deployment yet.";
 
 /** A suite that covers no key: retired. */
 const coversNothing = (s: Pick<SuiteHead, "memory_keys" | "memory_key_prefixes">) =>
@@ -364,8 +363,13 @@ function SuitePage({ name }: { name: string }) {
   // none, and a reload drops them after the browser's own prompt.
   const [changes, setChanges] = useState<SuiteChanges>(NO_CHANGES);
   const [moved, setMoved] = useState<Moved | null>(null);
+  // A publish found the suite gone (its namespace was erased): the changes had no suite
+  // to go to.
+  const [gone, setGone] = useState(false);
   // Why the last Publish wrote nothing, in the server's words.
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The case form holds text that is not one of the changes yet.
+  const [drafting, setDrafting] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -387,15 +391,23 @@ function SuitePage({ name }: { name: string }) {
   const missing = !reason && read !== null && read.error === null && detail === null;
 
   const count = changeCount(changes);
-  useLeaveGuard(count > 0, () =>
+  const unsent = [count > 0 && plural(count, "unpublished change"), drafting && "a case that is not saved"].filter(
+    Boolean,
+  );
+  useLeaveGuard(unsent.length > 0, () =>
     confirmAction({
       title: "Discard unpublished changes?",
-      message: `${name} has ${plural(count, "unpublished change")}. Leaving this page discards them.`,
+      message: `${name} has ${unsent.join(" and ")}. Leaving this page discards ${count + Number(drafting) === 1 ? "it" : "them"}.`,
       confirmLabel: "Discard",
       cancelLabel: "Keep editing",
       danger: true,
     }),
   );
+  const edit = (next: SuiteChanges) => {
+    setChanges(next);
+    // The alert about a newer revision is about the changes kept on it: it goes with them.
+    if (changeCount(next) === 0) setMoved(null);
+  };
   const next = detail ? applyChanges(detail, changes) : null;
   const unavailable = count === 0 ? "This suite has no unpublished changes." : next && documentProblem(next);
 
@@ -410,9 +422,10 @@ function SuitePage({ name }: { name: string }) {
         // nothing goes out under the newer revision before a second Publish.
         const head = await getSuite(identity, name);
         const again = head.found ? rebase(head, changes) : NO_CHANGES;
-        if (head.found && changeCount(again) === 0)
-          toast(`Revision ${fmtInt(head.revision)} already holds these changes.`, "info");
-        setMoved(head.found ? { revision: head.revision, both: bothChanged(detail, head, changes) } : null);
+        const kept = changeCount(again) > 0;
+        if (head.found && !kept) toast(`Revision ${fmtInt(head.revision)} already holds these changes.`, "info");
+        setMoved(head.found && kept ? { revision: head.revision, both: bothChanged(detail, head, changes) } : null);
+        setGone(!head.found);
         setChanges(again);
         setRead({ detail: head, error: null });
       } else {
@@ -473,7 +486,16 @@ function SuitePage({ name }: { name: string }) {
       </PageHeader>
       {reason && <p className={MUTED_LINE}>{reason}</p>}
       {/* One state for a name the namespace does not hold, and nothing of the address in it. */}
-      {missing && <Alert role="status" state="info" text="No regression suite with this name in this namespace." />}
+      {missing &&
+        (gone ? (
+          <Alert
+            role="alert"
+            state="warning"
+            text="This suite no longer exists in this namespace, so your changes were not published."
+          />
+        ) : (
+          <Alert role="status" state="info" text="No regression suite with this name in this namespace." />
+        ))}
       {!reason &&
         read?.error != null &&
         (isOpAbsent(read.error) ? (
@@ -512,10 +534,13 @@ function SuitePage({ name }: { name: string }) {
           text={`Couldn't publish, and your changes are kept. ${refusal}`}
         />
       )}
-      {detail && next && <SuiteBody detail={detail} next={next} changes={changes} onChange={setChanges} />}
-      {confirming && (
+      {detail && next && (
+        <SuiteBody detail={detail} next={next} changes={changes} onChange={edit} onDrafting={setDrafting} />
+      )}
+      {confirming && detail && (
         <PublishDialog
           name={name}
+          revision={detail.revision}
           changes={changes}
           busy={busy}
           onCancel={() => setConfirming(false)}
@@ -529,12 +554,15 @@ function SuitePage({ name }: { name: string }) {
 /** What Publish is about to send, by kind of change, before it sends it. */
 function PublishDialog({
   name,
+  revision,
   changes,
   busy,
   onCancel,
   onPublish,
 }: {
   name: string;
+  /** The revision the changes were made on, which this publish replaces. */
+  revision: number;
   changes: SuiteChanges;
   busy: boolean;
   onCancel: () => void;
@@ -559,7 +587,7 @@ function PublishDialog({
       open
       onOpenChange={(open) => !open && !busy && onCancel()}
       title={`Publish ${name}?`}
-      description="These changes are published together, as the suite's next revision."
+      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting.`}
       className="w-full max-w-[520px]"
     >
       <div className="space-y-3">
@@ -601,13 +629,14 @@ const CASE_HEADERS = [
 const CHANGE_WORDS = { add: "Added", edit: "Edited", remove: "Removed" } as const;
 
 /** A suite as Publish would leave it: who wrote the revision it was read at, what it
- *  covers and its cases, each of them editable. A removed case stays listed until
- *  Publish, so it can be put back. */
+ *  covers and its cases, each of them editable. A removed published case stays listed
+ *  until Publish, so it can be put back. */
 function SuiteBody({
   detail,
   next,
   changes,
   onChange,
+  onDrafting,
 }: {
   /** The revision the page read. */
   detail: SuiteDetail;
@@ -615,6 +644,8 @@ function SuiteBody({
   next: SuiteDocument;
   changes: SuiteChanges;
   onChange: (next: SuiteChanges) => void;
+  /** Whether the case form holds typed text that is not saved. */
+  onDrafting: (drafting: boolean) => void;
 }) {
   const panels = useId();
   // The case the dialog holds: an id, or null for a case being added.
@@ -629,6 +660,23 @@ function SuiteBody({
     onAdd: (n: string) => onChange({ ...changes, [which]: setName(base, changes[which], n, true) }),
     onRemove: (n: string) => onChange({ ...changes, [which]: setName(base, changes[which], n, false) }),
   });
+  // Restore puts a removed published case back as it was published. Text that was never
+  // published (an added case, an edit) has nothing to come back from, so its removal asks.
+  const remove = async (caseId: string) => {
+    const unpublished = change.get(caseId);
+    const sure =
+      !unpublished ||
+      (await confirmAction({
+        title: `Remove ${caseId}?`,
+        message:
+          unpublished === "add"
+            ? "This case is not published, so removing it discards its text."
+            : "Its unpublished edit is discarded: Restore brings back the published case.",
+        confirmLabel: "Remove",
+        danger: true,
+      }));
+    if (sure) onChange(removeCase(detail, changes, caseId));
+  };
   return (
     <div className="space-y-5">
       <p className={MUTED_LINE}>
@@ -649,15 +697,9 @@ function SuiteBody({
               : "Published like this, the suite covers nothing and is retired."}
           </p>
         )}
+        <SelectionField {...SELECTION.keys} names={next.memory_keys} {...selection("keys", detail.memory_keys)} />
         <SelectionField
-          label="Memory keys"
-          addLabel="Add a memory key"
-          names={next.memory_keys}
-          {...selection("keys", detail.memory_keys)}
-        />
-        <SelectionField
-          label="Key prefixes"
-          addLabel="Add a key prefix"
+          {...SELECTION.prefixes}
           names={next.memory_key_prefixes}
           {...selection("prefixes", detail.memory_key_prefixes)}
         />
@@ -730,14 +772,7 @@ function SuiteBody({
                                     }),
                                 },
                               ]
-                            : [
-                                { label: "Edit…", onSelect: () => setEditing({ caseId: c.case_id }) },
-                                {
-                                  label: "Remove",
-                                  danger: true,
-                                  onSelect: () => onChange(removeCase(detail, changes, c.case_id)),
-                                },
-                              ]
+                            : [{ label: "Remove", danger: true, onSelect: () => void remove(c.case_id) }]
                         }
                       />
                     ),
@@ -758,6 +793,7 @@ function SuiteBody({
             setEditing(null);
           }}
           onClose={() => setEditing(null)}
+          onDrafting={onDrafting}
         />
       )}
     </div>

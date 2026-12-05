@@ -2,6 +2,7 @@
 // current when it is sent. A publish refused as stale applies the list to the newer
 // revision, so neither side's work is lost and nothing is overwritten. Pure.
 import type { SuiteCase, SuiteDocument } from "../api/suites";
+import { fmtInt } from "./format";
 
 /** One case's change: the case as it will be sent, or its removal. */
 export type CaseChange =
@@ -35,7 +36,7 @@ const cased = (doc: SuiteDocument) => new Map(doc.cases.map((c) => [c.case_id, c
 
 /** Whether two cases ask and expect the same. The origin is the server's: it is set when a
  *  case is first published and a publish cannot change it. */
-function sameCase(a: SuiteCase | undefined, b: SuiteCase | undefined): boolean {
+export function sameCase(a: SuiteCase | undefined, b: SuiteCase | undefined): boolean {
   if (!a || !b) return a === b;
   return a.kind === b.kind && a.prompt === b.prompt && a.expectation === b.expectation && a.withdrawn === b.withdrawn;
 }
@@ -145,25 +146,60 @@ export function setName(base: string[], c: NameChanges, name: string, covered: b
 export const SUITE_NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const CASE_ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
 
+/** The server's bounds on a suite (`server/knowledge/api/models_suites.py`): the characters
+ *  of a text, and how many keys, prefixes and cases one revision holds. */
+export const LIMITS = {
+  prompt: 4000,
+  expectation: 4000,
+  withdrawn: 2000,
+  key: 1024,
+  prefix: 256,
+  keys: 200,
+  prefixes: 50,
+  cases: 200,
+} as const;
+
+/** A text's length as the server counts it, in characters: a string's own length counts
+ *  some characters twice, and would refuse text the server takes. */
+export const chars = (text: string): number => [...text].length;
+
+/** What a text over `max` characters is told, or undefined. */
+function tooLong(text: string, max: number): string | undefined {
+  const length = chars(text);
+  return length > max ? `At most ${fmtInt(max)} characters; this has ${fmtInt(length)}.` : undefined;
+}
+
 export type CaseErrors = Partial<Record<"case_id" | "prompt" | "expectation" | "withdrawn", string>>;
 
 /** What the page refuses in a case before it sends it: the id's pattern, an id one of
- *  `others` (the suite's other cases) has, and the field its kind needs. Every other
- *  refusal is the server's. */
+ *  `others` (the suite's other cases) has, the field its kind needs and a text over its
+ *  length. Each is a check the server makes too; every other refusal is the server's. */
 export function caseErrors(c: SuiteCase, others: readonly string[]): CaseErrors {
   const errors: CaseErrors = {};
   if (!CASE_ID.test(c.case_id)) errors.case_id = "Use letters, digits, _ . : and -, at most 128 characters.";
   else if (others.includes(c.case_id)) errors.case_id = "Another case of this suite has this id.";
-  if (!c.prompt.trim()) errors.prompt = "Enter the prompt.";
-  if (c.kind === "expect" && !c.expectation.trim())
-    errors.expectation = "An expected answer needs the expected behaviour or a rubric.";
-  if (c.kind === "must_not_state" && !c.withdrawn.trim())
-    errors.withdrawn = "Enter the statement the answer must not make.";
+  // The server takes a prompt of spaces, so the page does.
+  const prompt = c.prompt ? tooLong(c.prompt, LIMITS.prompt) : "Enter the prompt.";
+  const expectation =
+    c.kind === "expect" && !c.expectation.trim()
+      ? "An expected answer needs the expected behaviour or a rubric."
+      : tooLong(c.expectation, LIMITS.expectation);
+  const withdrawn =
+    c.kind === "must_not_state" && !c.withdrawn.trim()
+      ? "Enter the statement the answer must not make."
+      : tooLong(c.withdrawn, LIMITS.withdrawn);
+  if (prompt) errors.prompt = prompt;
+  if (expectation) errors.expectation = expectation;
+  if (withdrawn) errors.withdrawn = withdrawn;
   return errors;
 }
 
 /** Why a document cannot be published as it stands, or null. */
 export function documentProblem(doc: SuiteDocument): string | null {
+  if (doc.memory_keys.length > LIMITS.keys) return `A suite covers at most ${fmtInt(LIMITS.keys)} memory keys.`;
+  if (doc.memory_key_prefixes.length > LIMITS.prefixes)
+    return `A suite covers at most ${fmtInt(LIMITS.prefixes)} key prefixes.`;
+  if (doc.cases.length > LIMITS.cases) return `A suite holds at most ${fmtInt(LIMITS.cases)} cases.`;
   const covers = doc.memory_keys.length + doc.memory_key_prefixes.length > 0;
   return covers && doc.cases.length === 0 ? "A suite that covers a key holds at least one case." : null;
 }

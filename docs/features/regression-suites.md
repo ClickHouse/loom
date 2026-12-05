@@ -159,11 +159,14 @@ with. The id of a case that a published revision holds cannot be changed, as
 [What a suite holds](#what-a-suite-holds) explains.
 
 Edits are unpublished changes until **Publish**, which lists them and sends them
-together: a session of edits writes one revision, not one for each field. The publish is
-made from the revision the page read. When someone published the suite in between, nothing
-is written: the page reads the newer revision, applies the unpublished changes to it,
-names the cases that were changed on both sides, and publishes only when **Publish** is
-chosen again. A refusal from the table in
+together: a session of edits writes one revision, not one for each field. Publishing a
+revision makes the result sets recorded for the revision before it `outdated`, as
+[Read the results of a proposal](#read-the-results-of-a-proposal) describes. The
+confirmation says so, and a session of edits published together outdates them once. The
+publish is made from the revision the page read. When someone published the suite in
+between, nothing is written: the page reads the newer revision, applies the unpublished
+changes to it, names the cases that were changed on both sides, and publishes only when
+**Publish** is chosen again. A refusal from the table in
 [Maintain a suite from a file](#maintain-a-suite-from-a-file) is shown in the server's
 words and the changes are kept.
 

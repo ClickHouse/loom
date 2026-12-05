@@ -640,22 +640,32 @@ removed with its own button. **Add case** and a case's id open the case form: th
 the kind, the prompt, the expected behaviour or rubric, and for **Must not state** the
 withdrawn statement. The id of a case that a published revision holds is fixed, and the
 origin runs the server served the reader are shown as text. **Remove** in a case's menu
-removes it, and **Restore** puts it back before the next publish. Each edit is an
-unpublished change, marked **Added**, **Edited** or **Removed** on its row, and nothing
-is sent until **Publish**. **Publish** counts the changes, lists them for confirmation
-and sends the whole suite as one revision, made from the revision the page read:
+removes it, and **Restore** puts a published case back before the next publish. Removing
+a case that was added or edited in the page asks first, because that text is not
+published and **Restore** cannot bring it back. Each edit is an unpublished change,
+marked **Added**, **Edited** or **Removed** on its row, and nothing is sent until
+**Publish**. **Publish** counts the changes, lists them for confirmation, says that
+[results](regression-suites.md#read-the-results-of-a-proposal) recorded for the revision
+it replaces stop counting, and sends the whole suite as one revision, made from the
+revision the page read:
 
 - When the suite was published after the page read it, nothing is written. The page reads
   the newer revision, applies the unpublished changes to it, names the cases changed on
-  both sides and waits for a second **Publish**.
+  both sides and waits for a second **Publish**. When the suite no longer exists, the
+  page says that the changes were not published.
 - A refusal shows the server's message, which names the case and the field or the key and
   the other suite, and keeps the changes.
-- The page itself refuses a malformed or repeated case id, a case without the field its
-  kind needs, and a suite that covers a key but holds no case.
+- The page itself refuses, in the field concerned, a malformed or repeated case id, a
+  case without the field its kind needs, a prompt or an expected behaviour over 4,000
+  characters, a withdrawn statement over 2,000, a memory key over 1,024 and a key prefix
+  over 256. **Publish** is unavailable, with the reason, for a suite that covers a key but
+  holds no case, or that holds more than 200 memory keys, 50 key prefixes or 200 cases.
 
 Unpublished changes are kept in the open page only. The page's Back link, a navigation
 to another page, the browser's Back and a namespace switch ask before they discard them,
-and the browser asks before a reload or a closed tab.
+and the browser asks before a reload or a closed tab. Text typed into the case form or
+the **New suite** dialog is kept the same way: Escape, a click beside the dialog and its
+Close button ask before they drop it, as does leaving the page while the dialog is open.
 
 **Retire…** in a row's menu asks first, then publishes the suite's cases with no key and
 no prefix, on the revision the row showed. The suite then covers nothing, and its cases

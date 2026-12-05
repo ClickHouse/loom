@@ -148,7 +148,10 @@ describe("suiteChanges", () => {
     expect(caseErrors(make("has space"), [])).toHaveProperty("case_id");
     expect(caseErrors(make(""), [])).toHaveProperty("case_id");
     expect(caseErrors(make("a"), ["a", "b"]).case_id).toBe("Another case of this suite has this id.");
-    expect(caseErrors(make("x", { prompt: "  " }), [])).toHaveProperty("prompt");
+    expect(caseErrors(make("x", { prompt: "" }), [])).toHaveProperty("prompt");
+    // The server takes a prompt of spaces: a case published with one from a file can be
+    // saved again from the form.
+    expect(caseErrors(make("x", { prompt: "  " }), [])).toEqual({});
     expect(caseErrors(make("x", { expectation: " " }), [])).toHaveProperty("expectation");
     expect(caseErrors(make("x", { kind: "decline", expectation: "" }), [])).toEqual({});
     expect(caseErrors(make("x", { kind: "must_not_state", expectation: "" }), [])).toEqual({
@@ -157,5 +160,34 @@ describe("suiteChanges", () => {
     expect(documentProblem({ ...BASE, cases: [] })).toBe("A suite that covers a key holds at least one case.");
     expect(documentProblem({ memory_keys: [], memory_key_prefixes: [], cases: [] })).toBeNull();
     expect(documentProblem(BASE)).toBeNull();
+  });
+
+  // Fails if the page sends a text or a suite over a bound of the server, whose refusal
+  // names no case, field or limit, or refuses one that is at the bound.
+  it("refuses what is over the server's bounds, and nothing at them", () => {
+    const text = (n: number) => "x".repeat(n);
+    expect(caseErrors(make("x", { prompt: text(4000), expectation: text(4000) }), [])).toEqual({});
+    expect(caseErrors(make("x", { prompt: text(4001) }), [])).toEqual({
+      prompt: "At most 4,000 characters; this has 4,001.",
+    });
+    expect(caseErrors(make("x", { expectation: text(4001) }), [])).toEqual({
+      expectation: "At most 4,000 characters; this has 4,001.",
+    });
+    // A rubric the kind does not need is bounded all the same.
+    expect(caseErrors(make("x", { kind: "decline", expectation: text(4001) }), [])).toHaveProperty("expectation");
+    const withdrawn = (n: number) => make("x", { kind: "must_not_state", withdrawn: text(n) });
+    expect(caseErrors(withdrawn(2000), [])).toEqual({});
+    expect(caseErrors(withdrawn(2001), [])).toEqual({ withdrawn: "At most 2,000 characters; this has 2,001." });
+    // The server counts characters: 4,000 of a character a string holds as two units go.
+    expect(caseErrors(make("x", { prompt: "\u{1F9EA}".repeat(4000) }), [])).toEqual({});
+
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `k${i}`);
+    const cases = (n: number) => names(n).map((id) => make(id));
+    expect(documentProblem({ memory_keys: names(200), memory_key_prefixes: names(50), cases: cases(200) })).toBeNull();
+    expect(documentProblem({ ...BASE, memory_keys: names(201) })).toBe("A suite covers at most 200 memory keys.");
+    expect(documentProblem({ ...BASE, memory_key_prefixes: names(51) })).toBe(
+      "A suite covers at most 50 key prefixes.",
+    );
+    expect(documentProblem({ ...BASE, cases: cases(201) })).toBe("A suite holds at most 200 cases.");
   });
 });
