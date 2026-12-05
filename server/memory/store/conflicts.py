@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.delete_marks import carried_trace
 
@@ -112,21 +112,17 @@ async def list_conflicted(
 async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """The ids among `memory_ids` whose rows lie inside `scope`."""
-    if not memory_ids:
-        return set()
+    """The ids among `memory_ids` whose rows lie inside `scope`. A row's `conflict_with`
+    has no cap, so the ids are bound a slice at a time; no id, no statement."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))}
-    rows = await ch.query_all(
-        f"""
+    sql = f"""
         SELECT DISTINCT toString(memory_id) AS mid
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
-        """,
-        params=params,
-    )
-    return {str(r["mid"]) for r in rows}
+        """
+    return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
 async def count_review(
