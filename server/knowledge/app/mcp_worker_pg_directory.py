@@ -146,5 +146,5 @@ def live_directory(routes: WorkerRoutes) -> LiveSourceDirectory:
         worker=routes.get,
         worker_approval=approval,
         fence_delivery=fence_live_delivery,
-        owner_standing=connected_accounts.worker_owner_standing,
+        owner_standing=connected_accounts.team_owner_standing,
     )

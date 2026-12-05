@@ -15,6 +15,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
 )
 from server.knowledge.domain.sources import KnowledgeSource
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.domain.mcp_identity import ResourceIdentity
@@ -170,7 +171,11 @@ class CurrentRead:
             )
             reader, enrollment_generation = owner_account, 0
         else:
-            if config.reader_policy != "current_team_access":
+            # Turning team reads off stops every team read at its next check.
+            if (
+                not settings.knowledge_source_worker_team_reads_enabled
+                or config.reader_policy != "current_team_access"
+            ):
                 raise WorkerReadRefused("denied")
             reader, enrollment_generation = await self._team_reader(config, source_id, requester)
             owner_account = await self._current_connection(

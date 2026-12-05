@@ -426,7 +426,8 @@ either may be retried. `unavailable` comes only after the caller check: the depl
 has no routes file or Postgres authority, or serves no team reads.
 
 A linked reader reads the owner's exact selection live with `knowledge.source.live`, which
-checks for every read and frame: the reader's standing; the `current_team_access` policy;
+checks for every read and frame: the reader's standing; that the deployment serves team
+reads; the `current_team_access` policy;
 the reader's active link at the source's selection generation; the reader's and the
 owner's accounts, active at their generations on the source's profile, with the same
 non-empty realm; the owner's standing; and the approval with team access at the
@@ -434,11 +435,15 @@ registered generation. Only then does it check the selected resource, so a membe
 without that authority gets the same `denied` for a selected and an unselected ID. The
 worker reads with the reader's own connection; the owner's account answers no request
 made for a reader. A reader sees only what their own upstream account returns, and never
-another reader or the owner's connection.
+another reader or the owner's connection. The owner's standing is checked as the
+reader's is, before the worker request, after its reply and before each frame of the
+response, so a revocation of either stops the next frame. Its directory reads are those
+of a copy turn, and its writer grant is read through the alias cache, as the reader's role
+is, so a grant held under a departed alias counts for at most `grant_cache_ttl_seconds`.
 
 [`knowledge.source.worker_unlink`](../reference/operations/knowledge.md#knowledgesourceworker_unlink)
 ends a link. A member unlinks their own; a collection administrator unlinks any reader's
-by naming their sign-in subject, which ends that reader's team reads without changing the
+by naming their sign-in subject or a verified alias of it, which ends that reader's team reads without changing the
 approval, whose every write moves its generation and so ends every registration on the
 profile. The caller check runs again after the source read, and the link is written
 inactive in an authority transaction as above. It answers `ok` once the reader holds no
@@ -451,7 +456,8 @@ unlinks or is unlinked, loses the viewer role, is deactivated, or has a token re
 the operator revokes or changes the reader's connection record, which the worker refuses
 or Loom's generation check refuses; the reader's upstream access ends, which the worker
 answers `denied`; the owner loses standing; the administrator turns team access off or
-revokes the approval; the source is removed. A SCIM deletion of the reader removes their
+revokes the approval; the source is removed; the operator turns
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` off. A SCIM deletion of the reader removes their
 accounts and links in every namespace, and one of the owner removes the registration
 ([Worker account stores](#worker-account-stores)).
 

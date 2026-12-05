@@ -1469,9 +1469,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     until owner erasure deletes the registration. So the operator turns the setting on
     only once every replica runs N; it is off by default, so the rollout itself writes no
     team source or link. Whatever the setting, N's `knowledge.source.worker_unlink`
-    unlinks a reader and N's live read makes every check. Before a rollback to N-1, remove
-    every team source with N or accept the gap above while N-1 serves; turning the setting
-    off stops new team sources and links but not reads of those that exist.
+    unlinks a reader. With the setting off, N serves no team read either, so turning it off
+    stops every team read on N replicas at its next check. Before a rollback to N-1, remove
+    every team source with N or accept the gap above while N-1 serves.
     `tests/unit/test_mcp_worker_setup_link.py`,
     `tests/unit/test_mcp_worker_setup_register.py` and
     `tests/unit/test_mcp_worker_authority.py` check N's side, and the mixed-version gate

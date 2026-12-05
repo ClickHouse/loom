@@ -247,8 +247,8 @@ class WorkerLinkOutput(BaseModel):
         description=(
             "`ok`: the caller reads the source live through that account; `denied`: the"
             " caller, the source or the account cannot be linked here; `overloaded`: a"
-            " writer holds a row it reads, so retry; `unavailable`: the deployment serves"
-            " no team reads."
+            " writer holds a row it reads, so retry; `unavailable`: the deployment has no"
+            " source workers or serves no team reads."
         )
     )
     link_generation: _Generation | None = Field(

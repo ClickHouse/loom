@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
+from server.auth import aliases
 from server.auth.context import current_auth
 from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
@@ -240,10 +241,15 @@ async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> str:
     """The reader whose link the caller may remove: the caller themselves, a member, or the
     named reader when the caller administers the collection."""
     subject = await require_worker_member(auth, input.org, input.namespace)
-    if input.reader is None or input.reader == subject:
+    if input.reader is None:
+        return subject
+    # Links are keyed by the canonical sign-in subject; a verified alias spelling names
+    # the same reader.
+    reader = await aliases.canonical_subject(input.org, input.reader)
+    if reader == subject:
         return subject
     await require_worker_setup_admin(auth, input.org, input.namespace)
-    return input.reader
+    return reader
 
 
 async def _unlink_on(

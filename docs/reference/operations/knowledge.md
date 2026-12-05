@@ -1092,7 +1092,7 @@ Link the caller's own enrolled worker account to a collection's team worker sour
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: the caller reads the source live through that account; `denied`: the caller, the source or the account cannot be linked here; `overloaded`: a writer holds a row it reads, so retry; `unavailable`: the deployment serves no team reads. |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: the caller reads the source live through that account; `denied`: the caller, the source or the account cannot be linked here; `overloaded`: a writer holds a row it reads, so retry; `unavailable`: the deployment has no source workers… |
 | `link_generation` | `str \| None` | Exact decimal generation of the link when `status` is `ok`. |
 
 ## `knowledge.source.worker_preview`

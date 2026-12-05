@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
@@ -31,7 +31,7 @@ from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, WorkerSourceHistory
 from server.knowledge.store import pg_mcp_worker_readers as readers
 from server.knowledge.store.pg_mcp_worker_approvals import LIVE, SNAPSHOT, WorkerApproval
-from server.knowledge.store.pg_mcp_worker_enrollment import AccountState
+from server.knowledge.store.pg_mcp_worker_enrollment import AccountState, WriteOrigin
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -107,7 +107,12 @@ class _Links:
         self.writes.append("set")
         current = self.rows.get(key.parameters())
         if (current is None) != (expected_link_generation == 0) or (
-            current is not None and current[0].link_generation != expected_link_generation
+            current is not None
+            and (
+                current[0].link_generation != expected_link_generation
+                # `_REPLACE` never moves a link back to an older selection.
+                or current[0].selection_generation > fields["selection_generation"]
+            )
         ):
             return None
         link = readers.Link(
@@ -169,6 +174,14 @@ class _Team:
         monkeypatch.setattr(m.readers, "current_on", self.links.current_on)
         monkeypatch.setattr(m.readers, "set_on", self.links.set_on)
         monkeypatch.setattr(m.readers, "revoke_on", self.links.revoke_on)
+        # A verified alias spelling of a reader folds onto their canonical subject.
+        self.spellings = {"bob@example.test": "bob"}
+        monkeypatch.setattr(m.aliases, "canonical_subject", self._canonical)
+
+    async def _canonical(self, org: str, subject: str) -> str:
+        assert org == "org"
+        self.events.append("canonical")
+        return self.spellings.get(subject, subject)
 
     async def _member(self, auth, org, namespace) -> str:
         assert auth is self.auth and (org, namespace) == ("org", "team")
@@ -229,11 +242,20 @@ class _Team:
             "name": "handbook",
             "connection_id": str(_BOB_CONNECTION),
         }
-        return await link_module.handle_worker_link(WorkerLinkInput(**(body | fields)))
+        # The request's own auth context, which the written row's actor comes from.
+        set_current_auth(self.auth)
+        try:
+            return await link_module.handle_worker_link(WorkerLinkInput(**(body | fields)))
+        finally:
+            set_current_auth(None)
 
     async def unlink(self, **fields: Any):
         body = {"org": "org", "namespace": "team", "name": "handbook"}
-        return await link_module.handle_worker_unlink(WorkerUnlinkInput(**(body | fields)))
+        set_current_auth(self.auth)
+        try:
+            return await link_module.handle_worker_unlink(WorkerUnlinkInput(**(body | fields)))
+        finally:
+            set_current_auth(None)
 
 
 @pytest.fixture
@@ -248,7 +270,7 @@ async def test_a_member_links_their_own_account_at_the_sources_selection(team) -
     link = team.link_of()
     assert link == readers.Link(1, _BOB_CONNECTION, 5, int(result.link_generation), True)
     _, origin = team.links.rows[("org", "team", _SOURCE, "bob")]
-    assert (origin.agent, origin.session_id) == ("assistant", "session")
+    assert origin == WriteOrigin("assistant", "session", "human:bob", "asserted")
     assert team.events == [
         "member",
         "source",
@@ -478,10 +500,50 @@ async def test_an_administrator_unlinks_any_reader_and_a_member_cannot(team) -> 
     team.events.clear()
     assert (await team.unlink(reader="bob")).status == "ok"
     assert not team.link_of().active
-    assert team.events == ["member", "admin", "source", "member", "admin", "transaction"]
+    assert team.events == [
+        "member",
+        "canonical",
+        "admin",
+        "source",
+        "member",
+        "canonical",
+        "admin",
+        "transaction",
+    ]
     assert "approval" not in team.events
+    # The unlinking administrator is the row's last writer.
     _, origin = team.links.rows[("org", "team", _SOURCE, "bob")]
-    assert origin.agent == "assistant"
+    assert origin == WriteOrigin("assistant", "session", "human:dana", "asserted")
+
+
+@pytest.mark.asyncio
+async def test_an_administrator_unlinks_a_reader_named_by_a_verified_alias(team) -> None:
+    await team.link()
+    team.subject, team.auth, team.admin = "dana", _auth("dana", Role.ADMIN), True
+    team.events.clear()
+    assert (await team.unlink(reader="bob@example.test")).status == "ok"
+    assert not team.link_of().active
+    assert team.events.count("canonical") == 2
+    # A reader naming themselves by an alias needs no administrator.
+    team.subject, team.auth, team.admin = "bob", _auth(), False
+    assert (await team.link()).status == "ok"
+    team.events.clear()
+    assert (await team.unlink(reader="bob@example.test")).status == "ok"
+    assert not team.link_of().active and "admin" not in team.events
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_an_older_selection_than_the_stored_one_answers_overloaded(
+    team,
+) -> None:
+    # A link row a later read of the source wrote at a newer selection: the store never
+    # moves it back, so the write lands nothing.
+    team.links.rows[("org", "team", _SOURCE, "bob")] = (
+        readers.Link(2, _BOB_CONNECTION, 5, 41, True),
+        None,
+    )
+    assert (await team.link()).status == "overloaded"
+    assert team.link_of() == readers.Link(2, _BOB_CONNECTION, 5, 41, True)
 
 
 @pytest.mark.asyncio
@@ -537,3 +599,39 @@ def test_an_unlink_names_a_reader_or_the_caller() -> None:
         WorkerUnlinkInput(**body, reader="")
     with pytest.raises(ValueError):
         WorkerLinkInput(**body, connection_id="not-a-uuid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("active", "role", "stands"),
+    [
+        (True, Role.WRITER, True),
+        (True, Role.ADMIN, True),
+        (True, Role.VIEWER, False),
+        (True, None, False),
+        (False, Role.WRITER, False),
+    ],
+)
+async def test_a_team_read_needs_the_owners_directory_standing_and_writer_grant(
+    monkeypatch, active, role, stands
+) -> None:
+    from server.knowledge.app import connected_accounts, mcp_worker_pg_directory
+
+    async def standing(org, subject, since) -> None:
+        assert (org, subject) == ("org", "alice")
+        if not active:
+            raise connected_accounts.OwnerUnavailable()
+
+    grants = AsyncMock(return_value=role)
+    evicted = Mock()
+    monkeypatch.setattr(connected_accounts, "_standing", standing)
+    monkeypatch.setattr(connected_accounts.authz, "grant_role_for", grants)
+    monkeypatch.setattr(connected_accounts.aliases, "invalidate", evicted)
+    assert await connected_accounts.team_owner_standing(_source()) is stands
+    assert grants.await_count == (1 if active else 0)
+    # Read at every check of a live read, it leaves the alias cache alone.
+    evicted.assert_not_called()
+    # It is the check the live directory makes of the owner.
+    routes = Mock(spec=WorkerRoutes)
+    directory = mcp_worker_pg_directory.live_directory(routes)
+    assert directory.owner_standing is connected_accounts.team_owner_standing

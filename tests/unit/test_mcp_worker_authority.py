@@ -30,6 +30,16 @@ from server.knowledge.domain.sources import (
 
 class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        from unittest.mock import patch
+
+        from server.knowledge.app import mcp_worker_authority
+
+        # The deployment serves team reads, as the team cases below need.
+        team_reads = patch.object(
+            mcp_worker_authority.settings, "knowledge_source_worker_team_reads_enabled", True
+        )
+        team_reads.start()
+        self.addCleanup(team_reads.stop)
         self.request = RequestedResource("org", "collection", "documents", "urn:exact:Résumé")
         self.standing: ReaderStanding | None = ReaderStanding("alice")
         worker = uuid4()
@@ -349,6 +359,21 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
                     await self._authority().resolve()
         self.assertEqual(self.approval_reads, [])
+
+    async def test_team_reads_stop_while_the_deployment_serves_none(self) -> None:
+        from unittest.mock import patch
+
+        from server.knowledge.app import mcp_worker_authority
+
+        self.standing = ReaderStanding("bob")
+        settings = mcp_worker_authority.settings
+        with patch.object(settings, "knowledge_source_worker_team_reads_enabled", False):
+            with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                await self._authority().resolve()
+            self.assertEqual((self.connection_reads, self.owner_standing_reads), ([], []))
+            # The owner's own read does not depend on it.
+            self.standing = ReaderStanding("alice")
+            self.assertEqual((await self._authority().resolve()).requester, "alice")
 
     async def test_team_needs_an_exact_current_source_enrollment(self) -> None:
         self.standing = ReaderStanding("bob")
