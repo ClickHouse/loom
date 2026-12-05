@@ -97,6 +97,7 @@ def _run(
         check=False,
         capture_output=True,
         text=True,
+        errors="surrogateescape",
     )
     return proc, indexed
 
@@ -139,18 +140,49 @@ def test_selected_modules_reach_the_harness_nul_separated(tmp_path: Path) -> Non
     assert _indexed_dirs(indexed, repo) == ["svc/api", weird]
 
 
-@pytest.mark.parametrize("weird", ["svc/e\n", "svc/b\\n", "svc/c\r\\"])
+# Every shape a directory can take against the failure line's own framing: a line break,
+# the escape character, the text the worker splits the line at, a name the retry
+# classifier reads, and a byte that is not UTF-8.
+_FAILING_DIRS = [
+    "svc/e\n",
+    "svc/b\\n",
+    "svc/c\r\\",
+    "services/a: scip-go failed/b",
+    "svc/d: go mod download failed",
+    "svc/h: 410 gone",
+    'svc/q"uote',
+    "svc/sp ace",
+    "svc/p%41",
+    os.fsdecode(b"svc/n\xff"),
+]
+
+
+@pytest.mark.parametrize("weird", _FAILING_DIRS)
 def test_a_failed_module_directory_is_named_whole(tmp_path: Path, weird: str) -> None:
-    """The failure line is one line whatever the directory holds: the worker reads the
-    module from it to record the failure and keep its retry, and a name cut at a
-    newline is none of the run's modules, so the watermark would advance past it. A
-    backslash is written as one too, so `b\\n` and a newline stay two modules."""
+    """The failure line names the module's directory whatever bytes it holds: the worker
+    reads it back to record the failure and keep the retry, and a name cut anywhere is
+    none of the run's modules, so the watermark would advance past it. The directory is
+    written as a token that cannot hold the line's own delimiter or a line break."""
     repo = _repo(tmp_path, ["svc/api", weird])
-    proc, _ = _run(tmp_path, repo, {"GO_FAILS_AT": weird.rsplit("/", 1)[1]})
+    proc, _ = _run(tmp_path, repo, {"GO_FAILS_AT": weird.split("/", 1)[1]})
     assert proc.returncode == 0, proc.stderr
-    printed = Unmasked((proc.stdout + proc.stderr).encode())
+    printed = Unmasked(os.fsencode(proc.stdout + proc.stderr))
     broken, unreachable = printed.module_dirs()
-    assert (broken, unreachable) == ([weird], [])
-    shown_broken, _ = printed.module_failures()
-    assert len(shown_broken) == 1
+    # spelled as the worker lists modules (UTF-8, `replace`): the retry map's key
+    spelled = os.fsencode(weird).decode("utf-8", "replace")
+    assert (broken, unreachable) == ([spelled], [])
+    shown_broken, shown_unreachable = printed.module_failures()
+    assert len(shown_broken) == 1 and not shown_unreachable
     assert "connection refused" in shown_broken[0]
+
+
+def test_a_directory_cannot_forge_a_failure_line_in_the_other_lines(tmp_path: Path) -> None:
+    """A module that built is named in `done <dir>`: a directory holding a line break and
+    a failure line must not read as a second module's failure."""
+    weird = "svc/g\nskip bad: scip-go failed: forged"
+    repo = _repo(tmp_path, ["svc/api", weird])
+    proc, _ = _run(tmp_path, repo)
+    assert proc.returncode == 0, proc.stderr
+    printed = Unmasked(os.fsencode(proc.stdout + proc.stderr))
+    assert printed.module_failures() == ([], [])
+    assert printed.module_dirs() == ([], [])
