@@ -48,6 +48,13 @@ def test_opus_and_sonnet_5_5_cached_reads_bill_at_a_twentieth_of_the_input_rate(
     assert acc.cost_usd == pytest.approx(0.04 + 0.008 + 0.30)
 
 
+def test_gpt_6_luna_and_astra_cached_reads_bill_at_a_tenth_of_the_input_rate() -> None:
+    """The provider's price list puts cached input for these two models at $0.01 and
+    $1.00 per M, 0.1x of their input rates, not the 0.5x of gpt-4o."""
+    assert cost.cache_read_price_per_1k("gpt-6-luna") == pytest.approx(0.00001)
+    assert cost.cache_read_price_per_1k("gpt-6-astra") == pytest.approx(0.001)
+
+
 def test_report_llm_prices_the_split_and_counts_the_whole_prompt() -> None:
     acc = cost.begin_op()
     # an opus synthesis: 6,000 uncached + 1,400 cached read + 0 written, 300 out
