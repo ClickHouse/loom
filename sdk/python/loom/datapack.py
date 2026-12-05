@@ -45,7 +45,7 @@ class Datapack:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = None,
         pacing: bool = True,
         coalesce_sets: bool = True,
         ratelimit_max_wait_s: float | None = None,
