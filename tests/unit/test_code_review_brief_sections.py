@@ -1399,8 +1399,8 @@ def test_impact_maps_a_merged_prs_added_files_only_on_its_reversed_diff() -> Non
 async def test_a_registration_reads_the_history_of_its_own_file() -> None:
     """`DB::REGISTER_FUNCTION` is every registration's name: read alone it resolves to
     another file's definition, whose revert would mark the PR's registration as a
-    regression. The record is read as `path:name`, and one of another file's definition
-    is `unknown`."""
+    regression. The record is read as `path:name`, and one of another file's definition is
+    `unknown`."""
     asked: list[str] = []
     own = {"Layout": "src/(group)/layout.tsx"}  # a bare name that resolves to its own file
 

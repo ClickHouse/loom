@@ -884,8 +884,8 @@ HISTORY_NAME_MAX = 300
 
 
 def _history_name(name: str, path: str) -> str:
-    """`path:name` when that form parses back to them and fits the op's name bound, else
-    the bare name."""
+    """`path:name` when that form parses back to them and fits the op's name bound, else the
+    bare name."""
     form = f"{path}:{name}"
     carried = len(form) <= HISTORY_NAME_MAX and _parse_file_symbol(form) == (path, name)
     return form if carried else name
@@ -894,10 +894,10 @@ def _history_name(name: str, path: str) -> str:
 async def _history_section(
     call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
 ) -> dict[str, Any]:
-    """The regression record of each touched definition, `defs` as (qualified name,
-    path). A name many files define, such as a C++ registration's, alone reads one of
-    their records, so it is read as `path:name` (`_history_name`). A record whose
-    `symbol.path` is another file is `unknown`."""
+    """The regression record of each touched definition, `defs` as (qualified name, path).
+    A name many files define, such as a C++ registration's, alone reads one of their
+    records, so it is read as `path:name` (`_history_name`). A record whose `symbol.path`
+    is another file is `unknown`."""
     if not defs:
         return section(EMPTY, verdict="no_symbols", epistemic="lower_bound")
     results = await asyncio.gather(

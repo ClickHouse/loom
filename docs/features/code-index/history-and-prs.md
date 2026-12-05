@@ -200,8 +200,8 @@ every changed file, the touched functions with their callers and fan-in, the tes
 cover them, and what reviewers said. The `history` section reads each touched function's
 record by its file and name (`path:name`), so a name many files define, such as a C++
 `REGISTER_FUNCTION`, reads the record of the PR's own definition. A path or name the
-`path:symbol` form does not parse, such as a path without an extension or with `[`, or
-a name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
+`path:symbol` form does not parse, such as a path without an extension or with `[`, or a
+name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
 op's 300-character name bound; a record of another file's definition is `unknown`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
