@@ -74,6 +74,8 @@ POLICY = {
     "enabled": False,
     "mode": "shadow",
 }
+HOME = "the team lead lives at 12 Main Street"
+PIN = "the badge PIN of the release manager is 4711"
 # A created namespace's own rows, each compared field for field but for its org and name.
 CARRIED = ("namespace_types", "namespace_policies", "namespace_guides")
 
@@ -130,13 +132,16 @@ class _Api:
     def __init__(self, url: str, token: str, org: str) -> None:
         self.url, self.token, self.org = url, token, org
 
-    def op(self, name: str, **body: Any) -> dict[str, Any]:
-        r = httpx.post(
+    def post(self, name: str, **body: Any) -> httpx.Response:
+        return httpx.post(
             f"{self.url}/v1/{name}",
             json={"org": self.org, **body},
             headers={"Authorization": f"Bearer {self.token}"},
             timeout=60,
         )
+
+    def op(self, name: str, **body: Any) -> dict[str, Any]:
+        r = self.post(name, **body)
         assert r.status_code == 200, (name, r.text)
         out: dict[str, Any] = r.json()
         return out
@@ -191,6 +196,10 @@ async def _seed_source(ch: Any, src: _Api) -> None:
     for key in KEYS:
         src.set("team", key, f"the team's {key} rule")
     src.set("team", "vault", "the vault code is SECRET-123")
+    # Deleted on the source, which refuses the value since: a namespace's row, and an end
+    # user's of the namespace the target's team merges.
+    src.set("team", "home", HOME)
+    src.op("memory.delete", namespace="team", agent="a", memory_key="home")
     src.op("blacklist.add", namespace="team", pattern="SECRET-", reason="no vault codes")
     src.op(
         "knowledge.add",
@@ -251,6 +260,8 @@ async def _seed_source(ch: Any, src: _Api) -> None:
         sensitivity="low",
     )
     src.set("notes", KEYS[0], "the notes' own deploy rule")  # a key the target's team holds
+    src.op("memory.set", namespace="notes", agent="a", user_id="u7", memory_key="pin", value=PIN)
+    src.op("memory.delete", namespace="notes", agent="a", user_id="u7", memory_key="pin")
     # One key in two sessions, values far apart so the source's admission marks neither,
     # and a key the target's team holds in another session.
     for key, session, at, value in (
@@ -339,6 +350,10 @@ async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
         "carried": [
             await rows(f"SELECT count() FROM loom.{t} WHERE org = {{org:String}}") for t in CARRIED
         ],
+        "deletion_refusals": await rows(  # a duplicate row would show
+            "SELECT namespace, scope_kind, scope_value, user_id, kind, units, actor "
+            "FROM loom.memory_refusals WHERE org = {org:String}"
+        ),
     }
 
 
@@ -594,6 +609,18 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     assert await _state(ch, dst) == state
     assert [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})] == landed
     dst.set("team", "token", TOKEN)  # the target's owners are not refused by the source
+    # The source's deletions hold there: the namespace's in the one it created, the end
+    # user's for that user only in the one it merged into.
+    assert receipt["counts"][f"{dst_org}/team-legacy"]["deletion_refusals"] > 0
+    assert receipt["counts"][f"{dst_org}/team"]["deletion_refusals"] > 0
+    for ns, user, value in (("team-legacy", "-", HOME), ("team", "u7", PIN)):
+        r = dst.post(
+            "memory.set", namespace=ns, agent="b", user_id=user, memory_key="k", value=value
+        )
+        assert r.status_code == 422 and "forgotten" in r.text, r.text
+    dst.op("memory.set", namespace="team", agent="b", memory_key="k", value=PIN)
+    assert {r[1] for r in state["deletion_refusals"]} == {"identity"}
+    assert {r[6] for r in state["deletion_refusals"]} == {"process:cli:instance"}
 
 
 async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(

@@ -8,16 +8,16 @@ run, with their settings. To move a whole deployment onto new hosts, see
 
 ## What moves
 
-| Moves                                                                                       | Stays behind                                                                                                                                                                                                            |
-| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Memory namespaces, with their settings, per-type settings, policies and guide               | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                            |
-| Password accounts, with their argon2id hash, so the person signs in with their old password | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                         |
-| Live grants, under the mapped subjects, with the import as `granted_by`                     | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                                                                   |
-| Blacklist entries, before any content, each on the created namespaces it reaches            | Conversations, session briefs, tasks, promoted shared memories and records: the manifest counts them                                                                                                                    |
-|                                                                                             | Working memory blocks, memory evidence, extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas and memory webhooks: the manifest counts them for the owners to set up again |
-| Live memories with their validity, plus `created_at` and attestation in a created namespace | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                       |
-| Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents   |
-|                                                                                             | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                              |
+| Moves                                                                                       | Stays behind                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Memory namespaces, with their settings, per-type settings, policies and guide               | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                                                 |
+| Password accounts, with their argon2id hash, so the person signs in with their old password | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                              |
+| Live grants, under the mapped subjects, with the import as `granted_by`                     | Pending join requests, revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                                                                                        |
+| Blacklist entries, before any content, each on the created namespaces it reaches            | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence, working memory blocks, memory links and category assignments: the manifest counts them per namespace                                               |
+| Deletion refusals, after the content, so the target refuses what the source deleted         | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas and dataset approvals: the manifest counts them per namespace for the owners to set up again |
+| Live memories with their validity, plus `created_at` and attestation in a created namespace | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                            |
+| Documents with their originals, embedded again by the target's embedder                     | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                        |
+|                                                                                             | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                   |
 
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
@@ -157,6 +157,14 @@ subjects: # "<org>/<subject>": rule
   publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
   the receipt counts its entries as `memories_publication_pending`, as admission's
   answer for each is lost.
+- **Deletion refusals.** The source's record of the values its users and erasures
+  deleted (fingerprints, no text) lands once a namespace's memories and documents have,
+  so the target refuses a later write of such a value as the source does
+  (`forgotten`). A namespace's refusals, and those of its users there, land with it
+  under the mapped user; a user erasure's apply to the mapped user across the target
+  org. A dropped user's do not land. A merge stores its users' refusals but not a
+  namespace erasure's: the target namespace is not the source's to refuse for. A
+  source row that a later deletion's fingerprint matches lands as the source served it.
 - **Documents.** A document whose `source_uri` the target namespace holds or has held is
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a

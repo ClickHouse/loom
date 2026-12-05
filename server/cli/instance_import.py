@@ -4,10 +4,10 @@ The plan (`instance_plan`) is computed against the target as it is now and refus
 has problems; `--apply` takes the digest the dry run printed and refuses a plan that has
 changed since, or a different bundle. Each namespace the plan lands is one landing: an
 `instance.import` audit row (`instance.import.merge` for a merge) naming its source before
-its first row, and an `instance.import.done` row once its grants, memories and documents
-are written. A rerun skips a finished landing whole, so nothing the target's owners
-changed since comes back; an unfinished one resumes, writing nothing the target holds in
-any state.
+its first row, and an `instance.import.done` row once its grants, memories, documents and
+the source's deletion refusals are written. A rerun skips a finished landing whole, so
+nothing the target's owners changed since comes back; an unfinished one resumes, writing
+nothing the target holds in any state.
 
 A created namespace receives its memories as a restore does (every column,
 `source_class=imported`, the importing command as `actor`); a merged one through
@@ -32,7 +32,7 @@ from itertools import batched
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError
-from server.cli.instance_export import PG_PAGE, revoked_among, stream_rows
+from server.cli.instance_export import PG_PAGE, REFUSAL_COLUMNS, revoked_among, stream_rows
 from server.cli.instance_plan import (
     MapFile,
     NsDecision,
@@ -1129,6 +1129,112 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
             run.count(d, "memories_not_admitted", declined)
 
 
+def _deletion_refusal(
+    run: _Run, firsts: Mapping[str, NsDecision], r: Mapping[str, Any]
+) -> tuple[NsDecision, dict[str, Any]] | None:
+    """Source refusal `r` where the writes it refuses on the source now land, and the
+    landing it is counted under; None when none of this run's landings takes it. One of a
+    namespace and its users lands with the namespace, under the mapped user, and a user's
+    org-wide one in the target org under the mapped user (counted with its namespace's
+    landing, else the org's first): a dropped user's do not land. A merge stores its users'
+    own, not a namespace erasure's: the target namespace is not the source's to refuse for."""
+    org, kind = str(r["org"]), str(r["scope_kind"])
+    org_wide = kind == "user_id"
+    d = run.by_source.get((org, str(r["namespace" if org_wide else "scope_value"])))
+    if org_wide and d is None:
+        d = firsts.get(org)
+    if d is None or (kind == "namespace" and d.action == "merge"):
+        return None
+    user = run.user_id(org, str(r["user_id"]))
+    scope = run.user_id(org, str(r["scope_value"])) if org_wide else d.target
+    if scope is None or (user is None and kind != "namespace" and not org_wide):
+        return None
+    row = {c: r[c] for c in REFUSAL_COLUMNS}
+    row |= {"org": d.target_org, "namespace": d.target, "user_id": user or "-"}
+    row |= {"scope_value": scope, "actor": run.actor, "source_class": "imported"}
+    return d, row
+
+
+async def _deletion_refusals(run: _Run) -> None:
+    """The source's deletion refusals (`_deletion_refusal`), written once the content is:
+    a source row a later deletion's fingerprint matches lands as the source served it,
+    and every write after the import is refused as on the source. A refusal the target
+    holds is not written again."""
+    firsts: dict[str, NsDecision] = {}
+    for (org, _), d in run.by_source.items():
+        firsts.setdefault(org, d)
+    taken = (_deletion_refusal(run, firsts, r) for r in run.bundle.records("memory_refusals"))
+    for part in batched((t for t in taken if t is not None), _BATCH):
+        by_org: dict[str, dict[tuple[str, ...], tuple[NsDecision, dict[str, Any]]]] = {}
+        for d, row in part:
+            by_org.setdefault(d.target_org, {})[_refusal_key(row)] = (d, row)
+        for org, rows in by_org.items():
+            held = await _held_refusals(run.ch, org, list(rows))
+            new = [v for k, v in rows.items() if k not in held]
+            await _write_refusals(run.ch, [row for _, row in new])
+            for d, _ in new:
+                run.count(d, "deletion_refusals")
+
+
+def _refusal_key(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """A refusal's identity in its org: the Postgres table's key less the org."""
+    return tuple(
+        str(row[c]) for c in ("scope_kind", "scope_value", "user_id", "kind", "units", "digest")
+    )
+
+
+async def _held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
+    """Those of `keys` org `org` holds, on the memory authority."""
+    from server.core import pg
+    from server.core.ch_params import chunks
+
+    if pg.enabled():
+        async with pg.connection() as conn:
+            rows = await conn.fetch(
+                "SELECT scope_kind, scope_value, user_id, kind, units, digest "
+                "FROM loom.memory_refusals WHERE org = $1 AND "
+                "(scope_kind, scope_value, user_id, kind, units, digest) IN (SELECT * FROM "
+                "unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], "
+                "$7::text[]))",
+                org,
+                *([k[i] for k in keys] for i in range(4)),
+                [int(k[4]) for k in keys],
+                [k[5] for k in keys],
+            )
+        return {_refusal_key(r) for r in rows}
+    held: set[tuple[str, ...]] = set()
+    typed = [(*k[:4], int(k[4]), k[5]) for k in keys]
+    for part in chunks(typed):
+        for r in await ch.query_all(
+            "SELECT scope_kind, scope_value, user_id, kind, units, toString(digest) AS digest "
+            "FROM loom.memory_refusals WHERE org = {org:String} AND "
+            "(scope_kind, scope_value, user_id, kind, units, digest) IN "
+            "{keys:Array(Tuple(String,String,String,String,UInt32,FixedString(64)))}",
+            params={"org": org, "keys": part},
+        ):
+            held.add(_refusal_key(r))
+    return held
+
+
+async def _write_refusals(ch: Any, rows: list[dict[str, Any]]) -> None:
+    from server.core import pg
+    from server.memory.store import refusals as consent
+
+    if not rows:
+        return
+    if pg.enabled():
+        for row in rows:
+            row["created_at"] = as_aware_utc(datetime.fromisoformat(str(row["created_at"])))
+        async with pg.transaction() as conn:
+            await consent.insert_postgres(conn, rows)
+        return
+    await ch.insert(
+        "loom.memory_refusals",
+        await _typed(ch, "memory_refusals", rows),
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
+
+
 async def _documents(run: _Run) -> None:
     """Each document through `knowledge.upsert`, with its original: chunked and embedded
     by the target's embedder. A source_uri the target namespace serves or has served is
@@ -1204,6 +1310,7 @@ async def apply(
         await _links(run)
     await _memories(run)
     await _documents(run)
+    await _deletion_refusals(run)
     content = carried(bundle)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
         if (d.source_org, d.source) in content:

@@ -4,6 +4,7 @@ lands a source name or subject on someone else's."""
 from __future__ import annotations
 
 import gzip
+import re
 import stat
 import uuid
 from datetime import UTC, datetime
@@ -913,6 +914,184 @@ def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> Non
         {"sync": SYNC_WORKER_ACTOR, "orgs": ["o"]},
     )
     assert [r["source_uri"] for r in stays] == ["retiring.md", "synced.md"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
+    """On the production tables each count takes a namespace's live rows, never a deleted
+    one; with `--namespace`, the exported namespaces' and the org's own (namespace '')."""
+    from server.cli import instance_export as exp
+
+    # A column of each kind's rows, its value in a live row and in a deleted one (none
+    # for ontology entries, which have no deleted state).
+    marks = {
+        "tasks": ("is_deleted", "0", "1"),
+        "memory_webhooks": ("is_deleted", "0", "1"),
+        "extraction_policies": ("deleted", "0", "1"),
+        "namespace_ontology": ("name", "'x'", ""),
+        "dataset_approvals": ("approved_at", "now64(3)", "NULL"),
+    }
+
+    def create(name: str) -> str:  # an empty embedding fits no Quantized column's size
+        return re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(name))
+
+    setup = [create(t) for t in ("code_repos", "knowledge_sources", "documents")]
+    counted = [k for k in exp._LEFT_BEHIND if not k[0].startswith("documents_")]
+    for kind, table, _ in counted:
+        name = table.removesuffix(" FINAL")
+        setup.append(create(name.removeprefix("loom.")))
+        col, live, dead = marks.get(kind, ("tombstoned_at", "NULL", "now()"))
+        rows = [("n", live), ("other", live)] + ([("gone", dead)] if dead else [])
+        if kind == "extraction_policies":
+            rows.append(("", live))  # the org's own
+        # A task's key is its inbox, not its namespace.
+        extra = ", inbox" if kind == "tasks" else ""
+        values = ", ".join(
+            f"('o', '{ns}', {v}" + (f", '{ns}'" if extra else "") + ")" for ns, v in rows
+        )
+        setup.append(f"INSERT INTO {name} (org, namespace, {col}{extra}) VALUES {values}")
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+    def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
+        return [(r["kind"], r["namespace"], int(r["n"])) for r in left[str(only)]["rows"]]
+
+    left = {str(o): await exp._left_behind(Local(), ["o"], o) for o in (None, {"o": ["n"]})}
+    own = [("extraction_policies", "", 1)]
+    assert got(None) == sorted(
+        own + [(k, ns, 1) for k, _, _ in counted for ns in ("n", "other")]
+    ), got(None)
+    assert got({"o": ["n"]}) == sorted(own + [(k, "n", 1) for k, _, _ in counted])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_deletion_refusals_an_export_carries_and_the_import_finds_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The export takes every refusal a write into an exported namespace checks: the
+    namespace's, its users' there and its org's user erasures, none of another namespace
+    or org. The import reads back which of them the target holds."""
+    from server.cli import instance_export as exp
+    from server.cli import instance_import as imp
+    from server.core import pg
+
+    def refusal(org: str, ns: str, user: str, kind: str, value: str, digest: str) -> str:
+        return (
+            "INSERT INTO loom.memory_refusals (org, namespace, user_id, scope_kind, "
+            f"scope_value, actor, kind, units, digest) VALUES ('{org}', '{ns}', '{user}', "
+            f"'{kind}', '{value}', 'human:a', 'literal', 3, '{digest * 64}')"
+        )
+
+    setup = [
+        ddl("memory_refusals"),
+        refusal("o", "team", "u7", "identity", "team", "a"),
+        refusal("o", "team", "-", "namespace", "team", "b"),
+        refusal("o", "notes", "u7", "user_id", "u7", "c"),  # erased across the org
+        refusal("o", "other", "-", "identity", "other", "d"),
+        refusal("p", "team", "-", "identity", "team", "e"),
+    ]
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in run(setup, sql, params):
+            yield r
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(exp, "stream_rows", stream_rows)
+    w = BundleWriter(tmp_path / "b")
+    await exp._deletion_refusals(w, None, {"o": ["team"]})
+    w.finish({"source": {"deployment_id": SOURCE}})
+    got = list(Bundle.open(tmp_path / "b").records("memory_refusals"))
+    assert sorted((r["scope_kind"], r["scope_value"], r["digest"][0]) for r in got) == [
+        ("identity", "team", "a"),
+        ("namespace", "team", "b"),
+        ("user_id", "u7", "c"),
+    ]
+    assert set(got[0]) == set(exp.REFUSAL_COLUMNS)
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+    held = imp._refusal_key(got[0])
+    other = (*held[:5], "f" * 64)
+    assert await imp._held_refusals(Local(), "o", [held, other]) == {held}
+
+
+def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
+    """A namespace's refusals land with it under the mapped user, a user erasure's in the
+    target org; a dropped user's do not, nor, in a merge, a namespace erasure's."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.cli.instance_export import REFUSAL_COLUMNS
+
+    team = NsDecision("o", "team", "t", "team-legacy", "create")
+    notes = NsDecision("o", "notes", "t", "team", "merge")
+    users = {"u7": "v7", "gone": None}
+    run: Any = SimpleNamespace(
+        by_source={("o", "team"): team, ("o", "notes"): notes},
+        user_id=lambda org, u: users.get(u, u),
+        actor="process:cli:instance",
+    )
+    firsts = {"o": team}
+
+    def refusal(ns: str, user: str, kind: str, value: str) -> dict[str, Any]:
+        r = dict.fromkeys(REFUSAL_COLUMNS, "")
+        return (
+            r
+            | {"org": "o", "namespace": ns, "user_id": user, "scope_kind": kind}
+            | {
+                "scope_value": value,
+                "actor": "human:a",
+                "source_class": "derived",
+            }
+        )
+
+    def lands(r: dict[str, Any]) -> tuple[str, str, str, str] | None:
+        got = imp._deletion_refusal(run, firsts, r)
+        if got is None:
+            return None
+        d, row = got
+        assert (row["org"], row["actor"], row["source_class"]) == (
+            "t",
+            "process:cli:instance",
+            "imported",
+        )
+        return d.target, row["namespace"], row["scope_value"], row["user_id"]
+
+    assert lands(refusal("team", "u7", "identity", "team")) == (
+        "team-legacy",
+        "team-legacy",
+        "team-legacy",
+        "v7",
+    )
+    assert lands(refusal("notes", "u7", "erased_identity", "notes")) == (
+        "team",
+        "team",
+        "team",
+        "v7",
+    )
+    assert lands(refusal("team", "-", "namespace", "team")) == (
+        "team-legacy",
+        "team-legacy",
+        "team-legacy",
+        "-",
+    )
+    assert lands(refusal("notes", "-", "namespace", "notes")) is None  # the target's to refuse
+    assert lands(refusal("team", "gone", "identity", "team")) is None
+    assert lands(refusal("elsewhere", "-", "identity", "elsewhere")) is None
+    # A user erasure: org-wide under the mapped user, with its namespace's landing, else
+    # the org's first.
+    assert lands(refusal("notes", "u7", "user_id", "u7")) == ("team", "team", "v7", "v7")
+    assert lands(refusal("elsewhere", "gone", "user_id", "u7")) == (
+        "team-legacy",
+        "team-legacy",
+        "v7",
+        "-",
+    )
+    assert lands(refusal("notes", "u7", "user_id", "gone")) is None
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

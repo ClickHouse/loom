@@ -446,12 +446,108 @@ async def _documents(
             )
 
 
+# A refusal row's columns, as the bundle carries them.
+REFUSAL_COLUMNS = (
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "scope_kind",
+    "scope_value",
+    "actor",
+    "source_class",
+    "kind",
+    "units",
+    "digest",
+    "created_at",
+)
+# The scopes a write into a namespace checks besides its users' org-wide ones
+# (`memory.store.refusals._CH_SCOPE`).
+_NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
+
+
+async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[str]]) -> None:
+    """Every deletion refusal a write into an exported namespace checks: those of the
+    namespace and of its users there, and the org-wide ones of a user erasure. From the
+    memory authority: Postgres stores them beside canonical memory."""
+    from server.core import pg
+    from server.core.ch_params import chunks
+
+    cols = ", ".join(REFUSAL_COLUMNS)
+    with w.section("memory_refusals") as sink:
+        for org, names in content.items():
+            if pg.enabled():
+                async with pg.transaction() as conn:
+                    async for r in conn.cursor(
+                        f"SELECT {cols} FROM loom.memory_refusals WHERE org = $1 AND "
+                        "(scope_kind = 'user_id' OR (scope_kind = ANY($2::text[]) "
+                        "AND scope_value = ANY($3::text[])))",
+                        org,
+                        list(_NAMESPACE_SCOPES),
+                        names,
+                        prefetch=PG_PAGE,
+                    ):
+                        sink.write(dict(r))
+                continue
+            p = {"org": org, "kinds": list(_NAMESPACE_SCOPES)}
+            sql = (
+                f"SELECT {cols.replace('digest', 'toString(digest) AS digest')} "
+                "FROM loom.memory_refusals WHERE org = {org:String} AND "
+            )
+            async for r in stream_rows(ch, sql + "scope_kind = 'user_id'", p):
+                sink.write(r)
+            for part in chunks(names):
+                async for r in stream_rows(
+                    ch,
+                    sql + "scope_kind IN {kinds:Array(String)} "
+                    "AND scope_value IN {names:Array(String)}",
+                    {**p, "names": part},
+                ):
+                    sink.write(r)
+
+
+# What the import does not write, counted per namespace: (kind, table, its live rows).
+_LEFT_BEHIND = (
+    # Content
+    ("conversations", "loom.conversations", "tombstoned_at IS NULL"),
+    ("session_briefs", "loom.session_briefs FINAL", "tombstoned_at IS NULL"),
+    ("tasks", "loom.tasks FINAL", "is_deleted = 0"),
+    ("shared", "loom.shared FINAL", "tombstoned_at IS NULL"),
+    ("memory_records", "loom.memory_records FINAL", "tombstoned_at IS NULL"),
+    ("memory_evidence", "loom.memory_evidence FINAL", "tombstoned_at IS NULL"),
+    ("working_memory", "loom.working_memory FINAL", "tombstoned_at IS NULL"),
+    ("memory_links", "loom.operator_edges FINAL", "tombstoned_at IS NULL"),
+    ("memory_categories", "loom.memory_categories FINAL", "tombstoned_at IS NULL"),
+    ("documents_of_end_users", "loom.documents FINAL", "superseded_at IS NULL AND user_id != '-'"),
+    (
+        "documents_of_sources",
+        "loom.documents FINAL",
+        f"superseded_at IS NULL AND user_id = '-' AND {_RESYNCED}",
+    ),
+    # Settings, for the owners to set up again
+    ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
+    ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
+    ("namespace_ontology", "loom.namespace_ontology FINAL", "true"),
+    ("profile_schemas", "loom.profile_schemas FINAL", "tombstoned_at IS NULL"),
+    ("memory_webhooks", "loom.memory_webhooks FINAL", "is_deleted = 0"),
+    ("categories", "loom.categories FINAL", "tombstoned_at IS NULL"),
+    (
+        "memory_schemas",
+        "loom.memory_schemas FINAL",
+        "tombstoned_at IS NULL AND status != 'tombstoned'",
+    ),
+    ("dataset_approvals", "loom.datasets FINAL", "approved_at IS NOT NULL"),
+)
+
+
 async def _left_behind(
     ch: Any, orgs: list[str], only: dict[str, list[str]] | None
 ) -> dict[str, Any]:
     """What the target rebuilds or its owners redo, named in the manifest for the plan: of
     the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
-    keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in names]
+    # An org's own settings (namespace '') reach each of its namespaces.
+    keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in [*names, ""]]
     p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR}
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
@@ -466,38 +562,12 @@ async def _left_behind(
         f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
     )
-    rows = await ch.query_all(
-        "SELECT 'conversations' AS kind, org, count() AS n FROM loom.conversations "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'session_briefs', org, count() FROM loom.session_briefs FINAL "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'tasks', org, count() FROM loom.tasks FINAL "
-        f"WHERE {scope} AND is_deleted = 0 GROUP BY org "
-        "UNION ALL SELECT 'shared', org, count() FROM loom.shared FINAL "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'memory_records', org, count() FROM loom.memory_records FINAL "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'documents_of_end_users', org, count() FROM loom.documents FINAL "
-        f"WHERE {scope} AND superseded_at IS NULL AND user_id != '-' GROUP BY org "
-        "UNION ALL SELECT 'documents_of_sources', org, count() FROM loom.documents FINAL "
-        f"WHERE {scope} AND superseded_at IS NULL AND user_id = '-' AND {_RESYNCED} GROUP BY org "
-        # Content and settings the import does not write, for the owners to set up again.
-        "UNION ALL SELECT 'working_memory', org, count() FROM loom.working_memory FINAL "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'memory_evidence', org, count() FROM loom.memory_evidence FINAL "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'extraction_policies', org, count() FROM loom.extraction_policies FINAL "
-        f"WHERE {scope} AND deleted = 0 GROUP BY org "
-        "UNION ALL SELECT 'conflict_allowlist', org, count() FROM loom.conflict_allowlist FINAL "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'namespace_ontology', org, count() FROM loom.namespace_ontology FINAL "
-        f"WHERE {scope} GROUP BY org "
-        "UNION ALL SELECT 'profile_schemas', org, count() FROM loom.profile_schemas FINAL "
-        f"WHERE {scope} AND tombstoned_at IS NULL GROUP BY org "
-        "UNION ALL SELECT 'memory_webhooks', org, count() FROM loom.memory_webhooks FINAL "
-        f"WHERE {scope} AND is_deleted = 0 GROUP BY org",
-        params=p,
+    legs = " UNION ALL ".join(
+        f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
+        f"WHERE {scope} AND {live} GROUP BY org, namespace"
+        for kind, table, live in _LEFT_BEHIND
     )
+    rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 
 
@@ -541,6 +611,7 @@ async def export(
     counts: Counts = {}
     users = await _memories(w, ch, content, counts)
     await _documents(w, ch, content, counts)
+    await _deletion_refusals(w, ch, content)
     # No grant of a subject the source revoked lands, and an account it revoked lands with
     # no password (`instance_import._grants`, `_land`).
     _write(w, "revoked", await _revocations(ch, _revocation_keys(rows, grants, users)))

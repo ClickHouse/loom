@@ -118,6 +118,11 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
             f"  refusals: {n} source pattern(s), each on the created namespaces above that it "
             "reaches; a merge refuses the rows it brings by them"
         )
+    if n := bundle.rows("memory_refusals"):
+        print(
+            f"  deletion refusals: {n} source row(s), each with the namespace it reaches once "
+            "its content lands; a merge stores its users' own, not a namespace erasure's"
+        )
     for section in ("service_accounts", "bots", "connected_accounts"):
         if n := bundle.rows(section):
             print(f"  {section}: {n} to set up again on the target (listed by --apply)")

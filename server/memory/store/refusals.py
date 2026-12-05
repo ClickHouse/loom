@@ -532,9 +532,14 @@ async def record_postgres(
     scope_value: str | None = None,
 ) -> None:
     policy = _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
+    for row in policy:
+        row["created_at"] = row["created_at"].replace(tzinfo=UTC)
+    await insert_postgres(conn, policy)
+
+
+async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> None:
+    """Refusal rows as they are, each with every column; one the table holds is kept."""
     if policy:
-        for row in policy:
-            row["created_at"] = row["created_at"].replace(tzinfo=UTC)
         columns = tuple(policy[0])
         placeholders = ",".join(f"${n}" for n in range(1, len(columns) + 1))
         await conn.executemany(
