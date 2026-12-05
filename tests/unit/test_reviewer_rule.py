@@ -1,0 +1,126 @@
+"""A review is decided by a person who administers the namespace, acts under their own
+name and wrote none of what they review (`server.identity.app.reviewers`)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+
+from server.auth.jwt import AuthInfo
+from server.identity.app import reviewers
+from server.memory.app import proposals
+from server.operations.base import Role
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
+
+ALICE = principal("admin", subject="Alice", service_account=False)
+ROBOT = principal("admin", subject="sa:robot")
+
+# (the reason, the caller, the actor the call names). The last three fail more than
+# one test of the rule: the reason is the first test failed.
+REFUSALS: list[tuple[str, AuthInfo | None, str]] = [
+    ("signed_out", None, "human:Alice"),
+    ("signed_out", principal("admin", subject="", service_account=False), "human:"),
+    ("service_account", ROBOT, "process:sa:robot"),
+    ("actor", ALICE, "human:bob"),
+    ("role", principal("writer", subject="Alice", service_account=False), "human:Alice"),
+    ("signed_out", None, "process:sa:robot"),
+    ("service_account", principal("writer", subject="sa:robot"), "human:Alice"),
+    ("actor", principal("writer", subject="Alice", service_account=False), "human:bob"),
+]
+REFUSAL_IDS = [
+    "no principal",
+    "no subject",
+    "service account",
+    "another actor",
+    "not an administrator",
+    "no principal, a process actor",
+    "service account, another actor, not an administrator",
+    "another actor, not an administrator",
+]
+
+
+@pytest.fixture()
+def alias_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """The gate answers from the token's role claim and the alias directory ties the
+    subject to one email. Returns, per alias read, whether it was sequential."""
+    from server.auth import aliases, authz
+    from server.core.ch import sequential_reads_active
+
+    async def admits(self: authz.CachedGate, namespace: str, role: Role) -> bool:
+        assert (self.org, namespace, role) == (ORG, NAMESPACE, Role.ADMIN)
+        return Role.ADMIN in self.auth.roles
+
+    reads: list[bool] = []
+
+    async def read_aliases(org: str, subject: str, ch: Any) -> list[str]:
+        assert org == ORG
+        reads.append(sequential_reads_active())
+        return [subject, "Alice@Example.com"]
+
+    monkeypatch.setattr(authz.CachedGate, "admits", admits)
+    monkeypatch.setattr(aliases, "read_aliases", read_aliases)
+    return reads
+
+
+@pytest.mark.parametrize(("reason", "auth", "actor"), REFUSALS, ids=REFUSAL_IDS)
+async def test_each_refusal_has_its_reason(
+    alias_reads: list[bool], reason: str, auth: AuthInfo | None, actor: str
+) -> None:
+    """A refused caller gets no reviewer set and no alias read, and the reason is the
+    first test failed: signed out, service account, actor, role."""
+    with acting_as(auth), pytest.raises(reviewers.NotAReviewer) as refused:
+        await reviewers.reviewer_subjects(ORG, NAMESPACE, actor)
+    assert refused.value.reason == reason
+    assert alias_reads == []
+
+
+async def test_another_actor_is_refused(alias_reads: list[bool]) -> None:
+    """An administrator reviews only as the actor their token gives: another name, kind
+    or case is refused."""
+    with acting_as(ALICE):
+        subjects = await reviewers.reviewer_subjects(ORG, NAMESPACE, "human:Alice")
+        assert subjects == {"alice", "alice@example.com"}
+        assert alias_reads == [True]
+        for other in ("human:bob", "process:Alice", "human:alice", "Alice", ""):
+            with pytest.raises(reviewers.NotAReviewer) as refused:
+                await reviewers.reviewer_subjects(ORG, NAMESPACE, other)
+            assert refused.value.reason == "actor"
+    assert alias_reads == [True]
+
+
+def test_no_author_is_not_independent() -> None:
+    """Content with no author, or with an author who is the reviewer under an alias in
+    another case, has no independent reviewer."""
+    subjects = {"alice", "alice@example.com"}
+    assert reviewers.independent(subjects, {"bob"})
+    assert not reviewers.independent(subjects, set())
+    assert not reviewers.independent(subjects, {"ALICE@Example.com"})
+    assert not reviewers.independent(subjects, {"bob", "Alice"})
+
+
+def test_a_person_is_signed_in_and_not_a_service_account() -> None:
+    with acting_as(ALICE):
+        assert reviewers.person() is ALICE
+    for auth in (None, ROBOT, principal("admin", subject="", service_account=False)):
+        with acting_as(auth):
+            assert reviewers.person() is None
+
+
+@pytest.mark.parametrize(("reason", "auth", "actor"), REFUSALS, ids=REFUSAL_IDS)
+async def test_proposal_refusal_is_unchanged(
+    alias_reads: list[bool], reason: str, auth: AuthInfo | None, actor: str
+) -> None:
+    """`memory.proposal_decide` answers every reason with one 403, and the refused call
+    runs no statement."""
+    ch = RecordingCH()
+    with acting_as(auth), pytest.raises(HTTPException) as refused:
+        await proposals.decide(ORG, NAMESPACE, ["candidate"], "accept", actor=actor, ch=ch)
+    assert refused.value.status_code == 403
+    assert refused.value.detail == {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "A human administrator must review the proposal.",
+    }
+    assert ch.statements() == []
