@@ -286,6 +286,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
+    ("skills.delete", ((D, "loom.skills"),)),
     (
         "tasks.delete",
         (
@@ -413,6 +414,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
+    ("skills.delete", ((D, "loom.skills"),)),
     (
         "tasks.delete",
         (

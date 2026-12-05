@@ -385,6 +385,7 @@ OpName = Literal[
     "skill.check",
     "skill.get",
     "skill.list",
+    "skill.save",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -785,6 +786,7 @@ OP_NAMES: tuple[str, ...] = (
     "skill.check",
     "skill.get",
     "skill.list",
+    "skill.save",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -4990,6 +4992,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "skill.save": OpSpec(
+        "skill.save",
+        "SkillSaveInput",
+        "SkillSaveBody",
+        "SkillSaveOutput",
+        True,
+        "writer",
+        "experimental",
+        600,
+        True,
+        False,
     ),
     "task.accept": OpSpec(
         "task.accept",
@@ -12603,6 +12617,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
+    worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -12631,6 +12646,21 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     title: NotRequired[str]
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
+
+
+class KnowledgeSourceWorker(TypedDict, total=False):
+    "A source worker's registration: how it reads, and for its operators what it runs on."
+
+    mode: Required["WorkerMode"]
+    interval_seconds: NotRequired[Optional[int]]
+    resource_count: NotRequired[int]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[str]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: NotRequired[str]
+
+
+WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -12672,6 +12702,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
+    worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -12968,9 +12999,6 @@ class WorkerAccountChoice(TypedDict, total=False):
     account_linked: Required[bool]
     connection_id: NotRequired[Optional[str]]
     connection_generation: Required[str]
-
-
-WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 
 
 class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):
@@ -16231,6 +16259,8 @@ class MemoryProposalDecision(TypedDict, total=False):
     decided: Required[bool]
     status: NotRequired[str]
     reason: NotRequired[str]
+    code: NotRequired[str]
+    memory_id: NotRequired[str]
 
 
 class MemoryProposalsInput(TypedDict, total=False):
@@ -20949,6 +20979,8 @@ class SkillGetInput(TypedDict, total=False):
     kind: NotRequired[Literal["team", "builtin"]]
     include_files: NotRequired[bool]
     path: NotRequired[str]
+    revision: NotRequired[int]
+    history: NotRequired[bool]
 
 
 class SkillGetBody(TypedDict, total=False):
@@ -20960,6 +20992,8 @@ class SkillGetBody(TypedDict, total=False):
     kind: NotRequired[Literal["team", "builtin"]]
     include_files: NotRequired[bool]
     path: NotRequired[str]
+    revision: NotRequired[int]
+    history: NotRequired[bool]
 
 
 class SkillGetOutput(TypedDict, total=False):
@@ -20974,6 +21008,19 @@ class SkillGetOutput(TypedDict, total=False):
     files: NotRequired[list["SkillFileEntry"]]
     origin: NotRequired["SkillOrigin"]
     build_commit: NotRequired[str]
+    revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    state: NotRequired[Literal["", "published", "unpublished", "archived"]]
+    revision_state: NotRequired[
+        Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
+    ]
+    unserved_content: NotRequired[str]
+    unserved_files: NotRequired[list["SkillFileEntry"]]
+    author: NotRequired[str]
+    contributors: NotRequired[list[str]]
+    open_draft: NotRequired[Optional["SkillOpenDraft"]]
+    operations: NotRequired[list["SkillOperation"]]
+    history: NotRequired[list["SkillHistoryEntry"]]
 
 
 class SkillFileEntry(TypedDict, total=False):
@@ -20993,12 +21040,32 @@ class SkillSource(TypedDict, total=False):
     commit: NotRequired[str]
 
 
+class SkillOpenDraft(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
+    author: NotRequired[str]
+    source_class: NotRequired[str]
+    saved_at: NotRequired[Optional[str]]
+
+
+class SkillHistoryEntry(TypedDict, total=False):
+    act: Required[str]
+    revision: Required[int]
+    content_sha256: Required[str]
+    actor: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    note: NotRequired[str]
+
+
 class SkillListInput(TypedDict, total=False):
-    "List the skills this server holds: the ones built into its image."
+    "List skills: the ones the caller's namespaces hold, then the ones built into the"
 
     org: Required[str]
     namespace: Required[str]
+    namespace_scope: NotRequired[Literal["this", "all_mine"]]
     kind: NotRequired[Literal["team", "builtin", "all"]]
+    state: NotRequired[Literal["published", "unpublished", "archived", "all"]]
+    open_draft_only: NotRequired[bool]
     query: NotRequired[str]
     limit: NotRequired[int]
     cursor: NotRequired[str]
@@ -21006,11 +21073,14 @@ class SkillListInput(TypedDict, total=False):
 
 
 class SkillListBody(TypedDict, total=False):
-    "List the skills this server holds: the ones built into its image."
+    "List skills: the ones the caller's namespaces hold, then the ones built into the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
+    namespace_scope: NotRequired[Literal["this", "all_mine"]]
     kind: NotRequired[Literal["team", "builtin", "all"]]
+    state: NotRequired[Literal["published", "unpublished", "archived", "all"]]
+    open_draft_only: NotRequired[bool]
     query: NotRequired[str]
     limit: NotRequired[int]
     cursor: NotRequired[str]
@@ -21021,6 +21091,7 @@ class SkillListOutput(TypedDict, total=False):
     skills: NotRequired[list["SkillRow"]]
     total: NotRequired[int]
     next_cursor: NotRequired[str]
+    namespaces_skipped: NotRequired[list[str]]
 
 
 class SkillRow(TypedDict, total=False):
@@ -21028,6 +21099,58 @@ class SkillRow(TypedDict, total=False):
     name: Required[str]
     kind: Required[Literal["team", "builtin"]]
     description: NotRequired[str]
+    state: NotRequired[Literal["published", "unpublished", "archived"]]
+    published_revision: NotRequired[int]
+    latest_revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    listed: NotRequired[bool]
+    open_draft: NotRequired[Optional["SkillOpenDraft"]]
+    updated_at: NotRequired[Optional[str]]
+
+
+class SkillSaveInput(TypedDict, total=False):
+    "Save a skill folder as the next draft revision of the namespace's skill."
+
+    org: Required[str]
+    namespace: Required[str]
+    files: Required[list["SkillFile"]]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+    source: NotRequired["SkillSource"]
+    source_class: NotRequired[Optional[str]]
+
+
+class SkillSaveBody(TypedDict, total=False):
+    "Save a skill folder as the next draft revision of the namespace's skill."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    files: Required[list["SkillFile"]]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+    source: NotRequired["SkillSource"]
+    source_class: NotRequired[Optional[str]]
+
+
+class SkillSaveOutput(TypedDict, total=False):
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    revision_state: NotRequired[
+        Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
+    ]
+    refusals: NotRequired[list["SkillNote"]]
+    findings: NotRequired[list["SkillNote"]]
+    operations: NotRequired[list["SkillOperation"]]
+    current: NotRequired[Optional["SkillCurrent"]]
+
+
+class SkillCurrent(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
 
 
 class TaskAcceptInput(TypedDict, total=False):

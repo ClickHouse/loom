@@ -5,6 +5,7 @@ output carries a credential."""
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,6 +14,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
@@ -133,6 +135,34 @@ class KnowledgeSourceAccessRule(BaseModel):
     limits: list[str] = Field(default_factory=list)
 
 
+class KnowledgeSourceWorker(BaseModel):
+    """A source worker's registration: how it reads, and for its operators what it runs on.
+
+    Its owner with the writer role and a namespace administrator see the worker and
+    profile; that owner alone sees the account."""
+
+    # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
+    # interval.
+    mode: WorkerMode
+    # Seconds between refreshes of a `selected_refresh` registration; None for another
+    # mode.
+    interval_seconds: int | None = None
+    # How many resources the registration selected.
+    resource_count: int = 0
+    # The worker it runs on; None unless the caller is its owner with the writer role or a
+    # namespace administrator.
+    worker_id: UUID | None = None
+    # The worker profile's digest; '' unless the caller is its owner with the writer role
+    # or a namespace administrator.
+    profile_digest: str = ""
+    # The owner's account on that profile; None unless the caller is its owner with the
+    # writer role.
+    connection_id: UUID | None = None
+    # That account's generation as exact decimal text; '' unless the caller is its owner
+    # with the writer role.
+    connection_generation: str = ""
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -179,6 +209,9 @@ class KnowledgeSourceEntry(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -533,6 +566,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
 
 
 class KnowledgeSourceCheckInput(BaseModel):
@@ -612,7 +648,12 @@ class KnowledgeSourceRemoveInput(BaseModel):
     the name. A worker source keeps its stored registration. A mirrored source, a
     worker source included, always queues retirement of its own copies, regardless of
     `delete_documents`, and answers no document count. A crawl source an offline restore
-    retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
+    retired answers CREDENTIAL_REFUSED: the restore already queued its copies. A source
+    assigned to a worker subject is removed only by the subject that assigned it or by
+    a platform admin (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace
+    administrator included). Its copies always go: the call retires them for up to 20
+    seconds, answers how many are still live in `documents_pending`, and the retirement
+    worker retires the rest."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -621,7 +662,8 @@ class KnowledgeSourceRemoveInput(BaseModel):
     delete_documents: bool = Field(
         False,
         description=(
-            "Retire a namespace source's documents (default keep); implied for mirrored sources."
+            "Retire a namespace source's documents (default keep); implied for a mirrored "
+            "source and for one assigned to a worker subject."
         ),
     )
 
@@ -629,9 +671,10 @@ class KnowledgeSourceRemoveInput(BaseModel):
 class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # Live documents queued for retirement; always zero for a mirrored source (a worker
-    # source included) because its counts are withheld, and without `delete_documents`
-    # for a namespace source.
+    # Live documents still to be retired: a namespace source's with `delete_documents`
+    # (zero without it), and an assigned source's copies the call did not retire itself;
+    # always zero for a mirrored source because its counts are withheld. That includes a
+    # worker source in a mirror.
     documents_pending: int = 0
 
 
@@ -674,8 +717,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     adds, and an item id is the host's opaque id, shown to every reader of the
     namespace. A call that changes nothing writes nothing. Only the subject that
     assigned the source changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker
-    subject, reader or connection is a remove and a new assignment under another name
-    (SOURCE_REPLACED), since a removed source keeps its name (SOURCE_WORKER_OWNED).
+    subject, reader or connection is a remove and a new assignment (SOURCE_REPLACED),
+    under another name or, once the removed source's copies are retired, the same one:
+    until then the name answers SOURCE_RETIRING.
     Refused while the agent has lent the namespace to another agent
     (SOURCE_WORKER_NAMESPACE_SHARED)."""
 

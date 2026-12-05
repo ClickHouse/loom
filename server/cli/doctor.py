@@ -357,7 +357,8 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # walk and user erasure of document originals, and a knowledge delete's read after a
 # restore (under the Postgres authority also the read that drops a head ClickHouse no
 # longer holds, an erasure's read of the document ids it refuses afterwards and the
-# originals sweep's ClickHouse read after its read of the unpublished commits).
+# originals sweep's ClickHouse read after its read of the unpublished commits), and a
+# skill save's compare-and-set and per-namespace bounds.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -366,6 +367,7 @@ _SEQUENTIAL_TABLES = (
     "document_blobs",
     "blob_uploads",
     "documents",
+    "skills",
 )
 
 
@@ -376,8 +378,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     which Loom's async inserts cannot use, so a recount, a retire, a task.create
     retry, a ready-event check, the document bucket's walk or user erasure, a
     knowledge delete's read after a restore, a knowledge head's check, an erasure's
-    evidence read, or the originals sweep's read on one replica can miss another's
-    write.
+    evidence read, the originals sweep's read, or a skill save's compare-and-set and
+    per-namespace bounds on one replica can miss another's write.
     SharedMergeTree and one server are exact."""
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
@@ -400,7 +402,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         f"{tables}: a sign-in limit, a signing-key retire, a task.create retry, a "
         "coverage ready event, the document bucket's walk or user erasure, a knowledge "
         "delete's read after a restore, a knowledge head's check, an erasure's evidence "
-        "read, or the originals sweep's read on one replica can miss another's write. "
+        "read, the originals sweep's read, or a skill save's compare-and-set and "
+        "per-namespace bounds on one replica can miss another's write. "
         "Send every Loom process to one replica.",
     )
 

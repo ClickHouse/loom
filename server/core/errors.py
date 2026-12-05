@@ -245,6 +245,15 @@ class NamespaceHoldsAssignedSourceError(LoomServerError):
     status_code = 409
 
 
+class SourceRetiringError(LoomServerError):
+    """409 — the retirement of a removed source assigned to a worker subject is still
+    pending, so no source takes its name yet. The name is free once the retirement is
+    cleared; retry then, or use another name."""
+
+    code = "SOURCE_RETIRING"
+    status_code = 409
+
+
 class ErasureRunningError(LoomServerError):
     """409 — an erasure that will still run covers the namespace: a document source added
     or updated now would outlast it, since its first step may already have read the

@@ -242,10 +242,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "each page searches its own plane: Memories memory.search, the Library "
             "knowledge.search, Conversations conversation.search"
         ),
-        "curator.status": (
-            "read from the command line with `loom curator status`; the Review queue lists "
-            "proposals with memory.proposals and conflicts with conflicts.list"
-        ),
         "assistant.ask": (
             "the assistant for agents and scripts, one whole answer; the Assistant page's "
             "chat will stream from /v1/assistant/chat/completions instead"
@@ -286,5 +282,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
         "skill.get": "Experimental skills library; the dashboard has no Skills page yet",
         "skill.list": "Experimental skills library; the dashboard has no Skills page yet",
+        "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
     },
 )

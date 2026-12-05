@@ -46,6 +46,8 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `kind` | `Literal['team', 'builtin']` | `'team'` | `builtin` reads a skill the server image holds, `team` one a namespace holds; default `team`. |
 | `include_files` | `bool` | `False` | Fill `text` on every entry of `files`; default false answers each file's size and digest without its text. |
 | `path` | `str` | `''` | Answer in `files` only this file, with its text; a path the skill does not hold answers no file, and empty (the default) lists every file. |
+| `revision` | `int` | `0` | The revision of a namespace's skill to read; 0 (the default) reads the published one. |
+| `history` | `bool` | `False` | Fill `history` with every act recorded on a namespace's skill; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -60,10 +62,21 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `files` | `list[SkillFileEntry]` | Every other file of the skill, by path, each as `{path, bytes, sha256, text}`; with `path`, that file alone. |
 | `origin` | `SkillOrigin` | Where the files come from, as `source: {repo, path, commit}`; for a built-in, its tracked path at the serving build's commit, with `repo` empty. |
 | `build_commit` | `str` | The commit of the serving build; empty when the build does not know it. |
+| `revision` | `int` | The revision answered; 0 for a built-in, and when `revision=0` was asked and no revision is published. |
+| `content_sha256` | `str` | The hash of the answered revision's files, as `skill.check` computes it. |
+| `state` | `Literal['', 'published', 'unpublished', 'archived']` | The skill's state: `published`, `unpublished` or `archived`. |
+| `revision_state` | `Literal['', 'draft', 'published', 'rejected', 'superseded', 'withdrawn']` | The answered revision's state: `draft`, `published`, `rejected`, `superseded` or `withdrawn`; empty when no revision is answered. |
+| `unserved_content` | `str` | `SKILL.md` of a revision that is not published. |
+| `unserved_files` | `list[SkillFileEntry]` | The other files of a revision that is not published, as `files` lists them. |
+| `author` | `str` | The actor that saved the answered revision; empty when sign-in is off. |
+| `contributors` | `list[str]` | Everyone who saved part of the answered revision's unpublished text: each saver's subject and the principal that created its token. |
+| `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft. |
+| `operations` | `list[SkillOperation]` | The operations and MCP tools the answered revision named when it was saved, against this build's registry. |
+| `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first. |
 
 ## `skill.list`
 
-List the skills this server holds: the ones built into its image.
+List skills: the ones the caller's namespaces hold, then the ones built into the server image.
 
 `POST /v1/skill.list` · MCP `loom_skill_list` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -71,7 +84,10 @@ List the skills this server holds: the ones built into its image.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | Which namespaces: `this` reads the addressed namespace alone, `all_mine` (the default) also the caller's other namespaces, up to the search fan-out's cap. |
 | `kind` | `Literal['team', 'builtin', 'all']` | `'all'` | Which skills: `builtin` (the ones the server image holds), `team` (the ones a namespace holds) or `all`; default `all`. |
+| `state` | `Literal['published', 'unpublished', 'archived', 'all']` | `'published'` | Keep the skills in this state: `published` (a revision is served; the default), `unpublished` (none is, and the skill was not archived), `archived` or `all`. |
+| `open_draft_only` | `bool` | `False` | Keep only the skills whose latest revision is a draft; default false. |
 | `query` | `str` | `''` | Keep the skills whose name or description holds this text, in any case; empty (the default) keeps every skill. |
 | `limit` | `int` | `50` | Skills per page; default 50. |
 | `cursor` | `str` | `''` | The `next_cursor` of the previous page; empty (the default) for the first page. |
@@ -79,8 +95,39 @@ List the skills this server holds: the ones built into its image.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `skills` | `list[SkillRow]` | The page's skills, by name, each as `{namespace, name, kind, description}`; empty with `count_only`. |
-| `total` | `int` | How many skills match `kind` and `query`, over every page. |
+| `skills` | `list[SkillRow]` | The page's skills: a namespace's first (the addressed namespace, then the others in the fan-out's order, each by name), the built-in ones last; empty with `count_only`. |
+| `total` | `int` | How many skills the caller may see match `kind`, `state`, `open_draft_only` and `query`, over every page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and with `count_only`. |
+| `namespaces_skipped` | `list[str]` | The caller's namespaces the fan-out's cap left unread. |
+
+## `skill.save`
+
+Save a skill folder as the next draft revision of the namespace's skill.
+
+`POST /v1/skill.save` · MCP `loom_skill_save` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it. |
+| `expected_revision` | `int` | `0` | The latest revision the writer saw; 0 (the default) for a new skill. |
+| `note` | `str` | `''` | What this revision changes and why, at most 500 characters. |
+| `source` | `SkillSource` | *(computed)* | Where the files come from, each value at most 512 characters. |
+| `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` to say the text is not the writer's own; None (the default) records `asserted`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `written` | `bool` | True when this call stored a new revision. |
+| `conflict` | `bool` | True when the skill moved past `expected_revision` and the files differ from its latest revision: nothing was stored, and `current` names that revision. |
+| `namespace` | `str` | The namespace that holds the skill. |
+| `name` | `str` | The frontmatter's `name`; empty when the frontmatter did not load. |
+| `revision` | `int` | The revision stored, or the skill's latest when nothing was stored; 0 for a refused folder. |
+| `content_sha256` | `str` | The hash of the files sent, as `skill.check` computes it. |
+| `revision_state` | `Literal['', 'draft', 'published', 'rejected', 'superseded', 'withdrawn']` | The state of `revision`: `draft` for one this call stored. |
+| `refusals` | `list[SkillNote]` | Every rule that refused the save: the package rules of `skill.check`, and the namespace's bounds. |
+| `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
+| `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
+| `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
 
 <!-- prettier-ignore-end -->

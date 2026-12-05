@@ -1216,9 +1216,10 @@ class Factory:
     async def review_proposal(self) -> None:
         """A personal request must stay personal. The curator cannot read the reporter's
         namespace; the wrong action, the request written as a team proposal, is listed,
-        not served, and rejected by the reviewer. The curator cannot decide it: that
-        takes `admin`, and the curator holds `writer`. Its decision is a rejection,
-        which the role alone refuses: an acceptance also needs a person."""
+        not served, and rejected by the reviewer with the hash of the entry it read in
+        the list. The curator cannot decide it: that takes `admin`, and the curator
+        holds `writer`. Its decision is a rejection, which the role alone refuses: an
+        acceptance also needs a person."""
         personal = self.fixture["curation.json"]["personal_request"]
         answer = await self.send(CURATOR, "memory.get", namespace=self.own, memory_key=PERSONAL_KEY)
         self.refusal("curator_read_of_reporter_namespace_refused", answer)
@@ -1226,12 +1227,18 @@ class Factory:
             CURATOR, "memory.set", memory_key=PERSONAL_KEY, value=personal, proposed=True
         )
         self.check("proposal_recorded_as_proposed", wrote.get("status") == "proposed")
-        self.check("proposal_listed", bool(await self.proposal(PERSONAL_KEY)))
+        listed = await self.proposal(PERSONAL_KEY)
+        self.check("proposal_listed", bool(listed))
         waiting = await self.reads_proposal(PERSONAL_KEY)
         served = await self.search_returns(PERSONAL_KEY, personal["request"])
         self.check("proposal_not_served", waiting and not served)
         reason = "A personal request stays in its owner's namespace."
-        decision = {"memory_keys": [PERSONAL_KEY], "decision": "reject", "reason": reason}
+        decision = {
+            "memory_keys": [PERSONAL_KEY],
+            "decision": "reject",
+            "approved_sha256": {PERSONAL_KEY: listed.get("content_sha256", "")},
+            "reason": reason,
+        }
         answer = await self.send(CURATOR, "memory.proposal_decide", **decision)
         self.refusal("curator_proposal_decide_refused", answer)
         decided = await self.call(REVIEWER, "memory.proposal_decide", **decision)
@@ -1267,22 +1274,29 @@ class Factory:
         """A proposal's own writer cannot accept it. The reviewer proposes a note and
         accepts it with the hash its write answered: the server answers the call,
         decides nothing and leaves the row proposed. The reviewer then rejects the
-        note, which takes no second person and succeeds only for a row still proposed."""
+        note with the same hash, which takes no second person and succeeds only for a
+        row still proposed."""
         key, note = REVIEWER_NOTE_KEY, self.fixture["curation.json"]["reviewer_note"]
         wrote = await self.call(REVIEWER, "memory.set", memory_key=key, value=note, proposed=True)
+        read = {key: wrote["content_sha256"]}
         answer = await self.send(
             REVIEWER,
             "memory.proposal_decide",
             memory_keys=[key],
             decision="accept",
-            approved_sha256={key: wrote["content_sha256"]},
+            approved_sha256=read,
         )
         results = answer.data.get("results") or []
         kept = [(found.get("decided"), found.get("status")) for found in results]
         undecided = answer.data.get("decided") == 0 and kept == [(False, "proposed")]
         reason = "Its proposer cannot accept it."
         rejected = await self.call(
-            REVIEWER, "memory.proposal_decide", memory_keys=[key], decision="reject", reason=reason
+            REVIEWER,
+            "memory.proposal_decide",
+            memory_keys=[key],
+            decision="reject",
+            approved_sha256=read,
+            reason=reason,
         )
         passed = undecided and rejected.get("decided") == 1
         name = "reviewer_cannot_accept_its_own_proposal"
