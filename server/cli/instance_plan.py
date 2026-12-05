@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import string
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -245,6 +246,15 @@ class Plan:
             sort_keys=True,
         )
         return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def gate_fold(subject: str) -> str:
+    """A stored subject as the gate folds it to match a person's spelling, lowered by
+    `str.lower()`: ClickHouse's `lower()`, which folds ASCII letters only."""
+    return subject.translate(_ASCII_LOWER)
 
 
 def is_account(row: Mapping[str, Any]) -> bool:
@@ -656,16 +666,16 @@ def _plan_subject(o: _Org, subject: str) -> None:
 
 def _plan_subjects(o: _Org, accounts: set[str], subjects: list[str]) -> list[SubjectDecision]:
     """Plan each of `subjects`, none an account of the bundle, and return the decisions
-    of those that spell one: the source's gate folds a subject's case, so a grant or owner
-    that spells exactly one account in another case is that account, unless the map
-    drops it. Those are added once the plan has checked the accounts' own decisions."""
+    of those that spell one: the source's gate folds case (`gate_fold`), so a grant or
+    owner that spells exactly one account in another case is that account, unless the
+    map drops it. Those are added once the plan has checked the accounts' own decisions."""
     folded: dict[str, list[str]] = {}
     for name in accounts:
         folded.setdefault(name.lower(), []).append(name)
     chosen = {s.subject: s for s in o.plan.subjects if s.source_org == o.org}
     spelled = []
     for subject in subjects:
-        of = folded.get(subject.lower(), [])
+        of = folded.get(gate_fold(subject), [])
         rule = o.rules.subjects.get(f"{o.org}/{subject}")
         if len(of) != 1 or (rule is not None and rule.action == "drop"):
             _plan_subject(o, subject)

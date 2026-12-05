@@ -7,6 +7,7 @@ import gzip
 import re
 import stat
 import uuid
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -168,6 +169,11 @@ def test_a_subject_spelling_an_account_in_another_case_is_that_account() -> None
             "acme: subjects.acme/ALICE: 'ALICE' spells the account 'alice' and takes its "
             "decision: remove the entry, or drop it"
         ], entry
+    # A subject only str.lower() folds onto an account reaches no one: the gate folds a
+    # stored subject's ASCII letters only, and leaves the Kelvin sign alone.
+    kate = [_account("acme", "kate", "kate@x"), _ns("acme", "team", "x")]
+    p = _plan(kate, subjects={"\u212aATE", "x"}, rules={"subjects": {"acme/x": "drop"}})
+    assert any("'\u212aATE' holds grants" in x for x in p.problems), p.problems
     # Two accounts that fold alike leave the spelling to the map.
     two = [*rows, _account("acme", "Alice", "alice2@x")]
     p = _plan(two, subjects={"ALICE", "x"}, rules={"subjects": {"acme/x": "drop"}})
@@ -1913,8 +1919,9 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
 ) -> None:
     """As `grants.create` writes one: a request the grant's role meets is answered, one
     for a higher role stays pending, and one under another spelling is left alone. Each
-    row outranks the one it read and the run's own earlier write of it. A revocation
-    under a subject with a non-ASCII capital holds, as Python folds case."""
+    row outranks the one it read and the run's own earlier write of it. Case folds as
+    the gate folds it: a revocation of the row it would write holds whatever its case,
+    and a live row the gate matches to no one does not hold the grant back."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1937,7 +1944,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, "
         "revoked_at, version) VALUES ('t', 'team', 'Émile@X.test', 'writer', 'active', "
-        f"'{since}', 1)"
+        f"'{since}', 1), ('t', 'team', 'ÉMILE@Y.TEST', 'writer', 'active', NULL, 1)"
     )
     written: list[dict[str, Any]] = []
 
@@ -1947,12 +1954,12 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     async def same(org: str, subject: str) -> str:
         return subject
 
-    async def none(org: str, subject: str) -> list[str]:
-        return []
+    async def own(org: str, subject: str) -> list[str]:
+        return [subject]
 
     monkeypatch.setattr(aliases, "canonical_subject", same)
-    monkeypatch.setattr(aliases, "verified_spellings", none)
-    monkeypatch.setattr(aliases, "spellings", none)
+    monkeypatch.setattr(aliases, "verified_spellings", own)
+    monkeypatch.setattr(aliases, "spellings", own)
     monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
     monkeypatch.setattr(imp, "_identity", nullcontext)
     grants = [
@@ -1961,6 +1968,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     ]
     grants.append({"org": "s", "namespace": "m", "subject": "cy", "role": "admin"})
     grants.append({"org": "s", "namespace": "n", "subject": "Émile@X.test", "role": "writer"})
+    grants.append({"org": "s", "namespace": "n", "subject": "émile@y.test", "role": "writer"})
+    counted: Counter[str] = Counter()
     run: Any = SimpleNamespace(
         ch=ch,
         bundle=SimpleNamespace(records=lambda section: iter(grants)),
@@ -1973,15 +1982,30 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         now=datetime(2026, 2, 1),
         actor="process:cli:instance",
         next_version=lambda: 7,
-        count=lambda *_: None,
+        count=lambda _d, name, n=1: counted.update({name: n}),
     )
     await imp._grants(run)
+    assert counted == {"grants": 6, "grants_revoked_on_target": 1}
+    assert written[0] == {
+        "org": "t",
+        "namespace": "team",
+        "subject": "bob",
+        "role": "writer",
+        "granted_at": datetime(2026, 2, 1),
+        "granted_by": "process:cli:instance",
+        "revoked_at": None,
+        "version": 7,
+        "status": "active",
+        "pending_role": "admin",
+        "pending_since": datetime(2026, 1, 2, 3, 4, 5),
+    }
     pending = {r["subject"]: (r["pending_role"], r["pending_since"]) for r in written}
     assert pending == {
         "bob": ("admin", datetime(2026, 1, 2, 3, 4, 5)),  # above writer: still asked for
         "cy": (None, None),  # writer answers it
         "dee": (None, None),  # Dee@x.test's request is another row
         "eve": (None, None),  # a request to join, answered by the grant
+        "émile@y.test": (None, None),  # ÉMILE@Y.TEST's live row admits no one
     }
     # Above each row the run read, whenever that row was written, and cy's admin grant
     # from the second namespace above its writer grant from the first.
@@ -1991,6 +2015,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         ("dee", "writer", 7),
         ("eve", "viewer", 7),
         ("cy", "admin", newer + 2),
+        ("émile@y.test", "writer", 7),
     ]
 
 

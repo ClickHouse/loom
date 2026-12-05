@@ -231,22 +231,23 @@ subjects: # "<org>/<subject>": rule
   users of one source org may not land as one. `group:`, `agent:` and `everyone` hold
   grants on collections only, so the plan refuses one on a moved namespace until the map
   drops it or maps it to a person's subject, and refuses a mapping onto one. `sa:`
-  subjects are dropped, and `keep` on one is refused. Any other subject needs a mapping
-  or `drop`. No grant of a subject the source revoked outright lands (an end user's
-  revocation is `<org>/user:<id>`), and the plan refuses mapping one onto a target
-  subject, who would gain its content. The target does not carry the revocation, so an
-  end user the source revoked needs `keep` or `drop`: under `keep` the target's end-user
-  tokens for its id read its rows again.
+  subjects are dropped, and `keep` on one is refused. A grant or owner that spells
+  exactly one account of the bundle in another case is that account, as the source's
+  gate folds case: the map may drop that spelling, and any other entry for it refuses
+  the plan. Any other subject needs a mapping or `drop`. No grant of a subject the
+  source revoked outright lands (an end user's revocation is `<org>/user:<id>`), and the
+  plan refuses mapping one onto a target subject, who would gain its content. The target
+  does not carry the revocation, so an end user the source revoked needs `keep` or
+  `drop`: under `keep` the target's end-user tokens for its id read its rows again.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there
-  under any spelling the directory ties to the subject, in any case. As with
+  under any spelling the directory ties to the subject or on the row it would write. A
+  person is matched as the gate matches them, with the ASCII letters of a stored
+  subject folded to lower case and other letters left as they are. As with
   `grants.create`, a request to raise a grant the person holds there past the new role
   stays pending, and the grant answers any other request on its row, a request to join
-  included; one under another spelling stays for the target's admins. A grant or owner
-  that spells exactly one account of the bundle in another case is that account, as
-  the source's gate folds case: the map may drop that spelling, and any other entry
-  for it refuses the plan.
+  included; one under another spelling stays for the target's admins.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

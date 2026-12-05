@@ -39,6 +39,7 @@ from server.cli.instance_plan import (
     NsDecision,
     Plan,
     TargetOrg,
+    gate_fold,
     is_account,
     landed_row,
     plan,
@@ -693,8 +694,9 @@ async def _grants(run: _Run) -> None:
     namespace, and on a merged one when the map carries its grants. Never written: a
     dropped subject's, a subject's the source revoked, one the person already holds at
     that role or higher, one a target admin revoked from them. The person is matched as the
-    gate matches them, case folded: a grant under a verified spelling admits, and a
-    revocation under any spelling the directory ties to the subject reaches them. A
+    gate matches them (`gate_fold`): a grant under a verified spelling admits, and a
+    revocation under any spelling the directory ties to the subject reaches them, as
+    does the row the import would write, whatever its case. A
     grant is written as `grants.create` writes one: under its subject for the target (a
     verified email's handle), with a request on that row to raise a grant the person
     holds past the new role still pending; it answers any other request on the row, a
@@ -720,8 +722,7 @@ async def _grants(run: _Run) -> None:
         read[row_key] = int(r["version"])
         if r["live"] and r["pending_role"]:
             asked[row_key] = (str(r["pending_role"]), r["pending_since"])
-        # Folded here, as the lookups below fold: ClickHouse's lower() is ASCII only.
-        k = (str(r["org"]), str(r["namespace"]), str(r["subject"]).lower())
+        k = (str(r["org"]), str(r["namespace"]), gate_fold(str(r["subject"])))
         if r["revoked"] or have.get(k) == "":
             have[k] = ""
         elif r["live"] and (k not in have or grant_rank(str(r["role"])) > grant_rank(have[k])):
@@ -742,8 +743,8 @@ async def _grants(run: _Run) -> None:
             every = await spellings(d.target_org, subject)
             spelled[(d.target_org, subject)] = (
                 stored,
-                {n.lower() for n in (stored, *verified)},
-                {n.lower() for n in (stored, *every)},
+                {gate_fold(stored), *(n.lower() for n in (stored, *verified))},
+                {gate_fold(stored), *(n.lower() for n in (stored, *every))},
             )
         stored, admits, reaches = spelled[(d.target_org, subject)]
         if any(have.get((d.target_org, d.target, n)) == "" for n in reaches):
@@ -752,7 +753,7 @@ async def _grants(run: _Run) -> None:
         held_roles = [have.get((d.target_org, d.target, n)) for n in admits]
         if any(r and grant_rank(r) >= grant_rank(g["role"]) for r in held_roles):
             continue
-        have[(d.target_org, d.target, stored.lower())] = str(g["role"])
+        have[(d.target_org, d.target, gate_fold(stored))] = str(g["role"])
         row = (d.target_org, d.target, stored)
         pending, since = asked.get(row, (None, None))
         if pending is not None and grant_rank(g["role"]) >= grant_rank(pending):
