@@ -146,19 +146,18 @@ async def test_out_of_time_starts_nothing_more_and_waits_for_those_in_flight(
 async def test_a_stop_starts_nothing_more_and_raises_once_those_in_flight_end(
     monkeypatch,
 ) -> None:
-    turns = _phase(monkeypatch, 3, paces={"w1": 20})
-    checks: list[None] = []
+    turns = _phase(monkeypatch, 3)
 
     def check_stop() -> None:
-        checks.append(None)
-        if len(checks) > 2:
+        if turns.started:  # stopped once the first turn is under way
             raise pass_context.PassStopped
 
     monkeypatch.setattr(source_sync.pass_context, "check_stop", check_stop)
     with pytest.raises(pass_context.PassStopped):
-        await _run(["w0", "w1", "w2", "w3"])
-    assert turns.started == ["w0", "w1"] and sorted(turns.finished) == ["w0", "w1"]
-    assert not turns.running
+        await _run(["w0", "w1", "w2", "w3", "w4"])
+    # The three started before any ran finish; the check before w3 sees the stop.
+    assert turns.started == ["w0", "w1", "w2"]
+    assert sorted(turns.finished) == ["w0", "w1", "w2"] and not turns.running
 
 
 @pytest.mark.asyncio
@@ -310,4 +309,29 @@ async def test_a_caller_queued_past_its_wait_is_overloaded(monkeypatch) -> None:
         ("take", "knowledge-source:org:team"),
         ("release", "knowledge-source:org:team"),
     ]
+    assert sources_queue._queues.get(asyncio.get_running_loop(), {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_caller_arriving_as_the_lock_passes_on_is_refused_at_its_wait() -> None:
+    # The holder lets go and, before the woken waiter runs, a new caller finds the lock
+    # free but a waiter ahead of it: its wait is timed too.
+    entered: list[str] = []
+
+    async def waiter() -> None:
+        async with sources_queue.queued("org", "team", 5.0) as admitted:
+            entered.append(f"waiter {admitted}")
+            await asyncio.sleep(0.3)
+
+    async with sources_queue.queued("org", "team", 5.0) as admitted:
+        assert admitted
+        task = asyncio.create_task(waiter())
+        await asyncio.sleep(0)  # the waiter queues behind this holder
+    # Released just now; the waiter has not run yet.
+    async with sources_queue.queued("org", "team", 0.05) as admitted:
+        entered.append(f"late {admitted}")
+    await task
+    # The waiter ahead of it went in; the late caller was refused at its wait, not let in
+    # once the waiter left.
+    assert entered == ["waiter True", "late False"]
     assert sources_queue._queues.get(asyncio.get_running_loop(), {}) == {}

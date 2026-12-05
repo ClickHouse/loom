@@ -518,7 +518,10 @@ async def _start_mirrored(
     for src in order:
         # A native turn reads the document bound and spends it later, across awaits, so it
         # runs with no other turn in flight; a worker copy reserves its place as it asks.
-        await turns.settle(0 if not worker_copied(src) else turns.limit - 1)
+        if worker_copied(src):
+            await turns.room()
+        else:
+            await turns.settle(0)
         if turns.error is not None or run.budget.exhausted():  # which checks for a stop
             return
         state = states.get(_cursor_of(src), {})

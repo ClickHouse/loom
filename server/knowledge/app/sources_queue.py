@@ -23,23 +23,22 @@ _queues: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, st
 
 
 @contextlib.asynccontextmanager
-async def queued(org: str, namespace: str, wait_s: float, busy: Exception) -> AsyncIterator[None]:
-    """Wait behind this process's other callers for the namespace, raising `busy` past
-    `wait_s`, as for a lease another process holds."""
+async def queued(org: str, namespace: str, wait_s: float) -> AsyncIterator[bool]:
+    """Wait behind this process's other callers for the namespace: yields True once this
+    caller's turn came, False when `wait_s` passed first. Every wait is timed, a free lock
+    is taken at once."""
     queues = _queues.setdefault(asyncio.get_running_loop(), {})
     queue = queues.setdefault((org, namespace), _Queue())
     queue.users += 1
     try:
-        if queue.lock.locked():
-            try:
-                async with asyncio.timeout(wait_s):
-                    await queue.lock.acquire()
-            except TimeoutError:
-                raise busy from None
-        else:
-            await queue.lock.acquire()
         try:
-            yield
+            async with asyncio.timeout(wait_s):
+                await queue.lock.acquire()
+        except TimeoutError:
+            yield False
+            return
+        try:
+            yield True
         finally:
             queue.lock.release()
     finally:

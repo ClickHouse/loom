@@ -816,7 +816,9 @@ async def sources_lease(
     (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
     never writing unlocked."""
     end = time.monotonic() + wait_s
-    async with sources_queue.queued(org, namespace, wait_s, _busy(namespace)):
+    async with sources_queue.queued(org, namespace, wait_s) as admitted:
+        if not admitted:
+            raise _busy(namespace)
         async with _held_sources_lease(org, namespace, end, ch):
             yield
 
