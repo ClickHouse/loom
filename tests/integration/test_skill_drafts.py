@@ -162,6 +162,8 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
             }
         ],
         "author": "process:sa:skill-writer",
+        "approved_by": "",
+        "published_at": None,
         "contributors": ["sa:skill-writer"],
         "open_draft": {
             "revision": 1,

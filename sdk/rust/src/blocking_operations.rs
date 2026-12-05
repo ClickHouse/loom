@@ -6788,6 +6788,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::SkillDeleteOutput>, crate::CallFailure> {
         self.call("skill.delete", &request, options)
     }
+    /// Call `skill.decide`.
+    pub fn skill_decide(
+        &self,
+        request: crate::SkillDecideInput,
+    ) -> Result<crate::SkillDecideOutput, crate::Error> {
+        self.skill_decide_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.decide` with per-request options and metadata.
+    pub fn skill_decide_with_options(
+        &self,
+        request: crate::SkillDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillDecideOutput>, crate::CallFailure> {
+        self.call("skill.decide", &request, options)
+    }
     /// Call `knowledge.suites.publish`.
     pub fn knowledge_suites_publish(
         &self,

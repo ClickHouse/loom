@@ -101,10 +101,12 @@ class SkillListInput(BaseModel):
     """List skills: the ones the caller's namespaces hold, then the ones built into the
     server image.
 
-    A namespace's skill is listed only to a caller who may write to that namespace: a
-    saved revision is a draft, and a draft is its writers' to read. A built-in skill is
-    product text, the same for every tenant, and read-only. `query`, `state`,
-    `open_draft_only` and `total` apply to the rows the caller may see."""
+    A namespace's skill is listed to a caller who may read the namespace once a revision
+    of it is published, as that revision alone: its number, hash, description and the
+    time it was published. A caller who may write to the namespace also lists the
+    skills with nothing published, and each skill's latest revision and open draft. A
+    built-in skill is product text, the same for every tenant, and read-only. `query`,
+    `state`, `open_draft_only` and `total` apply to the rows as the caller sees them."""
 
     org: str
     namespace: str
@@ -159,7 +161,8 @@ class SkillRow(BaseModel):
     state: Literal["published", "unpublished", "archived"] = "published"
     # The served revision's number; 0 when none is served, and for a built-in.
     published_revision: int = 0
-    # The highest revision the skill holds; 0 for a built-in.
+    # The highest revision the skill holds; 0 for a built-in. For a caller who may not
+    # write to the namespace, the served revision's number.
     latest_revision: int = 0
     # The hash of the served revision's files; empty when none is served, and for a
     # built-in.
@@ -167,9 +170,11 @@ class SkillRow(BaseModel):
     # Whether the skill may appear in a session's listing: false when its frontmatter
     # sets `disable-model-invocation`.
     listed: bool = True
-    # The latest revision when no decision names it; None when the skill has no open draft.
+    # The latest revision when no decision names it; None when the skill has no open
+    # draft, and for a caller who may not write to the namespace.
     open_draft: SkillOpenDraft | None = None
-    # When the last act on the skill was recorded; None for a built-in.
+    # When the last act on the skill was recorded; None for a built-in. For a caller who
+    # may not write to the namespace, when the served revision was published.
     updated_at: datetime | None = None
 
 
@@ -191,11 +196,13 @@ class SkillGetInput(BaseModel):
     """Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
     A skill that does not exist answers `found=false` with every other field empty: an
-    unknown built-in name, a namespace's skill the caller may not write to, and a
-    revision that was never saved or was deleted. `content` and the text of `files`
-    are filled only for a published revision; the text of any other revision comes
-    under `unserved_content` and `unserved_files`. `notice` says how this server serves
-    the skill, never what a client loaded."""
+    unknown built-in name, and a revision that was never saved or was deleted. A caller
+    who may not write to the namespace reads the published revision, and by number a
+    revision that was published before it; every other read of theirs, `history`
+    included, answers the same `found=false`. `content` and the text of `files` are
+    filled only for the published revision; the text of any other revision comes under
+    `unserved_content` and `unserved_files`. `notice` says how this server serves the
+    skill, never what a client loaded."""
 
     org: str
     namespace: str
@@ -301,6 +308,11 @@ class SkillGetOutput(BaseModel):
     unserved_files: list[SkillFileEntry] = Field(default_factory=list)
     # The actor that saved the answered revision; empty when sign-in is off.
     author: str = ""
+    # The actor that published the answered revision; empty unless it is the published
+    # one.
+    approved_by: str = ""
+    # When the answered revision was published; None unless it is the published one.
+    published_at: datetime | None = None
     # Everyone who saved part of the answered revision's unpublished text: each saver's
     # subject and the principal that created its token.
     contributors: list[str] = Field(default_factory=list)
@@ -309,7 +321,8 @@ class SkillGetOutput(BaseModel):
     # The operations and MCP tools the answered revision named when it was saved,
     # against this build's registry.
     operations: list[SkillOperation] = Field(default_factory=list)
-    # With `history`, every act recorded on the skill, oldest first.
+    # With `history`, every act recorded on the skill, oldest first, each decision with
+    # its note; empty for a caller who may not write to the namespace.
     history: list[SkillHistoryEntry] = Field(default_factory=list)
 
 
@@ -401,3 +414,50 @@ class SkillDeleteOutput(BaseModel):
     # Whether the table holds no row this delete removes. False while its removal,
     # started by this call or an earlier one, is not done: repeat the call to check.
     text_removed: bool
+
+
+class SkillDecideInput(BaseModel):
+    """Publish or reject a revision of a namespace's skill, or archive the skill.
+
+    `publish` serves the latest revision to every reader of the namespace. It takes
+    `revision` and `approved_sha256`, the `content_sha256` of the text the caller read,
+    and needs an administrator signed in as a person who saved no part of the revision.
+    `reject` records that the open draft is not to be published, with a `note`. `archive`
+    stops the skill being served. A decision the skill is already in writes nothing and
+    answers the current state. A skill or a revision that does not exist answers 404, a
+    decision the state of the skill refuses 409, and a caller who may not publish 403."""
+
+    org: str
+    namespace: str
+    # The skill's name, as `skill.list` answers it.
+    name: str = Field(max_length=512)
+    # `publish` or `reject` a revision, or `archive` the skill.
+    decision: Literal["publish", "reject", "archive"]
+    # The revision to publish or reject; left at 0 (the default) to archive.
+    revision: int = Field(default=0, ge=0, le=2**32 - 1)
+    # To publish: the `content_sha256` of the revision as the caller read it. A revision
+    # that holds other files is not published.
+    approved_sha256: str = Field(default="", max_length=64)
+    # Why: required to reject, optional to archive, not taken to publish; at most 500
+    # characters.
+    note: str = ""
+
+
+class SkillDecideOutput(BaseModel):
+    # The namespace that holds the skill.
+    namespace: str
+    # The skill's name.
+    name: str
+    # The decision asked.
+    decision: Literal["publish", "reject", "archive"]
+    # The revision decided: the one named, or the one an archive stopped serving; 0 for
+    # an archive of a skill that was archived before.
+    revision: int = 0
+    # The hash of that revision's files; empty when `revision` is 0.
+    content_sha256: str = ""
+    # The skill's state after the call: `published`, `unpublished` or `archived`.
+    state: Literal["published", "unpublished", "archived"]
+    # The state of `revision` after the call; empty when `revision` is 0.
+    revision_state: RevisionState = ""
+    # The served revision's number after the call; 0 when none is served.
+    published_revision: int = 0

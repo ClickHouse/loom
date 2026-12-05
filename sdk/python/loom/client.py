@@ -3320,6 +3320,14 @@ class SkillOps:
         """`skill.check`."""
         return cast("_ops.SkillCheckOutput", await self._agent.call("skill.check", body, **options))
 
+    async def decide(
+        self, body: _ops.SkillDecideBody | None = None, /, **options: Any
+    ) -> _ops.SkillDecideOutput:
+        """`skill.decide`."""
+        return cast(
+            "_ops.SkillDecideOutput", await self._agent.call("skill.decide", body, **options)
+        )
+
     async def delete(
         self, body: _ops.SkillDeleteBody | None = None, /, **options: Any
     ) -> _ops.SkillDeleteOutput:

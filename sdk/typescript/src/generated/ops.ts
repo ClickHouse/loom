@@ -10583,6 +10583,27 @@ export interface SkillCheckOutput {
   operations?: SkillOperation[];
 }
 
+export interface SkillDecideInput {
+  org: string;
+  namespace: string;
+  name: string;
+  decision: "publish" | "reject" | "archive";
+  revision?: number;
+  approved_sha256?: string;
+  note?: string;
+}
+
+export interface SkillDecideOutput {
+  namespace: string;
+  name: string;
+  decision: "publish" | "reject" | "archive";
+  revision?: number;
+  content_sha256?: string;
+  state: "published" | "unpublished" | "archived";
+  revision_state?: "" | "draft" | "published" | "rejected" | "superseded" | "withdrawn";
+  published_revision?: number;
+}
+
 export interface SkillDeleteInput {
   org: string;
   namespace: string;
@@ -10660,6 +10681,8 @@ export interface SkillGetOutput {
   unserved_content?: string;
   unserved_files?: SkillFileEntry[];
   author?: string;
+  approved_by?: string;
+  published_at?: string | null;
   contributors?: string[];
   open_draft?: SkillOpenDraft | null;
   operations?: SkillOperation[];
@@ -11988,6 +12011,7 @@ export type OpName =
   | "session.brief_list"
   | "session.brief_save"
   | "skill.check"
+  | "skill.decide"
   | "skill.delete"
   | "skill.get"
   | "skill.list"
@@ -12393,6 +12417,7 @@ export interface OpMap {
   "session.brief_list": { input: SessionBriefListInput; output: SessionBriefListOutput };
   "session.brief_save": { input: SessionBriefSaveInput; output: SessionBriefSaveOutput };
   "skill.check": { input: SkillCheckInput; output: SkillCheckOutput };
+  "skill.decide": { input: SkillDecideInput; output: SkillDecideOutput };
   "skill.delete": { input: SkillDeleteInput; output: SkillDeleteOutput };
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
@@ -12798,8 +12823,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_save", group: "session", method: "briefSave", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "skill.decide", group: "skill", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
   { name: "skill.delete", group: "skill", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
-  { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "task.accept", group: "task", method: "accept", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
@@ -12859,4 +12885,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 402;
+export const GENERATED_OP_COUNT = 403;
