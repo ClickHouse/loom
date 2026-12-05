@@ -252,7 +252,7 @@ export function CheckLists({ report, refused = "Refused" }: { report: SkillCheck
 
 /** One list of the server's notes: each is its sentence, which names the file and the line,
  *  and the rule's code. */
-function Notes({ label, notes, none }: { label: string; notes: SkillNote[]; none: string }) {
+export function Notes({ label, notes, none }: { label: string; notes: SkillNote[]; none: string }) {
   return (
     <div>
       <SectionHeading level={4} label={label} count={notes.length} />
@@ -272,8 +272,9 @@ function Notes({ label, notes, none }: { label: string; notes: SkillNote[]; none
 }
 
 /** The operations and tools the folder's text names, each at its first mention; one this
- *  server's build does not hold is marked. */
-function Operations({ operations }: { operations: SkillOperation[] }) {
+ *  server's build does not hold is marked. A name stored with a saved revision has no
+ *  place in the text, and shows without one. */
+export function Operations({ operations }: { operations: SkillOperation[] }) {
   const label = "Operations it names";
   return (
     <div>
@@ -285,9 +286,11 @@ function Operations({ operations }: { operations: SkillOperation[] }) {
           {operations.map((o) => (
             <li key={`${o.kind}:${o.name}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono break-all">{o.name}</span>
-              <span className="font-mono text-xs text-text-muted break-all">
-                {o.path}:{o.line}
-              </span>
+              {o.path && (
+                <span className="font-mono text-xs text-text-muted break-all">
+                  {o.path}:{o.line}
+                </span>
+              )}
               {!o.known && <Badge text="not held by this server's build" state="neutral" size="sm" />}
             </li>
           ))}

@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+
 interface DiffLine {
   kind: "same" | "add" | "del";
   text: string;
@@ -52,10 +54,14 @@ interface DiffViewProps {
   next: string;
   prevLabel: string;
   nextLabel: string;
+  /** Scroll inside most of the pane's height instead of a short box: for a view whose
+   *  subject is the diff. */
+  tall?: boolean;
 }
 
-export function DiffView({ prev, next, prevLabel, nextLabel }: DiffViewProps) {
-  const lines = diffLines(prev, next);
+export function DiffView({ prev, next, prevLabel, nextLabel, tall = false }: DiffViewProps) {
+  // The table is quadratic in the lines: a pair is diffed once, not on every render.
+  const lines = useMemo(() => (prev === next ? [] : diffLines(prev, next)), [prev, next]);
   if (prev === next) {
     return (
       <div className="text-sm text-text-muted italic px-2 py-3">No textual difference between these versions.</div>
@@ -67,7 +73,7 @@ export function DiffView({ prev, next, prevLabel, nextLabel }: DiffViewProps) {
         <span>− {prevLabel}</span>
         <span>+ {nextLabel}</span>
       </div>
-      <div className="px-3 py-2 max-h-[280px] overflow-auto whitespace-pre-wrap">
+      <div className={`px-3 py-2 ${tall ? "max-h-[70vh]" : "max-h-[280px]"} overflow-auto whitespace-pre-wrap`}>
         {lines.map((l, idx) => {
           const cls =
             l.kind === "add"
