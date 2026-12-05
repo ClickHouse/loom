@@ -2146,6 +2146,8 @@ pub enum ContextPackInputOnlySectionsItem {
     NamespaceGuide,
     #[serde(rename = "mentor")]
     Mentor,
+    #[serde(rename = "other_namespaces")]
+    OtherNamespaces,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
