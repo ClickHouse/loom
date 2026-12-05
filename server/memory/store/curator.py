@@ -43,10 +43,13 @@ _DECIDED_SQL = """
 """
 
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column the GROUP BY reads.
+# Every recall, use and evidence event writes a total with no harm, which cannot change
+# the sum: only the totals that hold a report or a retraction are grouped.
 _HARMED_SQL = """
     SELECT toString(memory_id) AS id, sum(harm_count) AS harm
     FROM loom.memory_usage_totals
     WHERE org = {org:String} AND namespace = {ns:String}
+      AND harm_count != 0
     GROUP BY memory_id
     HAVING harm > 0
     ORDER BY harm DESC, memory_id
@@ -54,18 +57,19 @@ _HARMED_SQL = """
 """
 
 # A run counts once for each key it relied on, as `memory.proposals` counts graded runs.
+# The empty key is dropped where the keys are unrolled, so the WHERE names no alias.
 _FAILED_KEYS_SQL = """
     SELECT key AS memory_key, count() AS fails
     FROM loom.agent_runs FINAL
-    ARRAY JOIN arrayDistinct(memories_used) AS key
+    ARRAY JOIN arrayFilter(k -> k != '', arrayDistinct(memories_used)) AS key
     WHERE org = {org:String} AND namespace = {ns:String}
-      AND grade = 'fail' AND key != ''
+      AND grade = 'fail'
     GROUP BY key
     ORDER BY fails DESC, key
     LIMIT {lim:UInt32}
 """
 
-# `AS id`: an alias named memory_id would shadow the column the WHERE reads.
+# `AS id`, not `AS memory_id`: a same-name alias shadows the column in every clause.
 _ROW = "toString(memory_id) AS id, memory_key"
 _LIVE = (
     "FROM loom.memory FINAL "
@@ -118,26 +122,6 @@ async def failed_keys(
     the most runs first: each with its `memory_key` and `fails`, the number of those runs."""
     return await (ch or _default_client()).query_all(
         _FAILED_KEYS_SQL, params={"org": org, "ns": namespace, "lim": int(limit)}
-    )
-
-
-async def rows_by_id(
-    org: str,
-    namespace: str,
-    ids: Sequence[str],
-    *,
-    statuses: Sequence[str],
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The namespace's live rows among `ids` whose status is one of `statuses`: each
-    with its `id` and `memory_key`."""
-    if not ids:
-        return []
-    return await query_all_sliced(
-        ch or _default_client(),
-        f"SELECT {_ROW} {_LIVE} AND memory_id IN {{ids:Array(UUID)}}",
-        {"org": org, "ns": namespace, "statuses": list(statuses), "ids": sorted(set(ids))},
-        "ids",
     )
 
 

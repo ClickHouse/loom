@@ -46,7 +46,7 @@ Accepted facts, `status = 'active'`. A conflicted fact is not listed: `conflicts
 
 1. The memory ids whose harm reports in `loom.memory_usage_totals` sum to more than zero, most reports first. A report is a `negative` outcome recorded with `memory.outcome`, `memory.outcome_run` or `run.complete`; a retraction (`run.retract_credit`) subtracts it.
 2. The keys named in `memories_used` by the runs of `loom.agent_runs` graded `fail`, the key of the most runs first. A run counts once for a key, and a run regraded to `pass` no longer counts.
-3. The live accepted rows of those ids and those keys.
+3. The current status of each of those ids, by the read `memory.statuses` makes, and the live accepted rows under those keys.
 
 The list holds the harm reports first, then the failed runs, cut at `limit`.
 
@@ -96,7 +96,7 @@ A fact that is no longer live when its revision is read is left out, so a list c
 | ----------------------------- | ---------------------------------------------------------------------------------------------------- |
 | Harm reports, failed-run keys | 2,000 each (`SCAN_CAP` in `server/memory/store/curator.py`). The statement asks for one row more.    |
 | Rows under the failed keys    | 2,000. A key is held once by each agent, user and session that wrote it.                             |
-| Rows of the harmed ids        | The ids the harm-report read returned.                                                               |
+| Statuses of the harmed ids    | The ids the harm-report read returned.                                                               |
 | Stale links, tagged rows      | `limit` rows each.                                                                                   |
 | Revisions and hashed values   | The facts the lists show, `limit` a list, each value at most `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES`. |
 | The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                      |
@@ -117,7 +117,8 @@ A failed statement fails the call. A repository whose grant could not be read is
 
 - `server/memory/api/ops_curator.py` (`curator_status`), `server/memory/api/models_curator.py`: the operation and its wire models.
 - `server/memory/app/curator_status.py` (`handle_curator_status`): the sections and the findings.
-- `server/memory/store/curator.py`: every statement, and `SCAN_CAP`.
+- `server/memory/store/curator.py`: the statements of the sections, and `SCAN_CAP`.
+- `server/memory/store/reads.py` (`statuses_by_ids`): the current status of each id with a harm report.
 - `server/memory/domain/curator.py`: the section names, the codes and their titles.
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.

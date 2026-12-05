@@ -8,8 +8,6 @@ where it lives.
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,10 +15,15 @@ from pydantic import ValidationError
 
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_curator import CuratorStatusInput, CuratorStatusOutput
+from server.memory.api.models_curator import (
+    CuratorFinding,
+    CuratorStatusInput,
+    CuratorStatusOutput,
+)
 from server.memory.app import curator_status, finding_evidence
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
+from server.memory.store import reads
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, view
 
@@ -38,8 +41,9 @@ def _sha(n: int) -> str:
 
 
 def _row(n: int, key: str, status: str = "active", sha: str | None = None) -> dict[str, Any]:
-    """A live memory row: what the store's by-id, by-key and tag reads return of it, the
-    status the fake filters on, and the hash its live revision is cited with."""
+    """A memory row: what the store's by-key and tag reads return of it, the status the
+    status read answers and those reads filter on, and the hash its live revision is
+    cited with."""
     return {
         "id": _id(n),
         "memory_key": key,
@@ -61,7 +65,7 @@ def _store(
     links: list[dict[str, Any]] | None = None,
 ) -> None:
     """Answer the handler's reads from lists: `harmed` as (row number, reports), `failed`
-    as (key, failed runs that relied on it), `rows` as the namespace's live rows."""
+    as (key, failed runs that relied on it), `rows` as the rows the namespace holds."""
     live = rows or []
 
     async def proposal_queue(org: str, ns: str, **_: Any) -> dict[str, int]:
@@ -79,10 +83,17 @@ def _store(
     async def failed_keys(org: str, ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
         return [{"memory_key": key, "fails": n} for key, n in (failed or [])][:limit]
 
-    async def rows_by_id(
-        org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
-    ) -> list[dict[str, Any]]:
-        return [r for r in live if r["id"] in ids and r["status"] in statuses]
+    async def statuses_by_ids(
+        org: str, ns: str, ids: list[str], *, scope: Any
+    ) -> list[dict[str, str]]:
+        """The status of each id the namespace holds, whatever it is, as the status
+        read answers."""
+        assert scope == WHOLE_NAMESPACE
+        return [
+            {"memory_id": r["id"], "status": r["status"], "superseded_by": ""}
+            for r in live
+            if r["id"] in ids
+        ]
 
     async def rows_by_key(
         org: str, ns: str, keys: list[str], *, statuses: tuple[str, ...], limit: int, **_: Any
@@ -120,11 +131,11 @@ def _store(
         ("proposals_decided", proposals_decided),
         ("harmed", harmed_ids),
         ("failed_keys", failed_keys),
-        ("rows_by_id", rows_by_id),
         ("rows_by_key", rows_by_key),
         ("rows_tagged", rows_tagged),
     ):
         monkeypatch.setattr(store, name, fn)
+    monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
     monkeypatch.setattr(curator_status, "stale_links", stale_links)
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
 
@@ -288,11 +299,12 @@ async def test_only_accepted_facts_are_flagged_and_limit_cuts_each_section(
         _row(3, "c", "proposed"),
         _row(4, "d"),
         _row(5, "e"),
+        _row(6, "f", "deleted"),
     ]
     _store(
         monkeypatch,
-        # Row 9 was deleted since its report: it has no live row.
-        harmed=[(9, 8), (2, 7), (3, 6), (1, 5), (4, 4)],
+        # Row 6 was deleted since its report, and the namespace does not hold row 9.
+        harmed=[(6, 9), (9, 8), (2, 7), (3, 6), (1, 5), (4, 4)],
         failed=[("e", 2), ("b", 1), ("c", 1)],
         rows=live,
         tagged=[live[0], live[1], live[3]],
@@ -318,9 +330,9 @@ async def test_only_accepted_facts_are_flagged_and_limit_cuts_each_section(
     assert [i.memory_key for i in cut.stale.items] == ["e", "a"]
 
 
-async def test_every_apply_names_a_registered_op_with_its_declared_role(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
+    """The report's findings for a namespace that holds one fact for each code, in the
+    order the report lists them: rows 1, 2, 4 and 3."""
     live = [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")]
     _store(
         monkeypatch,
@@ -332,7 +344,13 @@ async def test_every_apply_names_a_registered_op_with_its_declared_role(
     )
     out = await _status()
     assert out.flagged is not None and out.stale is not None
-    items = [*out.flagged.items, *out.stale.items]
+    return [*out.flagged.items, *out.stale.items]
+
+
+async def test_every_apply_names_a_registered_op_with_its_declared_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items = await _one_finding_per_code(monkeypatch)
     assert sorted(i.code for i in items) == sorted(codes.FINDING_TITLES)
     for n, item in zip((1, 2, 4, 3), items, strict=True):
         assert item.apply is not None
@@ -404,21 +422,13 @@ async def test_one_read_cites_every_fact_the_lists_show(monkeypatch: pytest.Monk
     assert asked[1:] == [[]]
 
 
-def test_every_code_has_a_title() -> None:
-    """Every code the handler lists a fact under is a key of the domain table, whose words
-    each surface prints."""
-    source = Path(curator_status.__file__).read_text(encoding="utf-8")
-    given = {
-        node.args[1].attr
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "_Listed"
-        and isinstance(node.args[1], ast.Attribute)
-    }
-    assert given == {"HARM_REPORTED", "GRADED_FAILS", "STALE_LINK", "SOURCE_CHANGED"}
-    assert {getattr(codes, name) for name in given} == set(codes.FINDING_TITLES)
-    assert all(title.strip() for title in codes.FINDING_TITLES.values())
+async def test_every_code_has_a_title(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The codes the report lists facts under are the keys of the domain table, and each
+    finding carries its code's words, which every surface prints."""
+    items = await _one_finding_per_code(monkeypatch)
+    assert {i.code for i in items} == set(codes.FINDING_TITLES)
+    assert all(i.title.strip() for i in items)
+    assert [i.title for i in items] == [codes.FINDING_TITLES[i.code] for i in items]
 
 
 def test_the_op_is_for_a_namespace_admin_and_is_refused_to_a_narrowed_token() -> None:
@@ -570,7 +580,7 @@ async def test_failed_keys_count_the_runs_whose_grade_is_fail_now() -> None:
 
 
 @needs_clickhouse
-async def test_rows_are_read_by_id_key_and_tag_inside_the_namespace_and_the_statuses() -> None:
+async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuses() -> None:
     ch = LocalCH(
         ddl("memory"),
         _fact(1, "a", tags=["source-changed"]),
@@ -584,26 +594,21 @@ async def test_rows_are_read_by_id_key_and_tag_inside_the_namespace_and_the_stat
         _fact(6, "e"),
     )
     accepted, served = ("active",), ("active", "conflicted")
-    ids = [_id(n) for n in range(1, 7)]
 
     def keys(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
         return sorted((r["id"], r["memory_key"]) for r in rows)
 
-    by_id = await store.rows_by_id(ORG, NS, ids, statuses=accepted, ch=ch)
-    assert keys(by_id) == [(_id(1), "a"), (_id(2), "a"), (_id(6), "e")]
-    # A row is its id and key: the hash a finding cites is read with its live revision.
-    assert all(set(r) == {"id", "memory_key"} for r in by_id)
-    assert keys(await store.rows_by_id(ORG, NS, ids, statuses=served, ch=ch)) == [
-        (_id(1), "a"),
-        (_id(2), "a"),
-        (_id(3), "b"),
-        (_id(6), "e"),
-    ]
-    assert await store.rows_by_id(ORG, NS, [], statuses=served, ch=ch) == []
     # Every identity holding the key is one row.
     wanted = ["a", "b", "c", "d"]
     by_key = await store.rows_by_key(ORG, NS, wanted, statuses=accepted, limit=10, ch=ch)
     assert keys(by_key) == [(_id(1), "a"), (_id(2), "a")]
+    # A row is its id and key: the hash a finding cites is read with its live revision.
+    assert all(set(r) == {"id", "memory_key"} for r in by_key)
+    assert keys(await store.rows_by_key(ORG, NS, wanted, statuses=served, limit=10, ch=ch)) == [
+        (_id(1), "a"),
+        (_id(2), "a"),
+        (_id(3), "b"),
+    ]
     assert len(await store.rows_by_key(ORG, NS, wanted, statuses=accepted, limit=1, ch=ch)) == 1
     assert await store.rows_by_key(ORG, NS, [], statuses=accepted, limit=10, ch=ch) == []
     tagged = await store.rows_tagged(ORG, NS, "source-changed", statuses=served, limit=10, ch=ch)
@@ -642,11 +647,17 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
     async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return [_link(3, "failed", "src/app.py", "run")]
 
+    async def statuses_by_ids(
+        org: str, ns: str, ids: list[str], *, scope: Any
+    ) -> list[dict[str, Any]]:
+        return await reads.statuses_by_ids(org, ns, ids, scope=scope, ch=ch)
+
     async def revisions_for(
         org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any
     ) -> dict[Any, dict[str, Any]]:
         return await finding_evidence.revisions_for(org, ns, samples, scope=scope, ch=ch)
 
+    monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
     monkeypatch.setattr(curator_status, "stale_links", stale_links)
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
     out = await _status()

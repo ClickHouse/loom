@@ -29,6 +29,7 @@ from server.memory.domain import curator as codes
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
+from server.memory.store.reads import statuses_by_ids
 from server.settings import settings
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
@@ -105,14 +106,15 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
     if max(len(harmed), len(failed)) > cap:
         return _Section(unavailable=codes.TOO_LARGE)
     fails = {str(f["memory_key"]): int(f["fails"]) for f in failed}
-    by_id, by_key = await asyncio.gather(
-        store.rows_by_id(org, ns, [str(h["id"]) for h in harmed], statuses=_ACCEPTED),
+    statuses, by_key = await asyncio.gather(
+        statuses_by_ids(org, ns, [str(h["id"]) for h in harmed], scope=request_scope()),
         store.rows_by_key(org, ns, list(fails), statuses=_ACCEPTED, limit=cap + 1),
     )
     # A run names a key, and every identity that holds the key holds a fact under it.
     if len(by_key) > cap:
         return _Section(unavailable=codes.TOO_LARGE)
-    accepted = {str(r["id"]) for r in by_id}
+    # A deleted fact's status reads `deleted`, so it is not an accepted one.
+    accepted = {s["memory_id"] for s in statuses if s["status"] in _ACCEPTED}
     listed = [
         _Listed(str(h["id"]), codes.HARM_REPORTED, count=int(h["harm"]))
         for h in harmed

@@ -1118,7 +1118,6 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.proposals_decided(ORG, NS, ch=ch)
     await store.harmed(ORG, NS, limit=20, ch=ch)
     await store.failed_keys(ORG, NS, limit=20, ch=ch)
-    await store.rows_by_id(ORG, NS, [_UUID], statuses=("active",), ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
     await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
 
