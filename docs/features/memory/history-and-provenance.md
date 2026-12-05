@@ -291,13 +291,15 @@ A snapshot is not a deployment backup; see
 ## Stewardship
 
 A shared memory can have a steward: the account or group that answers for it, and an
-interval in days at which it is reviewed. A namespace admin assigns one, and every
-viewer reads who maintains what. A state says whether a memory's review is current; it
-changes nothing about how the memory is served, ranked or expired.
+interval in days at which it is reviewed. A namespace admin assigns one, a person who
+can write the namespace records a review of the content they read, and every viewer
+reads who maintains what. A state says whether a memory's review is current; it changes
+nothing about how the memory is served, ranked or expired.
 
 | Operation            | Role   | Answers                                                                             |
 | -------------------- | ------ | ----------------------------------------------------------------------------------- |
 | `stewardship.assign` | admin  | Name the steward and the interval of a shared memory, or the namespace's fallback.  |
+| `stewardship.review` | writer | Record a person's review of the content they read. It changes no value.             |
 | `stewardship.list`   | viewer | The namespace's items under stewardship, those needing attention first, and counts. |
 | `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                  |
 
@@ -350,11 +352,53 @@ An item reads `missing` when its memory was deleted or renamed, was superseded,
 rejected or left as a proposal, is a duplicate of another row, is of high sensitivity,
 or is longer than 16,384 bytes; store a longer text as a document. A rename detaches the
 steward, because the assignment names the key: assign the steward to the renamed key and
-end the old item. No operation records a review, so an item with a reviewable head reads
-`never_reviewed`.
+end the old item.
 
-The three operations are not MCP tools of the default listings; call them by name through
-`loom_op`. How the state is derived, and what erasure removes, is in
+### Recording a review
+
+A review is three calls: list what is yours, read the content, record what you found.
+
+```bash
+loom call stewardship.list namespace=<ns> mine:=true
+loom call memory.get namespace=<ns> agent=<agent> memory_key=glossary/sla
+loom call stewardship.review namespace=<ns> target_kind=memory target_key=glossary/sla \
+  agent=<agent> result=confirmed if_match_sha256=<content_sha256>
+```
+
+`if_match_sha256` is the `content_sha256` that `memory.get` returned with the text you
+read. A memory that holds other content answers 409 `PRECONDITION_FAILED` with
+`current_sha256` and records nothing: read it again and review what it says, never the
+returned hash unread. `result` is one of:
+
+| `result`               | Records                                           | Also                                         |
+| ---------------------- | ------------------------------------------------- | -------------------------------------------- |
+| `confirmed`            | The content is still right.                       | Attests the memory, as `memory.verify` does. |
+| `correction_requested` | The content needs a correction. It holds no text. | Removes a live attestation of that content.  |
+| `needs_evidence`       | The content needs a source. It holds no text.     | Removes a live attestation of that content.  |
+
+A review needs the writer role on the namespace and a signed-in person: sign in with
+`loom login`, or mint the token with `--user-token`. A service account answers 403.
+Being named the steward grants nothing, and any person who can write the namespace
+reviews; the review names who did. A confirm sets `next_review_at` one interval ahead,
+and the item reads `due` inside its last 14 days and `overdue` after. An edit of the
+memory makes the item read `out_of_date` until its new content is reviewed.
+`stewardship.get` returns the item's 20 newest reviews, each with `of_current_content`.
+
+### Verification and review
+
+Verifying a memory and reviewing it are two acts with two records.
+
+|                          | `memory.verify`                                  | `stewardship.review`                                         |
+| ------------------------ | ------------------------------------------------ | ------------------------------------------------------------ |
+| Who                      | A writer; a service account attests as `process` | A writer who is a signed-in person                           |
+| Records                  | Who attested which content                       | Who reviewed which content, and the result                   |
+| Has a date that runs out | No                                               | Yes: `next_review_at`, one interval after a confirm          |
+| After an edit            | `verification` reads `stale`                     | `state` reads `out_of_date`                                  |
+| Repeated, unchanged      | Writes nothing                                   | Appends a review, so the date moves                          |
+| Affects the other        | Records no review; a revoke undoes no review     | A confirm attests; another result removes a live attestation |
+
+The four operations are not MCP tools of the default listings; call them by name through
+`loom_op`. How the state is derived, what a review writes and what erasure removes is in
 [stewardship](../../architecture/stewardship.md).
 
 ## The audit log

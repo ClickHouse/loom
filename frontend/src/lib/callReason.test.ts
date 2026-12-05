@@ -88,6 +88,11 @@ describe("callReason", () => {
     const writer = { role: "writer" as const, loading: false, rows: [row("writer")] };
     expect(callReason("stewardship.list", viewer, who, "team")).toBeNull();
     expect(callReason("stewardship.get", viewer, who, "team")).toBeNull();
+    // A review is a writer's: a viewer is told so, a writer is not held back.
+    expect(callReason("stewardship.review", viewer, who, "team")).toBe(
+      "Needs writer on team. An admin of it can grant that.",
+    );
+    expect(callReason("stewardship.review", writer, who, "team")).toBeNull();
     expect(callReason("stewardship.assign", writer, who, "team")).toBe(
       "Needs admin on team. An admin of it can grant that.",
     );

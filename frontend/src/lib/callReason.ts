@@ -53,6 +53,30 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.update_by_id": "writer",
   "memory.delete": "writer",
   "memory.verify": "writer",
+  // The inspector's lifecycle actions.
+  "memory.lock": "writer",
+  "memory.unlock": "admin",
+  "memory.reject": "writer",
+  "memory.promote": "admin",
+  "memory.demote": "admin",
+  "memory.redact": "admin",
+  "memory.outcome": "writer",
+  // The task inbox plane's writes. The Tasks view shows each action, unavailable to a role
+  // that does not reach it (the handler still authorizes against the inbox's owner namespace).
+  "task.create": "writer",
+  "task.accept": "writer",
+  "task.defer": "writer",
+  "task.block": "writer",
+  "task.unblock": "writer",
+  "task.resume": "writer",
+  "task.wont_do": "writer",
+  "task.cancel": "writer",
+  "task.reopen": "writer",
+  "task.update": "writer",
+  "task.reassign": "writer",
+  "inbox.register": "admin",
+  "inbox.policy_set": "admin",
+  "inbox.principals": "admin",
   "memory.import_curated": "writer",
   "code.refresh": "writer",
   "policy.set": "admin",
@@ -62,10 +86,11 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.suites.list": "admin",
   "knowledge.suites.get": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
-  // an admin assigns from it.
+  // an admin assigns from it; the review dialog records a writer's review.
   "stewardship.list": "viewer",
   "stewardship.get": "viewer",
   "stewardship.assign": "admin",
+  "stewardship.review": "writer",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

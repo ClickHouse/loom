@@ -150,8 +150,10 @@ _SKIP_OPS = {
     # brief as tenant A; a delete would remove the canary).
     "session.brief_save",
     "session.brief_delete",
-    # The stewardship plane's write, behind the admin gate test_stewardship covers.
+    # The stewardship plane's writes, behind the admin and writer gates
+    # test_stewardship covers.
     "stewardship.assign",
+    "stewardship.review",
     # The code plane's writes.
     "code.refresh",
     "code.reindex",

@@ -1,14 +1,16 @@
 """Stewardship against a running server: an admin names who answers for a shared
-memory, every viewer reads who maintains what, a lost grant shows as a problem, both
-erasure scopes cover the table, eight assignments at once leave one steward, and a list
-at the ceiling answers inside its budget."""
+memory, every viewer reads who maintains what, a lost grant shows as a problem, a person
+records a review of the content they read and an edit outdates it, an overdue item is
+served as before, both erasure scopes cover the table, eight assignments or eight
+reviews at once leave one steward and one newest review, and a list at the ceiling
+answers inside its budget."""
 
 from __future__ import annotations
 
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -17,6 +19,7 @@ import pytest
 from server.memory.domain.stewardship import MAX_ITEMS
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._resources import unique_org
+from tests.integration.test_pg_authority import pg_authority as pg_authority
 
 AGENT = "docs"
 
@@ -63,6 +66,33 @@ class _Team:
 
     def assign(self, key: str, **fields: Any) -> dict[str, Any]:
         return self.call("stewardship.assign", **self.target(key), **fields)
+
+    def person(self, subject: str, role: str = "writer") -> str:
+        """A token of a signed-in person: the fixture's tokens are service accounts,
+        which record no review."""
+        from server.auth.jwt import mint_token
+
+        return mint_token(
+            subject=subject,
+            org=self.org,
+            namespaces=[self.ns],
+            roles=[role],
+            ttl_seconds=600,
+            is_service_account=False,
+        )
+
+    def read(self, key: str) -> dict[str, Any]:
+        """The memory as memory.get serves it, with the hash a review binds."""
+        return self.call("memory.get", agent=AGENT, memory_key=key)
+
+    def review(self, token: str, key: str, sha: str, result: str = "confirmed") -> httpx.Response:
+        return self.refused(
+            "stewardship.review", token, **self.target(key), result=result, if_match_sha256=sha
+        )
+
+    def item(self, key: str) -> dict[str, Any]:
+        (item,) = (i for i in self.call("stewardship.list")["items"] if i["target_key"] == key)
+        return dict(item)
 
 
 _LETTERS = str.maketrans("0123456789", "ghijklmnop")
@@ -434,3 +464,239 @@ def test_a_list_at_the_ceiling_stays_inside_its_budget(
     assert f"{team.ns} has {MAX_ITEMS} items under stewardship; end one first" in refused.text
     # An item already under stewardship still changes at the ceiling.
     assert team.assign(keys[0], review_every_days=120)["changed"] is True
+
+
+def _review_rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:
+    return list(
+        ch_client.query(
+            "SELECT target_key, toString(result), sha256, target_version, actor "
+            "FROM loom.stewardship_events "
+            "WHERE org = {org:String} AND event = 'review' ORDER BY at",
+            parameters={"org": org},
+        ).result_rows
+    )
+
+
+def test_review_round_trip_and_an_edit_outdates_it(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A person confirms the content they read: the item reads current with a next
+    review date and the memory reads verified by them. A service account and a viewer
+    record nothing. An edit outdates the review, the old hash is refused with the live
+    one, and a correction request on the new content removes its verification and
+    changes no value."""
+    team = _Team(control_plane_url, mint_test_token, "steward-review")
+    key = "glossary/sla"
+    team.remember(key)
+    team.grant("ana@example.com")
+    team.assign(key, steward="ana@example.com", review_every_days=90)
+    ana = team.person("ana@example.com")
+    first = team.read(key)
+    sha = first["content_sha256"]
+
+    bot = mint_test_token(org=team.org, namespaces=[team.ns], roles=["writer"], subject="agent")
+    as_bot = team.review(bot, key, sha)
+    assert as_bot.status_code == 403 and "A review needs an authenticated person." in as_bot.text
+    assert team.review(team.person("reader@example.com", "viewer"), key, sha).status_code == 403
+    unassigned = team.refused(
+        "stewardship.review",
+        ana,
+        **team.target("glossary/other"),
+        result="confirmed",
+        if_match_sha256=sha,
+    )
+    assert unassigned.status_code == 422 and "is not under stewardship" in unassigned.text
+    assert team.review(ana, key, "not-a-hash").status_code == 422
+    assert _review_rows(ch_client, team.org) == []
+    assert team.read(key)["verification"] == "none"
+
+    before = datetime.now(UTC)
+    confirmed = team.review(ana, key, sha)
+    assert confirmed.status_code == 200, confirmed.text
+    item = confirmed.json()["item"]
+    review = item["last_review"]
+    reviewed_at = datetime.fromisoformat(review["reviewed_at"])
+    assert abs((reviewed_at - before).total_seconds()) < 60
+    assert (item["state"], item["problem"]) == ("current", None)
+    assert datetime.fromisoformat(item["next_review_at"]) == reviewed_at + timedelta(days=90)
+    assert (review["reviewed_by"], review["result"]) == ("human:ana@example.com", "confirmed")
+    attested = team.read(key)
+    assert (attested["verification"], attested["verified_by"]) == (
+        "human",
+        "human:ana@example.com",
+    )
+    assert review["target_version_text"] == str(review["target_version"])
+    assert review["target_version_text"] == attested["version_text"]
+    assert team.item(key) == item
+    got = team.call("stewardship.get", **team.target(key))
+    assert [(r["result"], r["of_current_content"]) for r in got["reviews"]] == [("confirmed", True)]
+    assert sha not in confirmed.text and sha not in str(got)
+    assert team.call("stewardship.list", state=["current"])["counts"]["by_state"] == {"current": 1}
+    assert team.call("stewardship.list", state=["overdue", "due"])["items"] == []
+
+    # An edit outdates the review, and the hash that was read reviews nothing.
+    team.call("memory.set", agent=AGENT, memory_key=key, value="An SLA is what we promise.")
+    edited = team.read(key)
+    assert edited["content_sha256"] != sha and edited["verification"] == "stale"
+    outdated = team.item(key)
+    assert (outdated["state"], outdated["next_review_at"]) == ("out_of_date", None)
+    stale = team.review(ana, key, sha)
+    assert stale.status_code == 409, stale.text
+    detail = stale.json()["detail"]
+    assert detail["code"] == "PRECONDITION_FAILED"
+    assert detail["current_sha256"] == edited["content_sha256"]
+    assert edited["content_sha256"] not in detail["message"]
+    assert len(_review_rows(ch_client, team.org)) == 1
+    history = team.call("stewardship.get", **team.target(key))["reviews"]
+    assert [(r["result"], r["of_current_content"]) for r in history] == [("confirmed", False)]
+
+    # A confirm of the new content, then a correction request on it.
+    assert team.review(ana, key, edited["content_sha256"]).json()["item"]["state"] == "current"
+    assert team.read(key)["verification"] == "human"
+    asked = team.review(ana, key, edited["content_sha256"], "correction_requested")
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["item"]["state"] == "correction_requested"
+    assert asked.json()["item"]["next_review_at"] is None
+    after = team.read(key)
+    assert (after["verification"], after["verified_by"]) == ("none", "")
+    assert (after["value"], after["content_sha256"]) == (edited["value"], edited["content_sha256"])
+    assert [r[1] for r in _review_rows(ch_client, team.org)] == [
+        "confirmed",
+        "confirmed",
+        "correction_requested",
+    ]
+    assert {r[4] for r in _review_rows(ch_client, team.org)} == {"human:ana@example.com"}
+    listed = team.call("stewardship.list", state=["correction_requested"])
+    assert [i["target_key"] for i in listed["items"]] == [key]
+
+
+def test_an_overdue_item_keeps_its_status_pin_expiry_and_rank(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """Overdue is about attention: a pinned memory with an expiry whose review ran out
+    100 days ago reads exactly as it did before the review existed, by key and in a
+    search beside two other memories."""
+    team = _Team(control_plane_url, mint_test_token, "steward-overdue")
+    key = "glossary/sla"
+    team.call(
+        "memory.pin",
+        agent=AGENT,
+        memory_key=key,
+        value=f"The SLA for premium support is four hours, note {uuid.uuid4().hex}.",
+        ttl_seconds=30 * 86400,
+    )
+    team.remember("glossary/slo")
+    team.remember("glossary/support")
+    team.grant("ana@example.com")
+    team.assign(key, steward="ana@example.com", review_every_days=90)
+
+    def served() -> tuple[dict[str, Any], list[tuple[str, float]]]:
+        row = team.read(key)
+        kept = {f: row[f] for f in ("status", "pinned", "expires_at", "version_text", "value")}
+        hits = team.call(
+            "memory.search", agent=AGENT, query="SLA for premium support", auto_touch=False
+        )["results"]
+        return kept, [(h["memory_key"], round(h["similarity"], 3)) for h in hits]
+
+    before = served()
+    assert before[0]["pinned"] is True and before[0]["expires_at"] is not None
+    assert before[1] and before[1][0][0] == key
+    ch_client.insert(
+        "loom.stewardship_events",
+        [
+            [
+                team.org,
+                team.ns,
+                "memory",
+                key,
+                AGENT,
+                datetime.now(UTC).replace(tzinfo=None) - timedelta(days=190),
+                "review",
+                "confirmed",
+                team.read(key)["content_sha256"],
+                "human:ana@example.com",
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "target_kind",
+            "target_key",
+            "agent",
+            "at",
+            "event",
+            "result",
+            "sha256",
+            "actor",
+        ],
+    )
+    item = team.item(key)
+    assert item["state"] == "overdue"
+    assert datetime.fromisoformat(item["next_review_at"]) < datetime.now(UTC) - timedelta(days=99)
+    assert team.call("stewardship.list")["counts"]["by_state"] == {"overdue": 1}
+    assert served() == before
+
+
+def test_two_reviews_of_one_item_at_once_record_one_current_review(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Eight people review one item together, half confirming and half asking for a
+    correction. Each call is answered 200 or with the retryable 503 of the memory's
+    write fence; the item's newest review is one a call that was answered 200 sent, the
+    history holds one row per such call, and a memory that reads verified was confirmed
+    by the person it names: no attestation is left without its review."""
+    team = _Team(control_plane_url, mint_test_token, "steward-review-race")
+    key = "glossary/sla"
+    team.remember(key)
+    people = [f"p{n}@example.com" for n in range(8)]
+    team.grant(people[0])
+    team.assign(key, steward=people[0], review_every_days=90)
+    sha = team.read(key)["content_sha256"]
+    sent = {p: "confirmed" if n % 2 == 0 else "correction_requested" for n, p in enumerate(people)}
+    tokens = {p: team.person(p) for p in people}
+
+    def review(person: str) -> int:
+        return team.review(tokens[person], key, sha, sent[person]).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = dict(zip(people, pool.map(review, people), strict=True))
+    assert set(statuses.values()) <= {200, 503}, statuses
+    recorded = {(f"human:{p}", sent[p]) for p, status in statuses.items() if status == 200}
+    assert recorded, statuses
+
+    got = team.call("stewardship.get", **team.target(key))
+    history = [(r["reviewed_by"], r["result"]) for r in got["reviews"]]
+    assert sorted(history) == sorted(recorded)
+    assert all(r["of_current_content"] for r in got["reviews"])
+    newest = got["item"]["last_review"]
+    assert (newest["reviewed_by"], newest["result"]) == history[0]
+    item = team.item(key)
+    assert item["last_review"] == newest
+    assert item["state"] == ("current" if newest["result"] == "confirmed" else newest["result"])
+    memory = team.read(key)
+    if memory["verification"] == "human":
+        assert (memory["verified_by"], "confirmed") in recorded
+
+
+@pytest.mark.usefixtures("pg_authority")
+def test_a_confirm_reads_current_on_the_next_list_under_the_postgres_authority(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Under the Postgres memory authority the attestation commits in Postgres and
+    ClickHouse follows: the list right after a confirm waits for the published head and
+    reads the item current, never out of date or unavailable from a head that lags."""
+    team = _Team(control_plane_url, mint_test_token, "steward-review-pg")
+    key = "glossary/sla"
+    team.remember(key)
+    team.grant("ana@example.com")
+    team.assign(key, steward="ana@example.com", review_every_days=90)
+    ana = team.person("ana@example.com")
+    for _ in range(3):
+        sha = team.read(key)["content_sha256"]
+        confirmed = team.review(ana, key, sha)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["item"]["state"] == "current"
+        assert team.item(key)["state"] == "current"
+        assert team.read(key)["verification"] == "human"
+        team.call("memory.set", agent=AGENT, memory_key=key, value=f"Note {uuid.uuid4().hex}.")
+        assert team.item(key)["state"] == "out_of_date"

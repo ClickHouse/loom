@@ -13870,6 +13870,17 @@ fn stewardship_assign() {
     );
 }
 #[test]
+fn stewardship_review() {
+    let value: clickhouse_loom::StewardshipReviewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"target_kind\":\"memory\",\"result\":\"confirmed\",\"if_match_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::StewardshipReviewOutput =
+        serde_json::from_str("{\"item\":{\"target_kind\":\"memory\",\"target_key\":\"sample\"}}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn stewardship_list() {
     let value: clickhouse_loom::StewardshipListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

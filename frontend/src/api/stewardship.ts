@@ -23,6 +23,22 @@ export interface StewardshipItem {
   assigned_at?: string | null;
   state?: string | null;
   problem?: string | null;
+  /** When a confirmed review of the current content runs out; null without one. */
+  next_review_at?: string | null;
+  last_review?: StewardshipReview | null;
+}
+
+/** What a review says of the content it read. */
+export type ReviewResult = "confirmed" | "correction_requested" | "needs_evidence";
+
+/** One recorded review. It carries no content and no hash. */
+export interface StewardshipReview {
+  /** `<erased>` after its user was erased. */
+  reviewed_by: string;
+  reviewed_at: string;
+  result: string;
+  /** In a target's history: whether the reviewed content is the content it holds now. */
+  of_current_content?: boolean;
 }
 
 /** Counts over every item of the namespace, whatever the request's filters. */
@@ -45,6 +61,8 @@ export interface StewardshipRead {
   /** False for a target that was never assigned. */
   found: boolean;
   item?: StewardshipItem | null;
+  /** The target's newest reviews, newest first. */
+  reviews?: StewardshipReview[];
 }
 
 type Scope = Pick<Identity, "org" | "namespace">;
@@ -57,13 +75,13 @@ function address(id: Scope, target: StewardTarget) {
 }
 
 /** The item fields the register draws; the target is always returned. */
-const LISTED_FIELDS = ["steward", "responsible", "state", "problem"];
+const LISTED_FIELDS = ["steward", "responsible", "state", "problem", "next_review_at", "last_review"];
 
 /** POST /v1/stewardship.list (viewer): the namespace's items under stewardship, those with a
  *  problem first. The filters run on the server; the counts cover every item. */
 export async function listStewardship(
   id: Scope,
-  opts: { mine: boolean; problemsOnly: boolean; limit: number } & RequestOpts,
+  opts: { mine: boolean; problemsOnly: boolean; states?: string[]; limit: number } & RequestOpts,
 ): Promise<StewardshipList> {
   const body = {
     org: id.org,
@@ -71,6 +89,8 @@ export async function listStewardship(
     limit: opts.limit,
     mine: opts.mine,
     problems_only: opts.problemsOnly,
+    // Empty lists every state.
+    state: opts.states ?? [],
     fields: LISTED_FIELDS,
   };
   return post<StewardshipList>("/v1/stewardship.list", body, opts.signal);
@@ -93,4 +113,16 @@ export async function assignStewardship(
   change: { steward?: string; review_every_days?: number },
 ): Promise<{ changed: boolean; item?: StewardshipItem | null }> {
   return post("/v1/stewardship.assign", { ...address(id, target), ...change });
+}
+
+/** POST /v1/stewardship.review (writer, a signed-in person): record a review of the content
+ *  whose hash `sha` is, as `memory.get` served it. Other live content answers 409 with the
+ *  current hash and records nothing. */
+export async function reviewStewardship(
+  id: Scope,
+  target: Extract<StewardTarget, { kind: "memory" }>,
+  result: ReviewResult,
+  sha: string,
+): Promise<{ item: StewardshipItem }> {
+  return post("/v1/stewardship.review", { ...address(id, target), result, if_match_sha256: sha });
 }

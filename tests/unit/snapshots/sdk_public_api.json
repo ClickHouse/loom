@@ -1880,6 +1880,10 @@
             "list": [
               "body",
               "options"
+            ],
+            "review": [
+              "body",
+              "options"
             ]
           }
         },

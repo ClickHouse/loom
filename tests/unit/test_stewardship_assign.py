@@ -48,7 +48,9 @@ class _World:
         self.fleet = app.STEWARDSHIP_MIGRATION
 
     async def insert_event(self, row: dict[str, Any], **_: Any) -> None:
-        self.rows.append({"result": "", "sha256": "", "target_version": 0, **row})
+        """A row with the table's defaults for the columns its event leaves out."""
+        defaults = {"steward": "", "review_every_days": 0}
+        self.rows.append({**defaults, "result": "", "sha256": "", "target_version": 0, **row})
 
     def _newest(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return sorted(

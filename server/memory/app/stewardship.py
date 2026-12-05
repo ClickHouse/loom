@@ -1,12 +1,19 @@
-"""stewardship.assign / list / get.
+"""stewardship.assign / review / list / get.
 
-A namespace admin names who answers for a shared memory and how often it is reviewed;
-every viewer of the namespace reads who maintains what. Each assignment is one appended
-row of `loom.stewardship_events`. `state` and `problem` are derived on every read
-(`server.memory.domain.stewardship`) from the newest assignment and review, the target's
-live head, the steward's direct grant, the revocation list and the org's groups, so
-nothing here is updated in place and a revoked or ungranted steward reads as a problem
-on the next call.
+A namespace admin names who answers for a shared memory and how often it is reviewed; a
+person who can write the namespace records a review of the content they read; every
+viewer of the namespace reads who maintains what. Each assignment and each review is one
+appended row of `loom.stewardship_events`. `state` and `problem` are derived on every
+read (`server.memory.domain.stewardship`) from the newest assignment and review, the
+target's live head, the steward's direct grant, the revocation list and the org's
+groups, so nothing here is updated in place and a revoked or ungranted steward reads as
+a problem on the next call.
+
+A review binds the content hash its caller read. A confirm attests the memory through
+`handle_memory_verify` and the other results remove a live attestation of that content
+through it, so a memory never reads verified while its newest review asks for a
+correction. The review row is written after that write, and a failed one records no
+review.
 
 Every statement on the table runs under `own_write_reads()`: a list or an assign that
 lands on another replica than the last write still reads it.
@@ -23,11 +30,20 @@ from typing import Any
 from server.auth import aliases, context, revocation, sharing
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
-from server.core.errors import LoomServerError, NotFoundError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    LoomServerError,
+    NotFoundError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.principals import GROUP
 from server.identity.app import scim_groups
 from server.identity.app.direct_roles import direct_roles
+from server.identity.app.reviewers import person
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
     StewardshipAssignOutput,
@@ -38,11 +54,15 @@ from server.memory.api.models_stewardship import (
     StewardshipListInput,
     StewardshipListOutput,
     StewardshipReview,
+    StewardshipReviewInput,
+    StewardshipReviewOutput,
     StewardshipReviewRow,
 )
 from server.memory.app.provenance import label_actor
 from server.memory.app.search import pg_validation
+from server.memory.app.verify import current_content_sha256, handle_memory_verify
 from server.memory.domain import stewardship as rules
+from server.memory.domain import trust
 from server.memory.store import stewardship as store
 from server.memory.store.reads import live_revisions
 from server.operations.base import Role
@@ -347,7 +367,9 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
     )
 
 
-def _target(input: StewardshipGetInput | StewardshipAssignInput) -> _Target:
+def _target(
+    input: StewardshipGetInput | StewardshipAssignInput | StewardshipReviewInput,
+) -> _Target:
     """The target a call addresses. The namespace is one row with no key, whatever
     `agent` the call carries: the SDK, the CLI and MCP put the caller's agent on a call
     that leaves it out."""
@@ -494,3 +516,96 @@ async def _admit_item(org: str, namespace: str, target: _Target) -> None:
             f"a memory over {rules.REVIEWED_VALUE_MAX_BYTES} bytes takes no steward; "
             "store it as a document"
         )
+
+
+_UNAVAILABLE = "{key} is unavailable for review"
+
+
+async def handle_stewardship_review(input: StewardshipReviewInput) -> StewardshipReviewOutput:
+    """Record the caller's review of the content `if_match_sha256` names. The caller is
+    a person: a review says somebody read the text. The item is under stewardship and
+    its head is reviewable by the rule the list reads `missing` from; then the head is
+    read strongly, and other content than the caller read answers 409 with the live
+    hash. A confirm attests through the verify handler, the other results remove a live
+    attestation of that content through it, and only then is the review row appended:
+    a failed attestation records no review, and a failed insert after it leaves the
+    item due, where a retry finds the attestation in place and appends."""
+    target = _target(input)
+    if target[0] != "memory":
+        raise ValidationError("target_kind: a review is of a memory; the namespace takes none")
+    if person() is None:
+        raise AuthInsufficientError("A review needs an authenticated person.")
+    await require_fleet()
+    org, ns, key = input.org, input.namespace, target[1]
+    with own_write_reads():
+        rows = await store.target_events(org, ns, *target, 1)
+    own = [r for r in rows if r["target_kind"] == "memory"]
+    assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
+    if assigned is None or assigned.review_every_days == 0:
+        raise ValidationError(
+            f"{key} is not under stewardship; a namespace admin assigns a review interval first"
+        )
+    head_key = _head_key(target)
+    if (await stewardship_heads(org, ns, [head_key]))[head_key].unavailable is not None:
+        raise ValidationError(_UNAVAILABLE.format(key=key))
+    version = await _attest_or_revoke(input, target)
+    newest = next((to_naive_utc(r["at"]) for r in own if r["event"] == "review"), None)
+    await store.insert_event(
+        store.review_row(
+            org,
+            ns,
+            target,
+            at=rules.next_at(_now_ms(), newest),
+            result=input.result,
+            sha256=input.if_match_sha256,
+            target_version=version,
+            actor=label_actor(),
+        )
+    )
+    read = await _read_target(org, ns, target)
+    if read.item is None:
+        raise LoomServerError(f"the review of {key} was recorded and its item was not read back")
+    return StewardshipReviewOutput(item=read.item)
+
+
+async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> int:
+    """Check the content the caller read against the live head, write the attestation a
+    confirm makes or remove the one another result contradicts, and answer the memory
+    version that holds the reviewed content. The verify handler checks the hash again
+    under its own head fence, so an edit between this read and its write is refused
+    there and no review is recorded."""
+    import server.memory.store as memory_repo
+
+    _, key, agent = target
+    identity = memory_repo.Identity(
+        org=input.org, namespace=input.namespace, agent=agent, user_id="-", session_id="-"
+    )
+    row = await memory_repo.get_by_key(
+        identity, key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+    )
+    if row is None:
+        raise ValidationError(_UNAVAILABLE.format(key=key))
+    sha = current_content_sha256(row)
+    if sha != input.if_match_sha256:
+        raise PreconditionFailedError(
+            "the content changed since it was read; read it again and review what it says",
+            # A refusal leaves no audit row, so it carries no hash of a `high` row.
+            current_sha256="" if row.sensitivity == "high" else sha,
+        )
+    attested = trust.verification_state(row.verified_by, row.verified_sha256, sha)
+    confirm = input.result == "confirmed"
+    if not confirm and attested not in ("human", "process"):
+        return int(row.version)
+    verified = await handle_memory_verify(
+        MemoryVerifyInput(
+            org=input.org,
+            namespace=input.namespace,
+            agent=agent,
+            memory_key=key,
+            revoke=not confirm,
+            if_match_sha256=input.if_match_sha256,
+        )
+    )
+    if not verified.found:
+        raise ValidationError(_UNAVAILABLE.format(key=key))
+    return int(verified.version)

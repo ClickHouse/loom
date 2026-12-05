@@ -128,3 +128,32 @@ def assign_row(
         "review_every_days": review_every_days,
         "actor": actor,
     }
+
+
+def review_row(
+    org: str,
+    namespace: str,
+    target: tuple[str, str, str],
+    *,
+    at: datetime,
+    result: str,
+    sha256: str,
+    target_version: int,
+    actor: str,
+) -> dict[str, Any]:
+    """A `review` row of the target (target_kind, target_key, agent): the verdict, and
+    the content hash and version it was given on."""
+    target_kind, target_key, agent = target
+    return {
+        "org": org,
+        "namespace": namespace,
+        "target_kind": target_kind,
+        "target_key": target_key,
+        "agent": agent,
+        "at": at,
+        "event": "review",
+        "result": result,
+        "sha256": sha256,
+        "target_version": target_version,
+        "actor": actor,
+    }

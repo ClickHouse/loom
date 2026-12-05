@@ -88,14 +88,6 @@ export const OP_MIN_ROLE = {
   // The inspector's and the Memories list's Restore, and the Review queue's Auto-resolved Undo.
   "memory.restore": WRITER,
   "memory.unpin": ADMIN,
-  // The inspector's lifecycle actions.
-  "memory.lock": WRITER,
-  "memory.unlock": ADMIN,
-  "memory.reject": WRITER,
-  "memory.promote": ADMIN,
-  "memory.demote": ADMIN,
-  "memory.redact": ADMIN,
-  "memory.outcome": WRITER,
   // The Record conversations switch: a namespace setting, ADMIN on the namespace.
   "conversation.set_logging": ADMIN,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
@@ -142,29 +134,14 @@ export const OP_MIN_ROLE = {
   "memory.proposal_decide": ADMIN,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,
-  // The task inbox plane. The header bell polls `task.counts` only for a known role; the
-  // Tasks view shows each action, unavailable to a role that does not reach it (the handler
-  // still authorizes against the inbox's owner namespace).
+  // The task inbox plane's reads. The header bell polls `task.counts` only for a known role;
+  // the plane's writes are in callReason.ts's page table.
   "task.get": VIEWER,
   "task.list": VIEWER,
   "task.counts": VIEWER,
   "task.history": VIEWER,
   "inbox.list": VIEWER,
   "inbox.policy_list": VIEWER,
-  "task.create": WRITER,
-  "task.accept": WRITER,
-  "task.defer": WRITER,
-  "task.block": WRITER,
-  "task.unblock": WRITER,
-  "task.resume": WRITER,
-  "task.wont_do": WRITER,
-  "task.cancel": WRITER,
-  "task.reopen": WRITER,
-  "task.update": WRITER,
-  "task.reassign": WRITER,
-  "inbox.register": ADMIN,
-  "inbox.policy_set": ADMIN,
-  "inbox.principals": ADMIN,
   // The Skills page: its list and a skill's own page read on open, and Check a folder
   // stays in view with its reason.
   "skill.list": VIEWER,

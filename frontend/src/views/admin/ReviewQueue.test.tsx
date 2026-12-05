@@ -56,6 +56,7 @@ vi.mock("../../api/stewardship", () => ({
   listStewardship: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
   getStewardship: vi.fn(),
   assignStewardship: vi.fn(),
+  reviewStewardship: vi.fn(),
 }));
 // The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
@@ -503,6 +504,22 @@ describe("ReviewQueue", () => {
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     // The tab is in the address, so a reload opens it.
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
+  });
+
+  // Fails when the address a writer's nav entry opens lands on Conflicts, or the tab it
+  // names reads nothing until it is clicked.
+  it("the tab comes from the address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=stewardship`);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    selected(/Stewardship/);
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // The address keeps the tab, so a reload opens it again.
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
   });
 
