@@ -262,8 +262,9 @@ def signing_key(jwks_uri: str, id_token: str, *, sign_in: bool = False) -> Any:
         )
     try:
         return client.get_signing_key_from_jwt(id_token).key
-    except json.JSONDecodeError as e:  # a key set cut short, or a proxy's page: the token's
-        # own header errors come out as jwt.DecodeError, so only the fetch raises this
+    # A key set cut short or a proxy's page; only the fetch raises these, since the token's
+    # own header errors come out as jwt.DecodeError.
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise jwt.PyJWKClientConnectionError(f"the key set is not JSON: {e}") from e
 
 

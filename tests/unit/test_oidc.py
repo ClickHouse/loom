@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
+from server.auth.jwt import verify_token  # noqa: E402
 from server.core.secrets_at_rest import unseal  # noqa: E402
 from server.settings import settings  # noqa: E402
 
@@ -226,14 +227,15 @@ def test_a_sign_in_key_rotated_in_since_the_last_fetch_is_fetched_at_once(
             oidc.signing_key(f"{_ISS}/jwks", token(rotated, "k2"))
 
 
-def test_a_key_set_that_is_not_json_is_an_outage(monkeypatch) -> None:
-    # A body cut short, or a proxy's page: PyJWT does not wrap the parse error.
+@pytest.mark.parametrize("body", [b"<html>bad gateway</html>", "<html>é</html>".encode("latin-1")])
+def test_a_key_set_that_is_not_json_is_an_outage(monkeypatch, body: bytes) -> None:
+    # A body cut short, or a proxy's page: PyJWT does not wrap the parse or decode error.
     class _Endpoint:
         def __init__(self, *_handlers: Any) -> None:
             pass
 
         def open(self, _request: Any, timeout: float) -> io.BytesIO:
-            return io.BytesIO(b"<html>bad gateway</html>")
+            return io.BytesIO(body)
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     token = pyjwt.encode({"sub": "s"}, key, algorithm="RS256", headers={"kid": "k1"})
@@ -848,12 +850,9 @@ async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
     async def account(*_a: Any) -> login.Identity:
         return ("bob", "acme", ["bob"], ["writer"])
 
-    async def dashboard(identity: login.Identity, *_a: Any, **_k: Any) -> Response:
-        signed_in["roles"] = identity[3]
-        return Response(status_code=302)
-
     async def connect(_p: Any, identity: login.Identity, *_a: Any, **_k: Any) -> Response:
-        return await dashboard(identity)  # the identity the consent page stores for the code
+        signed_in["roles"] = identity[3]  # the identity the consent page stores for the code
+        return Response(status_code=302)
 
     class _Req:
         client = None
@@ -866,11 +865,15 @@ async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
     monkeypatch.setattr(oidc, "exchange_code", exchange)
     monkeypatch.setattr(oidc, "verify_id_token", claims)
     monkeypatch.setattr(oauth, "_account_for", account)
-    monkeypatch.setattr(oauth, "_dashboard_signed_in", dashboard)
     monkeypatch.setattr(oauth, "_connect_consent", connect)
     monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
     monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
-    assert (await oauth.oidc_callback(_Req())).status_code == 302  # type: ignore[arg-type]
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    resp = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
+    assert resp.status_code == 302
+    if kind == "dashboard":  # the token delivered at /me
+        token = verify_token(resp.headers["location"].split("#token=")[1])
+        signed_in["roles"] = [r.name.lower() for r in token.roles]
     assert signed_in["roles"] == want
 
 
