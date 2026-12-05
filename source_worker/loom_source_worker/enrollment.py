@@ -79,8 +79,8 @@ class EnrollmentBackend(Protocol):
 
 def resource_space(connection: ConnectionBinding, realm: str) -> str:
     """The digest Loom stores for a record's realm, never the realm itself. Equal realms
-    match only within one organization and profile. The digest and the realm hold no
-    NUL, so the fields split one way."""
+    match only within one organization and profile. The profile digest and the realm
+    hold no NUL, so the fields split one way."""
     fields = "\0".join((connection.org, connection.profile_digest, realm))
     return hashlib.sha256(_REALM_DOMAIN + fields.encode()).hexdigest()
 
