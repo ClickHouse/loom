@@ -12691,6 +12691,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
+    worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -12719,6 +12720,21 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     title: NotRequired[str]
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
+
+
+class KnowledgeSourceWorker(TypedDict, total=False):
+    "A source worker's registration: how it reads, and for its operators what it runs on."
+
+    mode: Required["WorkerMode"]
+    interval_seconds: NotRequired[Optional[int]]
+    resource_count: NotRequired[int]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[str]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: NotRequired[str]
+
+
+WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -12760,6 +12776,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
+    worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -13056,9 +13073,6 @@ class WorkerAccountChoice(TypedDict, total=False):
     account_linked: Required[bool]
     connection_id: NotRequired[Optional[str]]
     connection_generation: Required[str]
-
-
-WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 
 
 class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):

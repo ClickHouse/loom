@@ -4802,6 +4802,18 @@ export interface KnowledgeSourceDocument {
   ingested_at?: string;
 }
 
+export interface KnowledgeSourceWorker {
+  mode: WorkerMode;
+  interval_seconds?: number | null;
+  resource_count?: number;
+  worker_id?: string | null;
+  profile_digest?: string;
+  connection_id?: string | null;
+  connection_generation?: string;
+}
+
+export type WorkerMode = "live" | "snapshot" | "selected_refresh";
+
 export interface KnowledgeSourceInspectOutput {
   name: string;
   kind: string;
@@ -4821,6 +4833,7 @@ export interface KnowledgeSourceInspectOutput {
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
+  worker?: KnowledgeSourceWorker | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -4848,6 +4861,7 @@ export interface KnowledgeSourceEntry {
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
+  worker?: KnowledgeSourceWorker | null;
 }
 
 export interface KnowledgeSourceListOutput {
@@ -5090,8 +5104,6 @@ export interface WorkerAccountChoice {
   /** Exact decimal generation of that account; 0 when there is none. */
   connection_generation: string;
 }
-
-export type WorkerMode = "live" | "snapshot" | "selected_refresh";
 
 export interface KnowledgeSourceWorkerAccountsOutput {
   /** `ok` carries the page; `denied` when the caller cannot read this collection's worker setup; `unavailable` when the deployment provisions no source workers. */
