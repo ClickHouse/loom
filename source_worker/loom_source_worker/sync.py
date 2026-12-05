@@ -198,9 +198,8 @@ class _Turn:
             items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
         )
         self._full: bool = _read(source, "full", bool)
+        # The cursor the server holds: the claim's, then that of each commit that landed.
         self._checkpoint: str = _read(source, "checkpoint", str)
-        # Only a listing this turn started from no checkpoint is known to be whole.
-        self._whole = self._full and not self._checkpoint
         self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
@@ -222,14 +221,16 @@ class _Turn:
             listing = await self._sync(reader)
         except ClaimLost:
             return self._report("lost")
+        except OpsUnavailable:
+            # A build without the op answered it, as one may while builds are replaced:
+            # that is no failure of the source, so nothing is committed.
+            return self._report("stopped")
         except RateLimited:
             pass  # the server paces the source: the next turn goes on from the checkpoint
         except ReaderError as e:
             error = e.code if e.code in _TURN_ERRORS else "protocol"
         except LoomError:
             error = "internal"
-        if error:
-            listing = "partial"
         try:
             await self._commit(done=True, listing=listing, error=error)
         except ClaimLost:
@@ -249,13 +250,19 @@ class _Turn:
         listing: str = "partial",
         error: str = "",
         observations: list[tuple[str, str]] | None = None,
+        checkpoint: str | None = None,
     ) -> None:
+        """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
+        cursor. The turn takes the cursor only when the commit landed, so a later commit
+        never carries one that a failed commit asked for."""
+        if checkpoint is None:
+            checkpoint = self._checkpoint
         self._seq += 1
         answer = await self._loom.commit(
             {
                 **self._scope(),
                 "seq": self._seq,
-                "checkpoint": self._checkpoint,
+                "checkpoint": checkpoint,
                 "counts": dict(self._counts),
                 "done": done,
                 "listing": listing,
@@ -268,6 +275,7 @@ class _Turn:
         )
         if answer.get("status") != "ok":
             raise LoomError("UNREADABLE")
+        self._checkpoint = checkpoint
         retired = answer.get("retired")
         if type(retired) is int:
             self._retired += retired
@@ -278,8 +286,7 @@ class _Turn:
         while len(observations) > OBSERVATIONS_PER_COMMIT:
             await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
             observations = observations[OBSERVATIONS_PER_COMMIT:]
-        self._checkpoint = checkpoint
-        await self._commit(observations=observations)
+        await self._commit(observations=observations, checkpoint=checkpoint)
 
     async def _stored(self) -> dict[str, _Copy]:
         """What the source holds, by document id."""
@@ -303,18 +310,18 @@ class _Turn:
     async def _sync(self, reader: SourceReader) -> str:
         """List the source, upload what changed and report removals, a commit a page.
         The answer is the last commit's `listing`: `complete` when the listing reached
-        its end."""
+        its end, `partial` when the turn or the reader stopped before it."""
         stored = await self._stored()
         seen: set[str] = set()
         observed: list[tuple[str, str]] = []
-        complete = False
+        complete = more = False
         pages = reader.list_since(
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
         try:
             async for page in pages:
                 self._counts["listed"] += len(page.items)
-                complete = page.complete
+                complete, more = page.complete, page.more
                 observed = [(gone, "gone") for gone in page.gone if gone in stored]
                 for item in page.items:
                     seen.add(item.id)
@@ -335,9 +342,12 @@ class _Turn:
             close = getattr(pages, "aclose", None)
             if close is not None:
                 await close()
-        # Absence is evidence only after a listing this turn read whole, that named
-        # every document of the scope and at least one.
-        if self._whole and complete and self._binding.selection == "listed" and seen:
+        if more:
+            # The reader stopped at its own bound: the next turn goes on from the cursor.
+            return "partial"
+        # Absence is evidence only after a full listing that the reader read whole, and
+        # that named every document of the scope and at least one.
+        if self._full and complete and self._binding.selection == "listed" and seen:
             absent = [(held, "absent") for held in sorted(stored) if held not in seen]
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
                 if self._now() >= self._deadline:

@@ -67,8 +67,11 @@ class LoomOps(Protocol):
 class ToolCallerLoom:
     """`LoomOps` over a tool channel. `call_tool` sends `{"op": ..., "arguments": ...}`
     to the server's generic op tool and answers its result, whose structured content is
-    the op's answer or the error's detail; it raises `ReaderError` when the channel
-    fails. `sleep` waits out an answer that asks the caller to wait, once an op."""
+    the op's answer or the error's detail. The server answers a failure it names, such
+    as `MODEL_CALL_DEFERRED`, as a JSON-RPC error and not as a result: `call_tool`
+    answers a JSON-RPC error whose `data` has a `code` as an error result with that
+    `data` as its structured content. It raises `ReaderError` for any other failure of
+    the channel. `sleep` waits out an answer that asks the caller to wait, once an op."""
 
     def __init__(
         self,

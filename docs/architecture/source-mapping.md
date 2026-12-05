@@ -42,7 +42,8 @@ replace.
 - Only values the mapping names reach a call: the document id, the cursor, the time and
   the scope, each at its placeholder.
 - The reader reports no absence. A page's `gone` list is empty, and `complete` is true
-  only on the last page of an unfiltered listing that the mapping declares complete.
+  only on the last page of an unfiltered listing that the mapping declares complete and
+  that one call read from its start.
 - `removed` answers `gone` only for the mapped not-found answer, and only when the scope
   answered the same reader before that answer and answers it again after.
 - The engine is the only caller of a reader and of the Loom client, and a reader imports
@@ -120,14 +121,16 @@ one text block, which is the document). A listing is never `text`.
 ## Listing
 
 `list_since(checkpoint, full)` yields pages until the cursor runs out or
-`max_pages_per_turn` pages were read. The scope is the registration's one item, sent
-through the `scope` placeholder, so one mapping serves every container of a server.
-Without `list`, the reader yields the registration's items as one page that is not
-complete.
+`max_pages_per_turn` pages were read. A page's `more` is true while a cursor is pending,
+so the last page of a call that stopped at that bound says that more is left. The scope
+is the registration's one item, sent through the `scope` placeholder, so one mapping
+serves every container of a server. Without `list`, the reader yields the registration's
+items as one page that is not complete.
 
 Each page carries a checkpoint: JSON of at most 4,096 bytes that holds the pending
 cursor and the listing's times, and no document text. A later call with that checkpoint
-resumes the listing at its cursor. A cursor too long for the checkpoint refuses with
+resumes the listing at its cursor. Its pages name only the rest of the listing, so its
+last page is not `complete`. A cursor too long for the checkpoint refuses with
 `protocol`.
 
 When a listing ends and the mapping sets `changed_since`, the checkpoint's `since` is
@@ -215,6 +218,12 @@ one source and answers a `TurnReport`. It uses the four turn ops:
   through the server's generic op tool, so a worker beside an account host reaches Loom
   through the host's tool channel alone. That tool leaves an empty string or list out of
   an answer, so the engine reads a missing one as empty.
+- `ToolCallerLoom` is given `call_tool`, which answers the tool's result. The server
+  answers a refusal as an error result, and a failure it names, such as
+  `MODEL_CALL_DEFERRED`, as a JSON-RPC error whose `data` holds the `code` and
+  `retry_after_s`. `call_tool` answers that JSON-RPC error as an error result with the
+  `data` as its structured content, so both reach the client in one shape. It raises
+  `ReaderError` for any other failure of the channel.
 - `backend` is a `SyncBackend`: it holds the connection and gives the engine a reader.
 - `now` reads the clock the readers' deadlines are measured on.
 
@@ -238,10 +247,15 @@ A turn, in order:
    so far.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads (40),
    or 30 seconds before the claim ends. The page that was cut is not committed, so the
-   next turn lists it again, and the turn ends with `listing: partial`.
+   next turn lists it again, and the turn ends with `listing: partial`. A reader that
+   stops at its own bound leaves `more` true on its last page. That page is committed,
+   and the turn ends with `listing: partial` too, so the source is due again at once and
+   the next turn goes on from the cursor.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
-   page's checkpoint is committed with the last of them. `absent` observations follow
-   the last page.
+   page's checkpoint is committed with the last of them. A commit that fails moves no
+   cursor: the last commit carries the checkpoint of the last commit that landed, so the
+   next turn lists that page, and reports its removals, again. `absent` observations
+   follow the last page.
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
    its end and, when the turn failed, its `error`.
 
@@ -253,12 +267,17 @@ The engine reports a removal only for a copy the source holds, and only on evide
 | `denied`    | Its fetch failed with `denied`                                                                   |
 | `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id  |
 
-A listing is read whole when the turn started it from no checkpoint, read it to its end,
-its last page is `complete` and it named at least one document. A time-out, a listing
-that was cut, a listing that is not `complete` and an empty listing report nothing. A
-`full` turn that starts from a stored checkpoint reports no absence either: a listing
-that goes on from a cursor names only its remaining pages, and neither the claim nor a
-page says whether the listing started over.
+A listing is read whole when one call of `list_since` read it from its start to its
+end, its last page is `complete` and it named at least one document. A time-out, a
+listing that was cut, a listing that is not `complete` and an empty listing report
+nothing. A turn that goes on from a pending cursor reports no absence either: its pages
+name only the rest of the listing, and the engine keeps nothing of the turn before it.
+A `full` turn that starts from the checkpoint a finished listing left starts the listing
+over, so each such turn can read it whole.
+
+A `listed` source whose full listing does not fit one turn therefore reports no
+`absent`: a document that left its listing keeps its copy until a full turn reads the
+listing in one call.
 
 What is counted and what ends the turn:
 
@@ -273,11 +292,15 @@ What is counted and what ends the turn:
 | An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                    |
 | An op is answered `RATE_LIMITED`, or a `put` is answered `MODEL_CALL_DEFERRED`                                 | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn |
 | An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                            |
+| An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent and nothing is committed; the claim ends by its age                        |
 
 A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
 `over_budget` the turn still updates what it can, reports removals and ends without an
 error. When an answer that asks for a wait ends the turn, the last commit has
-`listing: partial` and no error, so the next claim goes on from the checkpoint.
+`listing: partial` and no error, so the next claim goes on from the checkpoint. While
+builds are replaced, one build may serve the claim and an older one answer a later op
+as unknown. That says nothing about the source, so the turn stops without a commit and
+the source keeps its status.
 `SyncLimits.max_put_bytes` is the longest `put` the backend's channel carries, measured
 as the JSON of the op's arguments; a backend with no cap leaves it unset.
 

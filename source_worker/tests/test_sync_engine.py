@@ -85,6 +85,7 @@ def _lean(value: Any, *, top: bool = False) -> Any:
 
 
 def _refused(code: str, **extra: Any) -> ToolResult:
+    """An op the server refused, or failed with a code, as `call_tool` answers it."""
     return ToolResult({"code": code, "message": "refused", **extra}, ["refused"], True)
 
 
@@ -177,6 +178,12 @@ class _Server:
             assert arguments["org"] == "acme"
             op = name.removeprefix(_OPS)
             self.requests.append((op, arguments))
+            if op == "commit":
+                # A commit carries the next seq of its turn, whether or not it lands; one
+                # sent again after a wait is the same request.
+                again = self.requests[-2:-1] == [(op, arguments)]
+                assert again or arguments["seq"] == self.seq + 1
+                self.seq = arguments["seq"]
             if self.scripted.get(op):
                 return self.scripted[op].pop(0)
             answer: ToolResult = getattr(self, "_" + op)(arguments)
@@ -276,9 +283,8 @@ class _Server:
         )
         if len(seen) > 40 or (any(one["kind"] == "absent" for one in seen) and not whole):
             return _refused("VALIDATION_FAILED")
-        assert arguments["seq"] == self.seq + 1
         retired = sum(self.copies.pop(one["document_id"], None) is not None for one in seen)
-        self.seq, self.checkpoint = arguments["seq"], arguments["checkpoint"]
+        self.checkpoint = arguments["checkpoint"]
         self.commits.append(arguments)
         if arguments["done"]:
             self.claim = ""
@@ -288,11 +294,13 @@ class _Server:
 class _Upstream:
     """A scripted reader. It lists its documents by id, `page_size` a page; a page's
     checkpoint is the index the next page starts at, and a listing that ended starts
-    over."""
+    over. Only a call that starts the listing reads it whole."""
 
     def __init__(self, documents: dict[str, str], *, page_size: int = 2) -> None:
         self.documents = dict(documents)
         self.page_size = page_size
+        # The pages one call lists at most; None for a call that lists to the end.
+        self.pages_per_call: int | None = None
         # Whether the last page says the listing named every document, and whether a
         # listed and a fetched document carry a revision.
         self.complete = self.revisions = self.fetched_revisions = True
@@ -325,6 +333,7 @@ class _Upstream:
         start = int(checkpoint or 0)
         if start >= len(ids):
             start = 0
+        whole, pages = start == 0, 0
         while True:
             async with self.gate:
                 if self.listing_fails and start:
@@ -337,8 +346,9 @@ class _Upstream:
                 for key in chunk
             ]
             gone = self.listed_gone if start <= self.page_size else []
-            yield Page(items, gone, str(start), self.complete and last)
-            if last:
+            pages += 1
+            yield Page(items, gone, str(start), self.complete and last and whole, not last)
+            if last or pages == self.pages_per_call:
                 return
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
@@ -610,6 +620,39 @@ async def test_absent_is_reported_only_after_a_full_complete_listing() -> None:
     assert report.retired == 45 and report.listing == "complete"
 
 
+async def test_a_later_full_turn_reports_what_left_the_listing() -> None:
+    upstream, server = _four(), _Server()
+    first = await _turn(server, upstream)
+    assert first.listing == "complete" and server.checkpoint == "4"
+    del upstream.documents["b"]
+
+    report = await _turn(server, upstream)
+
+    # The claim answers the checkpoint the last listing ended on: the reader starts
+    # over, and reads the listing whole.
+    assert upstream.started == [None, "4"]
+    assert server.observed() == [("b", "absent")] and report.retired == 1
+    assert sorted(server.copies) == ["a", "c", "d"] and report.listing == "complete"
+
+
+async def test_a_listing_the_reader_cut_is_committed_partial_and_goes_on_next_turn() -> None:
+    upstream, server = _Upstream({key: "text " + key for key in "abcdef"}), _Server()
+    upstream.pages_per_call = 2  # the reader stops at its own page bound
+    server.hold("old", "r-1", "text")
+
+    report = await _turn(server, upstream)
+
+    # More is left, so the turn is partial and the next one is due at once.
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    last = server.commits[-1]
+    assert (last["done"], last["listing"], last["checkpoint"]) == (True, "partial", "4")
+    again = await _turn(server, upstream)
+    assert upstream.started == [None, "4"] and upstream.fetched == list("abcdef")
+    assert again.listing == "complete" and server.commits[-1]["checkpoint"] == "6"
+    # Neither call read the listing whole: nothing is reported absent.
+    assert server.observed() == [] and "old" in server.copies
+
+
 async def test_gone_and_denied_are_reported_for_the_copy_the_upstream_answered_about() -> None:
     upstream, server = _four(), _Server(full=False)
     for key in ("a", "b", "c", "e"):
@@ -666,6 +709,30 @@ async def test_a_pages_checkpoint_is_committed_with_its_last_observation() -> No
         (0, "45", True),
     ]
     assert report.retired == 45 and server.copies == {}
+
+    # A page commit that does not land leaves the cursor before its page: the last
+    # commit keeps the checkpoint the turn started from, so the next turn lists the
+    # page, and reports its removals, again.
+    for refusals, error in (
+        ([_refused("VALIDATION_FAILED")], "internal"),
+        ([_refused("RATE_LIMITED", retry_after_s=2)] * 2, ""),
+    ):
+        upstream, server = _four(), _Server(full=False)
+        server.checkpoint = "2"
+        for key in ("c", "d"):
+            server.hold(key, "r-before", "text")
+        upstream.fails = {"c": "denied", "d": "denied"}
+        server.scripted["commit"] = list(refusals)
+
+        report = await _turn(server, upstream)
+
+        page = server.sent("commit")[0]
+        assert (len(page["observations"]), page["checkpoint"]) == (2, "4")
+        assert (report.outcome, report.error, report.listing) == ("done", error, "partial")
+        assert [(c["observations"], c["checkpoint"], c["done"]) for c in server.commits] == [
+            ([], "2", True)
+        ]
+        assert sorted(server.copies) == ["c", "d"] and report.retired == 0
 
 
 async def test_a_document_that_fails_every_turn_does_not_stop_the_others() -> None:
@@ -944,6 +1011,20 @@ async def test_the_engine_is_quiet_against_a_server_without_the_ops(
         attention=[{"namespace": "team", "name": "wiki", "status": "blocked", "reason": "x"}],
     )
     assert [name for name, _ in server.requests] == ["claim"]
+
+
+@pytest.mark.parametrize("op", ["stored", "put", "commit"])
+async def test_an_op_a_build_does_not_serve_stops_the_turn_without_a_commit(op: str) -> None:
+    # During a rolling upgrade one build serves the claim and an older one a later op.
+    upstream, server = _four(), _Server()
+    server.scripted[op] = [_refused("UNKNOWN_OP")]
+
+    report = await _turn(server, upstream)
+
+    sent = [name for name, _ in server.requests]
+    assert report.outcome == "stopped" and sent[-1] == op and sent.count(op) == 1
+    # Nothing records the source as failed: the claim ends by its age.
+    assert server.commits == []
 
 
 def _imports(package: Path, module: Path) -> set[str]:
