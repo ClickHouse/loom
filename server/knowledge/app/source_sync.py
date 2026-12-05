@@ -94,7 +94,7 @@ import functools
 import logging
 import time
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -501,9 +501,34 @@ async def _sync_mirrored(
         detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
         return str(detail.get("last_synced_at") or "")
 
-    order = sorted(mirrored, key=synced_at)
+    order = _in_turn(mirrored, synced_at)
     turns = InFlight(settings.knowledge_source_worker_turn_concurrency)
     await turns.run(functools.partial(_start_mirrored, order, states, run, result))
+
+
+def _in_turn(
+    sources: list[KnowledgeSource], synced_at: Callable[[KnowledgeSource], str]
+) -> list[KnowledgeSource]:
+    """The sources synced longest ago first. Among those last synced at the same time (all
+    the never-synced ones, say), the orgs take turns, and within an org its namespaces, so
+    one tenant's many sources never hold a pass's turns from the others. Sources of one
+    namespace keep the order given."""
+    at = [synced_at(src) for src in sources]
+    in_ns = _places(range(len(sources)), lambda i: (at[i], sources[i].org, sources[i].namespace))
+    by_turn = sorted(range(len(sources)), key=lambda i: (in_ns[i], sources[i].namespace))
+    in_org = _places(by_turn, lambda i: (at[i], sources[i].org))
+    order = sorted(range(len(sources)), key=lambda i: (at[i], in_org[i], sources[i].org))
+    return [sources[i] for i in order]
+
+
+def _places(indices: Iterable[int], group: Callable[[int], tuple[str, ...]]) -> dict[int, int]:
+    """Each index's place among the earlier indices of its group, in the order given."""
+    seen: dict[tuple[str, ...], int] = {}
+    places: dict[int, int] = {}
+    for i in indices:
+        places[i] = seen.get(group(i), 0)
+        seen[group(i)] = places[i] + 1
+    return places
 
 
 async def _start_mirrored(
