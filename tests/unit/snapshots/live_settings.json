@@ -77,6 +77,7 @@
  "conversation_search_min_similarity",
  "cost_budget_alert_share",
  "curator_cadence_seconds",
+ "curator_cap_share",
  "default_daily_user_cost_cap_usd",
  "embedding_retry_attempts",
  "embedding_retry_max_wait_s",

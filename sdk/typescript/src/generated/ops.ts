@@ -2899,8 +2899,9 @@ export interface CostSummaryOutput {
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
-  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin">;
+  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions">;
   limit?: number;
+  memory_ids?: string[];
 }
 
 export interface CuratorLastPass {
@@ -2911,6 +2912,9 @@ export interface CuratorLastPass {
   duration_ms: number;
   mode: string;
   counts?: Record<string, number>;
+  model?: string;
+  llm_calls?: number;
+  spend_usd?: number;
 }
 
 export interface CuratorProposals {
@@ -2919,6 +2923,7 @@ export interface CuratorProposals {
   filed_7d?: number;
   decided_7d?: number;
   over_scan_cap?: boolean;
+  with_opinion?: number;
   unavailable?: string;
 }
 
@@ -2956,6 +2961,26 @@ export interface CuratorPrimer {
   unavailable?: string;
 }
 
+export interface CuratorOpinions {
+  items?: CuratorOpinion[];
+  unavailable?: string;
+}
+
+export interface CuratorOpinion {
+  memory_id: string;
+  memory_key: string;
+  verdict: CuratorCode;
+  reason: CuratorCode;
+  guide_revision: number;
+  prompt_version: number;
+  earlier_guide?: boolean;
+}
+
+export interface CuratorCode {
+  code: string;
+  title: string;
+}
+
 export interface CuratorStatusOutput {
   mode?: string;
   state?: "off" | "deployment_off" | "waiting" | "ok" | "failed" | "overdue" | null;
@@ -2967,6 +2992,7 @@ export interface CuratorStatusOutput {
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
   unpin?: CuratorFindings | null;
+  opinions?: CuratorOpinions | null;
 }
 
 export interface DecisionChainInput {
@@ -9003,7 +9029,8 @@ export interface NamespaceRegisterInput {
   default_conflict_policy?: "auto_reinforce" | "manual_review" | "newest_wins" | "append_only" | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
-  curator_mode?: "off" | "findings" | null;
+  /** Whether the curator's scheduled pass reads this namespace: `off` (a fresh row), `findings`, which reports what `curator.status` reports and calls no model, or ` */
+  curator_mode?: "off" | "findings" | "assist" | null;
 }
 
 export interface NamespaceRegisterOutput {

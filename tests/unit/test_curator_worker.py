@@ -652,7 +652,7 @@ async def test_a_cut_read_does_not_make_a_namespace_due(
 async def test_a_mode_this_build_does_not_know_runs_a_findings_pass(world: _World) -> None:
     """A later build's mode stored on the row: this build cannot do more than count,
     and must neither skip the namespace nor fail the tick over the word."""
-    world.modes = {"newer": "assist"}
+    world.modes = {"newer": "later"}
     done = await worker.run_pass()
     assert (done["passes"], done["failed"]) == (1, 0)
     (row,) = world.ledger.passes("newer")

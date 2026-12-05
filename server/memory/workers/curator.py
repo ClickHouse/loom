@@ -1,12 +1,16 @@
 """The curator's scheduled pass: once a cadence, in each namespace whose mode is not
-`off`, count what `curator.status` reports and record the pass as one run ledger row.
+`off`, count what `curator.status` reports and record the pass as one run ledger row;
+in `assist` mode, also ask a model whether each pending proposal fits the namespace's
+guide.
 
-The row says when the pass ran, how it ended and what it counted. A pass calls no model
-and changes no fact. A tick does nothing until every live replica has the migration
-that adds the mode. It then takes the namespaces whose newest pass started more than
-the cadence ago, the longest without one first, and runs one pass after another, each
-under its namespace's lease. What is due is read from the ledger and the registry, so a
-restarted worker keeps no state of its own (docs/architecture/curator.md)."""
+The row says when the pass ran, how it ended and what it counted. A pass changes no
+fact. In `assist` mode its row also holds the model's answers (`curator_opinions`); in
+any other mode it calls no model. A tick does nothing until every live replica has the
+migration that adds the mode. It then takes the namespaces whose newest pass started
+more than the cadence ago, the longest without one first, and runs one pass after
+another, each under its namespace's lease. What is due is read from the ledger and the
+registry, so a restarted worker keeps no state of its own
+(docs/architecture/curator.md)."""
 
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import namespace_classification, restricted_access
 from server.knowledge.app import gaps
-from server.memory.app import curator_status
+from server.memory.app import curator_opinions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
 from server.settings import settings
@@ -193,36 +197,52 @@ async def _pass(due: _Due) -> bool:
         if newest is not None and str(newest["status"]) == "active":
             # Due and still active: older than any live pass. This tick holds the lease
             # its writer would hold, so the row is closed and the pass runs again.
+            dead_mode = codes.pass_facts(run.pass_metadata(newest))[0] or codes.MODE_FINDINGS
             await run.close_pass(
-                newest, failed=True, metadata=_metadata(codes.OUTCOME_ABANDONED, {}, {}, None)
+                newest,
+                failed=True,
+                metadata=_metadata(codes.OUTCOME_ABANDONED, {}, {}, None, mode=dead_mode),
             )
         if restricted:
             await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
         # A second later than the newest row at the least: a pass never writes onto an id.
         started_s = max(now_s, due.last_s + 1)
-        await _findings_pass(org, namespace, started_s)
+        # A mode this build does not know runs as `findings`.
+        ran_as = codes.MODE_ASSIST if mode == codes.MODE_ASSIST else codes.MODE_FINDINGS
+        await _recorded_pass(org, namespace, ran_as, started_s)
     return True
 
 
-async def _findings_pass(org: str, namespace: str, started_s: int) -> None:
+async def _recorded_pass(org: str, namespace: str, mode: str, started_s: int) -> None:
     """Open the pass row, count the sections and close the row with how the pass ended.
-    A pass stopped by the supervisor or by a lost lease writes nothing more: its row
-    stays `active` and a later tick closes it as abandoned."""
+    An `assist` pass that counted every section then runs the model step, and its row
+    says what that step did. A pass stopped by the supervisor or by a lost lease writes
+    nothing more: its row stays `active` and a later tick closes it as abandoned."""
     began = time.monotonic()
-    row = await run.open_pass(org, namespace, started_s, _metadata("", {}, {}, None))
+    row = await run.open_pass(org, namespace, started_s, _metadata("", {}, {}, None, mode=mode))
     counts: dict[str, int] = {}
     unavailable: dict[str, str] = {}
+    # None for a pass with no model step.
+    work = curator_opinions.ModelWork() if mode == codes.MODE_ASSIST else None
     try:
         outcome = await _count(org, namespace, began, counts, unavailable)
-        # An erasure that reaches the namespace may have deleted what was counted.
+        if work is not None and outcome == codes.OUTCOME_OK:
+            work = await curator_opinions.run_step(org, namespace, began)
+            if work.mode_changed:
+                outcome = codes.OUTCOME_MODE_CHANGED
+        # An erasure that reaches the namespace may have deleted what was counted, or
+        # the proposal an opinion names.
         if await gaps.erasure_since(org, namespace, started_s, set()):
             outcome, counts, unavailable = codes.OUTCOME_ERASURE, {}, {}
+            if work is not None:
+                work.opinions = []
     except Exception:
         await run.close_pass(
-            row, failed=True, metadata=_metadata(codes.OUTCOME_ERROR, {}, {}, began)
+            row, failed=True, metadata=_metadata(codes.OUTCOME_ERROR, {}, {}, began, mode=mode)
         )
         raise
-    await run.close_pass(row, failed=False, metadata=_metadata(outcome, counts, unavailable, began))
+    stored = _metadata(outcome, counts, unavailable, began, mode=mode)
+    await run.close_pass(row, failed=False, metadata=stored | (work.metadata() if work else {}))
 
 
 async def _count(
@@ -249,13 +269,19 @@ async def _count(
 
 
 def _metadata(
-    outcome: str, counts: dict[str, int], unavailable: dict[str, str], began: float | None
+    outcome: str,
+    counts: dict[str, int],
+    unavailable: dict[str, str],
+    began: float | None,
+    *,
+    mode: str = codes.MODE_FINDINGS,
 ) -> dict[str, Any]:
     """What a pass row says of its pass: counts and codes, never a key, a value or a
     question. `outcome` is '' while the pass runs. `began` is the monotonic start of a
-    pass this process ran; an abandoned pass has no measured time."""
+    pass this process ran; an abandoned pass has no measured time. `mode` is the mode
+    the pass ran in."""
     return {
-        "mode": codes.MODE_FINDINGS,
+        "mode": mode,
         "outcome": outcome,
         "counts": counts,
         "unavailable": unavailable,

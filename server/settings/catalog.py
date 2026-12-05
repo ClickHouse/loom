@@ -3419,6 +3419,10 @@ class MemorySettings(BaseModel):
     # Seconds between two passes of one namespace (at least 3600). The worker checks every
     # 300 s which namespaces are due.
     curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
+    # The share of a namespace's daily LLM cost cap the curator may spend on the model
+    # calls of a pass in `assist` mode, counted over its own calls; the rest stays for
+    # the requests.
+    curator_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
 
     # ---- memory chunks ----
     # Max ~800-char verbatim chunks one set_from_messages call writes (512 ≈
@@ -6590,7 +6594,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # over the namespace's rows; a GROUP BY over the served days of the last 7 days and
     # which of those ids are not pinned; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
-    # the revisions and hashed values of the facts the lists show.
+    # the revisions and hashed values of the facts the lists show. For a namespace in
+    # `assist` mode, four more: the mode, the pending proposals without their values,
+    # the guide and the namespace's last 100 pass rows.
     "curator.status": 1500,
     "decision.chain": 500,
     "decision.outcome": 1500,
@@ -7193,6 +7199,8 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "consolidate_merge": 256,
     # conversation.compact: the summary of a thread's oldest turns.
     "conversation_compact": 600,
+    # the curator's `assist` pass: one proposal's verdict and reason, two codes as JSON.
+    "curator_advice": 60,
     # loom decisions extract: one window's decisions as JSON (a whole document's, up to
     # memory_decision_extract_window_chars), each claim with its quotes.
     "decision_extract": 12000,

@@ -13469,6 +13469,11 @@ fn curator_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:unpin"
     );
+    assert_eq!(
+        encoded["opinions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:opinions"
+    );
 }
 #[test]
 fn skill_check() {

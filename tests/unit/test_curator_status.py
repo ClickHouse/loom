@@ -49,6 +49,9 @@ NOW = 1_800_000_000
 DAY = 86_400
 # What every answer holds besides its sections.
 RUNNING = ("mode", "state", "next_due_at", "last_pass")
+# What `last_pass` says of the model work of a pass that made none: every pass outside
+# `assist` mode, and a row whose metadata does not say.
+NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0}
 
 
 def _id(n: int) -> str:
@@ -133,6 +136,13 @@ def _store(
         assert mode != "off" and switch
         return fleet
 
+    async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
+        # No pending proposal a model may be sent: the opinions are read in `assist`
+        # mode alone (tests/unit/test_curator_opinions.py).
+        assert mode == "assist"
+        return []
+
+    monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
     monkeypatch.setattr(curator_status, "fleet_at", fleet_at)
@@ -268,10 +278,10 @@ async def test_an_unknown_section_is_refused(monkeypatch: pytest.MonkeyPatch) ->
     assert refused.value.errors()[0]["loc"] == ("sections", 0)
     _store(monkeypatch)
     everything = (await _status()).model_dump()
-    assert set(everything) == {*RUNNING, *codes.SECTIONS}
-    assert None not in [everything[name] for name in codes.SECTIONS]
+    assert set(everything) == {*RUNNING, *codes.STATUS_SECTIONS}
+    assert None not in [everything[name] for name in codes.STATUS_SECTIONS]
     only = (await _status(sections=["stale"])).model_dump()
-    assert {name for name in codes.SECTIONS if only[name] is not None} == {"stale"}
+    assert {name for name in codes.STATUS_SECTIONS if only[name] is not None} == {"stale"}
     assert only["stale"]["unavailable"] == ""
 
 
@@ -286,7 +296,7 @@ async def test_a_section_not_asked_for_makes_no_read(monkeypatch: pytest.MonkeyP
     for name in ("stale_links", "current_guide"):
         monkeypatch.setattr(curator_status, name, unread)
     out = (await _status(sections=["proposals"])).model_dump()
-    assert {name for name in codes.SECTIONS if out[name] is not None} == {"proposals"}
+    assert {name for name in codes.STATUS_SECTIONS if out[name] is not None} == {"proposals"}
 
 
 async def test_an_empty_namespace_answers_zeros_and_empty_lists(
@@ -306,6 +316,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "filed_7d": 0,
             "decided_7d": 0,
             "over_scan_cap": False,
+            "with_opinion": 0,
             "unavailable": "",
         },
         "flagged": {"items": [], "unavailable": ""},
@@ -322,6 +333,8 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
         "pin": {"items": [], "unavailable": ""},
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
         "unpin": {"items": [], "unavailable": ""},
+        # The mode is not `assist`: no pass stored an opinion, and none is read.
+        "opinions": {"items": [], "unavailable": ""},
     }
 
 
@@ -377,8 +390,8 @@ _ON = {
     "overdue_failed": "overdue",
     "overdue_running": "overdue",
 }
-# `assist` stands for a mode this build does not know, which runs as `findings`.
-_MODES = ("off", "findings", "assist")
+# `later` stands for a mode this build does not know, which runs as `findings`.
+_MODES = ("off", "findings", "assist", "later")
 
 
 def _cause(mode: str, switch: bool, fleet: bool, newest: str) -> str:
@@ -452,6 +465,7 @@ async def test_the_last_pass_is_the_rows_columns_and_its_metadata(
             "duration_ms": 1500,
             "mode": "findings",
             "counts": {"flagged": 2},
+            **NO_MODEL_WORK,
         }
     _store(monkeypatch, mode="findings")
     assert (await _status(sections=["proposals"])).last_pass is None
@@ -487,6 +501,7 @@ async def test_an_unparseable_pass_row_still_answers(
         "duration_ms": 1500,
         "mode": "",
         "counts": counts,
+        **NO_MODEL_WORK,
     }
 
 
@@ -1518,6 +1533,7 @@ async def test_the_state_is_read_from_the_registry_row_and_the_newest_pass(
         "duration_ms": 900,
         "mode": "findings",
         "counts": {"flagged": 2},
+        **NO_MODEL_WORK,
     }
     # The other namespace: off, with its own pass as the last one.
     other = await curator_status.handle_curator_status(

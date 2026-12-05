@@ -2686,6 +2686,13 @@
           "type": "integer",
           "description": "Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due."
         },
+        "curator_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests."
+        },
         "curator_enabled": {
           "default": false,
           "type": "boolean",

@@ -851,6 +851,9 @@ type CostSummaryOutput = wire.CostSummaryOutput
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
 
+// CuratorCode is a model used by Loom operations.
+type CuratorCode = wire.CuratorCode
+
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding = wire.CuratorFinding
 
@@ -859,6 +862,12 @@ type CuratorFindings = wire.CuratorFindings
 
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass = wire.CuratorLastPass
+
+// CuratorOpinion is a model used by Loom operations.
+type CuratorOpinion = wire.CuratorOpinion
+
+// CuratorOpinions is a model used by Loom operations.
+type CuratorOpinions = wire.CuratorOpinions
 
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer

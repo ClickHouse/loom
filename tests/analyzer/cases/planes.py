@@ -1217,6 +1217,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The scheduled pass's selection and its read of one namespace's mode.
     await store.opted_in(limit=20, ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
+    # The model step's reads: the proposals a model may be sent, then their cut text.
+    await store.opinion_rows(ORG, NS, limit=20, ch=ch)
+    await store.opinion_texts(ORG, NS, [{"id": pin, "version": 1}], chars=2000, ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
