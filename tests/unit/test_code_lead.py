@@ -26,7 +26,8 @@ from server.code.api.models_symbol import (
     CodeSymbolOutput,
 )
 from server.code.api.models_testing import CodeCoverageClaimOutput
-from server.code.app import lead
+from server.code.app import at_commit, lead
+from server.code.domain.index.symbol_history import PR_WINDOW
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import ch
 from server.core.errors import NotFoundError
@@ -222,6 +223,196 @@ def test_history_drops_prs_whose_diff_does_not_name_the_definition():
     assert lead.changed_entry(unresolved) == {"unread": "unresolved"}
 
 
+# ------------------------------------------------------------------ at a commit
+
+_OLD = at_commit.AtCommit(sha="a" * 40, head="b" * 40, git_dir="/mirror")
+_AT_HEAD = at_commit.AtCommit(sha="b" * 40, head="b" * 40, git_dir="")
+
+
+def _view(absent=(), changed=(), merges=("m9", "m10", "m11")) -> lead.View:
+    return lead.View(at_commit.FilesAt(absent=set(absent), changed=set(changed)), set(merges))
+
+
+def test_callers_at_an_older_commit_are_the_sites_in_files_it_holds():
+    out = CodeCallersOutput(
+        edges=[
+            _edge("DB::select", "src/select.cpp", 10),
+            _edge("DB::later", "src/later.cpp", 5),
+            _edge("DB::merge", "src/merge.cpp", 20),
+        ],
+        seed_symbols=[],
+    )
+    entry = lead.callers_entry(out, _view(absent={"src/later.cpp"}, changed={"src/merge.cpp"}))
+    assert entry["count"] == 2 and entry["files"] == 2 and entry["dropped"] == 1
+    assert entry["top"] == [
+        {"path": "src/select.cpp", "line": 10, "caller": "DB::select"},
+        {"path": "src/merge.cpp", "line": 20, "caller": "DB::merge", "changed_since_at": True},
+    ]
+    assert "dropped" not in lead.callers_entry(out)
+
+
+def test_coverage_at_an_older_commit_counts_the_tests_it_holds():
+    out = CodeCoverageClaimOutput(
+        verdict="covered_by",
+        strongest_tier="exact_scoped",
+        tests_total=3,
+        tests=[
+            {"test_path": "tests/new.py", "tier": "exact_scoped", "methods": ["grep"]},
+            {"test_path": "tests/a.py", "tier": "short_name_grep", "methods": ["grep"]},
+            {"test_path": "tests/b.py", "tier": "path_convention", "methods": ["path_convention"]},
+        ],
+        control={"symbol": "DB::f", "ok": True},
+    )
+    entry = lead.tested_entry(out, _view(absent={"tests/new.py"}, changed={"tests/b.py"}))
+    # the op's verdict and strongest tier over the kept tests: the later test's
+    # `exact_scoped` no longer covers it
+    assert entry == {
+        "verdict": "weak_evidence",
+        "tests": 2,
+        "strongest_tier": "short_name_grep",
+        "top": [
+            {"test_path": "tests/a.py", "tier": "short_name_grep"},
+            {"test_path": "tests/b.py", "tier": "path_convention", "changed_since_at": True},
+        ],
+        "dropped": 1,
+    }
+    assert lead.tested_entry(out, _view())["verdict"] == "covered_by"
+    # every test read left out: the head's links cannot say the commit's tests miss it
+    gone = lead.tested_entry(out, _view(absent={"tests/new.py", "tests/a.py", "tests/b.py"}))
+    assert gone["verdict"] == "unknown" and gone["top"] == [] and gone["dropped"] == 3
+    assert "strongest_tier" not in gone
+    # the op's own rules: a failed control decides nothing, a historical run's association
+    # leaves weak evidence open, no test read is uncovered
+    failed = out.model_copy(update={"control": {"ok": False}})
+    assert lead.tested_entry(failed, _view())["verdict"] == "unknown"
+    # a control a test reaching the definition proved holds only while the commit has one
+    reach = {"test_path": "tests/new.py", "tier": "exact_scoped", "methods": ["calls_edge"]}
+    by_unit = out.model_copy(
+        update={"tests": [reach, *out.tests[1:]], "control": {"ok": True, "via": "unit_tests"}}
+    )
+    assert lead.tested_entry(by_unit, _view())["verdict"] == "covered_by"
+    assert lead.tested_entry(by_unit, _view(absent={"tests/new.py"}))["verdict"] == "unknown"
+    history = {"test_path": "tests/h.py", "tier": "file_reference", "methods": ["coverage_history"]}
+    old_run = out.model_copy(update={"tests": [history]})
+    assert lead.tested_entry(old_run, _view())["verdict"] == "unknown"
+    none = CodeCoverageClaimOutput(verdict="uncovered", control={"ok": True})
+    assert lead.tested_entry(none, _view())["verdict"] == "uncovered"
+    # the head's run measured it unexecuted: at the commit that decides nothing
+    run = {"measured": True, "executed": False, "run_current": True, "freshness": "verified"}
+    weak = out.model_copy(update={"tests": out.tests[1:], "measured": run})
+    assert lead.tested_entry(weak, _view())["verdict"] == "unknown"
+    # tests past the rows read were never checked at the commit
+    assert lead.tested_entry(out.model_copy(update={"tests_total": 300}), _view())["truncated"]
+    assert "truncated" not in lead.tested_entry(out, _view())
+
+
+def test_history_at_an_older_commit_keeps_the_prs_whose_merge_it_contains():
+    prs = [
+        {"pr_number": 12, "merge_sha": "m12", "touches_symbol": "true"},
+        {"pr_number": 11, "merge_sha": "m11", "is_fix": True, "is_revert": True},
+        {"pr_number": 10, "merge_sha": "m10", "touches_symbol": "false"},
+        {"pr_number": 9, "merge_sha": "m9", "is_fix": True},
+        {"pr_number": 8, "touches_symbol": "true"},
+    ]
+    out = CodeSymbolHistoryOutput(
+        prs=prs, summary={"prs_total": 4, "fix_prs": 1, "reverts": 1}, tracker_namespace="t"
+    )
+    entry = lead.changed_entry(out, _view())
+    # one with no merge commit recorded is left out; a revert is not also a fix; a PR whose
+    # diff does not name the definition is neither kept nor dropped
+    assert (entry["prs"], entry["dropped"], entry["fixes"], entry["reverts"]) == (2, 2, 1, 1)
+    assert [p["pr_number"] for p in entry["top"]] == [11, 9]
+    assert "truncated" not in entry
+    # a full window that held a later PR may have left out ones the commit holds
+    later = {"merge_sha": "m99", "touches_symbol": "false"}
+    full = [{"pr_number": n, **later} for n in range(PR_WINDOW)]
+    assert lead.changed_entry(CodeSymbolHistoryOutput(prs=full), _view())["truncated"] is True
+
+
+def _repo_with_a_merged_branch(tmp_path: Path, monkeypatch) -> tuple[str, dict[str, str]]:
+    """A repository whose line is base, m1 (a PR merged straight onto it), then M, the merge
+    of a branch commit `bc` forked from base."""
+    import subprocess
+
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    wt = tmp_path / "w"
+    wt.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(wt), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    shas: dict[str, str] = {}
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    shas["base"] = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "topic")
+    git("commit", "-q", "--allow-empty", "-m", "bc")
+    shas["bc"] = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("commit", "-q", "--allow-empty", "-m", "m1")
+    shas["m1"] = git("rev-parse", "HEAD")
+    git("merge", "-q", "--no-ff", "-m", "M", "topic")
+    shas["M"] = git("rev-parse", "HEAD")
+    return str(wt / ".git"), shas
+
+
+def test_the_prs_a_commit_holds_are_those_whose_merge_it_contains(monkeypatch, tmp_path):
+    """Ancestry, not merge time: a branch commit holds the line only up to where it forked,
+    and a merge the mirror lacks is not held. The commit's first-parent line is read once;
+    only a merge it misses is walked."""
+    git_dir, shas = _repo_with_a_merged_branch(tmp_path, monkeypatch)
+    lost = "f" * 40
+    # newest first, as the window lists them: M merges the branch commit bc
+    merges = [lost, shas["M"], shas["m1"], shas["bc"]]
+    prs = [
+        {"pr_number": n, "merge_sha": sha, "touches_symbol": "true"}
+        for n, sha in zip((4, 3, 2, 1), merges, strict=True)
+    ]
+    out = CodeSymbolHistoryOutput(prs=prs)
+    walked: list[str] = []
+    walk = at_commit.held
+
+    async def held(at, commits, *, op):
+        commits = list(commits)
+        walked.extend(commits)
+        return await walk(at, commits, op=op)
+
+    monkeypatch.setattr(at_commit, "held", held)
+
+    def kept(at: str, among: list[str] = merges) -> list[int]:
+        pinned = at_commit.AtCommit(shas[at], shas["M"], git_dir)
+        merged = asyncio.run(at_commit.merges_held(pinned, among, op="code.symbol"))
+        entry = lead.changed_entry(out, lead.View(at_commit.FilesAt(), merged))
+        return sorted(p["pr_number"] for p in entry["top"])
+
+    assert kept("m1") == [2]
+    # the branch forked at base, before m1 merged
+    assert kept("bc") == [1]
+    walked.clear()
+    assert kept("M") == [1, 2, 3]
+    # M and m1 are on M's line; bc, off it, and the lost merge are walked
+    assert sorted(walked) == sorted([lost, shas["bc"]])
+    # an oldest merge the mirror lacks bounds nothing: the whole line is read, and only
+    # that merge is walked
+    walked.clear()
+    assert kept("M", [shas["M"], shas["m1"], lost]) == [2, 3]
+    assert walked == [lost]
+
+
+def test_the_tests_read_at_a_commit_is_the_coverage_ops_largest_limit():
+    from server.code.api.models_testing import CodeCoverageClaimInput
+
+    bound = CodeCoverageClaimInput.model_fields["limit"].metadata
+    assert lead._TESTS_AT_COMMIT == next(m.le for m in bound if hasattr(m, "le"))
+
+
 # ------------------------------------------------------------------ the legs
 
 
@@ -293,6 +484,37 @@ def test_the_legs_read_the_definition_by_id_as_the_ops_lead_consumer(monkeypatch
     assert list(entry) == ["symbol", "path", "line", "callers", "tested", "changed_by"]
     assert entry["callers"]["count"] == 0 and entry["tested"]["verdict"] == "unknown"
     assert notes == []
+
+
+def test_the_legs_at_an_older_commit_check_their_files_and_read_the_most_tests(monkeypatch):
+    asked: list[tuple[str, list[str]]] = []
+
+    async def files_at(at, paths, *, op):
+        asked.append((op, sorted(paths)))
+        return at_commit.FilesAt(absent={"src/later.cpp"})
+
+    async def held(at, commits, *, op):
+        asked.append((op, sorted(commits)))
+        return set()
+
+    monkeypatch.setattr(lead.at_commit, "files_at", files_at)
+    monkeypatch.setattr(lead.at_commit, "merges_held", held)
+    edges = [_edge("A::g", "src/b.cpp", 4), _edge("A::h", "src/later.cpp", 9)]
+    ops = _Ops(**{"code.callers": lambda q: CodeCallersOutput(edges=edges, seed_symbols=[])})
+    (entry,), _ = _run_leads(monkeypatch, ops, pin=_OLD)
+    assert ops.queries["code.coverage_claim"].limit == lead._TESTS_AT_COMMIT
+    assert entry["at_commit"] == {"sha": _OLD.sha, "head": _OLD.head}
+    assert entry["callers"]["count"] == 1 and entry["callers"]["dropped"] == 1
+    assert entry["changed_by"]["dropped"] == 0
+    assert ("code.callers", ["src/b.cpp", "src/later.cpp"]) in asked
+    # at the head itself nothing is checked and the coverage read keeps its default
+    asked.clear()
+    ops = _Ops()
+    (entry,), _ = _run_leads(monkeypatch, ops, pin=_AT_HEAD)
+    default = type(ops.queries["code.coverage_claim"])(symbol="A::f").limit
+    assert ops.queries["code.coverage_claim"].limit == default
+    assert asked == [] and "dropped" not in entry["callers"]
+    assert entry["at_commit"] == {"sha": _AT_HEAD.sha, "head": _AT_HEAD.head}
 
 
 def test_the_history_leg_reads_past_the_newest_prs_that_miss_the_definition(monkeypatch):
@@ -779,6 +1001,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
         cap_s=math.inf,
         shape=lead.LEAD_SHAPE,
         reserve=lead.RESERVE_S,
+        pin=None,
     ):
         seen.append(
             {
@@ -788,6 +1011,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
                 "cap_s": cap_s,
                 "shape": shape,
                 "reserve": reserve,
+                "pin": pin,
             }
         )
         first = rows[0]
@@ -1633,6 +1857,89 @@ def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
     dump = out.model_dump()
     assert list(dump)[0] == "lead" and dump["lead"][0]["symbol"] == "B::parseInput"
     assert shape == lead.LEAD_SHAPE
+
+
+@pytest.mark.usefixtures("_intel_on")
+def test_at_commit_pins_the_lead_of_code_symbol_and_code_grep_and_nothing_else(monkeypatch):
+    pinned: list[tuple[str, str]] = []
+    sentinel = _OLD
+
+    async def pin(org, ns, sha, *, op, limit_s):
+        pinned.append((op, sha))
+        return sentinel if sha else None
+
+    monkeypatch.setattr(lead, "pin", pin)
+    _out, seen, _ = _symbol(monkeypatch, name="DB::Foo::bar", at_commit="abcd")
+    assert seen[0]["pin"] is sentinel and pinned == [("code.symbol", "abcd")]
+    _out, seen, _ = _grep(monkeypatch, at_commit="abcd")
+    assert seen[0]["pin"] is sentinel and pinned[-1] == ("code.grep", "abcd")
+    # no block, no commit resolved: lead=false and the edit read
+    pinned.clear()
+    _symbol(monkeypatch, name="DB::Foo::bar", lead=False, at_commit="abcd")
+    _symbol(monkeypatch, edit=True, name="DB::Foo::bar")
+    assert pinned == []
+
+
+@pytest.mark.usefixtures("_intel_on")
+def test_a_commit_that_does_not_resolve_refuses_the_call(monkeypatch):
+    from server.core.errors import ValidationError
+
+    async def pin(org, ns, sha, *, op, limit_s):
+        if sha:
+            raise ValidationError(f"{op}: at_commit {sha}: not in the indexed head")
+
+    monkeypatch.setattr(lead, "pin", pin)
+    with pytest.raises(ValidationError, match="code.symbol"):
+        _symbol(monkeypatch, name="DB::Foo::bar", at_commit="abcd")
+    with pytest.raises(ValidationError, match="code.grep"):
+        _grep(monkeypatch, at_commit="abcd")
+    # with no definition to lead with, the commit is not read and nothing is refused
+    monkeypatch.setattr(lead, "lead_definition", lambda rows: None)
+    _symbol(monkeypatch, name="DB::Foo::bar", at_commit="abcd")
+    _grep(monkeypatch, at_commit="abcd")
+
+
+def test_a_commit_the_wall_leaves_no_time_to_place_serves_no_block(monkeypatch):
+    """Placing the commit runs under the block's wall, as the legs do: past it the call
+    serves no block, never the head's, and notes why."""
+    limits: list[tuple[str, float]] = []
+
+    async def resolve(repo, org, ns, sha, *, op):
+        await asyncio.sleep(30)
+
+    async def placed(limit_s: float) -> None:
+        with pytest.raises(TimeoutError):
+            await lead.pin("o", "n", "abcd", op="code.grep", limit_s=limit_s)
+
+    monkeypatch.setattr(lead.at_commit, "resolve", resolve)
+    asyncio.run(placed(0.05))
+    assert asyncio.run(lead.pin("o", "n", "", op="code.grep", limit_s=0.0)) is None
+    real = lead.pin
+
+    async def pin(org, ns, sha, *, op, limit_s):
+        limits.append((op, limit_s))
+        return await real(org, ns, sha, op=op, limit_s=min(limit_s, 0.05))
+
+    noted: list[str] = []
+    real_partial = degradations.partial
+
+    def partial(provider, effect, reason=""):
+        noted.append(effect)
+        real_partial(provider, effect, reason)
+
+    monkeypatch.setattr(lead, "pin", pin)
+    monkeypatch.setattr(degradations, "partial", partial)
+    out, seen, _ = _grep(monkeypatch, deadline_ms=5000, at_commit="abcd")
+    assert seen == [] and "lead" not in out.model_dump()
+    assert noted.count("lead_at_commit_deadline") == 1
+    out, seen, _ = _symbol(monkeypatch, name="DB::Foo::bar", at_commit="abcd")
+    assert seen == [] and "lead" not in out.model_dump()
+    assert noted.count("lead_at_commit_deadline") == 2
+    # each op's own wall: the lead budget, and grep's caller deadline less its reserve
+    (grep_op, grep_limit), (symbol_op, symbol_limit) = limits
+    assert (grep_op, symbol_op) == ("code.grep", "code.symbol")
+    assert 0 < grep_limit <= 5.0 - lead.RESERVE_S
+    assert 0 < symbol_limit < math.inf
 
 
 def test_code_grep_caps_the_lead_at_the_callers_deadline_less_the_reserve(monkeypatch):

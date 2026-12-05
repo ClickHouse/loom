@@ -1022,6 +1022,7 @@ export interface CodeGrepInput {
   deadline_ms?: number | null;
   /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. */
   lead?: boolean;
+  at_commit?: string;
 }
 
 export interface RelatedGrepEvidence {
@@ -1889,6 +1890,7 @@ export interface CodeSymbolInput {
   neighbour_k?: number;
   /** Lead with the first definition's callers through overrides, test coverage and changing PRs; default true. */
   lead?: boolean;
+  at_commit?: string;
 }
 
 export interface CodeSymbolHistoryInput {
@@ -4744,6 +4746,9 @@ export interface KnowledgeSourceInspectOutput {
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
   access_rule?: KnowledgeSourceAccessRule | null;
+  worker_subject?: string;
+  reader?: string;
+  managed_by?: string;
 }
 
 export interface KnowledgeSourceListInput {
@@ -4768,6 +4773,9 @@ export interface KnowledgeSourceEntry {
   created_at?: string;
   sync?: KnowledgeSourceSync;
   access_rule?: KnowledgeSourceAccessRule | null;
+  worker_subject?: string;
+  reader?: string;
+  managed_by?: string;
 }
 
 export interface KnowledgeSourceListOutput {
@@ -4998,6 +5006,46 @@ export interface KnowledgeSourceWorkerApproveOutput {
   status: "ok" | "denied" | "stale" | "unavailable";
   /** The approval's new generation when `status` is `ok`. */
   approval_generation?: string | null;
+}
+
+export interface KnowledgeSourceAssignedItem {
+  id: string;
+}
+
+export interface KnowledgeSourceWorkerAssignInput {
+  /** The org. */
+  org: string;
+  /** The worker subject's own namespace. */
+  namespace: string;
+  /** The source name, unique in the namespace. */
+  name: string;
+  /** The agent's subject (sa:<trust>:<agent>) whose token syncs the source. */
+  worker_subject: string;
+  /** The reader the worker runs: a lower-case letter, then letters, digits or _. */
+  reader: string;
+  /** The host's id of the connection: lower-case letters, digits and -. */
+  ref: string;
+  /** The connection's generation at the host, from 1. */
+  generation: number;
+  /** The approved reader profile's SHA-256, 64 hex digits. */
+  profile_digest: string;
+  /** `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. */
+  selection: string;
+  /** Ask the container only for what changed since the last pass. */
+  changed_since?: boolean;
+  /** 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. */
+  items: KnowledgeSourceAssignedItem[];
+  /** The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. */
+  max_documents?: number;
+  /** Keep the assignment and stop its sync. */
+  paused?: boolean;
+}
+
+export interface KnowledgeSourceWorkerAssignOutput {
+  name: string;
+  source_id: string;
+  created?: boolean;
+  changed?: boolean;
 }
 
 export interface KnowledgeSourceWorkerEnrollInput {
@@ -11521,6 +11569,7 @@ export type OpName =
   | "knowledge.source.sync_now"
   | "knowledge.source.update"
   | "knowledge.source.worker_approve"
+  | "knowledge.source.worker_assign"
   | "knowledge.source.worker_enroll"
   | "knowledge.source.worker_preview"
   | "knowledge.source.worker_profiles"
@@ -11918,6 +11967,7 @@ export interface OpMap {
   "knowledge.source.sync_now": { input: KnowledgeSourceSyncNowInput; output: KnowledgeSourceSyncNowOutput };
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
+  "knowledge.source.worker_assign": { input: KnowledgeSourceWorkerAssignInput; output: KnowledgeSourceWorkerAssignOutput };
   "knowledge.source.worker_enroll": { input: KnowledgeSourceWorkerEnrollInput; output: KnowledgeSourceWorkerEnrollOutput };
   "knowledge.source.worker_preview": { input: KnowledgeSourceWorkerPreviewInput; output: KnowledgeSourceWorkerPreviewOutput };
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
@@ -12315,6 +12365,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_preview", group: "knowledge", method: "sourceWorkerPreview", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -12543,4 +12594,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 394;
+export const GENERATED_OP_COUNT = 395;
