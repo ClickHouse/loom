@@ -415,6 +415,9 @@ export interface AppState {
   inspectedOwner: InspectedOwner | null;
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
+  /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
+   *  Optional, with no initial value: one card's hand-off adds nothing to the index chunk. */
+  pendingMemoriesSearch?: string;
   // Header-search document target; Documents.tsx opens its preview dialog.
   pendingDocSourceUri: string | null;
   /** A thread to open on Conversations. */

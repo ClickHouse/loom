@@ -4122,6 +4122,49 @@ fn knowledge_source_worker_commit() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker.commit:source_id"
     );
+    assert_eq!(
+        encoded["retired"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.commit:retired"
+    );
+}
+#[test]
+fn knowledge_source_worker_stored() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerStoredInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"claim\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerStoredOutput =
+        serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker.stored:items"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker.stored:next"
+    );
+}
+#[test]
+fn knowledge_source_worker_put() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerPutInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"claim\":\"sample\",\"document_id\":\"sample\",\"revision\":\"sample\",\"text_sha256\":\"sample\",\"title\":\"sample\",\"mime_type\":\"sample\",\"payload\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerPutOutput =
+        serde_json::from_str("{\"status\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["source_uri"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker.put:source_uri"
+    );
 }
 #[test]
 fn knowledge_source_list() {
@@ -4482,6 +4525,11 @@ fn knowledge_source_sync_now() {
         encoded["enabled"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.sync_now:enabled"
+    );
+    assert_eq!(
+        encoded["starts_after"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.sync_now:starts_after"
     );
 }
 #[test]
@@ -13594,6 +13642,11 @@ fn curator_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:unpin"
     );
+    assert_eq!(
+        encoded["opinions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:opinions"
+    );
 }
 #[test]
 fn skill_check() {
@@ -13719,6 +13772,12 @@ fn skill_get() {
         encoded["notice"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.get:notice"
+    );
+    assert_eq!(
+        encoded["binding"],
+        serde_json::from_str::<serde_json::Value>("{\"namespace\":\"\",\"writable\":false}")
+            .unwrap(),
+        "skill.get:binding"
     );
     assert_eq!(
         encoded["content"],

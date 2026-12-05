@@ -44,6 +44,7 @@ from server.core.ch import own_write_reads, sequential_reads
 from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR
 from server.core.served_skills import shipped
 from server.identity.api.models_skills import (
+    SkillBinding,
     SkillCheckInput,
     SkillCheckOutput,
     SkillFile,
@@ -66,6 +67,7 @@ from server.identity.domain.skill_drafts import by_skill
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
 # it builds, so a check and a read never load one text two ways.
 from server.identity.domain.skill_format import (
+    NAMESPACE_TOKEN,
     SKILL_FILE,
     Mention,
     PackageReport,
@@ -139,14 +141,16 @@ def operations_report(
 
 
 def _check(
-    files: list[tuple[str, str]], groups: frozenset[str]
+    files: list[tuple[str, str]], groups: frozenset[str], namespace: str
 ) -> tuple[PackageReport, list[Mention]]:
-    return check_package(files), package_mentions(files, groups)
+    return check_package(files, namespace), package_mentions(files, groups)
 
 
-async def checked(files: Sequence[SkillFile]) -> tuple[PackageReport, list[SkillOperation]]:
-    """The package rules' report on `files` and the operations their text names: what
-    `skill.check` answers and `skill.save` stores by."""
+async def checked(
+    files: Sequence[SkillFile], namespace: str
+) -> tuple[PackageReport, list[SkillOperation]]:
+    """The package rules' report on `files`, checked for `namespace`, and the operations
+    their text names: what `skill.check` answers and `skill.save` stores by."""
     # Imported here: the registry imports the op modules, which import this one.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -154,7 +158,7 @@ async def checked(files: Sequence[SkillFile]) -> tuple[PackageReport, list[Skill
     groups = frozenset(name.split(".")[0] for name in OPERATIONS_BY_NAME)
     # Off the event loop: a package at the size limits takes hundreds of milliseconds,
     # and one over them is not read, so that is the most a request costs.
-    report, mentions = await asyncio.to_thread(_check, pairs, groups)
+    report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace)
     return report, operations_report(
         mentions, OPERATIONS_BY_NAME, code_upload_tools=settings.mcp_code_upload_tools
     )
@@ -166,7 +170,7 @@ def notes(found: Sequence[Any]) -> list[SkillNote]:
 
 
 async def handle_skill_check(input: SkillCheckInput) -> SkillCheckOutput:
-    report, operations = await checked(input.files)
+    report, operations = await checked(input.files, input.namespace)
     return SkillCheckOutput(
         ok=report.ok,
         refusals=notes(report.refusals),
@@ -500,6 +504,22 @@ def _team_notice(revision: Revision, state: SkillState) -> str:
     return f"Revision {revision.revision} was published and is no longer served."
 
 
+def _token_notice(binding: SkillBinding) -> str:
+    """What the namespace token of a revision's text names, and for a caller who may
+    not write there, what that means for a step of the skill that writes."""
+    names = (
+        f"`{NAMESPACE_TOKEN}` in its text names `{binding.namespace}`, the namespace that "
+        "holds this skill."
+    )
+    if binding.writable:
+        return names
+    return (
+        f"{names} The caller reads that namespace and may not write to it: a step that "
+        "writes there is refused, and a copy of this skill saved in a namespace the caller "
+        "may write to names that namespace."
+    )
+
+
 _SOURCE_KEYS = ("repo", "path", "commit")
 
 
@@ -518,11 +538,20 @@ def _note_fetch(namespace: str, name: str, revision: Revision) -> None:
 
 
 def _revision_fields(
-    input: SkillGetInput, state: SkillState, revision: Revision, body: Mapping[str, Any]
+    input: SkillGetInput,
+    state: SkillState,
+    revision: Revision,
+    body: Mapping[str, Any],
+    binding: SkillBinding,
 ) -> dict[str, Any]:
     """What a read answers of one revision. Its text is under `content` and `files`
-    only when it is the served one."""
+    only when it is the served one, and is the stored text: the namespace token is
+    answered as written, and `notice` says what it names."""
     content, files = str(body["content"]), _file_entries(body["files"], input)
+    notice = _team_notice(revision, state)
+    # Every file of the revision, so the notice is the same whichever files are asked.
+    if any(NAMESPACE_TOKEN in text for text in (content, *body["files"].values())):
+        notice = f"{notice} {_token_notice(binding)}"
     published = revision.state == PUBLISHED
     # The deciding `publish` row: who approved the served revision, and when.
     decided = state.served.row if published and state.served else None
@@ -530,7 +559,7 @@ def _revision_fields(
         "description": str(revision.row["description"]),
         # A stored revision passed the rules of the build that saved it.
         "frontmatter": (loaded_frontmatter(content) or {}) if published else {},
-        "notice": _team_notice(revision, state),
+        "notice": notice,
         "content": content if published else "",
         "files": files if published else [],
         "unserved_content": "" if published else content,
@@ -564,6 +593,8 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
     state = fold(rows)
     if not state.latest_revision or not (writer or state.served):
         return SkillGetOutput()
+    # The role `_reach` read through the request's gate: no second check, no statement.
+    binding = SkillBinding(namespace=input.namespace, writable=writer)
     skill: dict[str, Any] = {
         "found": True,
         "namespace": input.namespace,
@@ -573,6 +604,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         "open_draft": _open_draft(state) if writer else None,
         "history": _history(rows, state) if input.history else [],
         "build_commit": settings.build_commit,
+        "binding": binding,
     }
     number = input.revision or (state.served.revision if state.served else 0)
     if not number:
@@ -596,7 +628,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         return SkillGetOutput()
     if revision.state == PUBLISHED:
         _note_fetch(input.namespace, input.name, revision)
-    return SkillGetOutput(**skill, **_revision_fields(input, state, revision, body))
+    return SkillGetOutput(**skill, **_revision_fields(input, state, revision, body, binding))
 
 
 @records_receipts()

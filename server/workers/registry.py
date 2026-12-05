@@ -502,6 +502,16 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
     _Worker(
+        "knowledge_source_requests",
+        "server.knowledge.workers.source_requests",
+        "knowledge_source_sync_enabled",
+        # one keys-only scan of every org's state rows a pass, which reads the whole
+        # state key column; a sync request's turn starts within it
+        60,
+        # a pass runs the sync worker's turns, under the sync pass's bound
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    _Worker(
         "knowledge_source_retire",
         "server.knowledge.workers.source_retirements",
         None,

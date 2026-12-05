@@ -116,6 +116,8 @@ _SKIP_OPS = {
     # tests/integration/test_source_worker_turn_ch.py.
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
+    "knowledge.source.worker.put",
+    "knowledge.source.worker.stored",
     "procedure.add",
     "procedure.record_run",
     "procedure.evolve",

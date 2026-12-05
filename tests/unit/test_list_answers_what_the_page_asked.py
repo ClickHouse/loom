@@ -133,5 +133,5 @@ def test_the_memories_page_asks_for_the_fields_it_renders() -> None:
     known = set(memory_crud._MemoryListEntry.model_fields)
     assert fields <= known, sorted(fields - known)
     assert re.search(r"fields: MEMORIES_LIST_FIELDS,\s*previewChars: CARD_VALUE_CHARS", reads)
-    api = (_ROOT / "frontend/src/api.ts").read_text()
+    api = (_ROOT / "frontend/src/api/memory.ts").read_text()
     assert "preview_chars: opts.previewChars" in api and "fields: opts.fields" in api

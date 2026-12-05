@@ -67,10 +67,13 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # row of the skill, and a part holds every org's skills: its own bucket, sized by
     # that rewrite and not by the request.
     "skill.delete": "skill.delete",
-    # A worker subject's poll for a turn and its commits: their own buckets, so a fleet
-    # of workers never spends a namespace's knowledge.add budget, and a poll storm never
-    # refuses a commit.
+    # A worker subject's reads (its poll for a turn, a page of what its source holds)
+    # and its writes (an upload, a commit): their own buckets, so a fleet of workers
+    # never spends a namespace's knowledge.add budget, and a poll storm never refuses a
+    # commit.
     "knowledge.source.worker.claim": "source.worker.poll",
+    "knowledge.source.worker.stored": "source.worker.poll",
+    "knowledge.source.worker.put": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
 }
 

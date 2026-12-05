@@ -860,6 +860,9 @@ type CostSummaryOutput = wire.CostSummaryOutput
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
 
+// CuratorCode is a model used by Loom operations.
+type CuratorCode = wire.CuratorCode
+
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding = wire.CuratorFinding
 
@@ -868,6 +871,12 @@ type CuratorFindings = wire.CuratorFindings
 
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass = wire.CuratorLastPass
+
+// CuratorOpinion is a model used by Loom operations.
+type CuratorOpinion = wire.CuratorOpinion
+
+// CuratorOpinions is a model used by Loom operations.
+type CuratorOpinions = wire.CuratorOpinions
 
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer
@@ -1595,6 +1604,9 @@ type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
 // KnowledgeSourceWorkerItem is a model used by Loom operations.
 type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
+// KnowledgeSourceWorkerObservation is a model used by Loom operations.
+type KnowledgeSourceWorkerObservation = wire.KnowledgeSourceWorkerObservation
+
 // KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
 type KnowledgeSourceWorkerPreviewInput = wire.KnowledgeSourceWorkerPreviewInput
 
@@ -1607,11 +1619,26 @@ type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInpu
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = wire.KnowledgeSourceWorkerProfilesOutput
 
+// KnowledgeSourceWorkerPutInput is the request to knowledge.source.worker.put.
+type KnowledgeSourceWorkerPutInput = wire.KnowledgeSourceWorkerPutInput
+
+// KnowledgeSourceWorkerPutOutput is the response from knowledge.source.worker.put.
+type KnowledgeSourceWorkerPutOutput = wire.KnowledgeSourceWorkerPutOutput
+
 // KnowledgeSourceWorkerRegisterInput is the request to knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInput
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
+type KnowledgeSourceWorkerStoredInput = wire.KnowledgeSourceWorkerStoredInput
+
+// KnowledgeSourceWorkerStoredItem is a model used by Loom operations.
+type KnowledgeSourceWorkerStoredItem = wire.KnowledgeSourceWorkerStoredItem
+
+// KnowledgeSourceWorkerStoredOutput is the response from knowledge.source.worker.stored.
+type KnowledgeSourceWorkerStoredOutput = wire.KnowledgeSourceWorkerStoredOutput
 
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
@@ -3082,6 +3109,9 @@ type SessionBriefStats = wire.SessionBriefStats
 
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary = wire.SessionBriefSummary
+
+// SkillBinding is a model used by Loom operations.
+type SkillBinding = wire.SkillBinding
 
 // SkillCheckInput is the request to skill.check.
 type SkillCheckInput = wire.SkillCheckInput
@@ -6311,6 +6341,28 @@ func (s KnowledgeService) SourceWorkerCommit(ctx context.Context, in KnowledgeSo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerCommitOutput](s.client, ctx, "knowledge.source.worker.commit", in)
+}
+
+// SourceWorkerPut calls knowledge.source.worker.put.
+func (s KnowledgeService) SourceWorkerPut(ctx context.Context, in KnowledgeSourceWorkerPutInput) (*KnowledgeSourceWorkerPutOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerPutOutput](s.client, ctx, "knowledge.source.worker.put", in)
+}
+
+// SourceWorkerStored calls knowledge.source.worker.stored.
+func (s KnowledgeService) SourceWorkerStored(ctx context.Context, in KnowledgeSourceWorkerStoredInput) (*KnowledgeSourceWorkerStoredOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerStoredOutput](s.client, ctx, "knowledge.source.worker.stored", in)
 }
 
 // SourceWorkerAccounts calls knowledge.source.worker_accounts.

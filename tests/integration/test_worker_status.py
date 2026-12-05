@@ -13,6 +13,8 @@ test hits the server endpoint directly and only asserts structure.
 from __future__ import annotations
 
 import sys
+import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -94,3 +96,31 @@ async def test_workers_status_endpoint_shape(control_plane_url: str) -> None:
         assert "interval_seconds" in w
         assert isinstance(w["enabled"], bool)
         assert isinstance(w["interval_seconds"], int)
+
+
+# ============================================================
+# Store: a pass row gives the status read its pass bound
+# ============================================================
+
+
+async def test_a_pass_rows_deadline_is_the_status_rows_pass_bound() -> None:
+    """Fails when the status read does not serve the deadline a pass row recorded: the
+    health page then judges a worker inside one long pass by its interval alone."""
+    from server.insights.app import admin_routes
+    from server.workers import status_store
+
+    worker = f"pass_bound_{uuid.uuid4().hex[:12]}"
+    finished = datetime.now(UTC)
+    await status_store.record_manual_pass(
+        worker,
+        namespace="",
+        status="ok",
+        started=finished - timedelta(seconds=3),
+        finished=finished,
+        deadline_s=432.0,
+        interval_s=60.0,
+    )
+    row = (await admin_routes.admin_workers_status()).workers[worker]
+    assert row["source"] == "store" and row["last_pass_status"] == "ok"
+    assert (row["interval_seconds"], row["max_pass_seconds"]) == (60.0, 432.0)
+    assert row["last_duration_ms"] == 3000

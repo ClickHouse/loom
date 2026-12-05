@@ -25,7 +25,7 @@ from server.memory.domain import curator
 
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 # A mode a newer build stores and this one does not accept on a write.
-NEWER = "assist"
+NEWER = "later"
 
 
 def _row(existing: dict[str, Any] | None, **kw: Any) -> dict[str, Any]:
