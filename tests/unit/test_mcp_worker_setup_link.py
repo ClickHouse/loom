@@ -498,15 +498,9 @@ async def test_a_reader_unlinks_themselves_and_reads_stop(team) -> None:
     link = team.link_of()
     assert link is not None and not link.active
     assert link.link_generation > int(linked.link_generation)
-    # The caller check runs again after the source read; no admin check for one's own link.
-    assert team.events == [
-        "member",
-        "spellings",
-        "source",
-        "member",
-        "spellings",
-        "transaction",
-    ]
+    # The caller check runs again after the source read; one's own link needs neither the
+    # directory nor the administrator check.
+    assert team.events == ["member", "source", "member", "transaction"]
     # Unlinking again, or with no link at all, answers ok and writes nothing.
     assert (await team.unlink()).status == "ok"
     assert team.links.writes == ["set", "revoke"]
@@ -611,6 +605,24 @@ async def test_a_member_naming_another_reader_by_an_unrelated_spelling_needs_an_
     assert (await team.unlink(reader="erin.personal@example.org")).status == "denied"
     assert "admin" in team.events
     assert team.link_of("erin@corp.example").active and team.links.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [None, "shared@example.test"], ids=["self", "shared-email"])
+async def test_a_member_never_unlinks_another_account_sharing_a_verified_email(team, named) -> None:
+    # Carol and Dave both carry one verified email, so the directory ties them.
+    team.people.append(["carol", "shared@example.test", "dave"])
+    for reader in ("Carol", "dave"):
+        team.links.rows[("org", "team", _SOURCE, reader)] = (
+            readers.Link(1, _BOB_CONNECTION, 5, 41, True),
+            None,
+        )
+    team.subject, team.auth = "carol", _auth("carol")
+    assert (await team.unlink(reader=named)).status == "ok"
+    # Only the link under Carol's own subject, in any ASCII case, ends.
+    assert not team.link_of("Carol").active
+    assert team.link_of("dave").active
+    assert "admin" not in team.events and team.links.writes == ["revoke"]
 
 
 @pytest.mark.asyncio
