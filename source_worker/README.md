@@ -310,9 +310,9 @@ upstream object for both accounts. The realm is the operator's claim; the worker
 does not check it upstream. A record without the field declares no realm, and a
 record whose realm has any other length or character answers `unavailable`.
 
-Loom keeps the realm digest an account was first enrolled with, none included,
-and refuses as `denied` an enrollment of the same connection ID that attests
-another. To add, change or remove a realm, write a record under a new
+Loom keeps the realm digest an account was first enrolled with, or its lack of
+one, and refuses as `denied` an enrollment of the same connection ID that
+attests another. To add, change or remove a realm, write a record under a new
 `connection_id` and enroll that connection. A worker source stays bound to the
 connection it was registered on, so register each source of the old connection
 again on the new one under another name: registration answers `name_taken` for a
