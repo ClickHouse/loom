@@ -731,8 +731,9 @@ the worker's failure streak only as part of an outage of most orgs:
   waiting, and always when the pass serves at least twice as many orgs as the bound.
 - A pass that runs any mirrored turn is private: the worker's streak stays as it was,
   and a pass with a failed leg reads `SYNC_FAILED` in its status row. A pass that runs
-  none counts as any other: a mirrored turn starts only in the first third of the
-  pass's time, so a pass whose earlier steps take that long runs none.
+  none counts as any other: a mirrored turn starts only in the first quarter of
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` (a third of the time the pass starts
+  sources in), so a pass whose earlier steps take that long runs none.
 
 Counted or not, a source whose last sync turn failed shows in its `status`, one every
 reader of its namespace sees also in its org's `ops.incidents` `sources` (a mirrored or
