@@ -305,7 +305,7 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
     async def write_state(src: Any, read: dict, result: source_sync.TurnResult) -> None:
         written[src.name] = (src.namespace, result.changed)
 
-    async def start(src: Any) -> tuple[Any, dict]:
+    async def start(src: Any, *, prompt: bool = False) -> tuple[Any, dict]:
         return src, {}
 
     monkeypatch.setattr(source_sync.leases, "cluster_lease", lease)

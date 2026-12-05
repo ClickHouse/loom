@@ -13116,7 +13116,7 @@ class KnowledgeSourceRotateOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceSyncNowInput(TypedDict, total=False):
-    "Record a request to sync one document source in its sync state: the sync"
+    "Record a request to sync one document source in its sync state. Nothing is"
 
     org: Required[str]
     namespace: Required[str]
@@ -13125,7 +13125,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
-    "Record a request to sync one document source in its sync state: the sync"
+    "Record a request to sync one document source in its sync state. Nothing is"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13136,6 +13136,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
     name: Required[str]
     enabled: NotRequired[bool]
+    starts_after: NotRequired[str]
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):

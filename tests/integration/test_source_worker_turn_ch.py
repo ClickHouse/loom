@@ -154,7 +154,11 @@ def test_claim_commit_and_list_agree(
     ]
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     asked = _post(control_plane_url, writer, "knowledge.source.sync_now", at)
-    assert asked.status_code == 200 and asked.json() == {"name": "notes", "enabled": True}
+    assert asked.status_code == 200 and asked.json() == {
+        "name": "notes",
+        "enabled": True,
+        "starts_after": "",
+    }
     assert _shown(control_plane_url, viewer, org)["requested_at"]
     second = _post(
         control_plane_url, worker, "knowledge.source.worker.claim", {"org": org, **POLL}

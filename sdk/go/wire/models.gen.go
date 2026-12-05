@@ -6216,6 +6216,7 @@ type KnowledgeSourceSyncNowOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Name        string             `json:"name"`
 	Enabled     *bool              `json:"enabled,omitempty"`
+	StartsAfter *string            `json:"starts_after,omitempty"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.

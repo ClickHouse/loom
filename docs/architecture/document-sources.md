@@ -87,6 +87,41 @@ next turn. A call that records none leaves the request the turn read, and the tu
 clears it: a `sync_now` without `full` or `loom knowledge sync --full` over a waiting
 full request, and a provider notification over any waiting request.
 
+**A request's turn starts without the poll pass.** The request is `requested_at`; what
+starts its turn early is a marker, a `knowledge_source_request:<name>` row of
+`code_index_state` in the source's namespace whose value is `pending` or empty
+(`server/knowledge/store/source_requests.py`). `sync_now` and an `update` that asks for
+a full sync write it under the sources lease (`sources.start_soon`), only for a source
+shown to every reader of its namespace whose last turn ended `ok`, in an active
+namespace with no erasure open; `sync_now` answers the earliest start as `starts_after`.
+The `knowledge_source_requests` worker scans the pending markers of every org every 60
+seconds, in key order from its resume cursor, a keys-only statement that returns at
+most 1,000 markers. A marker costs no read while its earliest next try, kept in the
+process, is ahead, while the shared document allowance is spent, and while another
+process holds the source's turn lease. Otherwise the worker takes the turn lease and
+settles the marker under the sources lease (`source_sync._prompt_start`):
+
+| What the read finds                                                     | Marker  | Turn                             |
+| ----------------------------------------------------------------------- | ------- | -------------------------------- |
+| An erasure open on the namespace                                        | kept    | none; tried again after the gap  |
+| The last turn finished less than the gap ago                            | kept    | none; tried again when it passed |
+| No source, one not shown to every reader, or an inactive namespace      | cleared | none                             |
+| No request, or a last turn that did not end `ok`                        | cleared | none                             |
+| A request on a served source whose last turn ended `ok`, the gap passed | cleared | the poll pass's turn             |
+
+The gap is `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after `last_synced_at`. The
+turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
+source's state, counts and documents are what a poll turn writes; it mines nothing, and
+the poll pass mines what it wrote. All such turns of a process handle
+`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` documents per sync interval, so a
+deployment's turns handle at most twice that setting per interval. A poll turn clears a
+pending marker at its start, so a request the poll pass served starts no second turn. A
+source whose last turn failed gets no marker and no early turn: its provider sees no
+more requests than polling sends. The marker is latency only: with the worker stopped,
+a marker lost, or a pass cut inside a turn after the marker was cleared, the request
+stays in the sync state and the poll pass serves it. An erasure of the namespace purges
+the markers with the table's other rows.
+
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 

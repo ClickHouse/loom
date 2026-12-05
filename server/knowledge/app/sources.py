@@ -13,8 +13,9 @@ memory only for a probe, and never returned or audited.
 
 Nothing here fetches documents: the sync worker does, outside the request path
 (`server.knowledge.app.source_sync`). `sync_now` records what the worker should do
-next in the source's sync state; `remove(delete_documents=true)` records it on the
-inactive registry row it writes.
+next in the source's sync state, and marks it for the request worker, which starts the
+turn of a source shown to every reader of its namespace within a minute (`start_soon`);
+`remove(delete_documents=true)` records it on the inactive registry row it writes.
 
 Every write of a namespace's sources, registry rows and sync state alike (add, a
 worker source's registration or assignment, update, rotate, remove, sync_now, and the retirement
@@ -101,6 +102,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, decod
 from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_source_lock
+from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -1141,6 +1143,7 @@ async def handle_knowledge_source_update(
             # A fresh full request, so the next turn lists the added items' older files.
             state = await _read_state(updated)
             await _update_state(updated, state, {"requested_at": _request_stamp(), "full": True})
+            await start_soon(updated, state)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=updated.items,
@@ -1465,9 +1468,50 @@ async def handle_knowledge_source_sync_now(
             await _update_state(
                 fresh, state, {"requested_at": _request_stamp(), "full": bool(input.full)}
             )
+        starts_after = await start_soon(fresh, state)
     return KnowledgeSourceSyncNowOutput(
-        name=src.name, enabled=bool(settings.knowledge_source_sync_enabled)
+        name=src.name,
+        enabled=bool(settings.knowledge_source_sync_enabled),
+        starts_after=starts_after,
     )
+
+
+async def start_soon(src: KnowledgeSource, state: dict[str, str]) -> str:
+    """Mark the sync request recorded for `src` for the request worker, which starts its
+    turn within a minute, and answer the earliest time that turn starts, ISO UTC. The
+    caller holds `sources_lease` and passes the sync state it read under it. A marker
+    that already reads pending is left as it is. No marker and '' for a request the
+    sync worker's next pass serves instead: a source that is not shown to every reader
+    of its namespace, one whose last turn did not end ok (a failing source gets no more
+    turns than polling gives it), an inactive namespace, and a namespace an erasure
+    will still run on."""
+    detail = domain.json_object(state.get("detail", ""))
+    if not domain.served(src) or str(detail.get("status") or "ok") != "ok":
+        return ""
+    with sequential_reads():
+        if await store.inactive_namespaces([(src.org, src.namespace)]):
+            return ""
+        if await erasure_open(src.org, src.namespace):
+            return ""
+        marked = await request_markers.read(src.org, src.namespace, src.name)
+    if not marked:
+        await request_markers.write(src.org, src.namespace, src.name, pending=True)
+    now = utc_now()
+    gap_s = settings.knowledge_source_sync_request_gap_seconds
+    return max(now, domain.prompt_not_before(detail, gap_s=gap_s) or now).isoformat(
+        timespec="seconds"
+    )
+
+
+async def erasure_open(org: str, namespace: str) -> bool:
+    """Whether an erasure of the namespace will still run. No request marker is written
+    or cleared meanwhile: the erasure purges the table once, and a row written after
+    that would outlast it."""
+    try:
+        await _require_no_erasure(org, namespace)
+    except ErasureRunningError:
+        return True
+    return False
 
 
 async def _request_assigned_sync(
@@ -1503,7 +1547,7 @@ async def _request_assigned_sync(
                 # A turn compares the stamp with when its lease was taken.
                 {"requested_at": _request_stamp(), "full": bool(input.full)},
             )
-    return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True)
+    return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="")
 
 
 async def current_native_source(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -1744,7 +1788,9 @@ __all__ = [
     "retire_sources_of",
     "request_full_sync",
     "assigned_interval",
+    "erasure_open",
     "sources_lease",
+    "start_soon",
     "handle_knowledge_source_add",
     "handle_knowledge_source_check",
     "handle_knowledge_source_inspect",

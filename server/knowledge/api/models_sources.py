@@ -52,8 +52,10 @@ class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
 
-    # When `knowledge.source.sync_now` asked for a pass the worker has not run yet,
-    # ISO UTC; '' = none waiting.
+    # When `knowledge.source.sync_now` or an update asked for a turn that has not
+    # finished yet, ISO UTC; '' = none waiting. The request worker starts the turn of a
+    # source shared with the whole namespace within a minute, the sync worker's next pass
+    # starts every other; the turn has finished once this is empty again.
     requested_at: str = ""
     # When the worker last finished a turn on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
@@ -699,8 +701,12 @@ class KnowledgeSourceRemoveOutput(BaseModel):
 
 
 class KnowledgeSourceSyncNowInput(BaseModel):
-    """Record a request to sync one document source in its sync state: the sync
-    worker starts its next pass with it. Nothing is fetched on the request. A
+    """Record a request to sync one document source in its sync state. Nothing is
+    fetched on the request. The request worker starts the turn of a source shared with
+    the whole namespace within a minute, once `knowledge_source_sync_request_gap_seconds`
+    have passed since its last turn (`starts_after`); the sync worker starts its next
+    pass with every other source, and with one whose last turn did not end ok. The turn
+    has finished once `sync.requested_at` is empty again. A
     namespace admin may, a connected source's owner with writer, and for a crawl source
     only an admin who also holds the org-wide role. A source assigned to a worker
     subject takes the request from any writer of the namespace, one waiting at a time:
@@ -722,6 +728,12 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
     # Whether this deployment runs the sync worker; false: the request waits until it does.
     # Always true for a source assigned to a worker subject, which that subject syncs.
     enabled: bool = False
+    starts_after: str = Field(
+        "",
+        description="The earliest time the request worker starts this source's turn, ISO "
+        "UTC; empty when the request waits for the sync worker's next pass (a source that "
+        "is not shared with the whole namespace, or one whose last turn did not end ok).",
+    )
 
 
 class KnowledgeSourceAssignedItem(BaseModel):

@@ -1490,6 +1490,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
 
+96. **A sync request's marker** (`knowledge_source_request:<name>` rows of
+    `loom.code_index_state`, no migration): build N writes a marker beside a sync request
+    and its `knowledge_source_requests` worker starts the source's turn from it; N-1
+    writes none, reads none (its reads of the table are by exact key or by another key
+    prefix) and runs no such worker. The request is `requested_at` in the source's sync
+    state on both builds, so a request N-1 recorded, or one whose marker no N worker
+    reads, is served by the sync worker's pass of either build, and a turn N-1 runs
+    leaves the marker for N's worker, which clears it once the request is gone. N-1's
+    `knowledge.source.sync_now` answers without `starts_after`, which a client reads as
+    empty, and its `/v1/admin/workers.status` rows carry no `max_pass_seconds`, where the
+    dashboard keeps three intervals as the bound. A namespace erasure of either build
+    purges the markers with the table's other rows. A rollback leaves markers no build
+    reads; they cost nothing and N settles them when it serves again. No gate holds the
+    rollout. `tests/unit/test_knowledge_source_requests.py` and
+    `tests/unit/test_knowledge_source_sync.py` check N's side, and the mixed-version gate
+    does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
