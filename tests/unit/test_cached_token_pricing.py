@@ -1,6 +1,5 @@
-"""The cost ledger prices cached tokens at the provider's cache
-rates — Anthropic reads 0.1x / 5-minute writes 1.25x / 1-hour writes 2x,
-OpenAI reads 0.5x — while the token columns keep counting the whole prompt."""
+"""The cost ledger prices cached tokens at each model's cache rates, the ones
+`cost_accumulator` holds, while the token columns keep counting the whole prompt."""
 
 from __future__ import annotations
 
@@ -33,6 +32,26 @@ def test_cache_read_price_is_provider_specific() -> None:
     assert cost.cache_read_price_per_1k("nobody-9") == 0.0
     assert cost.is_openai_model("gpt-4o") and cost.is_openai_model("o3-mini")
     assert not cost.is_openai_model("claude-sonnet-5")
+
+
+def test_opus_and_sonnet_5_5_cached_reads_bill_at_a_twentieth_of_the_input_rate() -> None:
+    """The provider's price list puts a cache read on these two models at 0.05x of the
+    input rate ($0.20 and $0.10 per M); their predecessors read at 0.1x."""
+    assert cost.cache_read_price_per_1k("claude-opus-5-5") == pytest.approx(0.0002)
+    assert cost.cache_read_price_per_1k("claude-sonnet-5-5") == pytest.approx(0.0001)
+    assert cost.cache_read_price_per_1k("claude-opus-5") == pytest.approx(0.0005)
+    assert cost.cache_read_price_per_1k("claude-sonnet-5") == pytest.approx(0.0002)
+    acc = cost.begin_op()
+    # 10,000 uncached at $4 per M, 40,000 read at $0.20 per M, 15,000 out at $20 per M
+    cost.report_llm("claude-opus-5-5", 10_000, 15_000, cache_read=40_000)
+    assert acc.cost_usd == pytest.approx(0.04 + 0.008 + 0.30)
+
+
+def test_gpt_6_luna_and_astra_cached_reads_bill_at_a_tenth_of_the_input_rate() -> None:
+    """The provider's price list puts cached input for these two models at $0.01 and
+    $1.00 per M, 0.1x of their input rates, not the 0.5x of gpt-4o."""
+    assert cost.cache_read_price_per_1k("gpt-6-luna") == pytest.approx(0.00001)
+    assert cost.cache_read_price_per_1k("gpt-6-astra") == pytest.approx(0.001)
 
 
 def test_report_llm_prices_the_split_and_counts_the_whole_prompt() -> None:
