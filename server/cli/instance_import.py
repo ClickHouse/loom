@@ -51,7 +51,10 @@ LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
 DONE = "instance.import.done"
 _BATCH = 500  # not a setting: rows per write call; each writer bounds its statements
-_KEYS_PER_READ = 1000  # bundle keys per held-key read, well inside a request's size
+# Bundle keys per held-key read, well inside a request's size. ponytail: a read filters
+# on the namespace, the head of loom.memory's sort key, and the memory_key ngram
+# index; a key-first projection if merges into very large namespaces get slow.
+_KEYS_PER_READ = 1000
 _Ref = tuple[str, str, str]  # a source head: (source org, source namespace, memory id)
 # Settings that name the source's own services or rows: cleared, the target's owners set
 # them again.
@@ -427,9 +430,9 @@ class _Run:
         self.digests = {"bundle": bundle.digest, "plan": p.digest}
         self.counts: dict[str, dict[str, int]] = {}
         self.by_source: dict[tuple[str, str], NsDecision] = {}  # the landings this run writes
-        # Per merge: the source refusals. Per target namespace: the keys it holds, each with
-        # whether it is a namespace definition, and under newest_wins each (user, key) a
-        # same-key write retires a row of, None for any user.
+        # Per merge: the source refusals. Per target namespace: its rows of the bundle's
+        # keys, each with whether it is a namespace definition, and under newest_wins each
+        # (user, key) a same-key write retires a row of, None for any user.
         self.refusals: dict[tuple[str, str], list[Any]] = {}
         self.held: dict[tuple[str, str], dict[KeyInNamespace, bool]] = {}
         self.reach: dict[tuple[str, str], set[tuple[str | None, str]]] = {}
@@ -771,7 +774,7 @@ async def _memories(run: _Run) -> None:
         identity = (t, key_in_namespace(row))
         if identity not in exact or rank > exact[identity][0]:
             exact[identity] = (rank, ref, is_namespace_definition(row))
-    alone: set[_Ref] = set()  # under newest_wins, the definitions
+    alone: set[_Ref] = set()  # the definitions under newest_wins, every winner elsewhere
     for (target, (_, user, _, key)), (best, winner, definition) in exact.items():
         if target not in run.reach or definition:
             alone.add(winner)
@@ -857,9 +860,10 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
 
 
 async def _load_held(run: _Run) -> None:
-    """Per target namespace, those of the bundle's keys it holds or has held (`_held_keys`)
-    and, under `newest_wins`, how far they reach (`_reach`), read in chunks of the bundle's
-    own keys: what the run holds grows with the bundle, never with the target."""
+    """Per target namespace, its rows of the bundle's keys (`_held_keys`) and, under
+    `newest_wins`, how far they reach (`_reach`), read in chunks of the bundle's own keys:
+    what the run holds grows with the target's rows of those keys, not with the rest of
+    the namespace."""
     from itertools import batched
 
     from server.memory.app.conflicts import namespace_conflict_policy
@@ -932,10 +936,10 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
 
 
 async def _held_keys(
-    ch: Any, org: str, namespace: str, keys: list[str] | None = None
+    ch: Any, org: str, namespace: str, keys: list[str]
 ) -> dict[KeyInNamespace, bool]:
-    """Every (agent, user, session, key) the namespace holds or has held, of `keys` when
-    given, a deleted one included, each with whether its latest version is a namespace
+    """Every (agent, user, session, key) of `keys` the namespace holds or has held, a
+    deleted one included, each with whether its latest version is a namespace
     definition: the import only adds keys, so it never revises a fact written there, nor
     brings back one its owners deleted. Under the Postgres authority its heads count too,
     and answer last: one committed since its last publication to ClickHouse is there
@@ -946,13 +950,10 @@ async def _held_keys(
     sql = (
         "SELECT agent, user_id, session_id, memory_key, "
         "argMax(memory_type, version) AS memory_type FROM loom.memory "
-        "WHERE org = {org:String} AND namespace = {ns:String}"
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key IN {keys:Array(String)} GROUP BY agent, user_id, session_id, memory_key"
     )
-    params: dict[str, Any] = {"org": org, "ns": namespace}
-    if keys is not None:
-        sql += " AND memory_key IN {keys:Array(String)}"
-        params["keys"] = keys
-    sql += " GROUP BY agent, user_id, session_id, memory_key"
+    params = {"org": org, "ns": namespace, "keys": keys}
     held = {
         key_in_namespace(r): is_namespace_definition(r) async for r in stream_rows(ch, sql, params)
     }

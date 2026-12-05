@@ -553,9 +553,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     async def held_in(
         org: str, ns: str, *, after: Any = None, limit: int = 5000, keys: Any = None
     ) -> Any:
-        return [h for h in heads if (after is None or h[0] > after) and keys in (None, [h[0][3]])][
-            :limit
-        ]
+        return [h for h in heads if (after is None or h[0] > after) and h[0][3] in keys][:limit]
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
         for agent, key, uri, kind in (
@@ -581,7 +579,8 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(imp, "PG_PAGE", 2)  # a full page reads on; a short one is the last
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    held = await imp._held_keys(None, "o", "n")
+    every = ["k-ch", "k-def", "k0", "k1", "k2", "k3", "k-none"]
+    held = await imp._held_keys(None, "o", "n", keys=every)
     assert {k[3] for k in held} == {"k-ch", "k-def", "k0", "k1", "k2", "k3"}
     assert {k[3] for k, definition in held.items() if definition} == {"k-def", "k3"}
     assert {k[3] for k in await imp._held_keys(None, "o", "n", keys=["k1"])} == {"k1"}
@@ -668,7 +667,7 @@ async def test_the_held_reads_run_on_the_production_tables(
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    assert await imp._held_keys(None, "o", "n") == {
+    assert await imp._held_keys(None, "o", "n", keys=["k-was", "k-def", "k-x"]) == {
         ("-", "-", "-", "k-was"): False,
         ("-", "-", "-", "k-def"): True,
         ("a", "-", "-", "k-def"): False,
@@ -824,7 +823,7 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     written: list[str] = []
     counted: list[str] = []
 
-    async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
+    async def held_keys(ch: Any, org: str, ns: str, keys: list[str]) -> Any:
         return {("a", "-", "-", "k1"): False}
 
     async def write(run: Any, d: Any, rows: list[Any]) -> None:
@@ -978,9 +977,10 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     counted: dict[tuple[str, str], int] = {}
 
     held = {("a", "alice", "s1", "k1"): False}
+    reads: list[list[str]] = []
 
-    async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
-        assert keys is not None and len(keys) <= imp._KEYS_PER_READ  # the bundle's keys only
+    async def held_keys(ch: Any, org: str, ns: str, keys: list[str]) -> Any:
+        reads.append(keys)
         return {k: v for k, v in held.items() if k[3] in keys}
 
     async def current(*_: Any, **__: Any) -> str:
@@ -998,6 +998,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     monkeypatch.setattr(imp, "_held_keys", held_keys)
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", current)
+    monkeypatch.setattr(imp, "_KEYS_PER_READ", 2)
     monkeypatch.setattr(blacklist_guard, "find_match", nothing)
     for policy, expected, counts in (
         (
@@ -1013,6 +1014,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     ):
         written.clear()
         counted.clear()
+        reads.clear()
         run: Any = SimpleNamespace(
             bundle=Bundle.open(tmp_path / "b"),
             ch=None,
@@ -1028,12 +1030,17 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         )
         await imp._memories(run)
         assert written == expected, policy
+        # The bundle's nine keys in chunks of two, never the whole namespace.
+        assert [len(k) for k in reads] == [2, 2, 2, 2, 1], policy
+        assert sorted(k for chunk in reads for k in chunk) == sorted(
+            f"k{i}" for i in (1, *range(3, 11))
+        )
         assert counted == {("n", what): n for what, n in counts.items()}, policy
     # Resumed after the run's first two calls, which wrote the definition and row 5: the
     # definition reaches no row, so row 15 of its key still lands, and so does the rest.
     policy = "newest_wins"
     held = {("a", "alice", "s1", "k1"): False, ("-", "-", "-", "k7"): True}
-    held[("b", "-", "-", "k3")] = False
+    held[("b", "-", "-", "k3")] = False  # k3 and k7 in later chunks than k1
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)

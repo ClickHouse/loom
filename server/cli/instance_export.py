@@ -339,7 +339,8 @@ async def _documents(
             for ns in names:
                 # An end user's document stays behind: the writer takes its user from the
                 # caller's token only, so the target could not erase it as theirs. So does
-                # a copy a knowledge source writes again once registered.
+                # a synced copy while a source of its namespace writes it again or retires it
+                # (`_RESYNCED`).
                 async for d in stream_rows(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
@@ -377,7 +378,7 @@ async def _left_behind(
         "AND active",
         params=p,
     )
-    sources = await ch.query_all(
+    to_register = await ch.query_all(
         "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
         f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
@@ -399,7 +400,7 @@ async def _left_behind(
         f"WHERE {scope} AND superseded_at IS NULL AND user_id = '-' AND {_RESYNCED} GROUP BY org",
         params=p,
     )
-    return {"code_repos": repos, "knowledge_sources": sources, "rows": rows}
+    return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
 
 
 async def export(
