@@ -839,8 +839,9 @@ def test_the_map_names_only_what_the_bundle_holds_and_whom_a_namespace_can_name(
 async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A deleted account signs no one in, and a deleted namespace's owner is no one by it:
-    neither is a subject of the target org a map may name."""
+    """A deleted account signs no one in, whatever grants and namespaces it keeps, and a
+    deleted namespace's owner is no one by it: neither is a subject of the target org a
+    map may name. A live grant's subject is."""
     from server.cli import instance_import as imp
     from tests.unit.clickhouse_local import KeptCH
 
@@ -849,7 +850,12 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "
         "password_hash) VALUES ('t', 'alice', 'memory', 1, 'alice', 'h'), "
         "('t', 'bob', 'memory', 0, 'bob', 'h'), ('t', 'team', 'memory', 1, 'dave', ''), "
-        "('t', 'old', 'memory', 0, 'carol', '')"
+        "('t', 'old', 'memory', 0, 'carol', ''), ('t', 'proj', 'memory', 1, 'bob', '')"
+    )
+    await ch.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, version) "
+        "VALUES ('t', 'team', 'bob', 'viewer', 'active', 1), "
+        "('t', 'team', 'eve@x', 'viewer', 'active', 1)"
     )
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
@@ -858,7 +864,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
 
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     targets, _ = await imp.load_target(ch, ["t"])
-    assert targets["t"].subjects == {"alice", "dave"}
+    assert targets["t"].subjects == {"alice", "dave", "eve@x"}
 
 
 async def test_a_resume_counts_what_the_postgres_authority_holds(

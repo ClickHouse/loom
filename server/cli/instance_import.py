@@ -126,7 +126,9 @@ async def load_target(
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
-        live = [r for r in mine if r["active"]]  # a deleted account signs no one in
+        live = [r for r in mine if r["active"]]
+        # A deleted account signs no one in, whatever grants and namespaces it keeps.
+        deleted = {str(r["namespace"]) for r in mine if not r["active"] and is_account(r)}
         names: dict[str, Mapping[str, Any]] = {str(r["namespace"]): r for r in mine}
         for r in mine:  # a released alias still redirects to its account
             for alias in r.get("released_aliases") or []:
@@ -145,7 +147,8 @@ async def load_target(
                 {str(r["namespace"]) for r in live if is_account(r)}
                 | {str(g["subject"]) for g in grants if g["org"] == org}
                 | {str(r["owner_email"]) for r in live if r.get("owner_email")}
-            ),
+            )
+            - deleted,
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])
                 for r in landings

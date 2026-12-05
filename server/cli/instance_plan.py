@@ -172,7 +172,8 @@ class TargetOrg:
     """What the plan reads of one target org."""
 
     namespaces: Mapping[str, Mapping[str, Any]]  # name → its row (kind, active, owner_email)
-    subjects: frozenset[str]  # every account handle, grant subject and owner the org holds
+    # Every live account handle, grant subject and owner the org holds; no deleted account.
+    subjects: frozenset[str]
     # (name, "<deployment>/<org>/<name>") of each namespace an earlier import created, to
     # the source row's created_at its audit row records: a run that stopped part way
     # resumes, never taken for a collision.
