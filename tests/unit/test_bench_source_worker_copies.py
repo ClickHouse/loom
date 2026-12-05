@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from bench.source_worker_copies import (
     TurnRecord,
     build_metrics,
     count_diff,
+    faults_ready,
     listing_state,
     main,
     not_reached,
@@ -394,7 +396,7 @@ def test_the_document_is_written_after_every_pass(tmp_path, monkeypatch):
     async def setup(*_args):
         return _Done()
 
-    async def passes(_config, _harness, plans, _client, records, on_pass):
+    async def passes(_config, _harness, plans, _client, _state, records, on_pass, _deadline):
         for index in range(2):
             records.append(PassRecord(index=index, started_s=0.0, seconds=1.0, sources=2))
             on_pass()
@@ -408,7 +410,7 @@ def test_the_document_is_written_after_every_pass(tmp_path, monkeypatch):
     assert seen == [1, 2]
     assert len(metrics["passes"]) == 2
     assert metrics["harness_errors"] == ["HarnessError: stopped after two passes"]
-    assert json.loads((tmp_path / "faults.json").read_text()) == {}
+    assert not (tmp_path / "faults.json").exists()  # the stubbed passes switched none on
 
 
 def test_a_turn_that_raises_is_recorded_and_reached():
@@ -420,7 +422,10 @@ def test_a_turn_that_raises_is_recorded_and_reached():
 
     async def passing(src, state, run):
         return SimpleNamespace(
-            kind_state={"listed": "2030-01-01T00:00:00+00:00"},
+            kind_state={
+                "listed": "2030-01-01T00:00:00+00:00",
+                "copies": {"d1": {"sha": "x", "copied_at": "t"}, "d2": {"retry_at": "t"}},
+            },
             status="ok",
             cut=True,
             changed=2,
@@ -428,8 +433,12 @@ def test_a_turn_that_raises_is_recorded_and_reached():
         )
 
     with pytest.raises(RuntimeError):
-        asyncio.run(recorder.timed_turn(failing, "listed")(SimpleNamespace(name="a"), {}, None))
-    asyncio.run(recorder.timed_turn(passing, "listed")(SimpleNamespace(name="b"), {}, None))
+        asyncio.run(
+            recorder.timed_turn(failing, "listed", "copies")(SimpleNamespace(name="a"), {}, None)
+        )
+    asyncio.run(
+        recorder.timed_turn(passing, "listed", "copies")(SimpleNamespace(name="b"), {}, None)
+    )
     failed, done = record.turns
     assert (failed.source, failed.status, failed.cut, failed.changed) == (
         "a",
@@ -439,6 +448,7 @@ def test_a_turn_that_raises_is_recorded_and_reached():
     )
     assert (done.status, done.cut, done.changed, done.removed) == ("ok", True, 2, 1)
     assert recorder.listed == {"b": "2030-01-01T00:00:00+00:00"}
+    assert recorder.stored == {"b": {"d1"}}  # only an entry with a digest holds a copy
     assert not_reached(record) == 0
     record.turns = [failed]
     assert not_reached(record) == 1 and pass_cut(record)
@@ -466,7 +476,7 @@ def test_an_unexpected_error_keeps_the_finished_passes(tmp_path, monkeypatch):
     _harness(tmp_path)
     config = parse_config(_paths(tmp_path))
 
-    async def passes(_config, _harness, _plans, _client, records, on_pass):
+    async def passes(_config, _harness, _plans, _client, _state, records, on_pass, _end):
         records.append(PassRecord(index=0, started_s=0.0, seconds=1.0, sources=2))
         on_pass()
         raise RuntimeError("unexpected")
@@ -502,3 +512,190 @@ def test_setup_ops_are_served():
     from server.operations.registry import OPERATIONS_BY_NAME
 
     assert set(SETUP_OPS) <= set(OPERATIONS_BY_NAME)
+
+
+def test_faults_are_ready_once_every_faulted_resource_is_stored():
+    owner = {"r1": "a", "r2": "b"}
+    faults = {"r1": "denied", "r2": "unsupported"}
+    assert not faults_ready({}, owner, {"a": {"r1"}}, str)
+    assert not faults_ready(faults, owner, {"a": {"r1"}}, str)
+    assert not faults_ready(faults, owner, {"a": {"r1"}, "b": {"r1"}}, str)
+    assert faults_ready(faults, owner, {"a": {"r1"}, "b": {"r2", "r9"}}, str)
+    assert faults_ready(faults, owner, {"a": {"#r1"}, "b": {"#r2"}}, lambda r: "#" + r)
+
+
+def _stats():
+    async def stats():
+        return {"counts": {}, "duration_ms": {}}
+
+    return stats
+
+
+def _loop(tmp_path, recorder, sync, plans, *, max_pass=5.0, deadline_in=600.0, faults=None):
+    return swc.PassLoop(
+        sync=sync,
+        stats=_stats(),
+        recorder=recorder,
+        digest=lambda resource: resource,
+        max_pass_seconds=max_pass,
+        stale_seconds=60,
+        deadline=time.monotonic() + deadline_in,
+        faults=plan_faults(plans, faults or {}),
+        faults_file=tmp_path / "faults.json",
+    )
+
+
+def _drive(tmp_path, passes, loop, plans):
+    config = parse_config([*_paths(tmp_path), "--passes", str(passes), "--pass-interval", "0"])
+    state, records = swc.RunState(), []
+    asyncio.run(swc.drive_passes(config, plans, loop, state, records, lambda: None))
+    return state, records
+
+
+def test_faults_switch_on_only_after_every_faulted_resource_is_stored(tmp_path):
+    plans = plan_sources(2, 2, 1)
+    recorder = swc._Recorder()
+    faulted = plans[1].resources[0]  # plan_faults gives the one fault to source 1
+    faults_file = tmp_path / "faults.json"
+    seen: list[bool] = []
+
+    async def sync():
+        seen.append(faults_file.exists())
+        # Source 1's first resource is stored only in the second pass.
+        stored = {plans[0].resources[0]} | ({faulted} if len(seen) >= 2 else set())
+        for plan in plans:
+            recorder.current.turns.append(TurnRecord(plan.name, "ok", False, 0, 0, 0.1))
+            recorder.stored[plan.name] = {r for r in plan.resources if r in stored}
+        return SimpleNamespace(errors=[])
+
+    loop = _loop(tmp_path, recorder, sync, plans, faults={"denied": 1})
+    state, records = _drive(tmp_path, 3, loop, plans)
+    assert seen == [False, False, True]
+    assert state.faults_on_after_pass == 1 and state.faults_planned == 1
+    assert [r.faults_on for r in records] == [False, False, True]
+    assert json.loads(faults_file.read_text()) == {faulted: "denied"}
+    metrics = build_metrics(
+        config=_config(), environment={}, setup={}, passes=records, errors=[], state=state
+    )
+    assert validate_metrics(metrics) == []
+    assert metrics["run"]["faults_on_after_pass"] == 1
+    assert [p["faults_on"] for p in metrics["passes"]] == [False, False, True]
+
+
+def test_faults_that_never_reach_a_stored_copy_are_never_switched_on(tmp_path):
+    plans = plan_sources(2, 1, 1)
+    recorder = swc._Recorder()
+
+    async def sync():
+        return SimpleNamespace(errors=[])
+
+    loop = _loop(tmp_path, recorder, sync, plans, faults={"timeout": 1})
+    state, records = _drive(tmp_path, 2, loop, plans)
+    assert state.faults_on_after_pass is None and len(records) == 2
+    assert not (tmp_path / "faults.json").exists()
+    metrics = build_metrics(
+        config=_config(), environment={}, setup={}, passes=records, errors=[], state=state
+    )
+    assert metrics["run"]["faults_on_after_pass"] is None and validate_metrics(metrics) == []
+
+
+def test_a_pass_past_its_bound_is_recorded_as_timed_out(tmp_path):
+    plans = plan_sources(1, 1, 1)
+
+    async def slow():
+        await asyncio.sleep(5)
+
+    loop = _loop(tmp_path, swc._Recorder(), slow, plans, max_pass=0.05)
+    state, records = _drive(tmp_path, 2, loop, plans)
+    assert [r.timed_out for r in records] == [True, True] and state.stopped == ""
+    metrics = build_metrics(
+        config=_config(), environment={}, setup={}, passes=records, errors=[], state=state
+    )
+    assert metrics["run"]["timed_out_passes"] == 2 and metrics["harness_errors"] == []
+
+
+def test_a_timeout_inside_a_pass_is_a_harness_error(tmp_path):
+    plans = plan_sources(1, 1, 1)
+
+    async def failing():
+        raise TimeoutError("a read inside the pass")
+
+    loop = _loop(tmp_path, swc._Recorder(), failing, plans)
+    with pytest.raises(swc.HarnessError, match="pass 0 raised TimeoutError"):
+        _drive(tmp_path, 1, loop, plans)
+
+
+def test_no_pass_starts_that_could_end_past_the_step(tmp_path):
+    plans = plan_sources(1, 1, 1)
+
+    async def quick():
+        return SimpleNamespace(errors=[])
+
+    loop = _loop(tmp_path, swc._Recorder(), quick, plans, max_pass=1.0, deadline_in=0.5)
+    state, records = _drive(tmp_path, 3, loop, plans)
+    assert records == [] and state.stopped == "step_time"
+
+    async def steady():
+        await asyncio.sleep(0.6)
+        return SimpleNamespace(errors=[])
+
+    # The first pass fits; after its 0.6 s, one more bound of 1 s would end past 1.5 s.
+    loop = _loop(tmp_path, swc._Recorder(), steady, plans, max_pass=1.0, deadline_in=1.5)
+    state, records = _drive(tmp_path, 3, loop, plans)
+    assert len(records) == 1 and state.stopped == "step_time"
+    metrics = build_metrics(
+        config=_config(), environment={}, setup={}, passes=records, errors=[], state=state
+    )
+    assert metrics["run"] == {
+        "passes_run": 1,
+        "stopped": "step_time",
+        "timed_out_passes": 0,
+        "faults_planned": 0,
+        "faults_on_after_pass": None,
+    }
+
+
+def test_setup_past_its_allowance_stops_the_run_with_a_record(tmp_path, monkeypatch):
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+    ran: list[str] = []
+
+    async def slow_setup(*_args):
+        await asyncio.sleep(5)
+
+    async def passes(*_args):
+        ran.append("passes")
+
+    monkeypatch.setattr(swc, "SETUP_ALLOWANCE_SECONDS", 0.05)
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", slow_setup)
+    monkeypatch.setattr(swc, "run_passes", passes)
+    metrics = asyncio.run(swc._run(config))
+    assert ran == []
+    assert metrics["run"]["stopped"] == "setup_time"
+    assert metrics["harness_errors"] == ["HarnessError: setup ran past its 0.05 s allowance"]
+    assert validate_metrics(metrics) == []
+
+
+def test_a_failure_after_the_run_keeps_its_document(tmp_path, monkeypatch):
+    import server.cli._ch as ch
+
+    _harness(tmp_path)
+    argv = _paths(tmp_path)
+    config = parse_config(argv)
+    write_metrics(
+        config.out,
+        build_metrics(config=config, environment={}, setup={}, passes=[_record()], errors=[]),
+    )
+
+    def disconnect_fails(*_args, **_kwargs):
+        raise RuntimeError("disconnect")
+
+    monkeypatch.setattr(ch, "run_connected", disconnect_fails)
+    assert main(argv) == 1
+    kept = _document(config.out)
+    assert len(kept["passes"]) == 1
+    assert kept["harness_errors"] == ["connection: RuntimeError: disconnect"]
+    config.out.unlink()
+    assert main(argv) == 1
+    assert _document(config.out)["passes"] == []

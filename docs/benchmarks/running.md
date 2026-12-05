@@ -373,11 +373,17 @@ between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the
 `selected_refresh` sources, the upstream and credential latencies, the worker's read
 limits and the faults (resources whose upstream denies the read, returns an empty
-document, stalls past the read deadline, answers 503 or answers slowly; each applies once
-setup is done). The defaults shorten the stale window and the pass bound so a run reaches
-both within its time limit. The measuring step has 75 minutes, 15 of them kept for setup,
-so the driver refuses a run whose passes times the time between passes exceeds 3,600
-seconds; a pass that runs past its interval extends the run. The workflow also sets
+document, stalls past the read deadline, answers 503 or answers slowly). The faults go on
+after the first pass at whose end every faulted resource holds a stored copy, so each one
+reaches a copy the sync keeps; `run.faults_on_after_pass` names that pass, or is `null`
+when they never went on. The defaults shorten the stale window and the pass bound so a
+run reaches both within its time limit. The measuring step has 75 minutes, 15 of them kept
+for setup, so the driver refuses a run whose passes times the time between passes exceeds
+3,600 seconds. Setup that runs past its 15 minutes stops the run as a harness error. A pass
+that runs past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is cancelled and recorded as
+timed out, and no pass starts when one more such bound would end past the step, less a
+minute for the last write; `run.stopped` reads `setup_time` or `step_time` when the run
+stopped early and `run.passes_run` how many passes ran. The workflow also sets
 `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the server's own sync
 is off, but a turn reads the setting to decide when a copy that keeps answering
 `unsupported` is retired.
@@ -386,6 +392,11 @@ The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_co
 with the server, fixture and ClickHouse logs. The driver writes the file before setup,
 after setup and after every pass, each time replacing it whole, so a run stopped by the
 step's limit keeps what it finished. Per pass, and in total:
+
+- `errors`: the pass's failed source turns, which a fault can cause and the pass records
+  in its own result. They are figures, not harness errors.
+- `timed_out` (`run.timed_out_passes` in total): the pass ran past its bound and was
+  cancelled. `faults_on`: the faults applied during the pass.
 
 - `copies` and `checks`: the worker requests the sync made, each timed in Loom from its
   authority read to the check after the reply, with latency percentiles over the

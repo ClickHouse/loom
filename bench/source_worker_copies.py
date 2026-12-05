@@ -20,15 +20,22 @@ when `i` is even and a `selected_refresh` one when odd, and reads through the re
 profile when `i // 2` is even and the mapped-tool profile otherwise; each selects
 `--resources` resources.
 
-After setup the driver writes the fixture's fault table (`--faults`, at most one fault per
-resource: the first resource of sources 1, 2, ... in turn, then of source 0, then each
-source's second resource, so source 0's first resource is the last first resource to take
-one) and runs `--passes` sync passes in this process, each the pass the
+After setup the driver runs `--passes` sync passes in this process, each the pass the
 `knowledge_source_sync` worker runs (`run_sync()` over every source), `--pass-interval`
 seconds apart from start to start or back to back when a pass overruns. The server runs
-with that worker off, so these are the only passes. `passes * pass_interval` may be at
-most `PASS_BUDGET_SECONDS`, the workflow step's time less `SETUP_ALLOWANCE_SECONDS` for
-setup; a pass that runs past its interval extends the run. Per pass it records:
+with that worker off, so these are the only passes. It writes the fixture's fault table
+(`--faults`, at most one fault per resource: the first resource of sources 1, 2, ... in
+turn, then of source 0, then each source's second resource, so source 0's first resource
+is the last first resource to take one) after the first pass at whose end every faulted
+resource holds a stored copy, so each fault reaches a copy the sync keeps: the upstream's
+denial retires it, and an `unsupported` copy lapses. The document names that pass, or that
+the faults never went on.
+
+`passes * pass_interval` may be at most `PASS_BUDGET_SECONDS`, the workflow step's time
+less `SETUP_ALLOWANCE_SECONDS` for setup. Setup that runs past its allowance stops the run.
+A pass that runs past `knowledge_source_sync_max_pass_seconds` is cancelled and recorded as
+timed out, and no pass starts when one more such bound would end past the step, less
+`END_MARGIN_SECONDS`; the document says why the run stopped early. Per pass it records:
 
 - every worker request a turn makes, timed from its authority read to its last check
   (`copy` reads content, `check` confirms access), and its answer: confirmed, or the
@@ -95,6 +102,8 @@ SUMMARY_KEYS = ("count", "mean", "p50", "p90", "p99", "max")
 STEP_BUDGET_SECONDS = 75 * 60
 SETUP_ALLOWANCE_SECONDS = 15 * 60
 PASS_BUDGET_SECONDS = STEP_BUDGET_SECONDS - SETUP_ALLOWANCE_SECONDS
+# Kept back from the step for the final document and the process's exit.
+END_MARGIN_SECONDS = 60
 
 
 # --- pure parts ------------------------------------------------------------------------
@@ -322,6 +331,34 @@ class PassRecord:
     lapsed: list[str] = field(default_factory=list)
     worker_counts: dict[str, dict[str, int]] = field(default_factory=dict)
     worker_ms: dict[str, list[float]] = field(default_factory=dict)
+    # The pass ran past `knowledge_source_sync_max_pass_seconds` and was cancelled.
+    timed_out: bool = False
+    # The fixture's faults applied during the pass.
+    faults_on: bool = False
+
+
+@dataclass
+class RunState:
+    """How the run went as a whole: why it stopped early, if it did, and when faults began."""
+
+    stopped: str = ""  # "", "setup_time" or "step_time"
+    faults_planned: int = 0
+    # The pass after which the faults were switched on; None while they never were.
+    faults_on_after_pass: int | None = None
+
+
+def faults_ready(
+    faults: dict[str, str],
+    owner: dict[str, str],
+    stored: dict[str, set[str]],
+    digest: Callable[[str], str],
+) -> bool:
+    """Whether every faulted resource holds a stored copy, so each fault reaches a copy the
+    sync already keeps rather than a resource it has yet to read. `owner` maps a resource to
+    its source's name, and `stored` a source to the digests of its stored copies."""
+    return bool(faults) and all(
+        digest(resource) in stored.get(owner[resource], set()) for resource in faults
+    )
 
 
 def _exchange_summary(exchanges: list[Exchange], operation: str) -> dict[str, Any]:
@@ -358,6 +395,8 @@ def pass_metrics(record: PassRecord) -> dict[str, Any]:
         "seconds": round(record.seconds, 3),
         "cut": pass_cut(record),
         "sources_not_reached": not_reached(record),
+        "timed_out": record.timed_out,
+        "faults_on": record.faults_on,
         "errors": record.errors,
         "turns": len(record.turns),
         "turn_seconds": summarize(t.seconds for t in record.turns),
@@ -393,7 +432,9 @@ def build_metrics(
     setup: dict[str, Any],
     passes: list[PassRecord],
     errors: list[str],
+    state: RunState | None = None,
 ) -> dict[str, Any]:
+    state = state or RunState()
     exchanges = [e for p in passes for e in p.exchanges]
     worker_ms: dict[str, list[float]] = {}
     for p in passes:
@@ -406,6 +447,13 @@ def build_metrics(
         "config": settings,
         "environment": environment,
         "setup": setup,
+        "run": {
+            "passes_run": len(passes),
+            "stopped": state.stopped,
+            "timed_out_passes": sum(p.timed_out for p in passes),
+            "faults_planned": state.faults_planned,
+            "faults_on_after_pass": state.faults_on_after_pass,
+        },
         "passes": [pass_metrics(p) for p in passes],
         "totals": {
             "passes": len(passes),
@@ -437,6 +485,7 @@ _TOP = {
     "config": dict,
     "environment": dict,
     "setup": dict,
+    "run": dict,
     "passes": list,
     "totals": dict,
     "harness_errors": list,
@@ -447,6 +496,8 @@ _PASS = {
     "seconds": float,
     "cut": bool,
     "sources_not_reached": int,
+    "timed_out": bool,
+    "faults_on": bool,
     "errors": int,
     "turns": int,
     "turn_seconds": dict,
@@ -478,7 +529,16 @@ _TOTALS = {
 }
 
 
-def _check_fields(where: str, value: Any, fields: dict[str, type]) -> list[str]:
+_RUN: dict[str, type | tuple[type, ...]] = {
+    "passes_run": int,
+    "stopped": str,
+    "timed_out_passes": int,
+    "faults_planned": int,
+    "faults_on_after_pass": (int, type(None)),
+}
+
+
+def _check_fields(where: str, value: Any, fields: dict[str, Any]) -> list[str]:
     if not isinstance(value, dict):
         return [f"{where}: not an object"]
     problems = (
@@ -488,14 +548,17 @@ def _check_fields(where: str, value: Any, fields: dict[str, type]) -> list[str]:
         if name not in value:
             continue
         item = value[name]
+        kinds = kind if isinstance(kind, tuple) else (kind,)
         # A whole number is a valid float; a bool is never an int here.
-        ok = (
+        ok = any(
             isinstance(item, (int, float)) and not isinstance(item, bool)
-            if kind is float
-            else isinstance(item, kind) and not (kind is int and isinstance(item, bool))
+            if one is float
+            else isinstance(item, one) and not (one is int and isinstance(item, bool))
+            for one in kinds
         )
         if not ok:
-            problems.append(f"{where}.{name}: expected {kind.__name__}")
+            names = " or ".join(one.__name__ for one in kinds)
+            problems.append(f"{where}.{name}: expected {names}")
     return problems
 
 
@@ -512,6 +575,7 @@ def validate_metrics(doc: Any) -> list[str]:
         return problems
     if doc["schema"] != SCHEMA:
         problems.append(f"schema: expected {SCHEMA}")
+    problems += _check_fields("run", doc["run"], _RUN)
     for i, entry in enumerate(doc["passes"]):
         where = f"passes[{i}]"
         found = _check_fields(where, entry, _PASS)
@@ -716,18 +780,20 @@ async def run_setup(
 
 
 class _Recorder:
-    """Times each worker request and each turn the sync makes in this process."""
+    """Times each worker request and each turn the sync makes in this process, and keeps
+    each source's last listing and stored copies as its turns report them."""
 
     def __init__(self) -> None:
         self.current: PassRecord | None = None
         self.listed: dict[str, str] = {}
+        # Per source, the resource digests whose copy its last finished turn holds.
+        self.stored: dict[str, set[str]] = {}
 
     def timed_turn(
-        self, turn: Callable[..., Awaitable[Any]], listed_key: str
+        self, turn: Callable[..., Awaitable[Any]], listed_key: str, copies_key: str
     ) -> Callable[..., Awaitable[Any]]:
         """`turn`, recording each call in the current pass. A turn that raises (the sync
         records it as the source's failed turn) is still a turn the pass reached."""
-        recorder = self
 
         async def timed(src: Any, state: Any, run: Any) -> Any:
             started = time.perf_counter()
@@ -737,14 +803,21 @@ class _Recorder:
                 result = await turn(src, state, run)
                 listed = str(result.kind_state.get(listed_key) or "")
                 if listed:
-                    recorder.listed[src.name] = listed
+                    self.listed[src.name] = listed
+                copies = result.kind_state.get(copies_key) or {}
+                # A stored copy's entry carries its digest; one with no copy has none.
+                self.stored[src.name] = {
+                    resource
+                    for resource, entry in copies.items()
+                    if isinstance(entry, dict) and "sha" in entry
+                }
                 return result
             except BaseException as error:
                 raised = f"raised:{type(error).__name__}"
                 raise
             finally:
-                if recorder.current is not None:
-                    recorder.current.turns.append(
+                if self.current is not None:
+                    self.current.turns.append(
                         TurnRecord(
                             src.name,
                             raised or result.status,
@@ -787,7 +860,7 @@ class _Recorder:
                     )
 
         worker._Turn._exchange = timed_exchange
-        worker.turn = self.timed_turn(turn, worker._LISTED)
+        worker.turn = self.timed_turn(turn, worker._LISTED, worker._COPIES)
 
         def restore() -> None:
             worker._Turn._exchange = exchange
@@ -802,67 +875,125 @@ async def _worker_stats(client: Any, url: str) -> dict[str, Any]:
     return response.json()
 
 
+@dataclass
+class PassLoop:
+    """What the pass loop runs against: the sync, the worker's stats, the clock's limits and
+    the fault table it switches on. Tests stand in for the sync and the stats."""
+
+    sync: Callable[[], Awaitable[Any]]
+    stats: Callable[[], Awaitable[dict[str, Any]]]
+    recorder: _Recorder
+    digest: Callable[[str], str]
+    max_pass_seconds: float
+    stale_seconds: int
+    # Monotonic time by which the last pass must have ended.
+    deadline: float
+    faults: dict[str, str]
+    faults_file: Path
+
+
+async def drive_passes(
+    config: Config,
+    plans: list[SourcePlan],
+    loop: PassLoop,
+    state: RunState,
+    passes: list[PassRecord],
+    on_pass: Callable[[], None],
+) -> None:
+    """Run the passes, appending each to `passes` and calling `on_pass` after it.
+
+    A pass that runs past the sync's own pass bound is cancelled and recorded as timed out.
+    No pass starts when one more could end past `loop.deadline`. The faults go on after the
+    first pass at whose end every faulted resource holds a stored copy."""
+    recorder, names = loop.recorder, [plan.name for plan in plans]
+    owner = {resource: plan.name for plan in plans for resource in plan.resources}
+    state.faults_planned = len(loop.faults)
+    served_before: set[str] = set()
+    counts = (await loop.stats())["counts"]
+    origin = time.monotonic()
+    for index in range(config.passes):
+        start_at = max(time.monotonic(), origin + index * config.pass_interval)
+        if start_at + loop.max_pass_seconds > loop.deadline:
+            state.stopped = "step_time"
+            return
+        await asyncio.sleep(start_at - time.monotonic())
+        record = PassRecord(
+            index=index,
+            started_s=time.monotonic() - origin,
+            seconds=0,
+            sources=len(plans),
+            faults_on=state.faults_on_after_pass is not None,
+        )
+        recorder.current = record
+        started = time.monotonic()
+        limit = asyncio.timeout(loop.max_pass_seconds)
+        try:
+            async with limit:
+                result = await loop.sync()
+            record.errors = len(result.errors)
+        except TimeoutError as error:
+            if not limit.expired():  # a timeout inside the pass, not the pass's own bound
+                raise HarnessError(f"pass {index} raised TimeoutError: {error}") from error
+            record.timed_out = True
+        except Exception as error:  # any other failure of a pass is the harness's error
+            raise HarnessError(f"pass {index} raised {type(error).__name__}: {error}") from error
+        finally:
+            recorder.current = None
+        record.seconds = time.monotonic() - started
+        record.listing = listing_state(
+            recorder.listed, names, datetime.now(UTC), loop.stale_seconds
+        )
+        served = set(record.listing["served"])
+        record.lapsed = sorted(served_before - served)
+        served_before = served
+        stats = await loop.stats()
+        record.worker_counts = count_diff(stats["counts"], counts)
+        record.worker_ms = stats["duration_ms"]
+        counts = stats["counts"]
+        if state.faults_on_after_pass is None and faults_ready(
+            loop.faults, owner, recorder.stored, loop.digest
+        ):
+            loop.faults_file.write_text(json.dumps(loop.faults, indent=2))
+            state.faults_on_after_pass = index
+        passes.append(record)
+        on_pass()
+        print(json.dumps(pass_metrics(record)["listing"] | {"pass": index}), flush=True)
+
+
 async def run_passes(
     config: Config,
     harness: dict[str, Any],
     plans: list[SourcePlan],
     client: Any,
+    state: RunState,
     passes: list[PassRecord],
     on_pass: Callable[[], None],
+    deadline: float,
 ) -> None:
-    """Run the passes, appending each to `passes` and calling `on_pass` after it."""
+    """The passes against this process's sync and the fixture's worker."""
     from server.core.ch import set_query_tag
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
+    from server.knowledge.domain.mcp_identity import resource_digest
     from server.settings import settings
 
     set_query_tag("bench.source_worker_copies.passes")
     recorder = _Recorder()
     restore = recorder.install()
-    names = [plan.name for plan in plans]
-    served_before: set[str] = set()
-    counts = (await _worker_stats(client, harness["stats_url"]))["counts"]
+    loop = PassLoop(
+        sync=run_sync,
+        stats=lambda: _worker_stats(client, harness["stats_url"]),
+        recorder=recorder,
+        digest=resource_digest,
+        max_pass_seconds=float(settings.knowledge_source_sync_max_pass_seconds),
+        stale_seconds=int(settings.knowledge_source_acl_stale_seconds),
+        deadline=deadline,
+        faults=plan_faults(plans, config.faults),
+        faults_file=Path(harness["faults_file"]),
+    )
     try:
         async with source_worker_runtime(settings.knowledge_source_worker_routes_file):
-            origin = time.monotonic()
-            for index in range(config.passes):
-                wait = origin + index * config.pass_interval - time.monotonic()
-                if wait > 0:
-                    await asyncio.sleep(wait)
-                record = PassRecord(
-                    index=index,
-                    started_s=time.monotonic() - origin,
-                    seconds=0,
-                    sources=len(plans),
-                )
-                recorder.current = record
-                started = time.monotonic()
-                try:
-                    result = await run_sync()
-                except Exception as error:  # any failure of a pass is the harness's error
-                    raise HarnessError(
-                        f"pass {index} raised {type(error).__name__}: {error}"
-                    ) from error
-                finally:
-                    recorder.current = None
-                record.seconds = time.monotonic() - started
-                record.errors = len(result.errors)
-                record.listing = listing_state(
-                    recorder.listed,
-                    names,
-                    datetime.now(UTC),
-                    int(settings.knowledge_source_acl_stale_seconds),
-                )
-                served = set(record.listing["served"])
-                record.lapsed = sorted(served_before - served)
-                served_before = served
-                stats = await _worker_stats(client, harness["stats_url"])
-                record.worker_counts = count_diff(stats["counts"], counts)
-                record.worker_ms = stats["duration_ms"]
-                counts = stats["counts"]
-                passes.append(record)
-                on_pass()
-                print(json.dumps(pass_metrics(record)["listing"] | {"pass": index}), flush=True)
+            await drive_passes(config, plans, loop, state, passes, on_pass)
     finally:
         restore()
 
@@ -894,10 +1025,12 @@ def write_metrics(path: Path, doc: dict[str, Any]) -> None:
 
 
 async def _run(config: Config) -> dict[str, Any]:
+    deadline = time.monotonic() + STEP_BUDGET_SECONDS - END_MARGIN_SECONDS
     errors: list[str] = []
     environment: dict[str, Any] = {}
     setup_report: dict[str, Any] = {}
     passes: list[PassRecord] = []
+    state = RunState()
 
     def snapshot() -> dict[str, Any]:
         return build_metrics(
@@ -906,6 +1039,7 @@ async def _run(config: Config) -> dict[str, Any]:
             setup=setup_report,
             passes=passes,
             errors=errors,
+            state=state,
         )
 
     try:
@@ -917,21 +1051,28 @@ async def _run(config: Config) -> dict[str, Any]:
         write_metrics(config.out, snapshot())  # a run stopped in setup still leaves a document
         async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:
             started = time.monotonic()
-            setup = await run_setup(config, harness, plans, client)
+            try:
+                async with asyncio.timeout(SETUP_ALLOWANCE_SECONDS):
+                    setup = await run_setup(config, harness, plans, client)
+            except TimeoutError:
+                # No pass can run without every source, so the run measured nothing.
+                state.stopped = "setup_time"
+                raise HarnessError(
+                    f"setup ran past its {SETUP_ALLOWANCE_SECONDS} s allowance"
+                ) from None
             setup_report = setup.report(
                 time.monotonic() - started, len(plans), len(plans) * config.resources
             )
             write_metrics(config.out, snapshot())  # a run stopped before a pass keeps setup
-            Path(harness["faults_file"]).write_text(
-                json.dumps(plan_faults(plans, config.faults), indent=2)
-            )
             await run_passes(
                 config,
                 harness,
                 plans,
                 client,
+                state,
                 passes,
                 lambda: write_metrics(config.out, snapshot()),
+                deadline,
             )
     except Exception as error:  # noqa: BLE001 — any failure is recorded beside the passes kept
         errors.append(f"{type(error).__name__}: {error}")
@@ -949,6 +1090,19 @@ def finish(config: Config, metrics: dict[str, Any]) -> int:
     return 1 if metrics["harness_errors"] else 0
 
 
+def _after_failure(config: Config, failed: str) -> dict[str, Any]:
+    """The document the run last wrote with `failed` added to its harness errors, or an empty
+    one when it wrote none: a failure after `_run` returned leaves its passes in place."""
+    try:
+        metrics = json.loads(config.out.read_text())
+        if not validate_metrics(metrics):
+            metrics["harness_errors"].append(failed)
+            return metrics
+    except (OSError, ValueError):
+        pass
+    return build_metrics(config=config, environment={}, setup={}, passes=[], errors=[failed])
+
+
 def main(argv: list[str] | None = None) -> int:
     config = parse_config(argv)
     try:
@@ -961,9 +1115,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         metrics = run_connected(lambda _ch: _run(config), orgs=(org,))
-    except Exception as error:  # noqa: BLE001 — `_run` records its own; this is the connect
-        failed = f"connection: {type(error).__name__}: {error}"
-        metrics = build_metrics(config=config, environment={}, setup={}, passes=[], errors=[failed])
+    except Exception as error:  # noqa: BLE001 — `_run` records its own; this is the connection
+        metrics = _after_failure(config, f"connection: {type(error).__name__}: {error}")
     return finish(config, metrics)
 
 
