@@ -14,6 +14,7 @@ import { actorKind, actorName } from "../../lib/tasks";
 import { toast, toastError } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { Alert } from "../../components/ui/Alert";
+import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
@@ -34,6 +35,8 @@ const SHARED_KEY =
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
+
+const ADVICE_TEXT = { accept: "Ready to accept", reject: "Suggest rejecting" } as const;
 
 /** The proposal under review, the complete row once it is read, and why it cannot be shown. */
 interface Review {
@@ -329,6 +332,7 @@ export function ProposalsPanel() {
                       ) : (
                         <div className="text-sm line-clamp-2">{p.value_preview}</div>
                       )}
+                      {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
                     </div>
                   ),
                   overflowMode: "wrap",
@@ -337,9 +341,8 @@ export function ProposalsPanel() {
                 { label: p.actor ? <NameBadge name={actorName(p.actor)} quiet /> : null },
                 {
                   label: (
-                    <span className="inline-flex items-center gap-1.5 tabular">
+                    <span className="tabular">
                       {p.graded_passes} passed · {p.graded_fails} failed
-                      {p.ready && <Badge text={`ready to ${p.ready}`} state="info" size="sm" />}
                     </span>
                   ),
                 },
@@ -358,8 +361,28 @@ export function ProposalsPanel() {
   );
 }
 
+/** Whether the server sent advice on `proposal`: a server a release behind sends none, and
+ *  nothing stands in for it. */
+function hasAdvice(proposal: MemoryProposal): boolean {
+  return !!proposal.advice || (proposal.advice_reasons ?? []).length > 0;
+}
+
+/** The advice on a proposal and the reasons for it, in the server's order and words: an
+ *  unknown code shows its title like any other. */
+function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal; className?: string }) {
+  return (
+    <span className={`flex flex-wrap items-center gap-1.5 ${className}`}>
+      {proposal.advice && <Badge text={ADVICE_TEXT[proposal.advice]} state="info" size="sm" />}
+      {(proposal.advice_reasons ?? []).map((r) => (
+        <Chip key={r.code} label={r.title} />
+      ))}
+    </span>
+  );
+}
+
 /** What the reviewer weighs before the text: the key a decision names, who proposed it,
- *  through which agent, since when, and how the graded runs that used its key went. */
+ *  through which agent, since when, how the graded runs that used its key went, and the
+ *  advice on it. */
 function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader: string }) {
   const actor = proposal.actor ?? "";
   // A hint only: the server knows the reviewer's linked identities and decides.
@@ -395,6 +418,11 @@ function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader:
           "No graded run has used this key."
         )}
       </MetaRow>
+      {hasAdvice(proposal) && (
+        <MetaRow label="Advice">
+          <ProposalAdvice proposal={proposal} />
+        </MetaRow>
+      )}
     </MetaList>
   );
 }

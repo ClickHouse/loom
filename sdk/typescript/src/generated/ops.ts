@@ -7267,6 +7267,13 @@ export interface MemoryProposal {
   harm_count?: number;
   ready?: "" | "accept" | "reject";
   conflict_with?: string[];
+  advice?: "" | "accept" | "reject";
+  advice_reasons?: ProposalAdviceReason[];
+}
+
+export interface ProposalAdviceReason {
+  code: string;
+  title: string;
 }
 
 export interface ProposalPolicy {
