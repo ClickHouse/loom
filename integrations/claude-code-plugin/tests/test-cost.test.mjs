@@ -253,11 +253,18 @@ test("a run that follows commands which name no test runner is a file run", () =
   }
   // The folder of the one `cd`, and a run filtered with -k.
   assert.deepEqual(fileRun(`cd pkg && git stash -q; pytest ${FILE} -k parse`), { ...whole, dir: "pkg", whole: false });
-  // The last line of the output is the run's where the run ended in the call.
+  // The last line of the output is the run's where the run ended in the call,
+  // under one that a command before the run printed.
   assert.equal(fileRun(`${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -3`, WHOLE_OUTPUT).seconds, 140.21);
+  const shown = fileRun(`tail -5 /tmp/out.txt; pytest ${FILE} -q`, `8145 passed in 152.44s (0:02:32)\n${WHOLE_OUTPUT}`);
+  assert.deepEqual([shown.seconds, shown.cases], [140.21, 8000]);
   // A comment before the run is no command.
   assert.deepEqual(fileRun(`git diff --stat\n# check the edit\npytest ${FILE}`), whole);
   assert.deepEqual(fileRun(`git diff --stat; # check the edit\npytest ${FILE}`), whole);
+  // A comment line alone above the run is read as a command that is no set-up.
+  assert.deepEqual(fileRun(`# check the parser\npytest ${FILE}`), whole);
+  // A `#` inside a word starts no comment.
+  assert.deepEqual(fileRun(`grep -c '^#' src/parser.py; echo $#; pytest ${FILE}`), whole);
   // A long text before the run is read in time linear in its length: without
   // that, 80,000 blank lines cost seconds of CPU. Each filler stands after a
   // command that is no set-up, so the text is read as commands that start no
@@ -375,6 +382,12 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `if ! python /tmp/edit.py; then exit 1; fi; pytest ${FILE}`,
     // Text in a quoted argument is no run.
     `git commit -qm "parser: keep the prefix; python -m pytest ${FILE}"`,
+    // Nor is the text of a comment, or of a word that holds an escaped `;`.
+    `git diff --stat # then; pytest ${FILE}`,
+    `git diff --stat;# then; pytest ${FILE}`,
+    `# then; pytest ${FILE}`,
+    `git diff --stat\n  # then; pytest ${FILE}`,
+    `echo done\\; pytest ${FILE}`,
     `echo "source .venv/bin/activate; pytest ${FILE}" > check.sh`,
     `echo 'git diff --stat; pytest ${FILE}' >> notes.txt`,
     // Quotes are not read: a `|` or a parenthesis in one ends the run's part there.
@@ -741,6 +754,15 @@ test("a run after other commands in its shell call is counted with the report it
     assert.deepEqual(runs().files[file].whole, { tests: 8000, seconds: 150 });
     note(edited, "8000 passed in 160.00s", report({ tests: 8000, time: "160.0" }), -10001);
     assert.deepEqual(runs().files[file].whole, { tests: 8000, seconds: 150 });
+    // A command before the run printed the last line of an earlier run: the
+    // run's own line is the one under it, and its report holds that line's numbers.
+    note(
+      `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} 2>&1 | tail -5`,
+      "8145 passed in 152.44s (0:02:32)\n8000 passed in 170.00s (0:02:50)",
+      report({ tests: 8000, time: "170.0" }),
+      -300,
+    );
+    assert.deepEqual(runs().files[file].whole, { tests: 8000, seconds: 170 });
     // A run that outlives its call is the session's pending run.
     note(edited, " src/parser.py | 2 +-", null);
     assert.deepEqual(runs().pending, { file, whole: true });
@@ -789,7 +811,8 @@ test("a report written before a command's own run could end is not the command's
 
     // A command that is the run alone prints no line but its own: its report
     // counts however long before the hook it was written, and whatever shell
-    // call of the session returned while the run was in its call.
+    // call of the session returned while the run was in its call. So does the
+    // report of a run after set-up alone, which is taken as the command's own.
     note("git status --short", "", null);
     later(100);
     note(WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, -130000);
@@ -798,6 +821,7 @@ test("a report written before a command's own run could end is not the command's
       `cd tests && source ../env.sh; pytest test_big.py -q`,
       "8000 passed in 160.00s",
       report({ tests: 8000, time: "160.0" }),
+      -130000,
     );
     assert.deepEqual(stored(), { [file]: { whole: { tests: 8000, seconds: 160 } } });
   });
@@ -821,6 +845,9 @@ test("a command that is no file run, or names a file that is not there, leaves n
     note(`cd elsewhere && pytest ${FILE.replace("big", "gone")} -q`, WHOLE_OUTPUT);
     // A run in a folder whose name the command quotes is not the session folder's file of that path.
     note(`cd "/elsewhere/My Projects/app" && pytest ${FILE} -q`, WHOLE_OUTPUT);
+    // A run the shell never starts is no pending run: its `;` is in a comment, or escaped.
+    note(`git diff --stat # then; pytest ${FILE}`, " src/parser.py | 2 +-");
+    note(`echo done\\; pytest ${FILE}`, `done; pytest ${FILE}`);
     assert.equal(runs(), null);
   });
 });
