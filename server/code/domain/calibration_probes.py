@@ -145,13 +145,15 @@ def sample_probes(namespace: str, units: list[Unit], pool: list[Unit], *, size: 
     # place instead of copied per stratum.
     pool_strata = [stratum(o.path) for o in pool]
     order = sorted(range(len(pool)), key=lambda i: (pool_strata[i], pool[i].path))
-    strata, paths = [pool_strata[i] for i in order], [pool[i].path for i in order]
+    sorted_strata = [pool_strata[i] for i in order]
+    sorted_paths = [pool[i].path for i in order]
     for unit, query in picked:
         probes.positives.append((query, without_doc(unit.context_text, unit.doc_comment)))
         key = stratum(unit.path)
-        lo, hi = bisect_left(strata, key), bisect_right(strata, key)
+        lo, hi = bisect_left(sorted_strata, key), bisect_right(sorted_strata, key)
         if hi - lo == len(order):
-            lo, hi = bisect_left(paths, unit.path), bisect_right(paths, unit.path)
+            # one stratum, so the paths are sorted across the whole pool
+            lo, hi = bisect_left(sorted_paths, unit.path), bisect_right(sorted_paths, unit.path)
         if rest := len(order) - (hi - lo):
             i = rng.randrange(rest)
             probes.distractors.append(

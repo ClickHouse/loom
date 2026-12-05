@@ -115,9 +115,10 @@ async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutpu
     abstention thresholds and the confident-hit cosine at the top of the
     `retrieval_confidence` scale. The probes are the namespace's own documented
     functions (the doc comment's first paragraph as the query, the unit without it as
-    the positive, a unit from another directory or language as the distractor); a
-    namespace with fewer than `MIN_NAMESPACE_PROBES` of them is calibrated on the fixed
-    corpus. Cosine distributions for code differ from prose, and from one repository
+    the positive, a unit from another directory or language as the distractor, or from
+    another file when the namespace has one stratum); a namespace that yields fewer than
+    `MIN_NAMESPACE_PROBES` probes with a distractor is calibrated on the fixed corpus.
+    Cosine distributions for code differ from prose, and from one repository
     to the next: the namespace must not inherit another corpus's gates."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -128,7 +129,8 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     """Derive and persist one code namespace's calibration, for the handler (after its
     auth and identity) and the `code_calibration` worker (under the namespace's own
     customer). The probes are the namespace's own documented functions, or the fixed
-    corpus when it has fewer than `MIN_NAMESPACE_PROBES` of them. Raises
+    corpus when they yield fewer than `MIN_NAMESPACE_PROBES` probes with a distractor.
+    Raises
     `ValidationError` when the probes are too few or the embedder cannot be probed;
     the stored row stays."""
     from server.memory.app.embedder_calibration import (
