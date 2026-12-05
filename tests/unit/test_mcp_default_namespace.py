@@ -370,9 +370,12 @@ def test_a_code_reads_lessons_come_from_the_home_only_in_the_callers_org(
     assert args.get("lesson_namespaces") == lessons
 
 
+@pytest.mark.parametrize("namespace", [None, "", "-", "  "])
 def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
 ) -> None:
+    """A blank or "-" namespace names none, as the gates read it: the call fails
+    validation, never runs on that literal namespace of the other org."""
     import dataclasses
 
     import server.transport.mcp_call as mcp_call
@@ -399,6 +402,8 @@ def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     RecordingCH(strict=False).install(monkeypatch)
     args = {"org": "acme", "agent": "a", "memory_key": "k"}
+    if namespace is not None:
+        args["namespace"] = namespace
     answer = asyncio.run(
         mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_platform_admin())
     )

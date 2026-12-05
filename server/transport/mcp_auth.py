@@ -20,6 +20,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -66,9 +67,12 @@ def _not_accessible_result(
     *,
     assistant: bool = False,
     unverified: bool = False,
+    away: bool = False,
 ) -> dict[str, Any]:
     """A namespace the token may not read. `assistant`: the connection is the assistant
     toolset, which reaches neither loom_search nor loom_op, so neither is suggested.
+    `away`: the call names another org than the caller's, where no default fills an
+    omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
     refusal asks for no grant: the caller may hold one and should retry. A plain
     namespace's refusal is the same either way."""
@@ -107,12 +111,13 @@ def _not_accessible_result(
                 ns,
             )
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
+    grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
+    omit = "" if away else "Omit the namespace argument to use your default namespace"
     if assistant:
         msg += (
             f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
             if collection
-            else " Omit the namespace argument to use your default namespace, or request a "
-            f"grant from the dashboard {DASHBOARD_REQUEST}."
+            else (f" {omit}, or request {grant}." if omit else f" Request {grant}.")
         )
     elif collection:
         # Never "omit the namespace": a write meant for the collection would land in the
@@ -127,11 +132,8 @@ def _not_accessible_result(
             if knowledge_search_reads_collections()
             else "your namespaces"
         )
-        msg += (
-            f" Next: {NAMESPACE_NEXT}. Omit the namespace argument to use your default "
-            f"namespace (loom_search reads {reads}), or request a grant from the dashboard "
-            f"{DASHBOARD_REQUEST}.{creator}"
-        )
+        step = f"{omit} (loom_search reads {reads}), or request" if omit else "Request"
+        msg += f" Next: {NAMESPACE_NEXT}. {step} {grant}.{creator}"
         return _refusal_body(msg, ns, next=NAMESPACE_NEXT)
     return _refusal_body(msg, ns)
 
@@ -544,6 +546,7 @@ async def _screen_namespace(
                 req_ns,
                 assistant=consumer == ASSISTANT_CONSUMER,
                 unverified=given_unverified,
+                away=present(args.get("org")) not in (None, caller_org(auth)),
             )
             unverified = given_unverified
         # The org the token may act in, as HTTP records the same refusal.

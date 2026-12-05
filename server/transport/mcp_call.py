@@ -32,6 +32,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
 from server.observability import capture_consent, genai, invocation, otel
@@ -183,9 +184,7 @@ async def _tag_session_repository(op: Operation, arguments: dict[str, Any], auth
 SEARCH_OP = "search.query"
 
 
-async def _address_home(
-    arguments: dict[str, Any], auth: Any, op_name: str = SEARCH_OP, request_id: str = ""
-) -> None:
+async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = "") -> None:
     """An unaddressed `all_mine` search addresses the caller's own namespace
     first, even when the token's first claimed namespace is a teammate's (the
     page park, the exposures and the ledger row follow it): the namespace the
@@ -206,15 +205,18 @@ async def _address_home(
         fanout = await resolve_fanout(str(arguments.get("org") or ""))
     except Exception as e:  # a filled default stays when the fan-out cannot be read
         if addressed:
-            log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
+            log.warning("loom_search namespace resolution failed (non-fatal): %s", log_value(e))
             return
         # Nothing to fall back to: the failure is the server's, not the caller's.
+        log.warning("loom_search namespaces could not be read: %s", log_value(e))
         err = (
             e
             if isinstance(e, LoomServerError)
             else BackendUnavailableError("namespaces could not be read", operation="fanout")
         )
-        emit_token_refusal(op_name, auth, error_code=err.code, request_id=request_id)
+        emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
+        if err is e:
+            raise
         raise err from e
     # The home is chosen from every namespace of the caller, before the cap.
     accessible = list(fanout.namespaces)
@@ -224,6 +226,17 @@ async def _address_home(
         if not addressed:
             # No default filled it: the note says when it is not the caller's own.
             note_default_namespace(True, arguments["namespace"], auth)
+
+
+def _in_home_org(arguments: dict[str, Any], defaults: dict[str, str] | None) -> bool:
+    """Whether the call acts in the caller's own org: it names none, or the defaults'.
+    The default namespace is one of that org's, so a call naming another org gets none,
+    and a blank or "-" one it sent is dropped: an op that requires a namespace then fails
+    validation naming it, one with an optional namespace runs org-wide there."""
+    home = present(arguments.get("org")) in (None, (defaults or {}).get("org"))
+    if not home and not present(arguments.get("namespace")):
+        arguments.pop("namespace", None)
+    return home
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -665,10 +678,8 @@ async def _bind_caller_identity(
         raise
     explicit_agent = bool(arguments.get("agent"))
     # A call takes the default namespace when it names none (a blank or "-" names none,
-    # as the gates read it) and acts in the caller's own org: the default is one of that
-    # org's, so a call naming another org gets none. An op that requires a namespace then
-    # fails validation naming it; one with an optional namespace runs org-wide there.
-    in_home_org = present(arguments.get("org")) in (None, (defaults or {}).get("org"))
+    # as the gates read it) and acts in the caller's own org.
+    in_home_org = _in_home_org(arguments, defaults)
     takes_default_ns = not present(arguments.get("namespace")) and in_home_org
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
@@ -709,7 +720,7 @@ async def _bind_caller_identity(
     if op.name == SEARCH_OP and (
         filled_ns or (not in_home_org and not present(arguments.get("namespace")))
     ):
-        await _address_home(arguments, auth, op.name, request_id)
+        await _address_home(arguments, auth, request_id)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
     # shared across tools). Writes keep the caller's own agent for provenance.

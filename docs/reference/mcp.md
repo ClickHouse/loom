@@ -269,9 +269,10 @@ What a client gets with and without a plugin is in
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token and `namespace` and `agent` from the caller's
   default workspace; explicit arguments win. The default workspace is a namespace of the
-  caller's own org, so a call that names another org and no `namespace` gets none: an
-  op whose `namespace` is required fails validation naming it, and one whose `namespace`
-  is optional runs org-wide in that org. `code.*` calls resolve to the code plane
+  caller's own org, so a call that names another org and no `namespace` (a blank or `-`
+  one names none) gets none: an op whose `namespace` is required fails validation naming
+  it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
+  there names the grant to request, never omitting the namespace. `code.*` calls resolve to the code plane
   instead, and on the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its

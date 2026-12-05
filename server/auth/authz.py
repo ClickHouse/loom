@@ -921,7 +921,9 @@ class CachedGate:
     it falls back to from the cached grant maps (`server.core.grant_cache`)
     instead of a fresh read per namespace. Each map is read at most once per
     gate. (A claim capped at a revoked grant still has the gate read a
-    service account's creator for itself.)
+    service account's creator for itself, and a platform admin's write that no
+    claim or grant covers reads the repository registry at each check, as
+    `_platform_covers` says.)
 
     `provisioned`: a personal namespace `gates.authorize` gives this person,
     with an admin grant, before the gate runs (`caller_home`); counted as

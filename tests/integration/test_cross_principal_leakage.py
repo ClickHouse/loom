@@ -1147,8 +1147,8 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
     control_plane_url, seed, mint_test_token
 ) -> None:
     """Own platform authority reaches a standard namespace of every org with no claim
-    or grant there (security.md, the gate, step 8); the same claims under an org
-    admin's roles reach nothing in that org."""
+    or grant there (security.md, the gate, step 8); the same claims with the admin and
+    writer roles reach nothing in that org."""
     claims = {"org": f"{seed.org}-ops", "namespaces": ["ops-home"], "subject": "leak-platform"}
     admin = mint_test_token(roles=["platform_admin"], **claims)
     member = mint_test_token(roles=["admin", "writer"], **claims)
