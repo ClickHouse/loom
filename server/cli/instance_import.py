@@ -747,11 +747,12 @@ async def _memories(run: _Run) -> None:
     one user's rows of a key, and the rows of a key with no user. There a write with no
     user also retires the named rows of its key written before it, and a named write
     retires none with no user, so the rows with no user are written first and both land,
-    as the source served them. A namespace definition, which no other write of its key
-    retires, is one group of its own and is written before them."""
+    as the source served them. The rows of one identity compete first: a namespace
+    definition that wins, which no other write of its key retires, is written before them."""
+    Ref = tuple[str, str, str]  # (source org, source namespace, memory id)
     batch: dict[tuple[str, str], list[Any]] = {}
-    exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], tuple[str, str, str]]] = {}
-    scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], tuple[str, str, str]]] = {}
+    exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], Ref, bool]] = {}
+    scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], Ref]] = {}
     merged: Counter[tuple[str, str]] = Counter()  # merged rows kept, per source namespace
     for i, m in enumerate(run.bundle.records("memories")):
         if (got := await _kept(run, m)) is None:
@@ -764,15 +765,18 @@ async def _memories(run: _Run) -> None:
             continue
         merged[k] += 1
         rank = (to_naive_utc(row.valid_at or row.created_at) or run.now, -i)
-        group: tuple[Any, ...]
-        if t in run.reach and not is_namespace_definition(row):  # (target, user or None, key)
-            user = None if is_anonymous_user(row.user_id) else row.user_id
-            groups, group = scoped, (t, user, row.memory_key)
-        else:
-            groups, group = exact, (t, key_in_namespace(m))
-        if group not in groups or rank > groups[group][0]:
-            groups[group] = (rank, (*k, str(m["memory_id"])))
-    alone = {ref for _, ref in exact.values()}  # under newest_wins, the definitions
+        ref = (*k, str(m["memory_id"]))
+        identity = (t, key_in_namespace(row))
+        if identity not in exact or rank > exact[identity][0]:
+            exact[identity] = (rank, ref, is_namespace_definition(row))
+    alone: set[Ref] = set()  # under newest_wins, the definitions
+    for (t, (_, user, _, key)), (rank, ref, definition) in exact.items():
+        if t not in run.reach or definition:
+            alone.add(ref)
+            continue
+        group = (t, None if is_anonymous_user(user) else user, key)
+        if group not in scoped or rank > scoped[group][0]:
+            scoped[group] = (rank, ref)
     first = {ref for (_, user, _), (_, ref) in scoped.items() if user is None}
     then = {ref for (_, user, _), (_, ref) in scoped.items() if user is not None}
     won = Counter(ref[:2] for ref in alone | first | then)

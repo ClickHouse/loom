@@ -18,6 +18,7 @@ from server.cli.instance_import import refusals
 from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
 from server.core.naming import new_mirror_name
 from server.memory.app.blacklist_guard import match_value
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 SOURCE = "dep-1"
 EMPTY = TargetOrg({}, frozenset())
@@ -556,10 +557,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
             :limit
         ]
 
-    sent: list[tuple[str, Any]] = []
-
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
-        sent.append((sql, params))
         for agent, key, uri, kind in (
             ("a", "k-ch", "ch.md", "fact"),
             ("a", "k1", "held.md", "fact"),
@@ -586,12 +584,52 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     held = await imp._held_keys(None, "o", "n")
     assert {k[3] for k in held} == {"k-ch", "k-def", "k0", "k1", "k2", "k3"}
     assert {k[3] for k, definition in held.items() if definition} == {"k-def", "k3"}
-    assert "argMax(memory_type, version)" in sent[-1][0] and "GROUP BY" in sent[-1][0]
     assert {k[3] for k in await imp._held_keys(None, "o", "n", keys=["k1"])} == {"k1"}
-    assert "memory_key IN {keys:Array(String)}" in sent[-1][0] and sent[-1][1]["keys"] == ["k1"]
     assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"held.md"}
-    assert "source_uri IN {uris:Array(String)}" in sent[-1][0]
-    assert sent[-1][1]["uris"] == ["held.md", "new.md"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_held_reads_run_on_the_production_tables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the production tables a key's latest version says whether it is a namespace
+    definition, and each read returns only what it is asked for, of its own namespace."""
+    from server.cli import instance_import as imp
+    from server.core import pg
+
+    def memory(ns: str, agent: str, key: str, kind: str, version: int) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            f"memory_type, version) VALUES ('o', '{ns}', '{agent}', '-', '-', '{key}', "
+            f"'{kind}', {version})"
+        )
+
+    setup = [
+        ddl("memory"),
+        memory("n", "-", "k-was", "definition", 1),
+        memory("n", "-", "k-was", "semantic", 2),  # no longer one
+        memory("n", "-", "k-def", "semantic", 1),
+        memory("n", "-", "k-def", "definition", 2),
+        memory("n", "a", "k-def", "definition", 3),  # under an agent: not namespace-wide
+        memory("other", "-", "k-x", "definition", 1),
+        ddl("documents"),
+        "INSERT INTO loom.documents (org, namespace, source_uri) VALUES ('o', 'n', 'held.md'), "
+        "('o', 'n', 'held.md'), ('o', 'n', 'other.md'), ('o', 'other', 'new.md')",
+    ]
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in run(setup, sql, params):
+            yield r
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    assert await imp._held_keys(None, "o", "n") == {
+        ("-", "-", "-", "k-was"): False,
+        ("-", "-", "-", "k-def"): True,
+        ("a", "-", "-", "k-def"): False,
+    }
+    assert await imp._held_keys(None, "o", "n", keys=["k-was"]) == {("-", "-", "-", "k-was"): False}
+    assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"held.md"}
 
 
 async def test_an_original_changed_after_the_dry_run_stops_its_document(
@@ -777,11 +815,13 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
 ) -> None:
     """Two source namespaces merged into one target both hold an address: the first copy
     lands and the second is counted as present, as a key both hold would be. An address
-    the target's owners write while the run goes on is read just before its write."""
+    the target's owners write while the run goes on is read just before its write. A
+    document committed with its publication owed counts as written, and the run goes on."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
+    from server.core.pg_lease import PublicationPending
     from server.knowledge.app import writes
 
     w = BundleWriter(tmp_path / "b")
@@ -802,6 +842,8 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
 
     async def upsert(body: Any) -> None:
         landed.append(body.content)
+        if body.source_uri == "runbook.md":
+            raise PublicationPending()  # committed; the worker publishes it
 
     monkeypatch.setattr(imp, "_held_uris", held)
     monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
@@ -871,6 +913,8 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         ("n", "a", "gus", "s1", "k8", "2025", "conflicted"),  # served, judged again
         ("n", "-", "-", "-", "k7", "2023", "active", "", "", "definition"),  # namespace-wide
         ("n", "a", "-", "-", "k7", "2025", "active"),  # leaves the definition be
+        ("n", "-", "-", "-", "k9", "2023", "active", "", "", "definition"),
+        ("m", "-", "-", "-", "k9", "2024", "active"),  # its identity, newer: written over it
     ]
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
@@ -910,13 +954,13 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     for policy, expected, counts in (
         (
             "newest_wins",
-            [14, 5, 15, 4, 7, 10, 12, 13, 8],  # the definition, the rows with no user, the rest
-            {"memories_the_target_holds": 2, "memories_not_live": 3, "memories_superseded": 2},
+            [14, 5, 15, 17, 4, 7, 10, 12, 13, 8],  # the definition, no user, the rest
+            {"memories_the_target_holds": 2, "memories_not_live": 3, "memories_superseded": 3},
         ),
         (
             "auto_reinforce",
-            [0, 2, 3, 4, 5, 7, 10, 12, 13, 14, 15, 8],
-            {"memories_not_live": 3, "memories_superseded": 1},
+            [0, 2, 3, 4, 5, 7, 10, 12, 13, 14, 15, 8, 17],
+            {"memories_not_live": 3, "memories_superseded": 2},
         ),
     ):
         written.clear()
@@ -945,7 +989,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
-    assert written == [15, 4, 7, 10, 12, 13, 8]
+    assert written == [15, 17, 4, 7, 10, 12, 13, 8]
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
