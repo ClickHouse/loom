@@ -66,8 +66,9 @@ the key, a write drawn later or one from a replica whose clock is ahead. A judge
 supersession goes one above the version it read; its vector rows take a version the
 status mirror draws (`mirror_status_to_embeddings(judged=True)`). Under the ClickHouse
 authority every memory insert takes per-key Keeper fences. `memory.lock`,
-`memory.unlock` and `memory.verify` compare the source rows inside those fences and
-answer 503 `ADMISSION_CONTENDED` without inserting when a head has moved. Value writers
+`memory.unlock`, `memory.verify`, `memory.update` and `memory.update_by_id` compare the
+rows they read inside those fences and answer 503 `ADMISSION_CONTENDED` without
+inserting when a head has moved. Value writers
 take the same fences, so another replica cannot insert between that check and the copy.
 The comparison includes the served value and persisted metadata: clock skew can make
 two writers choose the same version. Derived usage fields (`recall_count`,
@@ -402,9 +403,11 @@ sequenceDiagram
      ([admission](#admission-under-concurrency));
    - each written key's head is locked and rechecked against the row the write read:
      never a delete, a pin, a lock, a status or a redaction the write did not see;
-     with `if_match_sha256` also that very version (compare-and-set), otherwise it may
-     carry a newer value (two unconditional writes of a key: the newer version wins,
-     as in ClickHouse); else the write starts over;
+     with `if_match_sha256`, and for every `memory.update` and `memory.update_by_id`,
+     also that very version (compare-and-set); any other write may find a newer value
+     there (two unconditional `memory.set` writes of a key: the newer version wins, as in
+     ClickHouse); else a `memory.set` starts over and a revision answers 503
+     `ADMISSION_CONTENDED`;
    - the heads are upserted, the revisions and their deliveries inserted, and the
      idempotency key, if any, marked `committed` with the revisions, under its lease
      token.
