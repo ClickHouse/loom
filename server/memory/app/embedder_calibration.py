@@ -349,15 +349,22 @@ async def calibrate_embedder(
         )
         return None
 
+    # code.calibrate sends up to 1,000 pairs a phase through the model client every
+    # search embeds its query on; eight at a time keep the probe from crowding it out.
+    in_flight = asyncio.Semaphore(8)
+
     async def _embed_pair(a: str, b: str, *, query: bool) -> float:
         # The recalibration worker's fixed pairs are the deployment's; code.calibrate
         # probes a namespace's corpus under its request's org, which wins.
-        with customer.system():
-            if query:
-                va, documents = await asyncio.gather(embedder.embed(a), embedder.embed_many([b]))
-                vb = documents[0]
-            else:
-                va, vb = await embedder.embed_many([a, b])
+        async with in_flight:
+            with customer.system():
+                if query:
+                    va, documents = await asyncio.gather(
+                        embedder.embed(a), embedder.embed_many([b])
+                    )
+                    vb = documents[0]
+                else:
+                    va, vb = await embedder.embed_many([a, b])
         return _cosine(va, vb)
 
     try:

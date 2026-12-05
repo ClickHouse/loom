@@ -322,7 +322,6 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
 
 
 def test_code_calibrate_probes_is_bounded() -> None:
-    import pytest
     from pydantic import ValidationError
 
     from server.settings.catalog import CodeSettings

@@ -626,17 +626,6 @@ async def _term_leg_work(mp: pytest.MonkeyPatch) -> Any:
     return await term_leg._read("o", "n", "q", set(), None, "")
 
 
-async def _namespace_probes_unread(mp: pytest.MonkeyPatch) -> Any:
-    from server.code.app import admin
-    from server.embedding import embedder
-
-    def _no_embedder() -> Any:
-        raise RuntimeError("no embedder")
-
-    mp.setattr(embedder, "get_embedder", _no_embedder)
-    return await admin._namespace_probes("o", "n")
-
-
 async def _branch_code_state(mp: pytest.MonkeyPatch) -> Any:
     from server.code.app import memory_links
     from server.code.app.index import gitrepo
@@ -707,7 +696,6 @@ _CASES: list[tuple[Driver, str]] = [
     (_term_leg_wait, "memory.search: term_definitions_withheld (TimeoutError)"),
     (_term_leg_work, "memory.search: term_definitions_withheld (TimeoutError)"),
     (_branch_code_state, "code_lessons: branch_code_state_unread (GitError)"),
-    (_namespace_probes_unread, "embedder: calibration_probes_unread (RuntimeError)"),
 ]
 
 

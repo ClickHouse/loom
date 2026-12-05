@@ -371,13 +371,8 @@ class SearchMixin(CodeRepoBase):
         """
         units: list[dict[str, Any]] = []
         if doc_of:
-            # `documented` is 5,000 at `code_calibrate_probes`'s 1,000 ceiling: bound whole,
-            # those ids are ~180 KB in one `Array(String)` form field, over the server's
-            # 128 KiB field limit. Read them in batches that fit, each statement in the one
-            # draw order, then merge on it. `draw` is the server's `cityHash64(chunk_id)`, so
-            # the merged first `documented` rows are the ones an unbounded read returned: one
-            # batch can contribute at most `documented` to them, and one unit per symbol makes
-            # `symbol_id` a tie-break.
+            # At the 1,000-probe ceiling the ids fill ~180 KB, over the server's 128 KiB form
+            # field: read them in batches and merge on the one draw order.
             rows: list[dict[str, Any]] = []
             for part in chunks(list(doc_of)):
                 rows.extend(
@@ -405,7 +400,7 @@ class SearchMixin(CodeRepoBase):
                     "context_text": r["context_text"],
                     "doc": doc_of[str(r["symbol_id"])],
                 }
-                for r in rows[:documented]
+                for r in rows
             ]
         others = await self._ch.query_all(
             f"""
