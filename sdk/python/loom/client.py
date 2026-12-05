@@ -1341,6 +1341,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.bulk_delete", body, **options),
         )
 
+    async def citations_check(
+        self, body: _ops.KnowledgeCitationsCheckBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCitationsCheckOutput:
+        """`knowledge.citations.check`."""
+        return cast(
+            "_ops.KnowledgeCitationsCheckOutput",
+            await self._agent.call("knowledge.citations.check", body, **options),
+        )
+
     async def dataset_approve(
         self, body: _ops.KnowledgeDatasetApproveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeDatasetApproveOutput:
@@ -3132,6 +3141,14 @@ class RunOps:
     ) -> _ops.RunListOutput:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
+
+    async def reliance(
+        self, body: _ops.RunRelianceBody | None = None, /, **options: Any
+    ) -> _ops.RunRelianceOutput:
+        """`run.reliance`."""
+        return cast(
+            "_ops.RunRelianceOutput", await self._agent.call("run.reliance", body, **options)
+        )
 
     async def retract_credit(
         self, body: _ops.RunRetractCreditBody | None = None, /, **options: Any

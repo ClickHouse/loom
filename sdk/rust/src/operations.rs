@@ -2371,6 +2371,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeGapsDraftOutput>, crate::CallFailure> {
         self.call("knowledge.gaps.draft", &request, options).await
     }
+    /// Call `knowledge.citations.check`.
+    pub async fn knowledge_citations_check(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+    ) -> Result<crate::KnowledgeCitationsCheckOutput, crate::Error> {
+        self.knowledge_citations_check_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.citations.check` with per-request options and metadata.
+    pub async fn knowledge_citations_check_with_options(
+        &self,
+        request: crate::KnowledgeCitationsCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCitationsCheckOutput>, crate::CallFailure> {
+        self.call("knowledge.citations.check", &request, options)
+            .await
+    }
     /// Call `knowledge.query_history.add`.
     pub async fn knowledge_query_history_add(
         &self,
@@ -5060,6 +5079,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunGetOutput>, crate::CallFailure> {
         self.call("run.get", &request, options).await
+    }
+    /// Call `run.reliance`.
+    pub async fn run_reliance(
+        &self,
+        request: crate::RunRelianceInput,
+    ) -> Result<crate::RunRelianceOutput, crate::Error> {
+        self.run_reliance_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.reliance` with per-request options and metadata.
+    pub async fn run_reliance_with_options(
+        &self,
+        request: crate::RunRelianceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunRelianceOutput>, crate::CallFailure> {
+        self.call("run.reliance", &request, options).await
     }
     /// Call `run.list`.
     pub async fn run_list(

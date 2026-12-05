@@ -172,6 +172,7 @@ OpName = Literal[
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
+    "knowledge.citations.check",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
     "knowledge.dedup_list",
@@ -369,6 +370,7 @@ OpName = Literal[
     "run.get",
     "run.grade",
     "run.list",
+    "run.reliance",
     "run.retract_credit",
     "search.query",
     "session.brief_delete",
@@ -562,6 +564,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
+    "knowledge.citations.check",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
     "knowledge.dedup_list",
@@ -759,6 +762,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.get",
     "run.grade",
     "run.list",
+    "run.reliance",
     "run.retract_credit",
     "search.query",
     "session.brief_delete",
@@ -2414,6 +2418,18 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+    ),
+    "knowledge.citations.check": OpSpec(
+        "knowledge.citations.check",
+        "KnowledgeCitationsCheckInput",
+        "KnowledgeCitationsCheckBody",
+        "KnowledgeCitationsCheckOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
     ),
     "knowledge.dataset_approve": OpSpec(
         "knowledge.dataset_approve",
@@ -4776,6 +4792,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         200,
+        False,
+        True,
+    ),
+    "run.reliance": OpSpec(
+        "run.reliance",
+        "RunRelianceInput",
+        "RunRelianceBody",
+        "RunRelianceOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
         False,
         True,
     ),
@@ -10965,6 +10993,54 @@ class KnowledgeBulkDeleteOutput(TypedDict, total=False):
 class KnowledgeBulkDeleteResult(TypedDict, total=False):
     source_uri: Required[str]
     chunks_tombstoned: Required[int]
+
+
+class KnowledgeCitationsCheckInput(TypedDict, total=False):
+    "Check, without a model, whether each quote is in the document revision it cites."
+
+    org: Required[str]
+    namespace: Required[str]
+    citations: Required[list["Citation"]]
+
+
+class Citation(TypedDict, total=False):
+    "One citation to check: a reference and either the quoted words or a token."
+
+    ref: Required["CitationRef"]
+    quote: NotRequired[str]
+    recheck: NotRequired[str]
+
+
+class CitationRef(TypedDict, total=False):
+    "What a citation points at: one revision of one document."
+
+    kind: NotRequired[str]
+    namespace: NotRequired[str]
+    key: Required[str]
+    version: NotRequired[int]
+    sha256: NotRequired[str]
+
+
+class KnowledgeCitationsCheckBody(TypedDict, total=False):
+    "Check, without a model, whether each quote is in the document revision it cites."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    citations: Required[list["Citation"]]
+
+
+class KnowledgeCitationsCheckOutput(TypedDict, total=False):
+    citations: Required[list["CitationAnswer"]]
+    verdict_counts: Required[dict[str, int]]
+    reason_counts: NotRequired[dict[str, int]]
+    note: Required[str]
+
+
+class CitationAnswer(TypedDict, total=False):
+    verdict: Required[Literal["found", "not_in_cited_revision", "unchecked"]]
+    reason: NotRequired[str]
+    recheck: NotRequired[str]
+    text_sha256: NotRequired[str]
 
 
 class KnowledgeDatasetApproveInput(TypedDict, total=False):
@@ -17288,7 +17364,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
 
 
 class MemoryVerifyInput(TypedDict, total=False):
-    "Attest or revoke, refusing a changed source with retryable 503"
+    "Attest or revoke, refusing content other than `if_match_sha256` with 409"
 
     org: Required[str]
     memory_id: NotRequired[str]
@@ -17298,11 +17374,12 @@ class MemoryVerifyInput(TypedDict, total=False):
     session_id: NotRequired[str]
     memory_key: NotRequired[str]
     revoke: NotRequired[bool]
+    if_match_sha256: NotRequired[str]
     actor: NotRequired[str]
 
 
 class MemoryVerifyBody(TypedDict, total=False):
-    "Attest or revoke, refusing a changed source with retryable 503"
+    "Attest or revoke, refusing content other than `if_match_sha256` with 409"
 
     org: NotRequired[str]
     memory_id: NotRequired[str]
@@ -17312,6 +17389,7 @@ class MemoryVerifyBody(TypedDict, total=False):
     session_id: NotRequired[str]
     memory_key: NotRequired[str]
     revoke: NotRequired[bool]
+    if_match_sha256: NotRequired[str]
     actor: NotRequired[str]
 
 
@@ -19964,6 +20042,40 @@ class RunListBody(TypedDict, total=False):
 class RunListOutput(TypedDict, total=False):
     runs: Required[list["RunRow"]]
     total: NotRequired[Optional[int]]
+
+
+class RunRelianceInput(TypedDict, total=False):
+    "What run `run_id` was served, at which revisions, and what its client reported relying on."
+
+    org: Required[str]
+    namespace: Required[str]
+    run_id: Required[str]
+
+
+class RunRelianceBody(TypedDict, total=False):
+    "What run `run_id` was served, at which revisions, and what its client reported relying on."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    run_id: NotRequired[str]
+
+
+class RunRelianceOutput(TypedDict, total=False):
+    found: Required[bool]
+    items: NotRequired[list["RunRelianceItem"]]
+    truncated: NotRequired[bool]
+
+
+class RunRelianceItem(TypedDict, total=False):
+    kind: Required[str]
+    key: Required[str]
+    state: Required[Literal["returned", "reported", "reported_and_served", "not_recorded"]]
+    revisions: NotRequired[list["RunRelianceRevision"]]
+    last_served_at: NotRequired[str]
+
+
+class RunRelianceRevision(TypedDict, total=False):
+    versions: NotRequired[list[str]]
 
 
 class RunRetractCreditInput(TypedDict, total=False):

@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, LOADED_ROW, MIN_TARGET_PX } from "./fixtures";
+import { installApi, LOADED_ROW, MIN_TARGET_PX, NAMESPACE } from "./fixtures";
 
-// The Runs ledger: grouped by session every table keeps its column header, and a run's
-// replay opens clean.
+// The Runs ledger: grouped by session every table keeps its column header, a run's
+// replay opens clean, and the open run is the page's address.
 
 async function open(page: Page, path: string) {
   await installApi(page, { memoryRows: 8, knowledgeRows: 4, runRows: 6, profileRows: 3 });
@@ -35,8 +35,36 @@ test("a run's replay opens and has no WCAG A/AA violations", async ({ page }) =>
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("recalled keys")).toBeVisible();
+  await expect(dialog.getByRole("table", { name: "What this run read" })).toBeVisible();
   expect(errors).toEqual([]);
   expect(await violations(page)).toEqual([]);
+});
+
+// The open run is written into the entry being left, so Back from a document the run read
+// lands on the run, and a reload of that address opens it again.
+test("Back from a document opened from a run restores the run, and so does a reload", async ({ page }) => {
+  await open(page, "/runs");
+  await page.locator("main table tbody button").first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const run = new URL(page.url()).searchParams.get("run") ?? "";
+  expect(run).toMatch(/^run-\d{4}$/);
+  const address = new RegExp(`/runs\\?namespace=${NAMESPACE}&run=${run}$`);
+  await expect(page).toHaveURL(address);
+
+  await dialog.getByRole("button", { name: "https://docs.example.com/runbooks/ingest-lag.md" }).click();
+  await expect(page).toHaveURL(new RegExp(`/library\\?namespace=${NAMESPACE}`));
+  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(address);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(run, { exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(run, { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(address);
 });
 
 test("on a phone the status and agent filters sit under the 48 px toolbar, nothing clipped", async ({ page }) => {

@@ -405,7 +405,7 @@ async def _call_tool(
         op_name=op.name,
         identity=ledger_identity(arguments),
         request_id=request_id,
-        run_id=run_id_of(arguments),
+        run_id=run_id_of(arguments, op.input_model.model_fields),
         **sli_columns(op.name, "mcp"),
     ):
         start = time.perf_counter()
@@ -458,7 +458,8 @@ def _stamp_session_run(
     """Phase 3 of `_call_tool`: stamp the session run's id into a write that names
     no run, before validation; the run itself begins only once the call is
     admitted (`_bind_session_run`). Returns the caller the run is filed under
-    (None when the op takes no run) and whether `run_id` was stamped."""
+    (None when the op takes no run, and when the read scope the gate reads from
+    the op's input does not resolve) and whether `run_id` was stamped."""
     # A read is never stamped: its `run_id` field filters to the run's own rows, so
     # it is only labelled through the ledger ContextVar.
     try:
@@ -472,7 +473,7 @@ def _stamp_session_run(
             return None, False
         # The run row lives in the caller's org and default namespace, whatever
         # namespace a call names, so every web process files it under one key.
-        caller = _mcp_runs.Caller.of_call(current_auth(), arguments)
+        caller = _mcp_runs.Caller.of_call(current_auth(), op, arguments)
         run_id = _mcp_runs.run_id_for(mcp_session_id, defaults, caller)
         if run_id and _mcp_runs.stamps_run(op) and not named(str(arguments.get("run_id") or "")):
             arguments["run_id"] = run_id

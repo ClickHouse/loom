@@ -4758,6 +4758,24 @@ fn knowledge_gaps_draft() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_citations_check() {
+    let value: clickhouse_loom::KnowledgeCitationsCheckInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"citations\":[]}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCitationsCheckOutput =
+        serde_json::from_str("{\"citations\":[],\"verdict_counts\":{},\"note\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reason_counts"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.citations.check:reason_counts"
+    );
+}
+#[test]
 fn knowledge_query_history_add() {
     let value: clickhouse_loom::QueryHistoryAddInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"host\":\"sample\",\"user\":\"sample\",\"password\":\"sample\",\"databases\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -8496,6 +8514,28 @@ fn run_get() {
         encoded["over_budget"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:over_budget"
+    );
+}
+#[test]
+fn run_reliance() {
+    let value: clickhouse_loom::RunRelianceInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"run_id\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunRelianceOutput =
+        serde_json::from_str("{\"found\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.reliance:items"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.reliance:truncated"
     );
 }
 #[test]

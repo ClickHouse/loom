@@ -3686,6 +3686,58 @@ export interface KnowledgeBulkDeleteOutput {
   total_chunks_tombstoned: number;
 }
 
+export interface Citation {
+  /** The document revision the citation names. */
+  ref: CitationRef;
+  /** The quoted words, at least 12 characters, matched exactly and on whole words at their edges; send this or `recheck`, not both. */
+  quote?: string;
+  /** The `recheck` value an earlier `found` answer returned, sent back unchanged to check the same passage again without the quote. */
+  recheck?: string;
+}
+
+export interface CitationRef {
+  /** What the citation points at; only `document` is checked, any other kind answers `unchecked`. */
+  kind?: string;
+  /** The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's; `@me` is the caller's personal namespace. */
+  namespace?: string;
+  /** The document's address: a knowledge hit's `source_uri`. */
+  key: string;
+  /** The revision the quote was read from: a knowledge hit's `revision`; 0 means not recorded. */
+  version?: number;
+  /** The `text_sha256` an earlier `found` answer returned for this document; when set, it alone decides whether the cited text is still the live text. */
+  sha256?: string;
+}
+
+export interface KnowledgeCitationsCheckInput {
+  org: string;
+  /** The request's namespace; it holds a reference that names none. */
+  namespace: string;
+  /** The citations to check, 1 to 50; each answers at the same position. */
+  citations: Citation[];
+}
+
+export interface CitationAnswer {
+  /** `found` (the cited text holds the words, on whole words), `not_in_cited_revision` (it was compared and does not) or `unchecked` (nothing was compared). */
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  /** Why: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget`, `kind_not_checked` or `partial_word`. */
+  reason?: string;
+  /** Opaque; empty unless `found`. Store it and send it back unchanged to check this passage again without the quote. It is not a position in any text an op serves. */
+  recheck?: string;
+  /** Hash of the document text the check compared; empty unless `found`. Store it as `ref.sha256`. */
+  text_sha256?: string;
+}
+
+export interface KnowledgeCitationsCheckOutput {
+  /** One answer per input citation, in the same order. */
+  citations: CitationAnswer[];
+  /** How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. */
+  verdict_counts: Record<string, number>;
+  /** How many citations got each reason that occurred; empty when no answer carries one. */
+  reason_counts?: Record<string, number>;
+  /** What the verdicts mean and do not mean; fixed text. */
+  note: string;
+}
+
 export interface KnowledgeDatasetApproveInput {
   org: string;
   namespace: string;
@@ -8057,6 +8109,7 @@ export interface MemoryVerifyInput {
   session_id?: string;
   memory_key?: string;
   revoke?: boolean;
+  if_match_sha256?: string;
   actor?: string;
 }
 
@@ -9898,6 +9951,30 @@ export interface RunListOutput {
   total?: number | null;
 }
 
+export interface RunRelianceInput {
+  org: string;
+  namespace: string;
+  run_id: string;
+}
+
+export interface RunRelianceItem {
+  kind: string;
+  key: string;
+  state: "returned" | "reported" | "reported_and_served" | "not_recorded";
+  revisions?: RunRelianceRevision[];
+  last_served_at?: string;
+}
+
+export interface RunRelianceRevision {
+  versions?: string[];
+}
+
+export interface RunRelianceOutput {
+  found: boolean;
+  items?: RunRelianceItem[];
+  truncated?: boolean;
+}
+
 export interface RunRetractCreditInput {
   org: string;
   namespace: string;
@@ -11185,6 +11262,7 @@ export type OpName =
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
+  | "knowledge.citations.check"
   | "knowledge.dataset_approve"
   | "knowledge.dataset_get"
   | "knowledge.dedup_list"
@@ -11382,6 +11460,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.reliance"
   | "run.retract_credit"
   | "search.query"
   | "session.brief_delete"
@@ -11575,6 +11654,7 @@ export interface OpMap {
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
+  "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
   "knowledge.dataset_approve": { input: KnowledgeDatasetApproveInput; output: KnowledgeDatasetApproveOutput };
   "knowledge.dataset_get": { input: KnowledgeDatasetGetInput; output: KnowledgeDatasetGetOutput };
   "knowledge.dedup_list": { input: KnowledgeDedupListInput; output: KnowledgeDedupListOutput };
@@ -11772,6 +11852,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.reliance": { input: RunRelianceInput; output: RunRelianceOutput };
   "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
@@ -11965,6 +12046,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.dataset_approve", group: "knowledge", method: "datasetApprove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -12162,6 +12244,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
@@ -12225,4 +12308,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 387;
+export const GENERATED_OP_COUNT = 389;

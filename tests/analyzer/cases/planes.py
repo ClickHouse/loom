@@ -629,6 +629,23 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A citation check's identifier read. Under the Postgres authority it reads deleted
+    rows too and then asks Postgres for the heads, which this drive answers with none."""
+    from server.knowledge.store import documents as D
+    from server.knowledge.store import pg_documents
+
+    async def _no_heads(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    real = pg_documents.head_revisions
+    pg_documents.head_revisions = _no_heads  # type: ignore[assignment]
+    try:
+        await D.revision_heads(ORG, NS, ["doc://a"], ch=ch)
+    finally:
+        pg_documents.head_revisions = real  # type: ignore[assignment]
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -886,13 +903,16 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the idle sweep, a
-    run's spend over its window, and the time a re-sent turn is recorded with."""
+    run's spend over its window, the items its receipts name, and the time a re-sent
+    turn is recorded with."""
     from server.insights.store import cost
     from server.tasks.store import runs
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
     await runs.idle_session_runs(ch, idle_seconds=1800, limit=500)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
+    # run.reliance's handler stops at a missing run row, so its read is driven here.
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
 
 
@@ -1319,6 +1339,12 @@ def cases() -> list[Case]:
                     ]
                 }
             ),
+        ),
+        Case(
+            "knowledge_revision_heads",
+            "server.knowledge.store.documents",
+            _revision_heads,
+            {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case(
             "session_brief_revision",

@@ -209,8 +209,9 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   to a loopback host, or an app scheme (`cursor://…`). The sign-in page names
   the host the authorization goes to.
 - Each refresh re-checks that the account is still active and re-derives its
-  roles, so a released account, or a subject removed from
-  `LOOM_PLATFORM_ADMINS`, does not keep its access by refreshing.
+  roles, so a released account, or a subject that neither
+  `LOOM_PLATFORM_ADMINS` nor the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names
+  any more, does not keep its access by refreshing.
 
 [Security](../architecture/security.md) covers the token model behind this.
 

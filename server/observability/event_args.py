@@ -307,6 +307,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # agent — the shown side of a ledger-derived utility.
         "procedure_keys",
         "procedure_keys_withheld",
+        # knowledge.citations.check: how many citations got each verdict and each
+        # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
+        "verdict_counts",
+        "reason_counts",
     }
 )
 
@@ -336,6 +340,8 @@ TEXT_KEYS: frozenset[str] = frozenset(
         "body",
         "diff",
         "code",
+        # knowledge.citations.check: each citation carries the quoted words.
+        "citations",
     }
 )
 

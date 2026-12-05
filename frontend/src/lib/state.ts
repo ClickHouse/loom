@@ -101,11 +101,13 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:review_queue": ["tab", "key"],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
-  // the memory in the drawer, the document in the preview, the thread in the replay.
+  // the memory in the drawer, the document in the preview, the thread and the run in
+  // their replays.
   memories: ["memory"],
   // The Library also carries the place it shows (`?collection=`, or `?place=all`).
   knowledge: ["doc", "collection", "place"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
+  runs: ["run"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -262,7 +264,7 @@ function linkedAgent(key: string): string {
 }
 
 // The URL keys that name an object of one namespace: a switch drops them.
-const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", ...HANDOFF_QUERY_KEYS];
+const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", ...HANDOFF_QUERY_KEYS];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
@@ -517,7 +519,7 @@ export const useStore = create<AppState>((set, get) => ({
   setWhoami: (whoami) => set({ whoami }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?collection=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?collection=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.
