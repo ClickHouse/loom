@@ -231,7 +231,8 @@ export const QUOTE_MAX = 2000;
 
 export interface QuoteAnswer {
   verdict: "found" | "not_in_cited_revision" | "unchecked";
-  /** Why nothing was compared, when the verdict is `unchecked`. */
+  /** Why nothing was compared, when the verdict is `unchecked`; `partial_word` on
+   *  `not_in_cited_revision` when the quote's characters stand only inside longer words. */
   reason: string;
 }
 

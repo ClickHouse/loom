@@ -147,7 +147,7 @@ class CitationAnswer(BaseModel):
     reason: str = Field(
         default="",
         description=(
-            "Not found: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, "
+            "Why: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, "
             "`quote_too_short`, `too_large`, `over_budget`, `kind_not_checked` or "
             "`partial_word`."
         ),

@@ -304,12 +304,12 @@ def _verdicts(citing: Sequence[_Pending], content: str, revision: int) -> dict[i
     }
     located = locate_each(canonical, [p.needle for p in quoted])
     places.update(zip((p.index for p in quoted), located, strict=True))
-    for index, (token, inside_words) in places.items():
+    for index, (token, stands) in places.items():
         answers[index] = (
             CitationAnswer(verdict="found", recheck=token, text_sha256=sha)
             if token
             else CitationAnswer(
-                verdict="not_in_cited_revision", reason="partial_word" if inside_words else ""
+                verdict="not_in_cited_revision", reason="partial_word" if stands else ""
             )
         )
     return answers

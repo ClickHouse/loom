@@ -601,6 +601,19 @@ def test_check_leaves_no_row_but_the_ledger(kb: Kb, ch_client: Any) -> None:
     assert not any("pinned row" in value for value in args.values())
     assert args["citations"].startswith("sha256:")
 
+    # A receipt is written behind its answer, through a queue: a read made after the check
+    # has its receipt, so one of the check would have been written by now.
+    read = kb.post("knowledge.get", {"source_uri": uri})
+    assert read.status_code == 200 and read.json()["found"], read.text
+
+    def _receipts() -> int:
+        return ch_client.query(
+            "SELECT count() FROM loom.read_receipts"
+            " WHERE org = {org:String} AND request_id = {rid:String}",
+            parameters={"org": kb.org, "rid": read.headers["X-Request-Id"]},
+        ).result_rows[0][0]
+
+    wait_until(_receipts, description="the receipt of the read made after the check")
     for table in _OTHER_REQUEST_TABLES:
         rows = ch_client.query(
             f"SELECT count() FROM loom.{table} WHERE request_id = {{rid:String}}",
@@ -637,6 +650,41 @@ def test_a_citation_with_both_or_neither_mode_is_refused(kb: Kb, mint_test_token
     r = kb.post(OP, {"citations": [{"ref": {"source_uri": "a", "revision": 1}, "quote": "x" * 12}]})
     assert r.status_code == 422
     assert "`source_uri` as `key`" in r.text
+
+
+def test_a_citation_with_both_or_neither_mode_is_refused_over_mcp(kb: Kb) -> None:
+    """Through `loom_op` the same rule is a tool result marked as an error, which carries
+    the status and the sentence that names the citation, and not a JSON-RPC error."""
+    token = f"0:12:{'0' * 64}"
+    for n, citation in enumerate(
+        (
+            {"ref": {"key": "a", "version": 1}},
+            {"ref": {"key": "a", "version": 1}, "quote": "twelve chars", "recheck": token},
+        )
+    ):
+        # The refused citation is the second: the first is one the handler takes.
+        citations = [_cite("a", "twelve chars", version=1), citation]
+        arguments = {"org": kb.org, "namespace": kb.ns, "citations": citations}
+        call = {
+            "jsonrpc": "2.0",
+            "id": n + 1,
+            "method": "tools/call",
+            "params": {"name": "loom_op", "arguments": {"op": OP, "arguments": arguments}},
+        }
+        answered = httpx.post(
+            f"{kb.base}/mcp",
+            json=call,
+            headers={"Authorization": f"Bearer {kb.token}", "Accept": "application/json"},
+            timeout=60,
+        )
+        assert answered.status_code == 200, answered.text[:400]
+        assert "error" not in answered.json(), answered.text[:400]
+        result = answered.json()["result"]
+        assert result["isError"] is True, result
+        refusal = result["structuredContent"]
+        assert refusal["status"] == 422, refusal
+        assert "citations[1]" in refusal["message"], refusal
+        assert "exactly one of them" in refusal["message"], refusal
 
 
 @pytest.mark.asyncio

@@ -3719,7 +3719,7 @@ export interface KnowledgeCitationsCheckInput {
 export interface CitationAnswer {
   /** `found` (the cited text holds the words, on whole words), `not_in_cited_revision` (it was compared and does not) or `unchecked` (nothing was compared). */
   verdict: "found" | "not_in_cited_revision" | "unchecked";
-  /** Not found: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget`, `kind_not_checked` or `partial_word`. */
+  /** Why: `superseded`, `missing`, `unreadable`, `revision_not_recorded`, `quote_too_short`, `too_large`, `over_budget`, `kind_not_checked` or `partial_word`. */
   reason?: string;
   /** Opaque; empty unless `found`. Store it and send it back unchanged to check this passage again without the quote. It is not a position in any text an op serves. */
   recheck?: string;

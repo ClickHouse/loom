@@ -16,13 +16,14 @@ It seeds four namespaces of an org of its own in `loom.documents`: 50 documents 
 40 KiB, 50 at the 512 KiB bound, 50 that are 1 KiB over it, and 3,200 of 40 KiB, of
 which every 64th is cited. The check reads that table alone, so the rows are inserted
 directly: `knowledge.add` would chunk and embed 180 MiB that no scenario reads. It
-deletes those rows when it ends. Run it only against a ClickHouse you started. It needs
-no provider.
+deletes those rows when it ends. Run it only against a ClickHouse you started. Under the
+ClickHouse authority it needs no provider.
 
 Under the Postgres authority (the server's `/v1/health` says so) a document's head is a
 row in Postgres, which only a write through the server makes, and a check reads the
 heads of what it cites. The 200 documents the scenarios cite are then written with
-`knowledge.add`, which also chunks and embeds them, and the rest directly. Their heads
+`knowledge.add`, which also chunks them and embeds them with the server's embedder, and
+the rest directly: run it against a server on the fake or a local embedder. Their heads
 and chunks stay when the run ends: use stores you will discard.
 
     PYTHONPATH=$PWD .venv/bin/python bench/knowledge_citations_cost.py \\

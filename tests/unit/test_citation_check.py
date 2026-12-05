@@ -246,6 +246,19 @@ def test_script_without_spaces_matches_inside_a_sentence() -> None:
     assert _token(mixed, "清理任务keeps每一行pinn") == ""
 
 
+def test_half_width_katakana_in_the_document_is_folded_too() -> None:
+    """A document written in half-width katakana is compared in its folded form, as a
+    quote is: a quote in either width is found at one place, counted in folded characters
+    (a half-width letter and its voicing mark fold to one)."""
+    half = compared_text("ﾃﾞｰﾀﾍﾞｰｽｻｰﾊﾞｰを再起動してから確認する")
+    assert half == compared_text("データベースサーバーを再起動してから確認する")
+    token = _token(half, "サーバーを再起動してから確認する")
+    assert token.startswith("6:16:") and holds(half, token)
+    assert _token(half, compared_text("ｻｰﾊﾞｰを再起動してから確認する")) == token
+    # Each character is still a word, so a quote starts inside the run of katakana.
+    assert _token(half, compared_text("ﾍﾞｰｽｻｰﾊﾞｰを再起動")).startswith("3:11:")
+
+
 def test_hangul_is_matched_on_whole_words() -> None:
     """Korean writes spaces between words and joins a particle to its noun, so a Hangul
     syllable is a word character: a noun quoted without its particle is cut inside a

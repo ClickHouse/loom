@@ -115,7 +115,7 @@ describe("Check a quote in the document preview", () => {
     render(<Documents />);
     const status = await check(await preview("Billing notes"));
     expect(status).toHaveTextContent("Not checked");
-    expect(status).toHaveTextContent("This library stores no document at this address.");
+    expect(status).toHaveTextContent("This library stores no live document at this address.");
     expect(status).toHaveTextContent(
       "a connected source serves it, and a connected source's documents are not checked",
     );
