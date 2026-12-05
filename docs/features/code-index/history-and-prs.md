@@ -300,8 +300,9 @@ numbers land on other code, so the brief reads the file as unread and translates
 line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
 brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
 hold, so its drift is read off the blobs it names: a file drifted when the old blob its
-`index` line names is not the file at its old path at the commit the rows are at (one
-`git ls-tree`), and a file it adds drifted when that commit already holds it. A file git
+`index` line names is not the file at the path its lines are placed on (its new path)
+at the commit the rows are at (one `git ls-tree`), and a file it adds drifted when that
+commit already holds it. A file git
 names with no `index` line and no hunk (a rename, a copy or a mode change that changes
 no line) has no line to place, nor does a post-image sent with no diff; a file with
 hunks and no `index` line, as in a diff not made by git, drifted. A function the PR

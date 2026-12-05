@@ -2218,7 +2218,7 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
 ) -> None:
     """An open PR's brief built from the diff its caller sent reads no base: the caller's
     may be blank or a commit the mirror lacks. A changed file drifted when the blob its
-    `index` line names is not the file at its old path at the indexed head, and one the
+    `index` line names is not the file at its path at the indexed head, and one the
     diff adds when the head holds it; one with hunks and no `index` line cannot be placed
     and drifted too, but a mode change git names has no line to place, nor do files sent
     with no diff. A failed `ls-tree` is a failed read."""
@@ -2272,8 +2272,11 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
     assert [a for a in seen if "ls-tree" in a] and not [a for a in seen if "diff" in a]
     assert (await verdict(blob_diff, other))[0] == ("unsettled", ["symbols:drifted:1"])
     assert (await verdict(_SHIFT_DIFF, same))[0] == ("unsettled", ["symbols:drifted:1"])
-    # a rename reads its old path at the head
-    assert (await verdict(renamed, {"src/Functions/was.cpp": old + "9" * 33}))[0][1] == []
+    # a rename's lines are placed on its new path, so its old blob is read there
+    assert (await verdict(renamed, same))[0][1] == []
+    renamed_over = {"src/Functions/was.cpp": old + "9" * 33, **other}
+    got, _ = await verdict(renamed, renamed_over)
+    assert got == ("unsettled", ["symbols:drifted:1"])
     # a mode change and a post-image with no diff place no line
     assert (await verdict(mode_only, other))[0] == ("covered_no_gaps", [])
     got, seen = await verdict("", other)
@@ -2289,7 +2292,7 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
     assert not [c for c in (await verdict(added, {}))[0][1] if "drift" in c]
 
 
-def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
+def test_old_blobs_names_each_files_old_blob_under_both_its_paths() -> None:
     diff = (
         "diff --git a/src/a.cpp b/src/a.cpp\nindex 1111111..2222222 100644\n"
         "--- a/src/a.cpp\n+++ b/src/a.cpp\n@@ -1 +1 @@\n-index 9..9\n+x\n"
@@ -2310,19 +2313,20 @@ def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
         "--- a/src/bare.cpp\n+++ b/src/bare.cpp\n@@ -1 +1 @@\n-a\n+b\n"
     )
     assert rb.old_blobs(diff) == {
-        "src/a.cpp": ("src/a.cpp", "1111111"),
-        "src/new.cpp": ("", "0000000"),
-        "src/gone.cpp": ("src/gone.cpp", "4444444"),
-        "src/old.cpp": ("src/old.cpp", ""),
-        "src/moved.cpp": ("src/old.cpp", ""),
-        "src/run.sh": ("src/run.sh", ""),
-        "img.png": ("img.png", "5555555"),
-        "src/x.cpp": ("src/x.cpp", ""),
-        "src/y.cpp": ("src/x.cpp", ""),
-        "src/empty.h": ("src/empty.h", "0000000"),
-        "src/my file.cpp": ("src/my file.cpp", "7777777"),
+        "src/a.cpp": "1111111",
+        "src/new.cpp": "0000000",
+        "src/gone.cpp": "4444444",
+        "src/old.cpp": "",
+        "src/moved.cpp": "",
+        "src/run.sh": "",
+        "img.png": "5555555",
+        "src/x.cpp": "",
+        "src/y.cpp": "",
+        "src/empty.h": "0000000",
+        "src/my file.cpp": "7777777",
     }
-    # a file copied from a modified file: its own section names its old blob, in either order
+    # a file copied from a modified file: its own section names its old blob in either
+    # order, and one with hunks and no `index` line stays absent
     modified = (
         "diff --git a/src/x.cpp b/src/x.cpp\nindex 1111111..2222222 100644\n"
         "--- a/src/x.cpp\n+++ b/src/x.cpp\n@@ -1 +1 @@\n-a\n+b\n"
@@ -2331,11 +2335,11 @@ def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
         "diff --git a/src/x.cpp b/src/y.cpp\nsimilarity index 100%\n"
         "copy from src/x.cpp\ncopy to src/y.cpp\n"
     )
+    no_index = modified.replace("index 1111111..2222222 100644\n", "")
     for both in (modified + copied, copied + modified):
-        assert rb.old_blobs(both) == {
-            "src/x.cpp": ("src/x.cpp", "1111111"),
-            "src/y.cpp": ("src/x.cpp", ""),
-        }
+        assert rb.old_blobs(both) == {"src/x.cpp": "1111111", "src/y.cpp": ""}
+    for both in (no_index + copied, copied + no_index):
+        assert rb.old_blobs(both) == {"src/y.cpp": ""}
 
 
 class _RetriesRepo(_WiringRepo):

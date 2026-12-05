@@ -290,8 +290,8 @@ _INDEX_LINE = re.compile(r"index ([0-9a-f]+)\.\.[0-9a-f]+(?: \d+)?$")
 
 
 def _git_header_paths(line: str) -> tuple[str, str]:
-    """(old, new) from a `diff --git a/x b/y` line when the two halves can be told apart:
-    the same path twice (a mode change), else ('', '')."""
+    """(old, new) from a `diff --git a/x b/y` line when the two halves can be told
+    apart: the same path twice (a mode change), else ('', '')."""
     rest = line[len("diff --git a/") :]
     half = (len(rest) - len(" b/")) // 2
     if rest[half : half + 3] == " b/" and rest[:half] == rest[half + 3 :]:
@@ -299,23 +299,25 @@ def _git_header_paths(line: str) -> tuple[str, str]:
     return "", ""
 
 
-def old_blobs(diff: str) -> dict[str, tuple[str, str]]:
-    """{path: (its old path, the blob the old side had)} for each file of a git diff,
-    under its old and its new path: the blob from the `index <old>..<new>` line, all
-    zeros for a file the diff adds, and '' for a file git names with no `index` line and
-    no hunk (a rename, a copy or a mode change that leaves the text as it was). A file with
-    hunks and no `index` line, as a diff not made by git has, is absent."""
-    out: dict[str, tuple[str, str]] = {}
+def old_blobs(diff: str) -> dict[str, str]:
+    """{path: the blob its old side had} for each file of a git diff, under its old and
+    its new path: the blob from the `index <old>..<new>` line, all zeros for a file the
+    diff adds, and '' for a file git names with no `index` line and no hunk (a rename, a
+    copy or a mode change that leaves the text as it was). A file with hunks and no
+    `index` line, as a diff not made by git has, is absent, whatever another section
+    says of its path."""
+    out: dict[str, str] = {}
+    unplaced: set[str] = set()
     old = new = blob = ""
     open_ = False
 
     def close() -> None:
-        # a section owns its new path (its old one when it deletes the file); a copy's or
-        # rename's other path holds only when no section of its own names it
+        # a section owns its new path (its old one when it deletes the file); a copy's
+        # or rename's other path holds only when no section of its own names it
         if open_ and (old or new):
-            out[new or old] = (old, blob)
+            out[new or old] = blob
             if old and new:
-                out.setdefault(old, (old, blob))
+                out.setdefault(old, blob)
 
     for line in diff.split("\n"):
         line = line.removesuffix("\r")
@@ -328,6 +330,8 @@ def old_blobs(diff: str) -> dict[str, tuple[str, str]]:
         elif line.startswith("@@") or line.startswith("Binary files "):
             if blob:  # text to place needs the blob it is placed against
                 close()
+            else:
+                unplaced |= {old, new} - {""}
             open_ = False
         elif line.startswith(("rename from ", "copy from ")):
             old = line.split(" from ", 1)[1]
@@ -340,7 +344,7 @@ def old_blobs(diff: str) -> dict[str, tuple[str, str]]:
         elif line.startswith("+++ "):
             new = _side_path(line, "b/")
     close()
-    return out
+    return {p: b for p, b in out.items() if p not in unplaced}
 
 
 def parse_diff(diff: str) -> DiffFacts:

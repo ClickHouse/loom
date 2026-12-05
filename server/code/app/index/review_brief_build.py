@@ -1339,11 +1339,12 @@ async def _drift_of_sent(
 ) -> tuple[tuple[str, ...], str]:
     """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
     holds: a changed source file drifted when the blob its `index` line names is not
-    the file at its old path at `rows_at` (one `git ls-tree`); one the diff adds, when
-    `rows_at` has it. A file git names with no `index` line and no hunk (a rename, a copy
-    or a mode change that changes no line) has no line to place and did not drift, nor
-    did any file of a post-image sent with no diff. A file with hunks and no `index`
-    line, as in a diff not made by git, cannot be placed and counts as drifted."""
+    the file at its path at `rows_at` (one `git ls-tree`), the path its lines are
+    placed on; one the diff adds, when `rows_at` has it. A file git names with no
+    `index` line and no hunk (a rename, a copy or a mode change that changes no line)
+    has no line to place and did not drift, nor did any file of a post-image sent with
+    no diff. A file with hunks and no `index` line, as in a diff not made by git,
+    cannot be placed and counts as drifted."""
     from server.code.app.index import gitrepo
 
     src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
@@ -1353,10 +1354,9 @@ async def _drift_of_sent(
     if not rows_at:
         return (), "git_head:unread"
     blobs = old_blobs(diff)
-    listed_paths = sorted(src | {blobs[p][0] for p in src if p in blobs and blobs[p][0]})
     try:
         listed = await gitrepo.run(
-            git_dir, "--literal-pathspecs", "ls-tree", "-z", rows_at, "--", *listed_paths
+            git_dir, "--literal-pathspecs", "ls-tree", "-z", rows_at, "--", *sorted(src)
         )
     except Exception as e:  # noqa: BLE001 — the symbols section names it
         degradations.partial("git_mirror", "drift_unread", e)
@@ -1370,12 +1370,12 @@ async def _drift_of_sent(
     def moved(path: str) -> bool:
         if path not in blobs:
             return True
-        old, blob = blobs[path]
+        blob = blobs[path]
         if not blob:
             return False
         if not blob.strip("0"):
             return path in at_rows
-        return not at_rows.get(old, "").startswith(blob)
+        return not at_rows.get(path, "").startswith(blob)
 
     return tuple(sorted(p for p in src if moved(p))), ""
 
