@@ -220,8 +220,9 @@ values are tried in this order:
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
-    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`, and
-    `detect_lang` for a file read by its text whose language rule's parse could not run);
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
+    `git_head:unread`, and `detect_lang` for a file read by its text whose language
+    rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function that is not
     blank, and `symbols:new_side_unread` for a changed source file whose new side impact
     did not read to place the lines the diff adds (below), with
@@ -299,16 +300,16 @@ differs between that old side and the commit the rows are at is `drifted`: its l
 numbers land on other code, so the brief reads the file as unread and translates no
 line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
 brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
-hold, so its drift is read off the blobs it names: a file drifted when the old blob its
-`index` line names is not the file at the path its lines are placed on (its new path)
-at the commit the rows are at (one `git ls-tree`). A file that arrives at its path (one
-the diff adds, or a rename's or a copy's new path) drifted only when that commit holds
-another file there; with none, no row holds its lines. A file git names with no `index`
-line and no hunk (a rename, a copy or a mode change that changes no line) has no line
-to place, nor does a post-image sent with no diff. A file with hunks and no `index`
-line, as in a diff not made by git, drifted, and so did a file two sections of the diff
-change (a series of patches). A function the PR changes in a test file is not listed:
-it is no coverage obligation.
+hold, so its drift is read off the blobs it names: a file is drifted when the old blob
+its `index` line names is not the file at the path its lines are placed on (its new
+path) at the commit the rows are at (one `git ls-tree`). A file that arrives at its path
+(one the diff adds, or a rename's or a copy's new path) is drifted only when that commit
+holds another file there; with none, no row holds its lines. A file git names with no
+`index` line and no hunk (a rename, a copy or a mode change that changes no line) has no
+line to place, nor does a post-image sent with no diff. A file with hunks and no `index`
+line, as in a diff not made by git, is drifted, as is a file two sections of the diff
+change (a series of patches). A function the PR changes in a test file is not listed: it
+is no coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm

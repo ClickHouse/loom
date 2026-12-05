@@ -1338,15 +1338,14 @@ async def _drift_of_sent(
     git_dir: str, diff: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
 ) -> tuple[tuple[str, ...], str]:
     """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
-    holds: a changed source file drifted when the blob its `index` line names is not
-    the file at its path at `rows_at` (one `git ls-tree`), the path its lines are
-    placed on. A file that arrives at its path (one the diff adds, or a rename's or a
-    copy's new path) drifted only when `rows_at` holds another file there: with none,
-    no row holds its lines. A file git names with no `index` line and no hunk (a
-    rename, a copy or a mode change that changes no line) has no line to place and did
-    not drift, nor did any file of a post-image sent with no diff. A file with hunks and
-    no `index` line, as in a diff not made by git, cannot be placed and counts as
-    drifted."""
+    holds: a changed source file is drifted when the blob its `index` line names is not
+    the file at its path at `rows_at` (one `git ls-tree`), the path its lines are placed
+    on. A file that arrives at its path (one the diff adds, or a rename's or a copy's
+    new path) is drifted only when `rows_at` holds another file there: with none, no row
+    holds its lines. A file git names with no `index` line and no hunk (a rename, a copy
+    or a mode change that changes no line) has no line to place and is not drifted, nor
+    is any file of a post-image sent with no diff. A file with hunks and no `index`
+    line, as in a diff not made by git, cannot be placed and is drifted."""
     from server.code.app.index import gitrepo
 
     src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
@@ -1375,10 +1374,8 @@ async def _drift_of_sent(
         blob, arrives = blobs[path]
         if not blob:
             return False
-        if not blob.strip("0"):
-            return path in at_rows
-        if arrives and path not in at_rows:
-            return False
+        if arrives:
+            return path in at_rows and not at_rows[path].startswith(blob)
         return not at_rows.get(path, "").startswith(blob)
 
     return tuple(sorted(p for p in src if drifted(p))), ""

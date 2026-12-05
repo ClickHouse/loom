@@ -2295,6 +2295,36 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
     assert not [c for c in (await verdict(added, {}))[0][1] if "drift" in c]
 
 
+@pytest.mark.asyncio
+async def test_a_sent_diffs_deleted_file_and_unread_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file the diff deletes is read at its path: drifted when the head holds another
+    blob or none. With no commit the rows are at, nothing is listed and the read is
+    `git_head:unread`."""
+    from server.code.app.index import gitrepo
+
+    gone = (
+        "diff --git a/src/gone.cpp b/src/gone.cpp\ndeleted file mode 100644\n"
+        "index 4444444..0000000\n--- a/src/gone.cpp\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n"
+    )
+
+    def head(blob: str | None) -> Any:
+        async def run(git_dir: str, *args: str, **kw: Any) -> str:
+            assert "ls-tree" in args
+            return f"100644 blob {blob}\tsrc/gone.cpp\0" if blob else ""
+
+        return run
+
+    drift = review_brief_build._drift_of_sent
+    for blob, want in (
+        ("4444444" + "9" * 33, ()),
+        ("f" * 40, ("src/gone.cpp",)),
+        (None, ("src/gone.cpp",)),
+    ):
+        monkeypatch.setattr(gitrepo, "run", head(blob))
+        assert await drift("/m", gone, "h" * 40, ["src/gone.cpp"], ("src/",)) == (want, "")
+    assert await drift("/m", gone, "", ["src/gone.cpp"], ("src/",)) == ((), "git_head:unread")
+
+
 def test_old_blobs_names_each_files_old_blob_under_both_its_paths() -> None:
     diff = (
         "diff --git a/src/a.cpp b/src/a.cpp\nindex 1111111..2222222 100644\n"
@@ -2325,7 +2355,7 @@ def test_old_blobs_names_each_files_old_blob_under_both_its_paths() -> None:
         "img.png": ("5555555", False),
         "src/x.cpp": ("", False),
         "src/y.cpp": ("", True),
-        "src/empty.h": ("0000000", False),
+        "src/empty.h": ("0000000", True),
         "src/my file.cpp": ("7777777", False),
     }
     # a file copied from a modified file: its own section names its old blob in either
