@@ -170,10 +170,12 @@ subjects: # "<org>/<subject>": rule
   account single sign-on made on the source lands as one it did not make on the target,
   so the target never gives back an owner grant the source revoked. An account the
   source revoked, by an operator or by SCIM, lands with no password, email or links, and
-  its grants stay behind, the grants to its emails too: nobody signs in to it, so the
-  plan checks none of its emails. When the source revoked it after an earlier bundle
-  landed it as an account that signs in, the plan refuses, whatever the map now does
-  with it, until the target revokes that account
+  its grants stay behind, the grants to its emails too, in any org of the bundle: single
+  sign-on finds an account by email across the deployment, so the export reads which
+  addresses the bundle names a revoked account holds in any org of the source. Nobody
+  signs in to it, so the plan checks none of its emails. When the source revoked it
+  after an earlier bundle landed it as an account that signs in, the plan refuses,
+  whatever the map now does with it, until the target revokes that account
   (`loom revoke-token --subject <handle>`), which also ends the tokens and sessions it
   has had there since. The plan reads earlier landings only in the target org each
   source org lands in now. The revocation reaches the handle in every org of the target

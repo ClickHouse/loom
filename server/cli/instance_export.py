@@ -32,6 +32,14 @@ REVOKED = (
     f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
+# The accounts holding one of {emails} (lower-cased) as their contact or a single sign-on
+# link, in any org: single sign-on finds an account by email across the deployment.
+_ACCOUNT_EMAILS = (
+    "SELECT lowerUTF8(contact_email) AS email, namespace FROM loom.namespaces FINAL "
+    "WHERE owner_email = namespace AND active AND lowerUTF8(contact_email) IN "
+    "{emails:Array(String)} UNION ALL SELECT lowerUTF8(email) AS email, namespace "
+    "FROM loom.sso_links FINAL WHERE linked = 1 AND lowerUTF8(email) IN {emails:Array(String)}"
+)
 PG_PAGE = 5000  # Postgres heads per read, export and import alike
 # A knowledge source's copy that a source registered there writes again, or one removed
 # with its copies retires: it keeps only its own copies, those its `source:<name>` tag
@@ -195,6 +203,28 @@ async def _table(
         async for r in stream_rows(ch, sql, params):
             if keep is None or keep(r):
                 sink.write(r)
+
+
+async def _revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
+    """The source's outright revocations of `keys` (`_revocation_keys`), and each email
+    among them that an account it revoked holds, in any org: single sign-on on the source
+    admits no one by such an address, so no grant to it lands on the target either."""
+    from server.core.ch_params import chunks
+
+    emails = [k for k in keys if "@" in k]
+    holders = [
+        r
+        for part in chunks(emails)
+        for r in await ch.query_all(_ACCOUNT_EMAILS, params={"emails": part})
+    ]
+    names = sorted(set(keys) | {str(r["namespace"]).lower() for r in holders})
+    revoked = await revoked_among(ch, names)
+    gone = {str(r["subject"]) for r in revoked}
+    wanted = set(keys)
+    held = {str(r["email"]) for r in holders if str(r["namespace"]).lower() in gone} - gone
+    return [r for r in revoked if r["subject"] in wanted] + [
+        {"subject": email, "reason": "a revoked account's email"} for email in sorted(held)
+    ]
 
 
 async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
@@ -490,7 +520,7 @@ async def export(
     await _documents(w, ch, content, counts)
     # No grant of a subject the source revoked lands, and an account it revoked lands with
     # no password (`instance_import._grants`, `_land`).
-    _write(w, "revoked", await revoked_among(ch, _revocation_keys(rows, grants, users)))
+    _write(w, "revoked", await _revocations(ch, _revocation_keys(rows, grants, users)))
     return w.finish(
         {
             "source": {

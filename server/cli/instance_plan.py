@@ -271,21 +271,6 @@ def revoked_subject(revoked: set[str] | frozenset[str], org: str, subject: str) 
     )
 
 
-def _revoked_emails(
-    rows: Mapping[str, Mapping[str, Any]], links: Mapping[str, list[str]], revoked: set[str]
-) -> set[str]:
-    """The contact and link emails, lower-cased, of the org's accounts the source revoked:
-    single sign-on there admits no one by them."""
-    out: set[str] = set()
-    for name, row in rows.items():
-        if name.lower() in revoked:
-            out |= {
-                e.strip().lower()
-                for e in (str(row.get("contact_email") or ""), *links.get(name, []))
-            }
-    return out - {""}
-
-
 def _collection_only(subject: str) -> bool:
     """A subject that holds grants on collections only, which do not move."""
     return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
@@ -322,8 +307,8 @@ class _Org:
     # it, across every source org: single sign-on refuses an email two accounts hold.
     emails: dict[str, str]
     shared: bool  # the target org serves others, or another source org lands in it
-    # The source subjects revoked outright, and the emails of this org's revoked accounts,
-    # lower-cased.
+    # The bundle's revocations, lower-cased: the source subjects revoked outright and the
+    # emails accounts it revoked hold, in any org (`instance_export._revocations`).
     revoked: set[str]
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
@@ -682,7 +667,8 @@ def plan(
     by kind: `grant` subjects, its `owner`, its memories' end users (`user:<id>`), each
     decided where the namespace needs it (`_needs`); `links` its accounts' single sign-on link
     emails; `targets` the target state of each target org; `signs_in` every target
-    account by email; `revoked` the source subjects revoked outright, lower-cased."""
+    account by email; `revoked` the bundle's revocations, lower-cased: the source
+    subjects revoked outright and the emails accounts it revoked hold."""
     p = Plan(
         bundle=bundle,
         orgs={},
@@ -731,7 +717,7 @@ def plan(
             taken=taken.setdefault(target_org, {}),
             emails=emails,
             shared=len(landing[target_org]) > 1 or bool(set(target.namespaces) - ours),
-            revoked=revoked | _revoked_emails(here, links.get(org, {}), revoked),
+            revoked=revoked,
         )
         rows = o.rows
         accounts = {n for n in o.selected if is_account(rows[n])}

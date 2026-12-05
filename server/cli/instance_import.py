@@ -59,13 +59,11 @@ LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
 DONE = "instance.import.done"
 _BATCH = 500  # not a setting: rows per write call; each writer bounds its statements
-# Bundle keys per held-key read (each read binds them in parts one form field carries,
-# `_held_keys`). Ceiling: a read filters on
-# org and namespace, the head of loom.memory's sort key, and on the memory_key ngram
-# index, which cannot rule out a granule for a key under three characters: a chunk
-# holding one reads the whole namespace, so those keys share the first chunks. A
-# projection sorted by key first is the next step if merges into very large namespaces
-# get slow.
+# Bundle keys per held-key read, bound in parts one form field carries (`_held_keys`).
+# Ceiling: a read filters on org and namespace, the head of loom.memory's sort key, and on
+# the memory_key ngram index, which cannot rule out a granule for a key under three
+# characters: a chunk holding one reads the whole namespace, so those keys share the
+# first chunks.
 _KEYS_PER_READ = 1000
 _Ref = tuple[str, str, str]  # a source head: (source org, source namespace, memory id)
 # Settings that name the source's own services or rows: cleared, the target's owners set
