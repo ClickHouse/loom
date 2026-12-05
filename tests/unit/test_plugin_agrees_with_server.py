@@ -78,10 +78,13 @@ def test_the_memory_skill_names_only_receipt_fields_and_statuses() -> None:
     """Fails when the skill's receipt text names a field `MemorySetOutput` does
     not have, or a `status` no receipt carries (`conflicted` is a row's later
     state, never a receipt's): an agent then reads a write as saved, or waits
-    for a status that never comes."""
+    for a status that never comes. Fails too when a passage does not name
+    `noop`: a merge answers `memory_id` and `version` and writes nothing at
+    the requested key, so those two fields do not say a row was saved."""
     for where, text in _receipt_passages().items():
         named = [m for token in re.findall(r"`([^`]+)`", text) if (m := _FIELD.fullmatch(token))]
         assert named, f"{where} names no field of the receipt"
+        assert "noop" in {m.group(1) for m in named}, f"{where} does not read saved from noop"
         for field in named:
             name, value = field.groups()
             assert name in MemorySetOutput.model_fields, f"{where}: `{field.group(0)}`"
