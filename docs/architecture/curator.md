@@ -14,8 +14,7 @@ The operation needs the admin role on the namespace it addresses. A caller below
 | MCP          | the tool `loom_curator_status`, called by name; it is on no toolset                                                                              |
 | SDKs         | the generated `curator.status` method of each SDK                                                                                                |
 | Command line | `loom curator status --namespace <namespace>` ([without the dashboard](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person)) |
-
-The dashboard has no view of the report. Its **Review queue** lists the proposals and the conflicts themselves.
+| Dashboard    | the **Curator** tab of the **Review queue** ([the dashboard tab](#the-dashboard-tab))                                                            |
 
 ## Input
 
@@ -131,6 +130,27 @@ That read cites no hash for a high-sensitivity fact, for a value larger than `LO
 
 A fact that is no longer live when its revision is read is left out, so a list can hold fewer than `limit` findings while a fact is being deleted. Under the [Postgres memory authority](storage-authority.md) a fact is listed only while the ClickHouse row the report read is the live head of its key there.
 
+## The dashboard tab
+
+The **Review queue**'s **Curator** tab calls the operation once each time it opens, with no `sections`, and draws one card per section the answer holds, in this order:
+
+| Section     | Card                    | What the card shows                                                                                             |
+| ----------- | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `proposals` | **Proposals**           | `pending`, `oldest_days`, `filed_7d` and `decided_7d`, and a link to the queue's **Proposals** tab.             |
+| `flagged`   | **Needs a second look** | Its findings.                                                                                                   |
+| `stale`     | **Out of date**         | Its findings.                                                                                                   |
+| `primer`    | **Startup budget**      | The guide's tokens and the pinned facts' tokens, each as a meter against its budget, and whether `over` is set. |
+| `pin`       | **Worth pinning**       | Its findings.                                                                                                   |
+| `unpin`     | **Pins to remove**      | Its findings.                                                                                                   |
+
+A finding is one row: the fact's `memory_key`, the `title` the server sent with its `ref`, and its `count`. The key opens the fact in the memory drawer, where a person edits, pins or unpins it. The tab performs no write and shows no `apply`: the write a finding names stays on the API and the command line.
+
+- A section with `unavailable` shows the reason in words: `too_large` reads "Too many rows to list here" and `no_usage_labels` reads "No usage labels in this namespace yet". For `primer` the guide's meter stays and the reason takes the place of the pinned facts' meter.
+- A section with no finding says "Nothing to do".
+- A section the answer does not hold draws no card, so the tab works against a server on a build without that section ([rolling upgrades](rolling-upgrades.md#the-rules), rule 82).
+- A caller below admin sees the tab and the role it needs, and the tab makes no call. The role check is the server's; the tab's own check only avoids a refused call.
+- Against a server that does not serve the operation the tab shows one line, "The curator's findings are not available on this deployment yet.", with no retry. Any other failure shows the queue's error state with a retry.
+
 ## Bounds
 
 | Read                          | Bound                                                                                                  |
@@ -212,6 +232,7 @@ The refusal judges the row the call writes, with no further read. A first row th
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.
 - `sdk/python/loom/cli_curator.py`: the commands.
+- `frontend/src/views/admin/Curator.tsx`, `frontend/src/api/curator.ts`: the dashboard tab and its client.
 - `server/identity/app/namespace.py` (`registry_row`, `refuse_curator_mode`): the mode on the registry row and its refusals.
 - `server/knowledge/app/sources.py` (`is_personal_namespace`): the rule for a person's own namespace.
 - `server/memory/domain/curator.py` (`Mode`, `stored_mode`, `CURATOR_MODE_MIGRATION`): the modes, the read of a stored one, and the number of the migration that adds the column.

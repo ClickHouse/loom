@@ -466,7 +466,9 @@ all pins share. The same report lists the candidates:
   used.
 
 [Curator status](../../architecture/curator.md) describes what each section reads, its
-bounds and its codes.
+bounds and its codes. In the dashboard the same findings are on the **Review queue**'s
+[Curator tab](../../architecture/curator.md#the-dashboard-tab), where each finding opens
+its fact.
 
 ## Typed records
 
