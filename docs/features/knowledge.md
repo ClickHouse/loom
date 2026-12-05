@@ -740,8 +740,8 @@ documents are retired; the next pass tries again.
 
 The sooner retry of a pass with a failed leg (`LOOM_WORKER_PARTIAL_RETRY_S`) follows the
 same count: where the sync interval is longer than that setting, a pass that counted no
-failure waits the whole interval, so a failing source that is not part of an outage is
-tried again only at the next pass on the interval.
+failure waits the whole interval, so the worker tries a failing source that is not part
+of an outage again at its next pass on the interval.
 
 ### A recording source
 
