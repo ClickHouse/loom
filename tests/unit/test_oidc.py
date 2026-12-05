@@ -227,8 +227,9 @@ def test_a_sign_in_key_rotated_in_since_the_last_fetch_is_fetched_at_once(
             oidc.signing_key(f"{_ISS}/jwks", token(rotated, "k2"))
 
 
+@pytest.mark.parametrize("sign_in", [True, False])  # False: a bot trust's keys
 @pytest.mark.parametrize("body", [b"<html>bad gateway</html>", "<html>é</html>".encode("latin-1")])
-def test_a_key_set_that_is_not_json_is_an_outage(monkeypatch, body: bytes) -> None:
+def test_a_key_set_that_is_not_json_is_an_outage(monkeypatch, body: bytes, sign_in: bool) -> None:
     # A body cut short, or a proxy's page: PyJWT does not wrap the parse or decode error.
     class _Endpoint:
         def __init__(self, *_handlers: Any) -> None:
@@ -242,7 +243,7 @@ def test_a_key_set_that_is_not_json_is_an_outage(monkeypatch, body: bytes) -> No
     monkeypatch.setattr(oidc, "_jwk_clients", {})
     monkeypatch.setattr(urllib.request, "build_opener", _Endpoint)
     with pytest.raises(pyjwt.PyJWKClientConnectionError):
-        oidc.signing_key(f"{_ISS}/jwks", token, sign_in=True)
+        oidc.signing_key(f"{_ISS}/jwks", token, sign_in=sign_in)
 
 
 @pytest.mark.parametrize(

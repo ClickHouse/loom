@@ -1516,7 +1516,9 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     except asyncio.CancelledError:  # cancelled at shutdown: the token is the client's again
         await put_back(store.save_refresh(refresh_token, grant))
         raise
-    except Exception as e:  # Loom's own failure (or too slow): unspend the token for the retry
+    # Loom's own failure, too slow, or the provider's keys away at the platform-admin group
+    # check (`oidc.PROVIDER_AWAY`): unspend the token for the retry.
+    except Exception as e:
         log.warning("oauth: refreshing a session failed: %r", e)
         await put_back(store.save_refresh(refresh_token, grant))  # with the IdP token it rotated
         raise _unavailable() from e
