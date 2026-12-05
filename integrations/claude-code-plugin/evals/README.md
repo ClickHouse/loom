@@ -49,7 +49,9 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   - `loom_op` answers with `mocks/loom/fixtures/<op>.json`, the file named
     for the call's `op`: `help`, `working_memory.set`,
     `working_memory.append`, `knowledge.upsert`, `knowledge.add`,
-    `memory.pin`, `memory.list`, `context.pack` and `namespace.validate`. A
+    `memory.pin`, `memory.list`, `context.pack`, `namespace.validate`, and
+    the three reads the `help` reply lists, `memory.record.query`,
+    `task.list` and `task.get`, which answer as an empty namespace does. A
     call for an op with no file answers an error that ends in
     `no such fixture`.
   - Each reply is a valid instance of its op's output model
@@ -78,6 +80,9 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     to `.loom/config.json` in the run's temporary home. With no saved
     credential the session-start hook tries a sign-up and tells the model
     `Loom: no credential and sign-up at http://localhost:7777 failed; hooks stay silent this session.`
+    A script run by hand writes to that shell's home: where
+    `.loom/config.json` there holds anything but the placeholder,
+    `session.sh` keeps the file and exits non-zero.
   - A case can pass its session only `EVAL_*` variables, which the hooks do
     not read, so they send to their default address,
     `http://localhost:7777`. `session.sh` exits non-zero with a message
@@ -126,6 +131,8 @@ real servers (`--mocks off --allow-real-servers --allow-tools
 writes to the case's namespace; then
 `python bench/skill_eval.py --task <case> --runner manual --audit-only`
 runs `namespace.audit` over it and applies the pass rule (0 criticals, ≤ 1
-warning) plus the shape counters. The eval framework has no script grader,
+warning) plus the shape counters. In such a run the alert case cannot read
+its model file, which only its scaffold script copies into the workspace.
+The eval framework has no script grader,
 so this step is a second command, not a grader file. The offline replay of
 both layers is `tests/unit/test_skill_eval.py`.

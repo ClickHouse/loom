@@ -14,6 +14,14 @@ if (exec 3<>"/dev/tcp/${address%:*}/${address##*:}") 2>/dev/null; then
 fi
 
 # With a saved token the session-start hook attempts no sign-up and prints no notice.
-# The token is a placeholder: no server is there to read it.
+# The token is a placeholder: no server is there to read it. A file that holds anything
+# else is a credential someone saved, in a home that is not a run's, and it is kept.
+config="$HOME/.loom/config.json"
+placeholder='{"token": "placeholder"}'
+if [[ -e "$config" && "$(<"$config")" != "$placeholder" ]]; then
+  echo "$config holds something other than this script's placeholder, so it is kept." >&2
+  echo "A run executes this script in a temporary home: pass --scaffold to the eval command." >&2
+  exit 1
+fi
 mkdir -p "$HOME/.loom"
-printf '{"token": "placeholder"}\n' >"$HOME/.loom/config.json"
+printf '%s\n' "$placeholder" >"$config"

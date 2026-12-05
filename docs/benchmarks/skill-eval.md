@@ -167,7 +167,9 @@ The framework has no script grader, so the namespace-level grade is a second com
 With `--mocks off --allow-real-servers --allow-tools "mcp__plugin_loom_loom__*"`, a
 writer token in `LOOM_API_KEY` and no `--scaffold` (its scripts refuse where a server
 answers), the agent writes to the case's namespace, and
-`bench/skill_eval.py --task <case> --runner manual --audit-only` grades it.
+`bench/skill_eval.py --task <case> --runner manual --audit-only` grades it. In such a run
+the alert case cannot read its model file, which only its scaffold script copies into the
+workspace.
 
 ## Reading a failure
 

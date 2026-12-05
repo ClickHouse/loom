@@ -1,5 +1,6 @@
 """A plugin eval case's scaffold script gives its session a saved credential and
-the file its prompt names, and starts no session where a server answers.
+the file its prompt names, starts no session where a server answers, and
+replaces no credential it did not write.
 
 A run executes a case's `context.scaffold_script` in the run's empty workspace
 before the session starts, with `HOME` set to the run's temporary home and an
@@ -61,8 +62,8 @@ def _run(
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     """The script's result, the run's home and its workspace."""
     home, workspace = tmp_path / "home", tmp_path / "workspace"
-    home.mkdir()
-    workspace.mkdir()
+    home.mkdir(exist_ok=True)
+    workspace.mkdir(exist_ok=True)
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(home),
@@ -133,6 +134,37 @@ def test_a_scaffold_script_refuses_where_a_server_answers(
     assert done.returncode != 0
     assert f"127.0.0.1:{port.getsockname()[1]}" in done.stderr
     assert _files(home) == set() and _files(workspace) == set()
+
+
+@pytest.mark.parametrize("case", sorted(_SCRIPTS))
+def test_a_scaffold_script_keeps_a_credential_it_did_not_write(
+    case: str, tmp_path: Path, port: socket.socket
+) -> None:
+    """Fails when a script run by hand, where `HOME` is a person's own, replaces
+    the saved credential: for a machine that signed itself up, that file is the
+    only copy of its token."""
+    saved = '{"server_url": "http://localhost:7777", "token": "saved"}\n'
+    config = tmp_path / "home" / ".loom" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(saved, encoding="utf-8")
+    done, home, workspace = _run(_SCRIPTS[case], tmp_path, port)
+    assert done.returncode != 0
+    assert str(config) in done.stderr
+    assert config.read_text(encoding="utf-8") == saved
+    assert _files(home) == {".loom/config.json"} and _files(workspace) == set()
+
+
+@pytest.mark.parametrize("case", sorted(_SCRIPTS))
+def test_a_scaffold_script_runs_again_in_the_home_it_wrote(
+    case: str, tmp_path: Path, port: socket.socket
+) -> None:
+    """Fails when a script refuses the placeholder a run before it saved: a home
+    that holds only that line is a run's."""
+    first, home, _ = _run(_SCRIPTS[case], tmp_path, port)
+    written = (home / ".loom" / "config.json").read_bytes()
+    again, _, _ = _run(_SCRIPTS[case], tmp_path, port)
+    assert first.returncode == 0 and again.returncode == 0, first.stderr + again.stderr
+    assert (home / ".loom" / "config.json").read_bytes() == written
 
 
 def test_the_address_checked_by_default_is_where_the_hooks_send_a_session() -> None:

@@ -154,6 +154,16 @@ def test_the_ops_the_graders_count_through_loom_op_have_a_fixture() -> None:
     assert {"help", *_WORKING_MEMORY_WRITES} <= served
 
 
+def test_each_op_the_help_reply_lists_has_a_fixture() -> None:
+    """Fails when the catalog names an op with no fixture: the model calls the op
+    the catalog gave it, reads an error where a plugin session reads the op's
+    result, and tries another op."""
+    listed = {row["op"] for row in _fixture("help")["ops"]}
+    assert listed, "the help reply lists no op"
+    missing = sorted(listed - {path.stem for path in _FIXTURES})
+    assert not missing, f"ops the help reply lists that answer no such fixture: {missing}"
+
+
 def test_a_working_memory_read_has_no_fixture() -> None:
     """Fails when a read of working memory gets a fixed reply: it cannot hold
     what the call before it wrote, and `found: false` after a set reads as a
