@@ -301,6 +301,9 @@ async def test_a_window_with_nothing_to_apply_keeps_the_mark(
         lambda cfg: (tmp_path, str(tmp_path / "scip-clang"), tmp_path, None),
     )
     monkeypatch.setattr(delta_worker, "git", no_git)
+    # The pass syncs submodule URLs through the compiler tier's own `git`, which this
+    # checkout (a temporary directory, not a repository) cannot run.
+    monkeypatch.setattr(delta_worker, "update_submodules", no_git)
     monkeypatch.setattr(delta_worker, "run_harness", no_delta)
     result = delta_worker.CodeScipDeltaResult()
     await delta_worker._run_repo(repo, repo_config(org=org, namespace=ns), result)
