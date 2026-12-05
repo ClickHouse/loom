@@ -54,6 +54,7 @@ from server.memory.domain.namespace_shapes import (
     COORDINATION_SEGMENTS,
     COORDINATION_VALUE_CHARS,
     EPISODIC_BLOB_CHARS,
+    HOOK_READ_KEYS,
     STRUCTURED_TYPES,
 )
 from server.observability.consumer import INSPECTOR_CONSUMERS
@@ -127,6 +128,8 @@ _HOT_KEY = "read_key != '' AND reads >= {hot:UInt32}"
 # The key a ledger read names: the column over HTTP, the argument over MCP (whose rows
 # leave the column empty). A `memory.bulk_get` names no single key.
 _READ_KEY = "if(memory_key != '', memory_key, args['memory_key'])"
+# An exact-key read the object-store gauge counts: not a plugin hook's read of a test cost row.
+_GET = f"operation IN {_LEDGER_GETS} AND {_READ_KEY} NOT LIKE {{hook_keys:String}}"
 # The reports on a namespace: their own ledger rows say nothing about whether the window's
 # calls were recorded.
 _REPORT_OPS = (
@@ -308,11 +311,14 @@ _CONTRACT: dict[str, RuleContract] = {
     "exact_key_store": RuleContract(
         "usage_heuristic",
         # 2: reads of structured-by-design rows are left out of the gauge.
-        2,
+        # 3: so is a coding-agent plugin's read of a repository's test cost row.
+        3,
         windowed=True,
         exceptions=(
             "Reads of rows whose type is structured by design are not counted "
-            "(intentional_exact_key_reads)."
+            "(intentional_exact_key_reads), nor are reads of a repository's test cost row "
+            "(`repo:<id>/test-cost/pytest`), which a coding-agent plugin's prompt hook reads "
+            "by its key in a session: such a read is matched by its key, whoever sent it."
         ),
         uncertainty=(
             "A workflow that reads known keys on purpose shows the same ratio, and the ledger "
@@ -321,12 +327,17 @@ _CONTRACT: dict[str, RuleContract] = {
     ),
     "intentional_exact_key_reads": RuleContract(
         "usage_heuristic",
-        1,
+        # 2: a read of a test cost row, which exact_key_store leaves out, is not counted here.
+        2,
         windowed=True,
+        exceptions=(
+            "A read of a repository's test cost row is not counted, whatever the row's type "
+            "(exact_key_store)."
+        ),
         uncertainty=(
-            "Only the structured-by-design types are recognised; other workflows that read by "
-            "key on purpose still count in exact_key_store. A read is matched by key, so a "
-            "read of another writer's row under a procedure's key counts as one. A "
+            "Only the structured-by-design types are recognised; an agent's other workflows "
+            "that read by key on purpose still count in exact_key_store. A read is matched by "
+            "key, so a read of another writer's row under a procedure's key counts as one. A "
             "`memory.bulk_get` (which names no single key) is not matched, nor is an MCP read "
             "of a key longer than the 200 characters its ledger row keeps."
         ),
@@ -515,6 +526,7 @@ class _Audit:
             "win": int(inp.window_seconds),
             "hot": int(HOT_KEY_READS),
             "inspectors": list(INSPECTOR_CONSUMERS),
+            "hook_keys": HOOK_READ_KEYS,
             "ns_types": sorted(NON_SEARCHABLE_TYPES),
             "structured": sorted(STRUCTURED_TYPES),
             "clip": int(EXCERPT_LIMIT),
@@ -649,8 +661,8 @@ class _Audit:
             SELECT countIf(operation NOT IN {_REPORT_OPS} AND kind != 'worker'
                            AND ({_AGENT_CALL}
                                 OR operation IN {{state_changes:Array(String)}})) AS ledger_calls,
-                   countIf(operation IN {_LEDGER_GETS} AND {_AGENT_CALL}) AS gets,
-                   countIf(operation IN {_LEDGER_GETS} AND {_AGENT_CALL}
+                   countIf({_GET} AND {_AGENT_CALL}) AS gets,
+                   countIf({_GET} AND {_AGENT_CALL}
                            AND {_READ_KEY} IN ({_TYPED_KEYS})) AS typed_gets,
                    countIf(operation IN {_LEDGER_SEARCHES} AND {_AGENT_CALL}) AS searches,
                    -- a write from the dashboard is a person using the namespace
@@ -762,7 +774,7 @@ class _Audit:
             SELECT read_key AS memory_key, reads, window_gets, sum(reads) OVER () AS hot_reads
             FROM (SELECT {_READ_KEY} AS read_key, count() AS reads,
                          sum(count()) OVER () AS window_gets
-                  {_LEDGER} AND operation IN {_LEDGER_GETS}
+                  {_LEDGER} AND {_GET}
                     AND {_READ_KEY} NOT IN ({_TYPED_KEYS})
                   GROUP BY read_key)
             WHERE {_HOT_KEY}
