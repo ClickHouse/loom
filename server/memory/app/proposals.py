@@ -185,10 +185,10 @@ async def decide(
     mirrored onto `memory_embeddings` in the same call, with one audit insert for the
     batch (`policy`: the owner policy that decided, which each row records and which
     names no hash: it judges a key's graded record, not a text).
+    A row whose value an earlier deletion refuses stays pending (`_write_unrefused`).
     An accepted proposal that recorded a contradiction while on trial enters the
     ordinary conflict flow now (`mark_peers_conflicted`)."""
     import server.memory.store as memory_repo
-    from server.memory.domain.proposal_review import reviewed_changes
 
     reviewers = await _accepting_reviewer(org, namespace, actor) if decision == "accept" else set()
 
@@ -222,10 +222,9 @@ async def decide(
         out.append(
             DecideResult(key, True, str(to_write[-1]["status"]), memory_id=str(row.memory_id))
         )
+    to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
     if not to_write:
         return out
-    with reviewed_changes(decided, to_write) if decision == "accept" else nullcontext():
-        await memory_repo.insert_versions_over_heads(to_write, decided, ch=ch, exact=True)
     if decision == "accept":
         # The accepted row is the key's first served one: a proposal may not land on a
         # key that holds a fact. A rejected proposal was never served or announced.
@@ -239,6 +238,49 @@ async def decide(
     if decision == "accept":
         await _surface_conflicts(org, decided)
     return out
+
+
+async def _write_unrefused(
+    to_write: list[dict[str, Any]],
+    decided: list[Any],
+    decision: Decision,
+    out: list[DecideResult],
+    *,
+    ch: Any,
+) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Insert the decided versions and answer the ones written, beside their rows.
+
+    The deletion fence refuses a whole insert and names no row. On that refusal the
+    ledger names the rows whose value an earlier deletion refuses
+    (`refusals.refused_rows`): each stays pending as `value_refused` in `out`, and the
+    rest are inserted once. A refusal of that second insert means the ledger changed
+    under the call, and fails it; so does a refusal the ledger attributes to no row."""
+    import server.memory.store as memory_repo
+    from server.memory.domain.proposal_review import reviewed_changes
+    from server.memory.store import refusals
+
+    async def insert(rows: list[dict[str, Any]], heads: list[Any]) -> None:
+        if not rows:
+            return
+        with reviewed_changes(heads, rows) if decision == "accept" else nullcontext():
+            await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+
+    try:
+        await insert(to_write, decided)
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        refused = set(await refusals.refused_rows(ch, to_write))
+        if not refused:
+            raise
+        at = {result.memory_key: n for n, result in enumerate(out)}
+        for n in refused:
+            key = str(decided[n].memory_key)
+            out[at[key]] = _undecided(key, triage.VALUE_REFUSED, decided[n])
+        to_write = [row for n, row in enumerate(to_write) if n not in refused]
+        decided = [row for n, row in enumerate(decided) if n not in refused]
+        await insert(to_write, decided)
+    return to_write, decided
 
 
 async def _picked(
