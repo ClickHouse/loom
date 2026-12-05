@@ -3,12 +3,13 @@
 `integrations/claude-code-plugin/evals/mocks/loom/_tools.json` is a saved `tools/list`
 response (https://code.claude.com/docs/en/plugin-evals#mock-files): the eval serves a
 mocked tool with the description and input schema its entry gives, and a tool with no
-mock file is not available to the model.
+mock is not available to the model.
 
-Each tool with a mock reply takes the definition the MCP transport lists for it on the
+The mocked tools are the `tools:` of `_server.md` in the same folder, the one agent mock
+that answers for the server. Each takes the definition the MCP transport lists for it on the
 plugin's own connection (`?toolset=coding&schema_profile=plugin`), which is what a
-plugin session reads. A mock for a tool that connection does not list is refused: a
-plugin session cannot call it.
+plugin session reads. A tool that connection does not list is refused: a plugin session
+cannot call it.
 
     python scripts/codegen/plugin_eval_tools.py          # rewrite the file
     python scripts/codegen/plugin_eval_tools.py --check  # exit 1 when it is stale
@@ -27,17 +28,23 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
+import yaml  # noqa: E402
+
 from scripts.codegen.common import GeneratedFile, generator_main  # noqa: E402
 from server.transport.mcp_tools import _tools_descriptor  # noqa: E402
 
 COMMAND = "python scripts/codegen/plugin_eval_tools.py"
 MOCKS = ROOT / "integrations" / "claude-code-plugin" / "evals" / "mocks" / "loom"
+# The one mock file: an agent mock that answers every tool its `tools:` names.
+SERVER = MOCKS / "_server.md"
 # (toolset, schema profile) of the plugin's connection.
 CONNECTION = ("coding", "plugin")
 
 
 def mocked_tools() -> list[str]:
-    return sorted(path.stem for path in MOCKS.glob("*.md"))
+    """The tools `_server.md` answers: the `tools:` of its front matter."""
+    front_matter = SERVER.read_text(encoding="utf-8").split("---\n", 2)[1]
+    return sorted(yaml.safe_load(front_matter)["tools"])
 
 
 def definitions(mocked: Iterable[str], listing: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -49,7 +56,7 @@ def definitions(mocked: Iterable[str], listing: Sequence[dict[str, Any]]) -> lis
     if unlisted:
         raise SystemExit(
             f"mocks for tools the plugin's connection does not list: {unlisted}. "
-            f"Answer the op through loom_op, with a reply under {MOCKS.name}/fixtures/."
+            f"Answer the op through loom_op, with a section in {MOCKS.name}/{SERVER.name}."
         )
     return [
         {key: listed[name][key] for key in ("name", "description", "inputSchema")} for name in names

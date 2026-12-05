@@ -2,11 +2,12 @@
 
 A case's session gets a mocked tool with the description and input schema its entry
 in `mocks/loom/_tools.json` gives, a saved `tools/list` response, and a tool with no
-mock file is not available to it
-(https://code.claude.com/docs/en/plugin-evals#mock-mcp-servers). A mock for a tool the
-plugin's connection does not list lets the model under test call a tool no plugin
-user has. `scripts/codegen/plugin_eval_tools.py` writes the file from that
-connection's listing and refuses such a mock.
+mock is not available to it
+(https://code.claude.com/docs/en/plugin-evals#mock-mcp-servers). The mocked tools are
+the `tools:` of `mocks/loom/_server.md`. A mock for a tool the plugin's connection does
+not list lets the model under test call a tool no plugin user has.
+`scripts/codegen/plugin_eval_tools.py` writes the file from that connection's listing
+and refuses such a mock.
 """
 
 from __future__ import annotations
@@ -40,8 +41,23 @@ def test_every_mock_is_for_a_tool_the_plugin_connection_lists() -> None:
     unlisted = sorted(set(gen.mocked_tools()) - listed)
     assert not unlisted, (
         f"mocks for tools the plugin's connection does not list: {unlisted}; "
-        "answer the op through loom_op, with a reply under mocks/loom/fixtures/"
+        "answer the op through loom_op, with a section in mocks/loom/_server.md"
     )
+
+
+def test_the_mocked_tools_are_the_tools_the_stand_in_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the generator takes the mocked tools from somewhere other than the
+    `tools:` of the stand-in: a tool it answers would be served with the runner's
+    permissive placeholder in place of its description and input schema."""
+    server = tmp_path / "_server.md"
+    server.write_text(
+        "---\ntype: agent\ntools:\n  - loom_b\n  - loom_a\n---\n\nInstructions.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gen, "SERVER", server)
+    assert gen.mocked_tools() == ["loom_a", "loom_b"]
 
 
 def test_the_saved_definitions_are_the_mocked_tools_as_the_plugin_connection_lists_them() -> None:
