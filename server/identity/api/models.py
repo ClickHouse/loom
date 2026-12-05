@@ -305,7 +305,9 @@ class NamespaceGetOutput(BaseModel):
     # How close writes are settled: `auto_reinforce` (the default when unset),
     # `manual_review`, `newest_wins` or `append_only`.
     default_conflict_policy: str | None = None
-    # How proposals (`memory.set proposed=true`) are decided; the manual default when unset.
+    # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
+    # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
+    # (0 = never), and no policy accepts one; the manual default when unset.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.
