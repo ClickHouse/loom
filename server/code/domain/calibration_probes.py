@@ -4,7 +4,8 @@ A documented function is a query and its answer that the repository already wrot
 the first paragraph of its doc comment says what the unit does, the way a question
 about it would. `code.calibrate` embeds each such query against its unit (with the
 doc comment taken out, so the answer does not contain the question) and against a
-unit from another part of the namespace. The thresholds then follow the repository's
+unit from another part of the namespace as it is indexed, doc comment included, since a
+wrong hit in a search carries its doc comment too. The thresholds then follow the repository's
 own language and vocabulary instead of a fixed corpus.
 """
 
@@ -15,8 +16,6 @@ import random
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-
-from server.code.domain.index.test_gate import is_test_path
 
 # not a setting: a paragraph shorter than this names the unit, it does not describe it
 _MIN_QUERY_WORDS = 4
@@ -121,15 +120,13 @@ def _seed(namespace: str) -> int:
 
 
 def sample_probes(namespace: str, units: list[Unit], pool: list[Unit], *, size: int) -> Probes:
-    """At most `size` query/positive pairs from the documented, non-test `units`, drawn
+    """At most `size` query/positive pairs from the documented `units`, drawn
     round-robin across strata so no one directory or language dominates, and for each
     query one distractor from `pool` in another stratum (another file when the
     namespace has one stratum)."""
     rng = random.Random(_seed(namespace))
     by_stratum: dict[tuple[str, str], list[tuple[Unit, str]]] = {}
     for unit in units:
-        if is_test_path(unit.path):
-            continue
         if query := probe_query(unit.doc_comment, unit.name):
             by_stratum.setdefault(stratum(unit.path), []).append((unit, query))
     keys = sorted(by_stratum)

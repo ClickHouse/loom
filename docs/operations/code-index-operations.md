@@ -406,8 +406,9 @@ Then:
   `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image) instead;
   `probe_source` in the reply says which. The abstain threshold is capped at the
   probes' 10th-percentile query-to-function cosine: functions of one repository share
-  its vocabulary, so an unrelated one scores close to the right one, and the distractor
-  percentile alone would abstain on many right answers. The cap is skipped when the
+  its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
+  close to the right one read without it, and the distractor percentile alone would
+  abstain on many right answers. The cap is skipped when the
   distractors' 90th percentile reaches the probes' 75th. That percentile is over the
   probe pairs and does not bound abstention for unsampled functions or a query whose
   correct hit never enters the candidate set. Run it for every code namespace, and again
