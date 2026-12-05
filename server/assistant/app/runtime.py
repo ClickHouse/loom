@@ -219,10 +219,15 @@ async def _gate_role(auth: AuthInfo, org: str, namespace: str) -> str:
     """The highest role the gate gives the caller here, from the cached grant maps the
     listings use: viewer already passed; `unknown` when a check was refused because a
     read it needed failed, not for the role."""
+    from server.core.errors import BackendUnavailableError
+
     gate = CachedGate(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
-        if await gate.admits(namespace, role):
-            return role.name.lower()
+        try:
+            if await gate.admits(namespace, role):
+                return role.name.lower()
+        except BackendUnavailableError:  # the repository registry, unread: a 503 to the gate
+            return "unknown"
         if fail_closed.unreadable():
             return "unknown"
     return "viewer"
