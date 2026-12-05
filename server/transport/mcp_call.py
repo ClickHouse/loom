@@ -197,15 +197,16 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
     from server.auth.fanout import resolve_fanout
 
     try:
-        fanout = await resolve_fanout(present(arguments.get("org")) or "")
+        fanout = await resolve_fanout(str(arguments.get("org") or ""))
     except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
-        log.warning("loom_search namespace resolution failed (non-fatal): %s", log_value(e))
+        log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
         return
     # The home is chosen from every namespace of the caller, before the cap.
     accessible = list(fanout.namespaces)
     if accessible:
+        subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
         arguments["namespace"] = home_namespace(
-            accessible, _subject(auth), str(arguments.get("namespace") or "")
+            accessible, subject, str(arguments.get("namespace") or "")
         )
 
 
@@ -351,7 +352,7 @@ async def _call_tool(
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (WrongCellError, LoomValidationError) as e:
         # The caller's to fix, as the gate answers it (a search's fan-out in another
-        # org, `_address_home`, ledgered it).
+        # org, `_address_away`, ledgered it).
         return _ok(req_id, refusal_result(e))
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
