@@ -565,17 +565,45 @@ async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[st
 
 
 async def receipted_items(
-    ch: Any, org: str, ns: str, run_id: str, reported: list[str]
+    ch: Any,
+    org: str,
+    ns: str,
+    run_id: str,
+    reported: list[str],
+    *,
+    session: tuple[str, datetime, datetime] | None = None,
 ) -> tuple[list[Served], bool]:
     """The items the run's receipts name in the namespace, the reported ones first, then
     last served first, each with its highest recorded (hash, version) pairs; and whether
     the answer is cut (more than DERIVED_LIMIT items, or more than RECEIPT_PAIRS pairs of
-    one)."""
+    one). `session` is the run of the session the run was opened in, with the run's
+    start and its close: the receipts under that label stamped between the two are the
+    run's too."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The pairs are sorted
     # before they are cut, or which of them survive would differ between two calls.
-    # No time bound: a read can carry the run's id before its row is written and after
-    # it closes.
+    # No time bound on the run's own label: a read can carry the run's id before its row
+    # is written and after it closes.
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": ns,
+        "rid": run_id,
+        "reported": reported,
+        "memory": MEMORY,
+        "pairs": RECEIPT_PAIRS + 1,
+        "lim": DERIVED_LIMIT + 1,
+    }
+    labels = "run_id = {rid:String}"
+    if session:
+        # A session's label is on every read of the session, so only those made while
+        # the run was open are the run's. `ts` is a whole second: the window starts at
+        # the second the run opened in. One statement reads both labels, and its `IN` is
+        # the condition the bloom filter prunes by.
+        labels = (
+            "run_id IN ({rid:String}, {session:String}) AND (run_id = {rid:String} OR (ts >="
+            " toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}))"
+        )
+        params["session"], params["opened"], params["closed"] = session
     # A run id on a read is client input and the aggregate grows with the receipts that
     # carry it, so the read is the caller's to shape: a cap refuses it and says why.
     with caller_shaped("one run id for each run"):
@@ -587,21 +615,13 @@ async def receipted_items(
                        1, {pairs:UInt32}
                    ) AS seen
             FROM loom.read_receipts
-            WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
+            WHERE org = {org:String} AND namespace = {ns:String} AND {labels}
             GROUP BY kind, item_key
             ORDER BY (kind = {memory:String} AND has({reported:Array(String)}, item_key)) DESC,
                      last_served DESC, kind, item_key
             LIMIT {lim:UInt32}
-            """,
-            params={
-                "org": org,
-                "ns": ns,
-                "rid": run_id,
-                "reported": reported,
-                "memory": MEMORY,
-                "pairs": RECEIPT_PAIRS + 1,
-                "lim": DERIVED_LIMIT + 1,
-            },
+            """.replace("{labels}", labels),
+            params=params,
         )
     cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
     served = [

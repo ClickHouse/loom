@@ -942,8 +942,10 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.fetch_run(ch, ORG, NS, "r1", version=1)
     await runs.last_request_at(ch, ORG, "r1", _DT)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
-    # run.reliance's handler stops at a missing run row, so its read is driven here.
+    # run.reliance's handler stops at a missing run row, so its read is driven here: by
+    # the run's own label, and with the label of the session the run was opened in.
     await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], session=("mcp-" + "0" * 40, _DT, _DT))
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)

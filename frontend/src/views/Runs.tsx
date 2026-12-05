@@ -1186,7 +1186,7 @@ export function Runs() {
               }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
-          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} />}
+          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} metadata={open.metadata} />}
           {replayed?.user_request && (
             <Section title="User request">
               <div className="text-sm whitespace-pre-wrap">{replayed.user_request}</div>
