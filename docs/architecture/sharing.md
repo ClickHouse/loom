@@ -234,7 +234,8 @@ the invitation is still made, and its link is the inviter's to pass on.
 
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
-token accepts: a service account, a grant principal or a token of another org is refused.
+token accepts: a service account, a grant principal, a trusted caller acting for someone
+(the person opens the link signed in themselves) or a token of another org is refused.
 A namespace-scoped token (one with `ns_roles`) is answered 400 `IDENTITY_INCOMPLETE` at
 the gate, as for every op that checks no namespace role there: the person accepts signed
 in, or with a token that carries no namespace roles. Under a lease per invitation

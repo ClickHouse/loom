@@ -102,7 +102,8 @@ def _maker() -> str:
 def _inviter(maker: str) -> str:
     """The maker as the email names them: a person's handle, else "" for a service
     account acting as itself or an end user's `user:<id>`, who name nobody the reader
-    knows. A delegated or on-behalf token's subject is the person, not the bearer."""
+    knows. A delegated token's creator, or the subject an on-behalf request acts for, is
+    a person."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -299,15 +300,21 @@ async def handle_grants_cancel_invite(input: GrantsCancelInviteInput) -> GrantsC
 
 
 def _accepter(org: str) -> str:
-    """The signed-in person accepting: a service account, a principal or a token of
-    another org is refused."""
+    """The signed-in person accepting: a service account, a principal, a trusted caller
+    acting for someone or a token of another org is refused."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None or not auth.subject:
         raise ValidationError("sign in to accept an invitation")
     subject = str(auth.subject)
-    if auth.is_service_account or not has_aliases(subject) or is_reserved_subject(subject):
+    if (
+        auth.is_service_account
+        # An on-behalf request carries its bearer's flag, not the person's: refused either way.
+        or auth.impersonated_by
+        or not has_aliases(subject)
+        or is_reserved_subject(subject)
+    ):
         raise ValidationError("an invitation is accepted by a person, signed in as themselves")
     if auth.org != org:
         raise ValidationError(f"this invitation is to {org}: sign in to {org} to accept it")

@@ -827,20 +827,23 @@ async def test_an_expired_or_cancelled_link_admits_nobody(world: World) -> None:
 
 
 @pytest.mark.parametrize(
-    ("subject", "org", "service", "words"),
+    ("subject", "org", "service", "via", "words"),
     [
-        ("sa:bot", "o", True, "a person"),
-        ("bot", "o", True, "a person"),  # a service account's token, its subject unprefixed
-        ("group:eng", "o", False, "a person"),
-        ("robin", "other", False, "sign in to o"),
+        ("sa:bot", "o", True, "", "a person"),
+        ("bot", "o", True, "", "a person"),  # a service account's token, its subject unprefixed
+        ("group:eng", "o", False, "", "a person"),
+        ("robin", "other", False, "", "sign in to o"),
+        # A trusted caller acting for robin, whatever its own token: robin signs in himself.
+        ("robin", "o", False, "gateway", "a person"),
+        ("robin", "o", True, "gateway", "a person"),
     ],
 )
 @pytest.mark.asyncio
 async def test_only_a_person_of_the_org_accepts(
-    world: World, subject: str, org: str, service: bool, words: str
+    world: World, subject: str, org: str, service: bool, via: str, words: str
 ) -> None:
     secret = secret_of((await invite("robin@example.com")).link_path)
-    signed_in(subject, org=org, service=service)
+    signed_in(subject, org=org, service=service, impersonated_by=via)
     with pytest.raises(ValidationError, match=words):
         await accept(secret)
     assert world.invites[domain.invite_id(secret)].state == "open"
@@ -869,6 +872,13 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
         ("admin-ann", False, "", "", "admin-ann"),
         ("sa:ann-7f3a2b", True, "admin-ann", "", "admin-ann"),  # a delegated token: its creator
         ("admin-ann", True, "", "gateway", "admin-ann"),  # a trusted caller on her behalf
+        (
+            "bob",
+            True,
+            "admin-ann",
+            "gateway",
+            "admin-ann",
+        ),  # a delegated trusted caller: its creator
         ("ci-bot", True, "", "", ""),  # a service account acting as itself, prefix or not
         ("sa:bot-7f3a2b", True, "", "", ""),
         ("user:42", False, "", "", ""),
