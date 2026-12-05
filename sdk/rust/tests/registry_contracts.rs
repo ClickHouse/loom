@@ -4068,6 +4068,62 @@ fn knowledge_query() {
     );
 }
 #[test]
+fn knowledge_source_worker_claim() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerClaimInput =
+        serde_json::from_str("{\"org\":\"sample\",\"readers\":[],\"profile_digests\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerClaimOutput =
+        serde_json::from_str("{\"status\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["retry_after_s"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.claim:retry_after_s"
+    );
+    assert_eq!(
+        encoded["claim"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker.claim:claim"
+    );
+    assert_eq!(
+        encoded["turn_ends_in_s"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.claim:turn_ends_in_s"
+    );
+    assert_eq!(
+        encoded["source"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker.claim:source"
+    );
+    assert_eq!(
+        encoded["attention"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker.claim:attention"
+    );
+}
+#[test]
+fn knowledge_source_worker_commit() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerCommitInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"claim\":\"sample\",\"seq\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerCommitOutput =
+        serde_json::from_str("{\"status\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_due_s"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.commit:next_due_s"
+    );
+    assert_eq!(
+        encoded["source_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker.commit:source_id"
+    );
+}
+#[test]
 fn knowledge_source_list() {
     let value: clickhouse_loom::KnowledgeSourceListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -4158,7 +4214,7 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:created_at"
     );
-    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
+    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
     assert_eq!(
         encoded["documents"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -4183,6 +4239,11 @@ fn knowledge_source_inspect() {
         encoded["managed_by"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:managed_by"
+    );
+    assert_eq!(
+        encoded["max_documents"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.inspect:max_documents"
     );
     assert_eq!(
         encoded["worker"],
@@ -9671,6 +9732,11 @@ fn code_test_gate() {
         encoded["tests_total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.test_gate:tests_total"
+    );
+    assert_eq!(
+        encoded["must_run_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.test_gate:must_run_total"
     );
     assert_eq!(
         encoded["tests_unnamed"],

@@ -35,8 +35,12 @@ class MemoryProposalsInput(BaseModel):
     # `ready` keeps only proposals with enough passes for a person to review
     # (`accept`) or at the fail limit (`reject`); "" lists every proposal.
     only: Literal["", "ready"] = ""
-    # At most this many proposals returned, newest first.
+    # At most this many proposals returned, from the end `order` names.
     limit: int = Field(default=50, ge=1, le=500)
+    # Which end of the queue is listed first, by when each proposal was first written:
+    # `newest` (the default) or `oldest`, the proposals that waited longest. Past the scan
+    # cap the listing reads that end only. `count_only` counts the same rows either way.
+    order: Literal["newest", "oldest"] = "newest"
     # Answer `total`, the exact number of pending proposals that match prefix, tags and
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
     # default off.
@@ -93,7 +97,8 @@ class MemoryProposal(BaseModel):
 
 
 class MemoryProposalsOutput(BaseModel):
-    # The proposals in scope, newest first, with graded counts and `ready`.
+    # The proposals in scope, in the asked `order` (newest first by default), with graded
+    # counts and `ready`.
     proposals: list[MemoryProposal] = Field(default_factory=list)
     # Proposals in scope before `only` and `limit`, up to the scan cap; exact with
     # `count_only`.

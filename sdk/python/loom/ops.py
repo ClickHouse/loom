@@ -210,6 +210,8 @@ OpName = Literal[
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker.claim",
+    "knowledge.source.worker.commit",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
@@ -618,6 +620,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker.claim",
+    "knowledge.source.worker.commit",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
@@ -2904,6 +2908,30 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         60000,
+        True,
+        False,
+    ),
+    "knowledge.source.worker.claim": OpSpec(
+        "knowledge.source.worker.claim",
+        "KnowledgeSourceWorkerClaimInput",
+        "KnowledgeSourceWorkerClaimBody",
+        "KnowledgeSourceWorkerClaimOutput",
+        False,
+        "writer",
+        "experimental",
+        800,
+        False,
+        False,
+    ),
+    "knowledge.source.worker.commit": OpSpec(
+        "knowledge.source.worker.commit",
+        "KnowledgeSourceWorkerCommitInput",
+        "KnowledgeSourceWorkerCommitBody",
+        "KnowledgeSourceWorkerCommitOutput",
+        False,
+        "writer",
+        "experimental",
+        1000,
         True,
         False,
     ),
@@ -8537,6 +8565,7 @@ class CodeTestGateOutput(TypedDict, total=False):
     touched_symbols: NotRequired[list[dict[str, Any]]]
     obligations: NotRequired[bool]
     tests_total: NotRequired[int]
+    must_run_total: NotRequired[int]
     tests_unnamed: NotRequired[int]
     untested_total: NotRequired[int]
     unlinked_total: NotRequired[int]
@@ -12717,6 +12746,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
+    max_documents: NotRequired[int]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -12726,6 +12756,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     requested_at: NotRequired[str]
     last_synced_at: NotRequired[str]
     status: NotRequired[str]
+    reason: NotRequired[str]
+    verified_at: NotRequired[str]
+    next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -12802,6 +12835,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
+    max_documents: NotRequired[int]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -13057,6 +13091,110 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     probe: NotRequired["KnowledgeSourceProbe"]
+
+
+class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
+    "Ask for one turn of one document source assigned to the calling worker subject."
+
+    org: Required[str]
+    readers: Required[list[str]]
+    profile_digests: Required[list[str]]
+
+
+class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
+    "Ask for one turn of one document source assigned to the calling worker subject."
+
+    org: NotRequired[str]
+    readers: Required[list[str]]
+    profile_digests: Required[list[str]]
+
+
+class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
+    status: Required[str]
+    retry_after_s: NotRequired[int]
+    claim: NotRequired[str]
+    turn_ends_in_s: NotRequired[int]
+    source: NotRequired[Optional["KnowledgeSourceWorkerTurn"]]
+    attention: NotRequired[list["KnowledgeSourceWorkerAttention"]]
+
+
+class KnowledgeSourceWorkerTurn(TypedDict, total=False):
+    "The source a claimed turn syncs, as its assignment registered it."
+
+    namespace: Required[str]
+    name: Required[str]
+    source_id: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: Required[bool]
+    items: NotRequired[list["KnowledgeSourceWorkerItem"]]
+    full: Required[bool]
+    checkpoint: NotRequired[str]
+    remaining_documents: NotRequired[int]
+
+
+class KnowledgeSourceWorkerItem(TypedDict, total=False):
+    id: Required[str]
+
+
+class KnowledgeSourceWorkerAttention(TypedDict, total=False):
+    "A source assigned to the caller that no turn starts on until a person acts."
+
+    namespace: Required[str]
+    name: Required[str]
+    status: Required[str]
+    reason: NotRequired[str]
+
+
+class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
+    "Record a claimed turn's progress, and with `done` its outcome, which ends the"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    seq: Required[int]
+    checkpoint: NotRequired[str]
+    counts: NotRequired["KnowledgeSourceWorkerCounts"]
+    done: NotRequired[bool]
+    listing: NotRequired[Literal["complete", "partial"]]
+    error: NotRequired[str]
+
+
+class KnowledgeSourceWorkerCounts(TypedDict, total=False):
+    "What a turn did so far, in documents."
+
+    listed: NotRequired[int]
+    uploaded: NotRequired[int]
+    unchanged: NotRequired[int]
+    too_large: NotRequired[int]
+    failed: NotRequired[int]
+    over_cap: NotRequired[int]
+    over_budget: NotRequired[int]
+
+
+class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
+    "Record a claimed turn's progress, and with `done` its outcome, which ends the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    seq: Required[int]
+    checkpoint: NotRequired[str]
+    counts: NotRequired["KnowledgeSourceWorkerCounts"]
+    done: NotRequired[bool]
+    listing: NotRequired[Literal["complete", "partial"]]
+    error: NotRequired[str]
+
+
+class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
+    status: Required[str]
+    next_due_s: NotRequired[int]
+    source_id: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
@@ -16501,6 +16639,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    order: NotRequired[Literal["newest", "oldest"]]
     count_only: NotRequired[bool]
 
 
@@ -16512,6 +16651,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    order: NotRequired[Literal["newest", "oldest"]]
     count_only: NotRequired[bool]
 
 

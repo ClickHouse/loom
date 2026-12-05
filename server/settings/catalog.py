@@ -2343,6 +2343,9 @@ class ExtractionSettings(BaseModel):
     # Namespaces replayed concurrently per pass; batches inside one namespace
     # stay serial in session-date order. At least 1: none would hang the pass.
     extraction_queue_namespace_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Cache lifetime a replay asks for its system prompt, on the `anthropic` provider only: `1h`
+    # (a write costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x).
+    extraction_queue_prompt_cache_ttl: Annotated[Literal["1h", "5m"], LIVE] = "1h"
     # --- operator extraction policy ---
     # Most namespaces of one org that may hold their own extraction policy;
     # `extraction_policy.set` with scope `namespace` refuses one more.
@@ -6719,6 +6722,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
+    # The caller's rows and states in two reads; then, for each due source until one
+    # starts a turn, the retirement read, a lease attempt, the state read under the
+    # lease, and a release when that read shows the source is no longer due.
+    "knowledge.source.worker.claim": 800,
+    # Up to 5 s once for the namespace's lease, three reads, one insert and a release.
+    "knowledge.source.worker.commit": 1000,
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,

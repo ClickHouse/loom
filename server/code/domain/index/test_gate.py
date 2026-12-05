@@ -19,16 +19,25 @@ strongest kind, so a kind about the definition comes before a kind about the fil
 row then names the test and the definition it links to, and a row named after an edited
 module says so in `named_for` whatever its kind.
 
-A chain of two or more calls, a test-map row and a neighbour are leads, not links: a base
-class every test reaches through its subclasses, a suite that calls every function of a
-directory, a file half the suite calls into. At most `SHORT_LIST` leads are named, the
-strongest first, beside every row of another kind, and `tests_unnamed` counts the rest.
-Test-map rows are ranked by what ties the test to the edited file (`_map_class`): a
-co-change, then a name, then a coverage run alone, so a suite every function's file maps to
-falls behind the tests that name the file. The cut never falls between neighbours the
-order cannot tell apart: seven files that each call one definition of the file name none.
-A chain links a test to a touched definition, so chains of one strength are cut by path: a
-change a chain links a test to always names one.
+A call-chain row whose file holds no test that uses a touched definition, itself or through
+a helper (a chain of two or more calls, a call of the function a touched nested function is
+defined in, an override or a subclass), a test-map row and a neighbour are leads, not links:
+a base class every test reaches through its subclasses, a test double, a suite that calls
+every function of a directory, a file half the suite calls into. The file named after an
+edited module is never one. A test file (`is_test_path`: a test directory or a test-named
+file) is read as a test, except a definition other tests call or take as a fixture: such a
+helper (a `conftest.py` fixture, a builder) is support, and a file whose only use of the
+change is a helper is a lead (`use_nodes`). No path tells a helper from a test, so a helper
+whose callers the walk does not read (at its last hop, or past a hop's row limit) reads as a
+test, and a test another test calls as a helper. A row that is neither a lead nor a stem
+partner, or that is the named file, says `must_run`: those rows come first and are the tests
+to run first. At most `SHORT_LIST` leads are named, the strongest first, beside every row of
+another kind, and `tests_unnamed` counts the rest. Test-map rows are ranked by what ties the
+test to the edited file (`_map_class`): a co-change, then a name, then a coverage run alone,
+so a suite every function's file maps to falls behind the tests that name the file. The cut
+never falls between neighbours the order cannot tell apart: seven files that each call one
+definition of the file name none. A chain links a test to a touched definition, so chains of
+one strength are cut by path: a change a chain links a test to always names one.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
 fixtures, string dispatch and public entry points the graph holds no edge for. So only a
@@ -89,8 +98,8 @@ TEST_PATH_PATTERN = f"(?:{_TEST_DIR_RE.pattern}|{_TEST_FILE_RE.pattern})"
 
 
 def is_test_path(path: str) -> bool:
-    """A path the repository's conventions mark as a test: a tests/ or spec/
-    directory, or a test-named file. Fixture and data files under tests/
+    """A path the repository's conventions mark as a test: a test directory such as
+    tests/, test/ or spec/, or a test-named file. Fixture and data files under tests/
     count too — a changed fixture is still something to re-run against."""
     p = (path or "").strip().lstrip("./")
     if not p:
@@ -190,8 +199,9 @@ class GateInputs:
     changed_paths: list[str]
     # definitions the change touches: {symbol_id, qualified_name, path, start_line}
     touched: list[dict[str, Any]]
-    # reverse-edge reach: {symbol_id: {qualified_name, path, hop, roots, [via]}} where
-    # roots is the touched symbol_ids this node reaches
+    # reverse-edge reach: {symbol_id: {qualified_name, path, hop, roots, [via], [call_hop,
+    # call_via], [direct], [callees]}} where roots is the touched symbol_ids this node
+    # reaches (`test_links.Links.impacted`)
     impacted: dict[str, dict[str, Any]]
     # code_test_map rows for the change's source paths
     test_map: list[dict[str, Any]]
@@ -216,6 +226,8 @@ class Gate:
     untested: list[dict[str, Any]] = field(default_factory=list)
     unlinked: list[dict[str, Any]] = field(default_factory=list)
     tests_total: int = 0
+    # rows of `tests` before the limit that say `must_run`
+    must_run_total: int = 0
     # leads left out of `tests` by the cut at `SHORT_LIST`, a lower bound limited to
     # the candidate rows read
     tests_unnamed: int = 0
@@ -247,33 +259,66 @@ def link_state(run: dict[str, Any] | None, linked: bool) -> str:
 def static_test_files(
     impacted: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], set[str]]:
-    """(per test file a call chain reaches the change from: its nearest test node, the
-    touched symbol ids its tests link to and how many of its tests do; the touched symbol
-    ids any test links to)."""
+    """(per test file a call chain reaches the change from: its surest test node, whether
+    that node uses the change (`uses`, `use_nodes`), the touched symbol ids its tests link
+    to and how many of its definitions the walk reaches; the touched symbol ids any test
+    links to)."""
     files: dict[str, dict[str, Any]] = {}
     linked: set[str] = set()
-    # Nearest hop first; within a hop the walk's own order stands (the surest edge first),
-    # so the test a file's row names is the one the index is surest of.
+    uses = use_nodes(impacted)
+    # A test that uses the change (`use_nodes`) first, then the nearest hop; within that
+    # the walk's own order stands (the surest edge first), so the test a file's row names
+    # is the one the index is surest of.
     nodes = sorted(
-        (v for v in impacted.values() if is_test_path(str(v.get("path") or ""))),
-        key=lambda v: int(v.get("hop") or 0),
+        ((s, v) for s, v in impacted.items() if is_test_path(str(v.get("path") or ""))),
+        key=lambda kv: (kv[0] not in uses, int(kv[1].get("hop") or 0)),
     )
-    for v in nodes:
+    for s, v in nodes:
         roots = set(v.get("roots") or ())
         linked |= roots
-        f = files.setdefault(str(v["path"]), {"node": v, "roots": set(), "callers": 0})
+        f = files.setdefault(
+            str(v["path"]), {"node": v, "uses": s in uses, "roots": set(), "callers": 0}
+        )
         f["roots"] |= roots
         f["callers"] += 1
     return [{"path": p, **f} for p, f in files.items()], linked
 
 
-def _is_lead(row: dict[str, Any]) -> bool:
-    """Whether a row is a lead and not a link: a neighbour or a test-map row, which are
-    about the file, or a chain of two or more calls, which reaches a touched definition
-    through another one."""
+def use_nodes(impacted: dict[str, dict[str, Any]]) -> set[str]:
+    """The walk's nodes in test files (`is_test_path`) that use a touched definition and
+    are no helper. A test node uses one when it is `direct`, or calls or takes as a fixture
+    (`callees`) another test node that does; a node of a source file passes nothing on. A
+    node that uses one and that another test node calls is a helper, support code rather
+    than a test. Settled over the whole walk, so the order edges were read in is moot."""
+    tests = {s: v for s, v in impacted.items() if is_test_path(str(v.get("path") or ""))}
+    uses = {s for s, v in tests.items() if v.get("direct")}
+    grew = True
+    while grew:
+        found = {
+            s for s, v in tests.items() if s not in uses and uses & set(v.get("callees") or ())
+        }
+        uses |= found
+        grew = bool(found)
+    helpers = {c for s in uses for c in tests[s].get("callees") or () if c in uses}
+    return uses - helpers
+
+
+def _is_lead(row: dict[str, Any], uses: set[str]) -> bool:
+    """Whether a row is a lead (the module docstring says why): a neighbour, a test-map
+    row, or a `static_call` row outside `uses`; never the named file."""
+    if "named_for" in row:
+        return False
     return row["why"] in (FILE_NEIGHBOR, TEST_MAP) or (
-        row["why"] == STATIC_CALL and int(row.get("hop") or 0) > 1
+        row["why"] == STATIC_CALL and row["test_path"] not in uses
     )
+
+
+def _must_run(row: dict[str, Any], uses: set[str]) -> bool:
+    """Whether a row's test is tied to the change itself: not a lead, and not a stem
+    partner (tied by a file name alone) unless it is the file named after an edited
+    module. A lead may be cut at `SHORT_LIST`; a row that says `must_run` never is, and
+    the order puts every such row first."""
+    return not _is_lead(row, uses) and (row["why"] != STEM_PARTNER or "named_for" in row)
 
 
 # What ties a test-map row's test to the edited file, the surest first: the two changed
@@ -282,9 +327,10 @@ def _is_lead(row: dict[str, Any]) -> bool:
 # executing a touched definition is a `coverage` row of its own, so a run left here
 # executed some line of the file, as a suite that calls every function does for every one.
 _COCHANGE, _NAMED, _RUN_ONLY = 0, 1, 2
-# A test-map row of a test changed together with the file stands among the call chains,
-# after a direct one and ahead of a chain through another definition: merged PRs that
-# changed both are surer evidence than a path the graph walks to reach it.
+# A test-map row of a test changed together with the file stands among the call chains, a
+# lead after every row that is none and the one-hop leads, and ahead of a lead chain of two
+# or more calls: merged PRs that changed both are surer evidence than a longer path the
+# graph walks to reach it.
 _COCHANGE_HOP = 1.5
 
 
@@ -294,6 +340,22 @@ def _map_class(methods: list[str] | None) -> int:
     if "pr_cooccurrence" in found:
         return _COCHANGE
     return _RUN_ONLY if found and found <= {"coverage"} else _NAMED
+
+
+def _chain(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """(the test a call chain names in a `static_test_files` file and how far it is, the
+    row's fields)."""
+    v, hop = f["node"], int(f["node"].get("hop") or 0)
+    # a chain of calls names its own end, which a later edge can make surer than the first
+    # edge's; a test that uses the change itself reaches no enclosing function
+    end = str((v.get("call_via") if "call_hop" in v else v.get("via")) or "")
+    if v.get("direct") and end == "enclosing":
+        end = ""
+    via = {"via": end} if end else {}
+    return (
+        f"{v.get('qualified_name', '')} reaches the change in {hop} hop(s)",
+        {"hop": hop, "callers": int(f["callers"]), **via},
+    )
 
 
 def _test_rows(
@@ -324,15 +386,7 @@ def _test_rows(
             add(p, CHANGED_TEST, evidence="in the diff")
     static, linked = static_test_files(inp.impacted)
     chains = {f["path"]: f for f in static}
-
-    def chain(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        """(the test a call chain names in the file and how far it is, the row's fields)."""
-        v, hop = f["node"], int(f["node"].get("hop") or 0)
-        via = {"via": str(v["via"])} if v.get("via") else {}
-        return (
-            f"{v.get('qualified_name', '')} reaches the change in {hop} hop(s)",
-            {"hop": hop, "callers": int(f["callers"]), **via},
-        )
+    uses = {str(f["path"]) for f in static if f["uses"]}  # their rows are no leads
 
     # 2. tests a coverage run measured executing a touched definition. A file a call chain
     # links too keeps the chain's test name, `hop` and `callers`.
@@ -340,7 +394,7 @@ def _test_rows(
         tp, roots = str(c.get("test_path") or ""), set(c.get("roots") or ())
         links = _links_to(roots, names)
         evidence = f"a coverage run measured it executing {', '.join(links[:3])}"
-        named, fields = chain(chains[tp]) if tp in chains else ("", {})
+        named, fields = _chain(chains[tp]) if tp in chains else ("", {})
         added = add(
             tp,
             COVERAGE,
@@ -353,7 +407,7 @@ def _test_rows(
             rank[tp] = (len(roots), int(fields.get("callers") or 0))
     # 3. tests a call chain reaches a touched definition from
     for f in static:
-        named, fields = chain(f)
+        named, fields = _chain(f)
         if add(
             f["path"], STATIC_CALL, evidence=named, links_to=_links_to(f["roots"], names), **fields
         ):
@@ -387,7 +441,7 @@ def _test_rows(
     # 7. tests that call other definitions of the edited files, while the list is short:
     # about the file, not about any touched definition. Beside a stronger row they fill
     # the list; with nothing but leads every one is a candidate for the cut below.
-    only_leads = all(_is_lead(r) for r in rows.values())
+    only_leads = all(_is_lead(r, uses) for r in rows.values())
     for n in inp.neighbors if len(rows) < SHORT_LIST else ():
         if not only_leads and len(rows) >= SHORT_LIST:
             break
@@ -399,9 +453,11 @@ def _test_rows(
             callees=callees,
         )
 
-    order = partial(_row_order, rank=rank, map_class=map_class)
+    order = partial(_row_order, rank=rank, map_class=map_class, uses=uses)
     ordered = sorted(rows.values(), key=order)
-    leads = [r for r in ordered if _is_lead(r)]
+    for r in ordered:
+        r["must_run"] = _must_run(r, uses)
+    leads = [r for r in ordered if _is_lead(r, uses)]
     if len(leads) <= SHORT_LIST:
         return ordered, linked, 0
     # More than a short list of leads: the strongest are named beside every other row. A
@@ -411,25 +467,31 @@ def _test_rows(
     shown = {
         id(r) for r in leads[:SHORT_LIST] if r["why"] != FILE_NEIGHBOR or order(r)[:-1] != tied
     }
-    kept = [r for r in ordered if not _is_lead(r) or id(r) in shown]
+    kept = [r for r in ordered if not _is_lead(r, uses) or id(r) in shown]
     return kept, linked, len(ordered) - len(kept)
 
 
 def _row_order(
-    r: dict[str, Any], *, rank: dict[str, tuple[int, int]], map_class: dict[str, int]
+    r: dict[str, Any],
+    *,
+    rank: dict[str, tuple[int, int]],
+    map_class: dict[str, int],
+    uses: set[str],
 ) -> tuple[Any, ...]:
     """A row named after an edited module stands at `_NAMED_ORDER` unless its kind is
-    stronger, and a co-change test-map row at `_COCHANGE_HOP` among the call chains.
-    Within a kind: a file a call chain names a test in, the nearest hop first, then the
-    file that links to more of the touched definitions (`rank`), then the one with more
-    tests doing so (a module's own test file calls it from many tests, a bystander from
-    one), then the surer test-map class, then the more specific map row: the file whose
-    tests run lines few other tests reach. The path only makes the order total."""
+    stronger, and a co-change test-map row at `_COCHANGE_HOP` among the call chains. Within
+    a kind a row that is not a lead comes first, so every `must_run` row stands before every
+    lead; then a file a call chain names a test in, the nearest hop first, then the file
+    that links to more of the touched definitions (`rank`), then the one with more tests
+    doing so (a module's own test file calls it from many tests, a bystander from one), then
+    the surer test-map class, then the more specific map row: the file whose tests run lines
+    few other tests reach. The path only makes the order total."""
     cochange = r["why"] == TEST_MAP and map_class.get(r["test_path"]) == _COCHANGE
     kind = _ORDER[STATIC_CALL] if cochange else _ORDER[r["why"]]
     hop = _COCHANGE_HOP if cochange else r.get("hop")
     return (
         min(kind, _NAMED_ORDER) if "named_for" in r else kind,
+        _is_lead(r, uses),
         hop is None,
         float(hop or 0),
         -rank.get(r["test_path"], (0, 0))[0],
@@ -480,6 +542,7 @@ def build_gate(inp: GateInputs) -> Gate:
         untested=untested[:lim],
         unlinked=unlinked[:lim],
         tests_total=len(ordered),
+        must_run_total=sum(1 for r in ordered if r["must_run"]),
         tests_unnamed=unnamed,
         untested_total=len(untested),
         unlinked_total=len(unlinked),

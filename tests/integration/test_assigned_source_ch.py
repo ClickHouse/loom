@@ -70,9 +70,11 @@ async def test_an_assigned_row_reads_back_with_every_column(worker_source_org: A
         await sources.insert_assigned_source(row)
         got = await sources.get_source(org, HOME, "notes")
         assert got is not None
-        # Every field the registry stores, as written; the stamps are the store's.
+        # Every field the registry stores, as written; the stamps and the row's version
+        # are the store's.
+        assert got.version > 0
         for field in dataclasses.fields(domain.KnowledgeSource):
-            if field.name not in ("created_at", "updated_at"):
+            if field.name not in ("created_at", "updated_at", "version"):
                 assert getattr(got, field.name) == getattr(row, field.name), field.name
         assert got.created_at is not None and got.updated_at is not None
         assert domain.is_assigned(got)
@@ -238,7 +240,6 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
     named = {**at, "name": "notes"}
     for native, extra in (
         ("knowledge.source.check", {}),
-        ("knowledge.source.sync_now", {}),
         ("knowledge.source.update", {"add_items": [{"type": "page", "id": "a" * 32}]}),
     ):
         answer = _post(control_plane_url, host, native, {**named, **extra})

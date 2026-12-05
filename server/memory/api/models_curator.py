@@ -46,7 +46,8 @@ class CuratorProposals(BaseModel):
     # Proposals accepted or rejected in the last 7 days.
     decided_7d: int = 0
     # True when `pending` is over the most proposals memory.proposals reads for one
-    # listing (`memory_proposals_scan_cap`): the listing shows the newest of them.
+    # listing (`memory_proposals_scan_cap`): the listing shows the newest of them, or the
+    # oldest with `order="oldest"`.
     over_scan_cap: bool = False
     # Pending proposals with a model opinion on their current content: what the
     # `opinions` section lists when it is asked for without `memory_ids` and `limit`.

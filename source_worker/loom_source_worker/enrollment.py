@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 from collections.abc import AsyncIterator
@@ -30,6 +31,7 @@ from .read_service import ReadFailure
 MAX_ENROLLMENT_TOKEN_BYTES = 8192
 # Enrollment is a rare setup step; its slots are separate from read slots.
 ENROLLMENT_CONCURRENT = 4
+_REALM_DOMAIN = b"loom-source-worker-realm-v1\0"
 
 
 class EnrollmentBinding(Wire):
@@ -72,7 +74,15 @@ class EnrollmentGrant(NamedTuple):
 class EnrollmentBackend(Protocol):
     async def enrollment(
         self, org: str, profile_digest: str, connection_id: UUID
-    ) -> ConnectionBinding: ...
+    ) -> tuple[ConnectionBinding, str | None]: ...
+
+
+def resource_space(connection: ConnectionBinding, realm: str) -> str:
+    """The digest Loom stores for a record's realm, never the realm itself. Equal realms
+    match only within one organization and profile. The profile digest and the realm
+    hold no NUL, so the fields split one way."""
+    fields = "\0".join((connection.org, connection.profile_digest, realm))
+    return hashlib.sha256(_REALM_DOMAIN + fields.encode()).hexdigest()
 
 
 def enrollment_audience(worker_id: UUID) -> str:
@@ -116,9 +126,10 @@ def verify_enrollment_grant(
 class EnrollmentService:
     """Sign a statement that the grant's connection is the current credential record.
 
-    The statement echoes the grant's binding and times; it never carries the
-    credential, the upstream endpoint or any document data. Startup refuses an
-    enrollment key that is the grant key.
+    The statement echoes the grant's binding and times, with the digest of the record's
+    resource realm when it declares one; it never carries the credential, the realm, the
+    upstream endpoint or any document data. Startup refuses an enrollment key that is
+    the grant key.
     """
 
     def __init__(
@@ -158,13 +169,16 @@ class EnrollmentService:
         binding, issued_at, expires_at = grant
         try:
             async with asyncio.timeout(expires_at - time.time()):
-                current = await self._backend.enrollment(
+                current, realm = await self._backend.enrollment(
                     binding.org, binding.profile_digest, binding.connection_id
                 )
         except TimeoutError:
             raise ReadFailure("timeout") from None
         if current != binding.connection():
             raise ReadFailure("denied")
+        attested = binding.model_dump(mode="json")
+        if realm is not None:
+            attested["resource_space"] = resource_space(current, realm)
         # Loom accepts a statement issued within its challenge window and before its own
         # clock: the grant's times are both, whatever this worker's clock reads. The
         # bounded binding keeps the statement well under Loom's 8192-character limit.
@@ -174,7 +188,7 @@ class EnrollmentService:
                 "aud": enrollment_audience(self._worker_id),
                 "iat": issued_at,
                 "exp": expires_at,
-                "binding": binding.model_dump(mode="json"),
+                "binding": attested,
             },
             self._signer,
             algorithm="EdDSA",

@@ -81,11 +81,14 @@ type State =
 type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
-  const badge = syncBadge(s.sync, s.credential_mode);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents);
   // The server shows a connected source's sync state only to its verified owner, a
-  // crawl source's only to a current operator, and a worker source's to nobody.
+  // crawl source's only to a current operator, an assigned source's to every reader of
+  // its namespace, and any other worker source's to nobody.
   const worker = isWorkerSource(s);
   const assigned = isAssignedSource(s);
+  // What an assigned source waits for, in words: its badge alone would hide the remedy.
+  const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
@@ -98,12 +101,17 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
-          {assigned ? (
+          {assigned && (
             // The account host assigned it and is the only place it is changed.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
               Synced by <NameBadge name={s.worker_subject ?? ""} quiet />. Managed by{" "}
               <NameBadge name={s.managed_by ?? ""} quiet />.
             </span>
+          )}
+          {assigned ? (
+            <TipTarget tip={badge.tip}>
+              <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
+            </TipTarget>
           ) : privateSync ? (
             <span className="text-xs text-text-muted">
               {worker
@@ -139,6 +147,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             )}
           </div>
         )}
+        {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
         )}
@@ -281,8 +290,10 @@ function ScopedSourcesList({
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
     // The server serves only removal for a worker source; the dashboard offers none. An
-    // assigned one is changed and removed where it was assigned, never here.
-    if (isWorkerSource(s)) return [];
+    // assigned one is changed and removed where it was assigned, never here: a writer of
+    // its namespace may only ask for its next turn.
+    const assigned = isAssignedSource(s);
+    if (isWorkerSource(s) && !assigned) return [];
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
@@ -300,6 +311,12 @@ function ScopedSourcesList({
         disabled: busy || reloadingItems,
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
+    if (assigned) {
+      if (closed || !(manageable || connectedManageable)) return [];
+      // A request starts no turn on a source whose access the provider withdrew.
+      const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
+      return disable([{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }]);
+    }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
     if (connected && !(connectedManageable && owned))
