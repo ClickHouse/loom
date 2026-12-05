@@ -3316,7 +3316,7 @@
           "maximum": 2592000,
           "minimum": 3600,
           "type": "integer",
-          "description": "Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it."
+          "description": "Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever opens it."
         },
         "jwt_audience": {
           "default": "loom-platform",
@@ -6955,7 +6955,7 @@
           "exclusiveMinimum": 0,
           "maximum": 30,
           "type": "number",
-          "description": "Seconds an invitation email's whole send may take; past it the email is reported not sent and the link is shown to pass on, inside the dashboard's 60 s request."
+          "description": "Seconds an invitation email's whole send may take, at most 30; past it the email is reported not sent and the link is shown to pass on, inside the dashboard's 60 s request."
         },
         "storage_authority": {
           "default": "clickhouse",

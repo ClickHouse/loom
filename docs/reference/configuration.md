@@ -140,8 +140,8 @@ Authentication, tokens and identity providers.
 | `LOOM_SELF_SIGNUP_ORG` | `str` | `'dev'` |  | Default org for self-signed tokens. |
 | `LOOM_SMTP_URL` | `str` | *(unset)* |  | The mail server invitations go through: `smtps://user:password@host:465`, or `smtp://` on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on. |
 | `LOOM_MAIL_FROM` | `str` | `''` |  | The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none. |
-| `LOOM_SMTP_TIMEOUT_SECONDS` | `float` | `10.0` |  | Seconds an invitation email's whole send may take; past it the email is reported not sent and the link is shown to pass on, inside the dashboard's 60 s request. |
-| `LOOM_INVITE_TTL_SECONDS` | `int` | `604800` |  | Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it. |
+| `LOOM_SMTP_TIMEOUT_SECONDS` | `float` | `10.0` |  | Seconds an invitation email's whole send may take, at most 30; past it the email is reported not sent and the link is shown to pass on, inside the dashboard's 60 s request. |
+| `LOOM_INVITE_TTL_SECONDS` | `int` | `604800` |  | Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever opens it. |
 | `LOOM_IDENTITY_PROVIDER` | `'' \| 'single-user' \| 'trust-network' \| 'gateway'` | `''` |  | How callers authenticate: "single-user" (no auth, one anonymous identity), "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy mints short-lived Loom JWTs with the shared HS256 secret; Loom only validates). Empty = inferred from auth_required and self_signup at boot. |
 | `LOOM_DASHBOARD_REDIRECT_URL` | `str` | `''` |  | When set, a dashboard page load redirects (302) here instead of serving the SPA (Loom behind an aggregator). Deployment-specific; never hardcode. |
 | `LOOM_TRUSTED_CALLERS` | `str` | `''` |  | Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator passing each end-user's identity under one service token). Empty disables the header. |

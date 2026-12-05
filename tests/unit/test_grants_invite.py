@@ -964,7 +964,7 @@ async def test_only_a_person_of_the_org_accepts(
 
 @pytest.mark.parametrize(("org", "role"), [("*", Role.WRITER), ("other", Role.PLATFORM_ADMIN)])
 @pytest.mark.asyncio
-async def test_a_token_that_reaches_every_org_accepts_only_in_its_own(
+async def test_an_org_wildcard_or_other_org_token_is_refused_at_accept(
     world: World, org: str, role: Role
 ) -> None:
     """An org-wildcard token and a platform admin's pass the transport's org check: the

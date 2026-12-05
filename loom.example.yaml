@@ -896,13 +896,13 @@ settings:
   # none. [restart]
   # mail_from: ""
 
-  # Seconds an invitation email's whole send may take; past it the email is reported not
-  # sent and the link is shown to pass on, inside the dashboard's 60 s request.
-  # [restart]
+  # Seconds an invitation email's whole send may take, at most 30; past it the email is
+  # reported not sent and the link is shown to pass on, inside the dashboard's 60 s
+  # request. [restart]
   # smtp_timeout_seconds: 10.0
 
-  # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.
-  # [restart]
+  # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
+  # opens it. [restart]
   # invite_ttl_seconds: 604800
 
   # How callers authenticate: "single-user" (no auth, one anonymous identity),

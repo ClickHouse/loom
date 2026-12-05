@@ -497,10 +497,11 @@ class AuthSettings(BaseModel):
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII address
     # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
-    # Seconds an invitation email's whole send may take; past it the email is reported
-    # not sent and the link is shown to pass on, inside the dashboard's 60 s request.
+    # Seconds an invitation email's whole send may take, at most 30; past it the email is
+    # reported not sent and the link is shown to pass on, inside the dashboard's 60 s request.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
-    # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.
+    # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
+    # opens it.
     invite_ttl_seconds: int = Field(default=7 * 86400, ge=3600, le=30 * 86400)
 
     # How callers authenticate: "single-user" (no auth, one anonymous identity),
