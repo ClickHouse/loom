@@ -124,7 +124,9 @@ class WorkerAccountChoice(BaseModel):
     approved_modes: list[WorkerMode] = Field(
         description="Modes the collection approves that the operator still allows."
     )
-    approved_team_access: bool = Field(description="Whether the collection approves team reads.")
+    approved_team_access: bool = Field(
+        description="Whether the collection approves team reads that the operator still allows."
+    )
     enrollment_configured: bool = Field(description="Whether the worker can enroll accounts.")
     account_linked: bool = Field(
         description="Whether the caller has a linked account on this profile here."

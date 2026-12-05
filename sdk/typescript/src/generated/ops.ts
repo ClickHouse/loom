@@ -4999,7 +4999,7 @@ export interface WorkerAccountChoice {
   profile_digest: string;
   /** Modes the collection approves that the operator still allows. */
   approved_modes: WorkerMode[];
-  /** Whether the collection approves team reads. */
+  /** Whether the collection approves team reads that the operator still allows. */
   approved_team_access: boolean;
   /** Whether the worker can enroll accounts. */
   enrollment_configured: boolean;
