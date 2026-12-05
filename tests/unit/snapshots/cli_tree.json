@@ -4996,6 +4996,7 @@
                 "profile_digest",
                 "connection_id",
                 "mode",
+                "interval_seconds",
                 "team_access",
                 "selection_file"
                ]
@@ -5151,7 +5152,22 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "live, snapshot or selected_refresh; the last two answer unavailable",
+               "help": "live, snapshot or selected_refresh; the last two answer unavailable unless the server keeps worker copies",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--interval-seconds"
+               ],
+               "dest": "interval_seconds",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "selected_refresh: the least seconds between a resource's copies, 300-86400",
                "metavar": null
               },
               {
@@ -5217,6 +5233,7 @@
                 "profile_digest",
                 "connection_id",
                 "mode",
+                "interval_seconds",
                 "team_access",
                 "selection_file",
                 "preview_file"
@@ -5373,7 +5390,22 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "live, snapshot or selected_refresh; the last two answer unavailable",
+               "help": "live, snapshot or selected_refresh; the last two answer unavailable unless the server keeps worker copies",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--interval-seconds"
+               ],
+               "dest": "interval_seconds",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "selected_refresh: the least seconds between a resource's copies, 300-86400",
                "metavar": null
               },
               {

@@ -362,6 +362,15 @@ class RunClient:
             {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
         )
 
+    async def reliance(self, run_id: str) -> dict[str, Any]:
+        """What the run was served, at which revisions, and what its client
+        reported relying on: `found`, `items` (each with `kind`, `key`, `state`,
+        `revisions` and `last_served_at`) and `truncated`."""
+        return await self._agent.transport.post(
+            "/v1/run.reliance",
+            {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
+        )
+
     async def list(
         self,
         *,

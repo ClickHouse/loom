@@ -192,7 +192,14 @@ def _worker_source(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--mode",
         required=True,
-        help="live, snapshot or selected_refresh; the last two answer unavailable",
+        help="live, snapshot or selected_refresh; the last two answer unavailable unless the "
+        "server keeps worker copies",
+    )
+    p.add_argument(
+        "--interval-seconds",
+        type=int,
+        default=None,
+        help="selected_refresh: the least seconds between a resource's copies, 300-86400",
     )
     p.add_argument(
         "--team-access",
@@ -384,6 +391,7 @@ def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "mode": args.mode,
         "team_access": args.team_access,
         "selection": selection,
+        **({} if args.interval_seconds is None else {"interval_seconds": args.interval_seconds}),
     }
 
 

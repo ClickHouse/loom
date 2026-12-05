@@ -1732,6 +1732,10 @@
               "body",
               "options"
             ],
+            "reliance": [
+              "body",
+              "options"
+            ],
             "retract_credit": [
               "body",
               "options"
@@ -3623,6 +3627,9 @@
           "offset",
           "order_by",
           "q"
+        ],
+        "reliance": [
+          "run_id"
         ],
         "retract_credit": [
           "run_id",

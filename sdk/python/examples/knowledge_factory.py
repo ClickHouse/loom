@@ -973,7 +973,8 @@ class Factory:
         credit = {field: closed.get(field) for field in expected["credit"]}
         self.check(f"{name}_credit_counts", credit == expected["credit"], json.dumps(credit))
         # The governed hit carries no revision. Where receipts are written, Loom keeps the
-        # one it served as a read receipt, which no op serves, so the stage says `not_read`.
+        # one it served as a read receipt. `run.reliance` lists it and this example does
+        # not call that op, so the stage says `not_read`.
         self.entry().update(served=served, revision="not_read")
         self.result["runs"][name] = {
             "run_id": run_id,
