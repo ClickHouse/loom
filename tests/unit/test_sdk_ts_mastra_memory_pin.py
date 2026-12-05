@@ -23,4 +23,7 @@ def test_every_mastra_memory_mention_names_the_tested_version() -> None:
         text = re.sub(r"from ([\"'])@mastra/memory(?:/[\w/-]+)?\1", "", (ROOT / page).read_text())
         specs = re.findall(r"@mastra/memory(@[^\s`'\"]*)?", text)
         assert specs, f"{page} does not name @mastra/memory"
-        assert set(specs) == {f"@{tested}"}, f"{page} names {sorted(set(specs))}; CI tests {tested}"
+        assert set(specs) == {f"@{tested}"}, (
+            f"{page} names {sorted({'@mastra/memory' + s for s in specs})};"
+            f" CI tests @mastra/memory@{tested}"
+        )
