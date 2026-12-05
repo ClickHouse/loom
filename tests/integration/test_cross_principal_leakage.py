@@ -110,6 +110,11 @@ _SKIP_OPS = {
     # ADMIN on the worker subject's own namespace; its gate is driven as tenant B in
     # test_a_viewer_of_another_namespace_sees_no_assigned_source.
     "knowledge.source.worker_assign",
+    # Writes: a claim is answered by assignment alone, a commit needs the writer role
+    # and then the assignment; their gates are driven in
+    # tests/integration/test_source_worker_turn_ch.py.
+    "knowledge.source.worker.claim",
+    "knowledge.source.worker.commit",
     "procedure.add",
     "procedure.record_run",
     "procedure.evolve",

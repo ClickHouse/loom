@@ -54,15 +54,16 @@ owner, with the writer role, or the namespace's administrator writes it inactive
 credentials cleared, its stored registration kept and its copies queued for retirement,
 and answers `documents_pending` 0, as for any mirrored source. An assigned source has
 its own rule for who removes it and what the answer counts.
-`knowledge.source.check`, `update`, `rotate`, `sync_now`, `push_configure`,
-`push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
-which does not clear on retry, and `add` refuses the name of a removed one the same way,
+`knowledge.source.check`, `update`, `rotate`, `push_configure`, `push_status` and
+`push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, as `sync_now` refuses
+one that is not assigned to a worker subject. The refusal
+does not clear on retry, and `add` refuses the name of a removed one the same way,
 except a removed assignment's, which is free once its retirement entry is cleared.
 `knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
 marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `config`,
 `sync` and documents, with `owned_by_caller` false even for its owner. A source assigned
-to a worker subject shows its items and who syncs and manages it
-([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
+to a worker subject shows its items, its `sync` and who syncs and manages it, and
+accepts `sync_now` ([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
@@ -127,11 +128,101 @@ source quota (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
 Only the subject that assigned a source changes it, an org administrator included: the
 source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
 to every reader of the namespace, since it holds no private detail: its `kind`,
-`credential_mode`, `access`, `items`, `worker_subject`, `reader` and `managed_by` (the
-subject that assigned it). `add`, `update`, `check`, `rotate`, `sync_now`, the push ops
-and the sealed registration's ops refuse it as they refuse any worker source. The
-restore checks that refuse a deployment holding worker rows refuse one holding an
-assignment too.
+`credential_mode`, `access`, `items`, `worker_subject`, `reader`, `max_documents`,
+`managed_by` (the subject that assigned it) and its `sync`. `add`, `update`, `check`,
+`rotate`, the push ops and the sealed registration's ops refuse it as they refuse any
+worker source. The restore checks that refuse a deployment holding worker rows refuse
+one holding an assignment too.
+
+### A worker subject's turn
+
+The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
+(experimental) answers the next due source assigned to the caller, and
+`knowledge.source.worker.commit` (experimental) records how far the turn got and how it
+ended. Loom runs no reader and holds no credential: the worker lists and fetches, and
+uploads each document through the document ops.
+
+**Who is answered.** A claim is answered by assignment alone, not by a namespace role; a
+commit needs the writer role on the source's namespace and then the assignment. The
+caller is a worker subject when its verified token is a service account's own token,
+carries no impersonation and no read narrowing, and belongs to the body's `org`. A claim reads
+only the caller's home namespace, with one bounded statement over the registry on the
+sorting key prefix `(org, namespace)` and one over the sync states of that namespace,
+and keeps the active rows whose `worker_subject` is the caller. A caller that is no
+worker subject, or one with no source, is answered `status: none` exactly as a worker
+with nothing due, so the answer never says whether a source exists. A commit names its
+namespace, so the transport first requires the writer role there and refuses a caller
+without it as it refuses any namespace the caller cannot write; past that gate every
+failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
+claim that is not current. A namespace writer who is not the worker subject cannot
+commit, and nobody claims a source assigned to another subject. A token with a narrowed
+read scope is refused both ops.
+
+**One turn per source.** A turn is the lease every source's sync turn takes
+(`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
+held for `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` and never renewed. The claim is
+`w1.<row version>.<32 random bytes>`, a bearer secret of that one turn: the lease's
+holder is a digest of it, and Loom stores the claim nowhere. A claim is answered only
+after the lease is taken, so two concurrent claims give one turn. Under the lease the
+claim reads the source's sync state once more and answers from that read: when another
+replica of the worker ended the source's turn meanwhile and the source is no longer due,
+the claim gives the lease back and tries the next source. Each commit reads the
+registry row fresh: any rewrite of the row since the claim (an item change, a pause, a
+removal, a rewrite by an older build) changes its version, which ends the turn and
+releases its lease. A commit also needs the lease row to name the claim's holder and not
+to have lapsed. A source whose removal is queued is not claimed. The audit log records
+each commit with the source, the worker subject, the counts and the outcome, never the
+claim or the checkpoint; a claim writes no audit row, no trace input and no idempotency
+record.
+
+**What a turn carries.** The claim answers the source's reader, connection id,
+generation, profile digest, selection, items, whether to list everything (`full`), the
+`checkpoint` the last turn on this row version left, and `remaining_documents`. Each
+commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
+and the turn's counts so far. A commit whose `seq` the state already holds answers
+`ok` and writes nothing, so a retried commit is safe, the last one included. The last
+commit says `done` with `listing: complete` or `partial` and, when the turn failed, one
+error code.
+
+**When a source is due.** The schedule is pure
+(`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
+never ran, when its last listing stopped part-way, when its registration changed since
+its last turn, or when `sync_now` set a request; otherwise one interval after its last
+turn ended. A `failed` source's back-off still holds when its registration changes;
+`sync_now` does not wait for it. The interval is `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, or
+`LOOM_KNOWLEDGE_SOURCE_FULL_SYNC_INTERVAL_SECONDS` for a listed container whose reader
+cannot ask for changes since a time. A turn is `full` when a request asked for it, the
+registration changed, or no full listing completed within the full interval; a full
+listing that stops part-way stays owed. The source that waited longest is claimed
+first. `claim` answers `retry_after_s`, between 15 seconds and the sync interval, when
+nothing is due.
+
+| How the turn ended                                                        | `status`          | `reason` | Next turn                                                                                  |
+| ------------------------------------------------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `listing: complete`, no error                                             | `ok`              |          | After the interval                                                                         |
+| `listing: partial`, no error                                              | `importing`       |          | At once                                                                                    |
+| `reconnect_required`                                                      | `needs_reconnect` |          | After the row changes or `sync_now`                                                        |
+| `tool_not_allowed`, `server_off`, `mapping_changed`                       | `blocked`         | the code | After the row changes or `sync_now`                                                        |
+| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | `failed`          | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
+| `access_revoked`                                                          | `revoked`         |          | Only after the source is assigned again                                                    |
+
+A status that waits for a person is pinned to the row version it was decided on, so
+assigning the source again offers it once more. The documents a turn leaves out because
+the source reached `max_documents` or the namespace's document budget is spent are
+counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
+`sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
+request under the namespace's source lease; a turn clears the request it started with,
+when its listing completed or it failed, and leaves one made during the turn for the
+next. A paused source is not claimed and answers `sync_now` as a source that does not
+exist.
+
+The two ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` (20 burst, 2 per second per namespace; 200 and 40 per
+org) and `source.worker.write` (40 burst, one per two seconds per namespace; 200 and 20
+per org), so a fleet of agents that each poll one namespace is bounded by the org and
+never by one agent's readers. A claim names no namespace, so its handler draws the
+poll's buckets on the caller's home namespace before it reads anything; a commit's are
+drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -1662,6 +1753,9 @@ The redirect URI to register with each store is
 - `server/knowledge/domain/source_links.py`: the link parser.
 - `server/knowledge/app/sources.py`: the ops.
 - `server/knowledge/app/source_sync.py` and its kind modules: the sync.
+- `server/knowledge/app/source_worker_turns.py` and
+  `server/knowledge/domain/source_worker_schedule.py`: a worker subject's turn on an
+  assigned source, and when one is due.
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
