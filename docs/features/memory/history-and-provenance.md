@@ -120,6 +120,18 @@ actor from the caller's token and the content hash they attested. Address the ro
 `memory_id`, or by `namespace` and `memory_key` with the writer identity. It needs writer
 on the row's namespace.
 
+Send `if_match_sha256`, the `content_sha256` that `memory.get` or `memory.get_by_id`
+returned for the content being attested, and the call attests only that content. A row
+that holds other content answers 409 `PRECONDITION_FAILED` with `current_sha256` and
+writes nothing: read the row again and attest what it says, never the returned hash
+unread. The 409 of a `high` row carries no hash. `revoke=true` takes the same
+precondition. Without the field the call attests the row as the server reads it, so an
+edit that lands after the caller's read is attested unseen.
+
+```bash
+loom call memory.verify memory_id=<memory_id> if_match_sha256=<content_sha256>
+```
+
 `memory.get` and `memory.get_by_id` return `verification`, derived from the stored hash
 and the row's current one:
 
