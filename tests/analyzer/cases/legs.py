@@ -614,6 +614,22 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The stored digest of a session, then the heads of the keys it names."""
+    from server.memory.store.summary_sources import stored_session_digest
+
+    await stored_session_digest(
+        ch,
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        user_id="-",
+        session_id="s1",
+        embedding_model=MODEL,
+        max_value_chars=4000,
+    )
+
+
 async def _stale_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.code_links import stale_of_served
 
@@ -767,6 +783,19 @@ def cases() -> list[Case]:
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
         Case("deep_evidence", DE, _deep_evidence, {}),
+        Case(
+            "summary_sources.stored_session_digest",
+            "server.memory.store.summary_sources",
+            _stored_session_digest,
+            {},
+            rows=rows_by_substring(
+                {
+                    "SELECT derived_from, key_facts": [
+                        {"derived_from": ["k"], "key_facts": ["a fact"]}
+                    ]
+                }
+            ),
+        ),
         Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",
