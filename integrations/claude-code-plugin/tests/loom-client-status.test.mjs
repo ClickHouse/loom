@@ -401,7 +401,7 @@ test("pointers: the checkout's own repository in a ready index passes, with one 
   assert.equal(grade, "PASS");
   assert.match(
     detail,
-    /^prompts here are searched in code-x \(x\/y\); a test search answered in \d+ ms and read low risk; a prompt gets pointers when its own answer reads low$/,
+    /^prompts here are searched in code-x \(x\/y\); a test search answered in \d+ ms and read low risk; with `LOOM_PROMPT_PACK_MIN_CONF` unset a prompt gets pointers when its own answer reads low, a bug report also when the server's pick words its answer high or medium$/,
   );
   const { search, ...facts } = section;
   assert.deepEqual(facts, {
