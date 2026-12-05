@@ -5045,8 +5045,9 @@ settings:
   # above it that check is skipped and says so. [live]
   # namespace_audit_index_row_scan_cap: 20000
 
-  # Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read to
-  # cite a row's content hash; a larger row is cited with none. 0 = cite no hash. [live]
+  # Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and
+  # curator.status read to cite a row's content hash; a larger row gets none. 0 = no
+  # hash. [live]
   # namespace_report_hash_max_bytes: 65536
 
   # Most live documents namespace.tune re-chunks in process to judge the chunk size and
