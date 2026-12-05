@@ -364,40 +364,42 @@ test("a picked answer lists the first pick's file first", () => {
 });
 
 test("the first result of a picked answer is a place when it is source outside the definitions", () => {
-  const at = (kind, path, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
+  const chunk = (kind, path, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
   const query = "uploaded files get the wrong permissions";
   const picks = (results, text = query) => places({ results }, { query, text, picked: true });
-  const setting = at("other", "pkg/conf/defaults.py", 305, 307);
-  const method = at("function", "pkg/files/storage.py", 215, 217, "Storage::file_mode");
+  const setting = chunk("other", "pkg/conf/defaults.py", 305, 307);
+  const method = chunk("function", "pkg/files/storage.py", 215, 217, "Storage::file_mode");
   // The pick model read the candidates and put module-level code first: it is sent, and the places below it.
   assert.deepEqual(picks([setting, method]), [setting, method]);
   for (const path of INTENT.definition_source_paths)
     assert.deepEqual(picks([unit("other", path)]), [unit("other", path)], path);
-  // An answer no model ordered is held to definitions.
+  // An answer no model ordered keeps the plain rule: for a request that asks for no test, definitions.
   assert.deepEqual(places({ results: [setting, method] }, { query }), [method]);
-  // The first result only: the same code below it is no place.
-  const constant = at("other", "pkg/files/storage.py", 1, 9);
+  // The first result only: below it the plain rule decides, and the same code is a place for a tests request alone.
+  const constant = chunk("other", "pkg/files/storage.py", 1, 9);
   assert.deepEqual(picks([setting, constant, method]), [setting, method]);
   assert.deepEqual(picks([method, setting]), [method]);
+  const fixture = "which pytest fixture builds the temporary database";
+  assert.deepEqual(places({ results: [method, setting] }, { query: fixture, picked: true }), [method, setting]);
   // Every other rule of the place test holds for the first result: its kind, and a path the prompt does not name.
   const dropped = [
-    at("file_header", "pkg/conf/defaults.py", 1, 4),
-    at("comment_block", "pkg/conf/defaults.py", 1, 4),
+    chunk("file_header", "pkg/conf/defaults.py", 1, 4),
+    chunk("comment_block", "pkg/conf/defaults.py", 1, 4),
     { path: "pkg/conf/defaults.py", start_line: 305, end_line: 307 },
-    at("other", "", 305, 307),
-    at("other", "tests/test_defaults.py", 305, 307),
-    ...INTENT.not_source_paths.map((path) => at("other", path, 6, 47)),
+    chunk("other", "", 305, 307),
+    chunk("other", "tests/test_defaults.py", 305, 307),
+    ...INTENT.not_source_paths.map((path) => chunk("other", path, 6, 47)),
   ];
   for (const first of dropped) assert.deepEqual(picks([first, method]), [], `${first.kind} ${first.path}`);
   // A prompt that names the file lifts the rule on its path, as for any place.
   for (const path of ["setup.py", "tests/test_defaults.py"]) {
-    const named = at("other", path, 6, 47);
+    const named = chunk("other", path, 6, 47);
     assert.deepEqual(picks([named, method], `${path} sets the wrong mode`), [named, method], path);
   }
   // It is a range as any place is: a definition inside it that the prompt names is the pointer.
-  const source = at("other", "pkg/core/function.py", 1053, 1227);
-  const skeleton = at("class_skeleton", "pkg/core/function.py", 1053, 1172, "Derivative");
-  const create = at("function", "pkg/core/function.py", 1268, 1383, "Derivative::__new__");
+  const source = chunk("other", "pkg/core/function.py", 1053, 1227);
+  const skeleton = chunk("class_skeleton", "pkg/core/function.py", 1053, 1172, "Derivative");
+  const create = chunk("function", "pkg/core/function.py", 1268, 1383, "Derivative::__new__");
   assert.deepEqual(picks([source, skeleton, create], "Derivative reports the wrong kind"), [skeleton, create]);
   assert.deepEqual(picks([source, skeleton, create]), [source, create]);
 

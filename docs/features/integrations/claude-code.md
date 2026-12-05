@@ -700,7 +700,8 @@ class outside its methods (the index chunks them as it chunks module-level code)
 as the first result of a [picked answer](#model-picked-pointers-for-a-bug-report). The
 pick model's candidates hold such units, and it read the request against them before it
 put that one first; a fix can be made outside any definition, in a setting or a class
-attribute. The results below the first are held to definitions: the reply marks none of
+attribute. A result below the first counts as in an answer with no pick, a definition
+always and such a unit only for a request that asks for tests: the reply marks none of
 them as a pick. The hook reads whether a request asks for
 tests as the search ranking does: from every search term (a word or a part of an
 identifier) of a request of at most 48 terms, and from the first 16 of a longer one, so
