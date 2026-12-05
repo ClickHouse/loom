@@ -1423,6 +1423,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "filed_7d": 1,
         "decided_7d": 1,
         "over_scan_cap": False,
+        "with_opinion": 0,
         "unavailable": "",
     }
     assert [(i.code, i.memory_id, i.memory_key, i.count) for i in out.flagged.items] == [

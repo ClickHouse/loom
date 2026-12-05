@@ -430,7 +430,7 @@ Every answer of `curator.status` holds four fields besides its sections, whateve
 - A pass that is still running is the namespace's pass: the state is `ok` until the pass after it is late.
 - The state does not read the namespace's classification. A restricted namespace whose passes are skipped while `LOOM_RESTRICTED_SERVE` is false reads `waiting`, or `overdue` once its newest pass is a cadence old.
 
-`next_due_at` is the newest pass's start plus `LOOM_CURATOR_CADENCE_SECONDS`, or the time of the call for a namespace with no pass. It is `null` when the state is `off` or `deployment_off`, where no pass will run. The next tick runs [an abandoned pass](#an-abandoned-pass) again, and the first pass of a namespace set to `assist` since its newest pass, before the time this field names.
+`next_due_at` is the newest pass's start plus `LOOM_CURATOR_CADENCE_SECONDS`, or the time of the call for a namespace with no pass. It is `null` when the state is `off` or `deployment_off`, where no pass will run. The next tick runs [an abandoned pass](#an-abandoned-pass) again, and the pass of a namespace set to `assist` whose newest pass ran in another mode, before the time this field names.
 
 `last_pass` is the namespace's newest pass, whatever the mode is now, or `null` for a namespace with none:
 

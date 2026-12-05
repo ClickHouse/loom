@@ -7,10 +7,10 @@ The row says when the pass ran, how it ended and what it counted. A pass changes
 fact. In `assist` mode its row also holds the model's answers (`curator_opinions`); in
 any other mode it calls no model. A tick does nothing until every live replica has the
 migration that adds the mode. It then takes the namespaces whose newest pass started
-more than the cadence ago, and those set to `assist` since their newest pass, the
-longest without one first, and runs one pass after another, each under its namespace's
-lease. What is due is read from the ledger and the registry, so a restarted worker keeps
-no state of its own (docs/architecture/curator.md)."""
+more than the cadence ago, and those set to `assist` whose newest pass ran in another
+mode, the longest without one first, and runs one pass after another, each under its
+namespace's lease. What is due is read from the ledger and the registry, so a restarted
+worker keeps no state of its own (docs/architecture/curator.md)."""
 
 from __future__ import annotations
 
@@ -150,7 +150,8 @@ async def _newest_passes(org: str, namespaces: list[str], lower: int) -> dict[st
 async def _due(opted: list[dict[str, str]], now_s: int) -> list[_Due]:
     """The namespaces among `opted` (by org and name) whose pass is due, the longest
     without one first: those with no pass in the lookback, then by the start of the
-    newest. A namespace set to `assist` since its newest pass is among them."""
+    newest. A namespace set to `assist` whose newest pass ran in another mode is among
+    them."""
     cadence_s = int(settings.curator_cadence_seconds)
     lower = now_s - _LOOKBACK_CADENCES * cadence_s
     due: list[_Due] = []

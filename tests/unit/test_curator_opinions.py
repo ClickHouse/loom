@@ -746,13 +746,18 @@ async def test_the_largest_assist_row_stays_under_the_metadata_bound(assist: _As
 
 @pytest.mark.asyncio
 async def test_an_erasure_during_the_pass_stores_no_opinion(assist: _Assist) -> None:
-    """An opinion names a proposal's id: kept after an erasure that reached the
-    namespace during the pass, it would name a row the erasure deleted."""
-    assist.proposals = [_proposal(1)]
+    """An opinion and an `unanswered` entry each name a proposal's id: kept after an
+    erasure that reached the namespace during the pass, either would name a row the
+    erasure deleted."""
+    assist.proposals = [_proposal(1), _proposal(2)]
+    # The second answer is outside the sets: the step lists its proposal as unanswered.
+    assist.model.script = [FITS, "I cannot answer that in JSON."]
     assist.world.erasing = {NS}
     row = await assist.tick()
+    assert [what for what, _ in assist.failures] == ["invalid_output"]
     assert (row["metadata"]["outcome"], row["metadata"]["opinions"]) == ("erasure", [])
-    assert _model_of(row) == ("ok", 1)
+    assert row["metadata"]["unanswered"] == []
+    assert _model_of(row) == ("ok", 2)
 
 
 @pytest.mark.asyncio
