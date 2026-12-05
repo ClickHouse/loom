@@ -21,6 +21,7 @@ call is made for the target org.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import time
 import uuid
@@ -30,7 +31,7 @@ from datetime import datetime
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError
-from server.cli.instance_export import REVOKED, stream_rows
+from server.cli.instance_export import PG_PAGE, REVOKED, stream_rows
 from server.cli.instance_plan import (
     MapFile,
     NsDecision,
@@ -44,7 +45,7 @@ from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.domain.memory_types import is_namespace_definition
-from server.memory.store.rows import key_in_namespace
+from server.memory.store.rows import KeyInNamespace, key_in_namespace
 
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
@@ -58,8 +59,6 @@ _CLEARED: dict[str, Any] = {
     "released_aliases": [],
     "budget_alert_inbox": "",
 }
-# A row in any other state is history, not a fact a merge states again.
-_PG_PAGE = 5000  # Postgres heads per read
 
 
 def source_key(bundle: Bundle, org: str, name: str) -> str:
@@ -426,10 +425,11 @@ class _Run:
         self.digests = {"bundle": bundle.digest, "plan": p.digest}
         self.counts: dict[str, dict[str, int]] = {}
         self.by_source: dict[tuple[str, str], NsDecision] = {}  # the landings this run writes
-        # Per merge: the source refusals. Per target namespace: the keys it holds, and under
-        # newest_wins each (user, key) a same-key write retires a row of, None for any user.
+        # Per merge: the source refusals. Per target namespace: the keys it holds, each with
+        # whether it is a namespace definition, and under newest_wins each (user, key) a
+        # same-key write retires a row of, None for any user.
         self.refusals: dict[tuple[str, str], list[Any]] = {}
-        self.held: dict[tuple[str, str], set[tuple[str, str, str, str]]] = {}
+        self.held: dict[tuple[str, str], dict[KeyInNamespace, bool]] = {}
         self.reach: dict[tuple[str, str], set[tuple[str | None, str]]] = {}
 
     def next_version(self) -> int:
@@ -542,11 +542,12 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
     run.count(d, "namespace")
 
 
-# A created namespace's own rows, each table with the key the target is checked by.
+# A created namespace's own rows, each table with the key the target is checked by and
+# the column naming who wrote a row, mapped as the plan maps its subject (`_actor`).
 _CARRIED = {
-    "namespace_types": "memory_type",
-    "namespace_policies": "policy_id",
-    "namespace_guides": "revision",
+    "namespace_types": ("memory_type", None),
+    "namespace_policies": ("policy_id", "created_by"),
+    "namespace_guides": ("revision", "updated_by"),
 }
 
 
@@ -554,7 +555,7 @@ async def _carry(run: _Run, d: NsDecision) -> None:
     """A created namespace's per-type settings, policies and guide revisions: a merged one
     keeps the target's. A row the target holds under the same key, in any state, is left
     as it is, so a resumed run never writes back what the target's owners changed."""
-    for table, key in _CARRIED.items():
+    for table, (key, by) in _CARRIED.items():
         have = await run.ch.query_all(
             f"SELECT DISTINCT toString({key}) AS k FROM loom.{table} "
             "WHERE org = {org:String} AND namespace = {ns:String}",
@@ -566,6 +567,9 @@ async def _carry(run: _Run, d: NsDecision) -> None:
             for t in run.bundle.records(table)
             if (t["org"], t["namespace"]) == (d.source_org, d.source) and str(t[key]) not in held
         ]
+        if by:
+            for r in rows:
+                r[by] = _actor(run, d.source_org, r[by])
         if rows:
             await run.ch.insert(
                 f"loom.{table}",
@@ -755,7 +759,7 @@ async def _memories(run: _Run) -> None:
         d, row = got
         k, t = (d.source_org, d.source), (d.target_org, d.target)
         if d.action == "create":
-            run.held[t].add(key_in_namespace(m))
+            run.held[t][key_in_namespace(m)] = is_namespace_definition(row)
             await _batched(run, batch, d, row)
             continue
         merged[k] += 1
@@ -792,20 +796,28 @@ def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
     Its verifier and locker name a subject as the plan maps it: one it drops or never
     planned names no one, so no source subject's act lands as a target subject's."""
     from server.identity.api.models import _SnapshotMemoryRow
-    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 
     user = run.user_id(d.source_org, str(m.get("user_id") or "-"))
     if user is None:
         return None
     m["user_id"] = user
-    for col in ("verified_by", "locked_by"):  # under the subject the plan maps, else no one
-        kind, sep, who = str(m.get(col) or "").partition(":")
-        if sep and f"{kind}:" in (HUMAN_PREFIX, PROCESS_PREFIX):
-            to = run.subject(d.source_org, who)
-            m[col] = f"{kind}:{to}" if to else ""
+    for col in ("verified_by", "locked_by"):
+        m[col] = _actor(run, d.source_org, m.get(col))
     return _SnapshotMemoryRow.model_validate(
         {k: v for k, v in m.items() if k not in ("org", "namespace")}
     )
+
+
+def _actor(run: _Run, org: str, value: Any) -> str:
+    """A source actor (`human:<subject>`, `process:<subject>`) under the subject the plan
+    maps, else no one (""): no source subject's act lands as a target subject's."""
+    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+
+    kind, sep, who = (actor := str(value or "")).partition(":")
+    if not (sep and f"{kind}:" in (HUMAN_PREFIX, PROCESS_PREFIX)):
+        return actor
+    to = run.subject(org, who)
+    return f"{kind}:{to}" if to else ""
 
 
 async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
@@ -814,7 +826,8 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     namespace holds or has held, one a refusal refuses. So a resumed run writes nothing
     back over what someone wrote there since, nor a merge over the target's own: under
     `newest_wins` a merged key counts as held as far as a same-key write reaches, for the
-    same user in any agent and session, and, for a row with no user, for anyone."""
+    same user in any agent and session, and, for a row with no user, for anyone; a
+    namespace definition, which no other write of its key retires, only for itself."""
     from server.memory.app import blacklist_guard
     from server.memory.app.conflicts import namespace_conflict_policy
 
@@ -842,13 +855,20 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     return d, row
 
 
-def _reach(held: set[tuple[str, str, str, str]]) -> set[tuple[str | None, str]]:
+def _reach(held: Mapping[KeyInNamespace, bool]) -> set[tuple[str | None, str]]:
     """How far a namespace's keys reach under `newest_wins`: a named write of a key
-    retires that user's rows of it, a write with no user every row of it."""
-    return {r for _, u, _, k in held for r in ((u, k), (None, k))}
+    retires that user's rows of it, a write with no user every row of it. A namespace
+    definition (`held` maps each key to whether it is one) reaches no row: a same-key
+    write never retires one (`same_key_victims`)."""
+    return {
+        r
+        for (_, u, _, k), definition in held.items()
+        if not definition
+        for r in ((u, k), (None, k))
+    }
 
 
-def _holds(held: set[Any], reach: set[tuple[str | None, str]], row: Any) -> bool:
+def _holds(held: Mapping[Any, bool], reach: set[tuple[str | None, str]], row: Any) -> bool:
     """Whether a namespace holding `held` (and `reach`, from `_reach` under `newest_wins`)
     holds the key of `row`."""
     writer = None if is_anonymous_user(row.user_id) else row.user_id
@@ -892,31 +912,36 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
 
 async def _held_keys(
     ch: Any, org: str, namespace: str, keys: list[str] | None = None
-) -> set[tuple[str, str, str, str]]:
+) -> dict[KeyInNamespace, bool]:
     """Every (agent, user, session, key) the namespace holds or has held, of `keys` when
-    given, a deleted one included: the import only adds keys, so it never revises a fact
-    written there, nor brings back one its owners deleted. Under the Postgres authority
-    its heads count too: one committed since its last publication to ClickHouse is there
+    given, a deleted one included, each with whether its latest version is a namespace
+    definition: the import only adds keys, so it never revises a fact written there, nor
+    brings back one its owners deleted. Under the Postgres authority its heads count too,
+    and answer last: one committed since its last publication to ClickHouse is there
     only."""
     from server.core import pg
     from server.memory.store import pg_memory
 
     sql = (
-        "SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory "
+        "SELECT agent, user_id, session_id, memory_key, "
+        "argMax(memory_type, version) AS memory_type FROM loom.memory "
         "WHERE org = {org:String} AND namespace = {ns:String}"
     )
     params: dict[str, Any] = {"org": org, "ns": namespace}
     if keys is not None:
         sql += " AND memory_key IN {keys:Array(String)}"
         params["keys"] = keys
-    held = {key_in_namespace(r) async for r in stream_rows(ch, sql, params)}
+    sql += " GROUP BY agent, user_id, session_id, memory_key"
+    held = {
+        key_in_namespace(r): is_namespace_definition(r) async for r in stream_rows(ch, sql, params)
+    }
     after = None
     while pg.enabled():
-        page = await pg_memory.held_in(org, namespace, after=after, limit=_PG_PAGE, keys=keys)
+        page = await pg_memory.held_in(org, namespace, after=after, limit=PG_PAGE, keys=keys)
         held.update(page)
-        if len(page) < _PG_PAGE:
+        if len(page) < PG_PAGE:
             return held
-        after = page[-1]
+        after = page[-1][0]
     return held
 
 
@@ -972,6 +997,7 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     two statements of one attribute in a call retires the earlier), no update detection
     on facts the source already distilled, and no reinforcement, which each rerun would
     add again."""
+    from server.core.pg_lease import PublicationPending
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -990,21 +1016,25 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
         if not entries:
             continue
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
-        out = await handle_memory_bulk_set(
-            MemoryBulkSetInput.model_validate(
-                {
-                    "org": d.target_org,
-                    "namespace": d.target,
-                    "agent": agent,
-                    "user_id": user_id,
-                    "session_id": session_id,
-                    "detect_updates": False,
-                    "entries": entries,
-                }
-            ),
-            conflict_check_cap=len(entries),
-            reinforce=False,
-        )
+        try:
+            out = await handle_memory_bulk_set(
+                MemoryBulkSetInput.model_validate(
+                    {
+                        "org": d.target_org,
+                        "namespace": d.target,
+                        "agent": agent,
+                        "user_id": user_id,
+                        "session_id": session_id,
+                        "detect_updates": False,
+                        "entries": entries,
+                    }
+                ),
+                conflict_check_cap=len(entries),
+                reinforce=False,
+            )
+        except PublicationPending:  # committed, its answer lost; the worker publishes it
+            run.count(d, "memories_publication_pending", len(entries))
+            continue
         written = sum(1 for w in out.written if w.version)
         run.count(d, "memories", written)
         if declined := len(entries) - written:  # a pinned peer, or a restatement it merged
@@ -1016,6 +1046,7 @@ async def _documents(run: _Run) -> None:
     by the target's embedder. A source_uri the target namespace serves or has served is
     left as it is, whether an earlier run wrote it or the target's owners did, before the
     run or during it: each is read just before its write."""
+    from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
 
@@ -1033,7 +1064,8 @@ async def _documents(run: _Run) -> None:
         original = None
         if doc.get("blob_path") and not doc.get("blob_erased_at"):
             original = base64.b64encode(run.bundle.original(doc["blob_path"])).decode()
-        with _for(d):
+        # PublicationPending: committed, and the delivery worker publishes it.
+        with _for(d), contextlib.suppress(PublicationPending):
             await handle_knowledge_upsert(
                 KnowledgeUpsertInput(
                     org=d.target_org,

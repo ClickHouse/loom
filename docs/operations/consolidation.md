@@ -114,9 +114,10 @@ subjects: # "<org>/<subject>": rule
   the same agent, user and session is left as the target has it. Under the `newest_wins`
   policy, where a same-key write retires the older rows in other sessions too, a key is
   also left alone where the target holds or has held it for the same user in any agent
-  or session, or, for a row with no user, for anyone. Each write reads that again just
-  before it, so a key the target's owners write while the run goes on stays theirs too.
-  Of the rows the bundle brings that a write of one would retire (one key under one
+  or session, or, for a row with no user, for anyone; a namespace definition, which no
+  other write of its key retires, holds only its own row. Each write reads that again
+  just before it, so a key the target's owners write while the run goes on stays theirs
+  too. Of the rows the bundle brings that a write of one would retire (one key under one
   agent, user and session, across two merged namespaces too, and under `newest_wins` one
   user's rows of a key, or the rows of a key with no user), the newest by `valid_at`
   (its `created_at` where it has none), then the first in the bundle, lands, and the
@@ -139,13 +140,17 @@ subjects: # "<org>/<subject>": rule
   at, so the dry run names a merged row the source expires by an action other than
   deleting it when the target's differs: land its namespace as a created one, which
   keeps it. The reason recorded for an expiry is not carried. A created namespace's rows
-  name their verifier and locker under the mapped subject, and no one where the map
-  drops or never planned it. A document whose `source_uri` the target namespace holds or
-  has held is left as it is, read just before its write, and of two namespaces merged
-  into one, the first in the bundle brings an address both hold. Admission may decline a
-  memory (a pinned peer, or a restatement it folds into a row): the receipt counts it as
-  `memories_not_admitted`. Per-type settings, policies and the guide land with a created
-  namespace only.
+  name their verifier and locker, and its policies and guide revisions their writer,
+  under the mapped subject, and no one where the map drops or never planned it. A
+  document whose `source_uri` the target namespace holds or has held is left as it is,
+  read just before its write, and of two namespaces merged into one, the first in the
+  bundle brings an address both hold. Admission may decline a memory (a pinned peer, or
+  a restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  Under the Postgres authority a write that commits but whose publication to ClickHouse
+  is owed is left to the delivery worker, and the run goes on: the receipt counts such a
+  write's memories as `memories_publication_pending`, as admission's answer for each is
+  lost, and its document as written. Per-type settings, policies and the guide land with
+  a created namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
@@ -164,8 +169,8 @@ subjects: # "<org>/<subject>": rule
   the plan refuses, whatever the map now does with it, until the target revokes that
   account (`loom revoke-token --subject <handle>`), which also ends the tokens and
   sessions it has had there since. The plan reads earlier landings only in the target
-  org each source org lands in now. The revocation reaches the handle in every org of the
-  target deployment; where another org has an account under it, deleting the landed
+  org each source org lands in now. The revocation reaches the handle in every org of
+  the target deployment; where another org has an account under it, deleting the landed
   account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
   token it already holds keeps its grants until it expires. For a landing an earlier run
   did not finish, the plan then proposes another handle.

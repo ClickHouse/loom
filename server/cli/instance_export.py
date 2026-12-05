@@ -32,6 +32,7 @@ REVOKED = (
     f"WHERE lower(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
+PG_PAGE = 5000  # Postgres heads per read, export and import alike
 # A knowledge source's copy that the source, registered again, writes again: it keeps only
 # its own copies up to date (`source_sync.ours`). A recording source lists its last weeks
 # only and its transcripts are settled when written, so its copies move.
@@ -290,12 +291,12 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
     from server.memory.store.rows import identity_key
 
     if pg.enabled():
-        after, limit = None, 5000
+        after = None
         while True:
-            page = await pg_memory.live_heads_in(org, ns, after=after, limit=limit)
+            page = await pg_memory.live_heads_in(org, ns, after=after, limit=PG_PAGE)
             for r in page:
                 yield r
-            if len(page) < limit:
+            if len(page) < PG_PAGE:
                 return
             after = identity_key(page[-1])
     async for r in stream_rows(

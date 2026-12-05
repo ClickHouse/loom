@@ -34,7 +34,7 @@ from server.core.errors import (
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.memory.domain import lock as _lock
-from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.memory_types import is_embedded, is_namespace_definition
 from server.memory.domain.proposal_review import enforce_review
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -2096,10 +2096,11 @@ async def held_in(
     after: KeyInNamespace | None = None,
     limit: int = 5000,
     keys: Sequence[str] | None = None,
-) -> list[KeyInNamespace]:
+) -> list[tuple[KeyInNamespace, bool]]:
     """A page of the keys of every head of a namespace, of `keys` when given, deleted ones
-    included, in key order after `after`: what the namespace holds or has held, its
-    publication to ClickHouse owed or not."""
+    included, in key order after `after`, each with whether its head is a namespace
+    definition: what the namespace holds or has held, its publication to ClickHouse owed
+    or not."""
     if pg.unstorable((org, namespace)):
         return []
     args: list[Any] = [org, namespace, limit]
@@ -2111,12 +2112,12 @@ async def held_in(
         args.append([k for k in keys if not pg.unstorable(k)])
         where += f" AND memory_key = ANY(${len(args)}::text[])"
     rows = await pg.fetch(
-        "SELECT agent, user_id, session_id, memory_key "
+        "SELECT agent, user_id, session_id, memory_key, row->>'memory_type' AS memory_type "
         f"FROM loom.memory_current WHERE {where} "
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
         *args,
     )
-    return [key_in_namespace(r) for r in rows]
+    return [(key_in_namespace(r), is_namespace_definition(dict(r))) for r in rows]
 
 
 async def unpublished_keepers(

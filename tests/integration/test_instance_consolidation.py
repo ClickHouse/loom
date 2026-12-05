@@ -37,6 +37,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")
 
 HASH = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA"
 KEYS = ("deploys", "oncall")
+ARR = {"term": "ARR", "aliases": [], "body": "Yearly subscription revenue."}
 ORIGINAL = b"# Runbook\nRestart with make restart.\n"
 # What a restore owns on a row it writes: everything else is the source's.
 RESTORED = {"version", "version_text", "actor", "source_class"}
@@ -255,6 +256,21 @@ async def _seed_source(ch: Any, src: _Api) -> None:
             value=value,
             valid_at=at,
         )
+    # A namespace definition and a newer row with no user of its key, far apart: no other
+    # write of the key retires a definition.
+    for agent, kind, at, value in (
+        ("-", "definition", "2024-01-01T00:00:00Z", ARR),
+        ("a", "semantic", "2025-01-01T00:00:00Z", "the standup moved to the big room"),
+    ):
+        src.op(
+            "memory.set",
+            namespace="notes",
+            agent=agent,
+            memory_key="definition/arr",
+            memory_type=kind,
+            value=value,
+            valid_at=at,
+        )
     src.set("notes", "token", TOKEN)  # written before the source refused it
     for pattern in TOKENS:
         src.op(
@@ -426,6 +442,16 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
         ("owner", "u7", "-", "active", "release managers sign off on Fridays"),
     }
     assert receipt["counts"][f"{dst_org}/team"]["memories_superseded"] == 1  # employer in s1
+    # The definition lands first, and the row with no user of its key beside it.
+    arr = await ch.query_all(
+        "SELECT agent, memory_type, status FROM loom.memory FINAL WHERE org = {org:String} "
+        "AND namespace = 'team' AND memory_key = 'definition/arr' AND tombstoned_at IS NULL" + SEQ,
+        params={"org": dst_org},
+    )
+    assert sorted(tuple(r.values()) for r in arr) == [
+        ("-", "definition", "active"),
+        ("a", "semantic", "active"),
+    ]
 
     doc = dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")
     assert (doc["found"], doc["content"], doc["title"]) == (
@@ -487,6 +513,10 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
             )
             for org, ns in ((src_org, "team"), (dst_org, "team-legacy"))
         ]
+        if by := {"namespace_policies": "created_by", "namespace_guides": "updated_by"}.get(table):
+            # Written by the minted token's subject, whom the plan drops: by no one there.
+            assert {r.pop(by).partition(":")[2] for r in both[0]} == {"test-suite"}, table
+            assert {r.pop(by) for r in both[1]} == {""}, table
         assert both[0] and both[0] == both[1], table
     synced = dst.op("knowledge.get", namespace="team-legacy", source_uri="synced.md")
     meeting = dst.op("knowledge.get", namespace="team-legacy", source_uri="meeting.md")

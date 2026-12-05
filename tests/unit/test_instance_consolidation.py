@@ -546,30 +546,47 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
 
-    heads = [("a", "-", "-", f"k{i}") for i in range(3)]
+    heads = [(("-", "-", "-", "k3"), True)]  # a definition, in the authority only
+    heads += [(("a", "-", "-", f"k{i}"), False) for i in range(3)]  # in key order
 
     async def held_in(
         org: str, ns: str, *, after: Any = None, limit: int = 5000, keys: Any = None
     ) -> Any:
-        return [h for h in heads if (after is None or h > after) and keys in (None, [h[3]])][:limit]
+        return [h for h in heads if (after is None or h[0] > after) and keys in (None, [h[0][3]])][
+            :limit
+        ]
 
     sent: list[tuple[str, Any]] = []
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
         sent.append((sql, params))
-        for key, uri in (("k-ch", "ch.md"), ("k1", "held.md")):
+        for agent, key, uri, kind in (
+            ("a", "k-ch", "ch.md", "fact"),
+            ("a", "k1", "held.md", "fact"),
+            ("-", "k-def", "def.md", "definition"),
+        ):
             if key in params.get("keys", [key]) and uri in params.get("uris", [uri]):
-                yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": key, "v": uri}
+                yield {
+                    "agent": agent,
+                    "user_id": "-",
+                    "session_id": "-",
+                    "memory_key": key,
+                    "memory_type": kind,
+                    "v": uri,
+                }
 
     async def held_uris(org: str, ns: str, uris: list[str]) -> set[str]:
         return {u for u in uris if u == "held.md"}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "held_in", held_in)
-    monkeypatch.setattr(imp, "_PG_PAGE", 2)  # a full page reads on; a short one is the last
+    monkeypatch.setattr(imp, "PG_PAGE", 2)  # a full page reads on; a short one is the last
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
+    held = await imp._held_keys(None, "o", "n")
+    assert {k[3] for k in held} == {"k-ch", "k-def", "k0", "k1", "k2", "k3"}
+    assert {k[3] for k, definition in held.items() if definition} == {"k-def", "k3"}
+    assert "argMax(memory_type, version)" in sent[-1][0] and "GROUP BY" in sent[-1][0]
     assert {k[3] for k in await imp._held_keys(None, "o", "n", keys=["k1"])} == {"k1"}
     assert "memory_key IN {keys:Array(String)}" in sent[-1][0] and sent[-1][1]["keys"] == ["k1"]
     assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"held.md"}
@@ -724,8 +741,8 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     written: list[str] = []
     counted: list[str] = []
 
-    async def held_keys(ch: Any, org: str, ns: str) -> set[tuple[str, str, str, str]]:
-        return {("a", "-", "-", "k1")}
+    async def held_keys(ch: Any, org: str, ns: str) -> dict[tuple[str, str, str, str], bool]:
+        return {("a", "-", "-", "k1"): False}
 
     async def write(run: Any, d: Any, rows: list[Any]) -> None:
         written.extend(r.memory_key for r in rows)
@@ -869,10 +886,10 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
     written: list[int] = []
     counted: dict[tuple[str, str], int] = {}
 
-    held = {("a", "alice", "s1", "k1")}
+    held = {("a", "alice", "s1", "k1"): False}
 
-    async def held_keys(ch: Any, org: str, ns: str) -> set[tuple[str, str, str, str]]:
-        return set(held)
+    async def held_keys(ch: Any, org: str, ns: str) -> dict[tuple[str, str, str, str], bool]:
+        return dict(held)
 
     async def current(*_: Any, **__: Any) -> str:
         return policy
@@ -920,12 +937,15 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         await imp._memories(run)
         assert written == expected, policy
         assert counted == {("n", what): n for what, n in counts.items()}, policy
-    # Resumed after the rows with no user: the target holds row 5, and the rest still land.
-    policy, held = "newest_wins", {("a", "alice", "s1", "k1"), ("b", "-", "-", "k3")}
+    # Resumed after the run's first two calls, which wrote the definition and row 5: the
+    # definition reaches no row, so row 15 of its key still lands, and so does the rest.
+    policy = "newest_wins"
+    held = {("a", "alice", "s1", "k1"): False, ("-", "-", "-", "k7"): True}
+    held[("b", "-", "-", "k3")] = False
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
-    assert written == [14, 15, 4, 7, 10, 12, 13, 8]
+    assert written == [15, 4, 7, 10, 12, 13, 8]
 
 
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -934,6 +954,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
+    from server.core.pg_lease import PublicationPending
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.api.models_bulk import MAX_BULK_ENTRIES
     from server.memory.app import bulk_set
@@ -942,6 +963,8 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     counts: dict[str, int] = {}
 
     async def bulk(body: Any, **kw: Any) -> Any:
+        if body.agent == "c":
+            raise PublicationPending()  # committed; its answer is lost
         calls.append((body, kw))
         return SimpleNamespace(
             written=[SimpleNamespace(version=int(e.memory_key != "k-old")) for e in body.entries]
@@ -953,8 +976,10 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
         asked.append(keys)
         if calls:  # the owners wrote k-late after the first call
-            return {("b", "-", "s2", "k-late")}
-        return {("b", "alice", "s9", "k-undated")}  # written since, in another session
+            return {("b", "-", "s2", "k-late"): False}
+        # k-undated written since, in another session; the target's definition of k-new
+        # reaches no row.
+        return {("b", "alice", "s9", "k-undated"): False, ("-", "-", "-", "k-new"): True}
 
     asked: list[Any] = []
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
@@ -971,6 +996,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
         )
     ]
     rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-late", agent="b", session_id="s2")))
+    rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-pending", agent="c")))
     # k-new live at the run's start; the target uses newest_wins, where a write with no
     # user reaches the key in every session.
     run: Any = SimpleNamespace(
@@ -978,13 +1004,18 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     )
     await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
     assert imp._BATCH <= MAX_BULK_ENTRIES  # so a group of a batch is one call
-    assert asked == [["k-new", "k-old", "k-undated"], ["k-late"]]  # just before each call
+    assert asked == [["k-new", "k-old", "k-undated"], ["k-late"], ["k-pending"]]  # each call
     [(body, kw)] = calls
     assert [e.memory_key for e in body.entries] == ["k-old", "k-new"]
     assert kw == {"conflict_check_cap": 2, "reinforce": False}
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
     assert [e.ttl_seconds for e in body.entries] == [3600, 1]  # from the write
-    assert counts == {"memories": 1, "memories_not_admitted": 1, "memories_the_target_holds": 2}
+    assert counts == {
+        "memories": 1,
+        "memories_not_admitted": 1,
+        "memories_the_target_holds": 2,
+        "memories_publication_pending": 1,
+    }
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(
