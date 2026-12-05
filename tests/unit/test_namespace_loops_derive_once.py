@@ -60,6 +60,7 @@ from server.settings import settings
 from server.tracker.app import binding
 from tests.unit import test_code_backport_gaps as gap_fixtures
 from tests.unit import test_decision_extract as extract_fixtures
+from tests.unit import test_memory_for_file as file_fixtures
 from tests.unit import test_repo_listings_derive_once as listings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import acting_as, principal
@@ -94,11 +95,19 @@ class _TokenStore:
         return None
 
 
+@pytest.fixture(autouse=True)
+def kinds_unread() -> Iterator[None]:
+    """No namespace kind is read yet, and the kinds a mint or a file lookup reads are
+    dropped after it: they are kept per org for 30 s."""
+    namespace_kinds.reset_cache()
+    yield
+    namespace_kinds.reset_cache()
+
+
 @pytest.fixture
-def owner(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+def owner(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
     """`OWNER` signed in to the dashboard as an admin of org `o`, a writer of every
-    namespace of `NAMED`, with no namespace kind read yet; the grant rows a mint writes.
-    The kinds a mint reads are dropped after it: they are kept per org for 30 s."""
+    namespace of `NAMED`; the grant rows a mint writes."""
     granted: list[list[dict[str, Any]]] = []
 
     async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
@@ -125,7 +134,6 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]
         first_party=True,
         issued_at=int(time.time()),
     )
-    namespace_kinds.reset_cache()
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
     monkeypatch.setattr(grant_cache, "_read", grant_rows)
     monkeypatch.setattr("server.auth.delegation.creator_account_active", account_active)
@@ -136,8 +144,7 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
     monkeypatch.setattr("server.auth.bearer.verify_bearer", AsyncMock(return_value=caller))
-    yield granted
-    namespace_kinds.reset_cache()
+    return granted
 
 
 def _request(body: dict[str, Any]) -> Any:
@@ -295,22 +302,43 @@ def _file_link(head: dict[str, Any], cns: str, path: str, **fields: Any) -> Link
     )
 
 
-async def _file_links_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], list[str]]]:
-    """(trunks, memory namespaces) of each read of the links to a file, for a pre-edit
-    lookup from a checkout of `acme/widgets` that also names a branch of it and a
-    repository the caller may not read."""
+async def _file_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[tuple[list[str], list[str]]], list[tuple[str, str, str]]]:
+    """(trunks, memory namespaces) of each read of the links to a file, and (namespace,
+    key, code state) of each hit, for a pre-edit lookup from a checkout of `acme/widgets`
+    that also names a branch of it and a repository the caller may not read. Two of the
+    caller's memories are linked to the file and name it nowhere else: one in the trunk
+    of `acme/widgets`, one in the trunk of that repository."""
     asked: list[tuple[list[str], list[str]]] = []
-    head = _memory("retries", "The reader retries twice.", "acme/widgets")
-    link = _file_link(head, "code-widgets", "src/io/reader.py", state="fresh")
+    heads = [
+        _memory("retries", "The reader retries twice.", "acme/widgets"),
+        _memory("gears", "The reader feeds the gears.", "acme/gears"),
+    ]
+    links = [
+        _file_link(h, cns, "src/io/reader.py", state="fresh")
+        for h, cns in zip(heads, ("code-widgets", "code-gears"), strict=True)
+    ]
 
     async def for_paths(org: str, trunks: list[str], paths: list[str], **kw: Any) -> list[LinkRow]:
         asked.append((trunks, kw["namespaces"]))
-        return [link]
+        return links
 
     async def heads_by_identity(org: str, idents: list[Any]) -> list[dict[str, Any]]:
-        return [head]
+        return heads
 
-    listings._directory().install(monkeypatch, "server.memory.app.for_file")
+    def linked(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The rows of one namespace among the linked memories the statement names."""
+        return [
+            file_fixtures._row(
+                h["memory_key"], json.dumps(h["value"]), tags=h["tags"], matched_files=[]
+            )
+            for h in heads
+            if h["mid"] in params["linked"] and h["namespace"] == params.get("ns")
+        ]
+
+    ch = listings._directory().on("memory_id IN {linked:Array(UUID)}", linked)
+    ch.install(monkeypatch, "server.memory.app.for_file")
     monkeypatch.setattr(code_link_reads.store, "for_paths", for_paths)
     monkeypatch.setattr(code_link_reads.store, "heads_by_identity", heads_by_identity)
     monkeypatch.setattr(settings, "memory_search_default_namespace_scope", "all_mine")
@@ -322,7 +350,7 @@ async def _file_links_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[s
         service_account=False,
     )
     with acting_as(me):
-        await for_file.handle_memory_for_file(
+        out = await for_file.handle_memory_for_file(
             MemoryForFileInput(
                 org="o",
                 namespace="personal",
@@ -331,19 +359,20 @@ async def _file_links_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[s
                 extra_namespaces=["code-widgets-26-1", "code-gears"],
             )
         )
-    return asked
+    return asked, [(h.namespace, h.memory_key, h.code_state) for h in out.hits]
 
 
-async def test_a_files_links_are_read_in_the_trunks_of_the_namespaces_the_lookup_names(
+async def test_a_file_lookup_serves_the_links_in_the_trunks_the_caller_may_read(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The links of the request's namespaces and of the caller's other namespaces: in
-    the trunk of each extra namespace, for the memories of those the caller may read."""
+    """The links of the request's namespaces and of the caller's other namespaces are
+    read in the trunk of each extra namespace, for the memories of those the caller may
+    read. A link in a trunk the caller may not read is dropped: the memory it alone
+    reaches is not a hit."""
+    asked, hits = await _file_lookup(monkeypatch)
     trunks = ["code-widgets", "code-gears"]
-    assert await _file_links_read(monkeypatch) == [
-        (trunks, ["personal", "code-widgets-26-1"]),
-        (trunks, ["notes"]),
-    ]
+    assert asked == [(trunks, ["personal", "code-widgets-26-1"]), (trunks, ["notes"])]
+    assert hits == [("personal", "retries", "fresh")]
 
 
 async def test_a_file_lookup_derives_the_configured_entries_once(
@@ -351,7 +380,7 @@ async def test_a_file_lookup_derives_the_configured_entries_once(
 ) -> None:
     """Each extra namespace is asked for its gate and its trunk, each link for the
     trunk its memory names, and each trunk for its gate."""
-    await _file_links_read(monkeypatch)
+    await _file_lookup(monkeypatch)
     assert derivations == [1], f"one lookup derived the operator's entries {derivations[0]} times"
 
 
