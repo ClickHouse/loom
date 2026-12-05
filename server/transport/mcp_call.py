@@ -226,8 +226,8 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
     # The home is chosen from every namespace of the caller, before the cap.
     accessible = list(fanout.namespaces)
     if not accessible and not addressed:
-        # Names no other route: each connection names the reads that take a namespace
-        # as its own listing does, and this function is not told the connection.
+        # The refusal names no other tool: each toolset names the reads that take a
+        # namespace its own way, and this function is not passed the toolset.
         err = LoomValidationError(
             f"loom_search reaches none of your namespaces in org {org!r}, so it has nothing "
             "to search there",

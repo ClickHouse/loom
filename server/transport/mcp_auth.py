@@ -71,7 +71,7 @@ def _not_accessible_result(
 ) -> dict[str, Any]:
     """A namespace the token may not read. `assistant`: the connection is the assistant
     toolset, which reaches neither loom_search nor loom_op, so neither is suggested.
-    `away`: the call names another org than the caller's, where no default fills an
+    `away`: the call names an org other than the caller's, where no default fills an
     omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
     refusal asks for no grant: the caller may hold one and should retry. A plain
@@ -113,7 +113,8 @@ def _not_accessible_result(
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
-    # A call naming another org gets no default namespace there: omitting it is no step.
+    # A call naming another org gets no default namespace there, so the refusal does not
+    # suggest omitting it.
     if assistant:
         if collection:
             msg += (
@@ -528,7 +529,7 @@ async def _screen_namespace(
 ) -> dict[str, Any] | None:
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
-    the refusal, ledgered. `away`: the call names another org than the caller's."""
+    the refusal, ledgered. `away`: the call names an org other than the caller's."""
     from server.transport import gates
 
     # A code call that omits `org` acts in the code plane's, as on HTTP: the org its
