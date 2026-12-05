@@ -67,8 +67,9 @@ import { PageContainer } from "../../layout/PageContainer";
  *   - Proposals:   facts on trial, accepted or rejected by hand
  *   - Duplicates:  the dedup worker's pairs, memories and documents, and the repairs
  *                  (admin only; every other role sees what it needs)
- *   - Definitions: the shared definitions, each with whether it is governed (admin only;
- *                  every other role sees what it needs)
+ *   - Definitions: the names whose definitions differ (a viewer's read), then the shared
+ *                  definitions, each with whether it is governed (admin only; every
+ *                  other role sees what it needs)
  *   - Curator:     what in the namespace needs a person: the proposal queue in counts, the
  *                  facts to look at again, the startup budget and the pins (admin only;
  *                  every other role sees what it needs)
@@ -151,7 +152,8 @@ export function ReviewQueue() {
   // Shown to every role; one that cannot read them sees what it needs, and nothing is read.
   // No probe: the tab reads when it opens, so the page costs no read for them.
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
-  // Shown to every role; one below admin sees what it needs, and nothing is read.
+  // Shown to every role. One below admin sees what the shared list needs, and the list is
+  // not read; the panel reads the names whose definitions differ for a viewer and up.
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
