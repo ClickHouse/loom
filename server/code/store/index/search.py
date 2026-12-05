@@ -16,8 +16,8 @@ from server.code.domain.search_scope import SearchScope
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
-from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
+from server.core.repo_base import query_all_sliced
 
 
 def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
@@ -349,16 +349,17 @@ class SearchMixin(CodeRepoBase):
         table = code_vector_table(model)
         # The aggregate's alias must not share the column's name: the WHERE would then read
         # the aggregate, which ClickHouse refuses (ILLEGAL_AGGREGATION).
+        # Test files are dropped here, before the limit, so they cannot use up the budget.
         docs = await self._ch.query_all(
-            """
+            f"""
             SELECT symbol_id, any(doc_comment) AS doc
             FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND kind = 'function' AND doc_comment != '' AND tombstoned_at IS NULL
-              AND tier = 'treesitter'
+              AND tier = 'treesitter'{skip_tests_sql("path")}
             GROUP BY symbol_id
             ORDER BY cityHash64(symbol_id)
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "limit": documented},
         )
@@ -369,39 +370,34 @@ class SearchMixin(CodeRepoBase):
               AND embedding_model = {{model:String}} AND embedding_dim > 0
               AND tombstoned_at IS NULL AND kind = 'function' AND context_text != ''
         """
-        units: list[dict[str, Any]] = []
-        if doc_of:
-            # At the 1,000-probe ceiling the ids fill ~180 KB, over the server's 128 KiB form
-            # field: read them in batches and merge on the one draw order.
-            rows: list[dict[str, Any]] = []
-            for part in chunks(list(doc_of)):
-                rows.extend(
-                    await self._ch.query_all(
-                        f"""
-                        SELECT path, context_text, symbol_id, cityHash64(chunk_id) AS draw
-                        FROM (
-                            SELECT path, context_text, chunk_id,
-                                   symbol_ids[1] AS symbol_id, start_line
-                            {chunk_filter}
-                              AND symbol_ids[1] IN {{ids:Array(String)}}
-                            ORDER BY symbol_id, start_line
-                            LIMIT 1 BY symbol_id
-                        )
-                        ORDER BY draw
-                        LIMIT {{limit:UInt32}}
-                        """,
-                        {"org": org, "ns": ns, "model": model, "ids": part, "limit": documented},
-                    )
-                )
-            rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
-            units = [
-                {
-                    "path": r["path"],
-                    "context_text": r["context_text"],
-                    "doc": doc_of[str(r["symbol_id"])],
-                }
-                for r in rows
-            ]
+        # At the 1,000-probe ceiling the ids fill ~180 KB, over the server's 128 KiB form
+        # field: read them a slice at a time and merge on the one draw order.
+        rows = await query_all_sliced(
+            self._ch,
+            f"""
+            SELECT path, context_text, symbol_id, cityHash64(chunk_id) AS draw
+            FROM (
+                SELECT path, context_text, chunk_id, symbol_ids[1] AS symbol_id, start_line
+                {chunk_filter}
+                  AND symbol_ids[1] IN {{ids:Array(String)}}
+                ORDER BY symbol_id, start_line
+                LIMIT 1 BY symbol_id
+            )
+            ORDER BY draw
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "model": model, "ids": list(doc_of), "limit": documented},
+            "ids",
+        )
+        rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
+        units = [
+            {
+                "path": r["path"],
+                "context_text": r["context_text"],
+                "doc": doc_of[str(r["symbol_id"])],
+            }
+            for r in rows
+        ]
         others = await self._ch.query_all(
             f"""
             SELECT path, context_text {chunk_filter}

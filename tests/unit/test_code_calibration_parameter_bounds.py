@@ -2,10 +2,10 @@
 
 `code_calibrate_probes` is bounded at 1,000, and `_namespace_probes` asks the store
 for five documented functions per probe. At the ceiling that is 5,000 symbol ids.
-Bound as one `{ids:Array(String)}` parameter they are 5,000 x 36 bytes ≈ 180,000
-bytes in a single form field, over ClickHouse's default
-`http_max_field_value_size` of 128 KiB, so the namespace read failed with "Field
-value too long" on exactly the namespaces the ceiling exists for.
+Bound as one `{ids:Array(String)}` parameter they would be 5,000 x 36 bytes ≈
+180,000 bytes in a single form field, over ClickHouse's default
+`http_max_field_value_size` of 128 KiB, which the server refuses with "Field value
+too long".
 
 The fake below refuses a bound parameter the way the server does, and answers the
 documented-symbol, unit and pool reads from one fixture.

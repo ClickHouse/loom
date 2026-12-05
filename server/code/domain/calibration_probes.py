@@ -31,7 +31,8 @@ _TAG = re.compile(r"^[@\\](brief|summary)\s+")
 _SECTION = re.compile(
     r"^(?:[@\\:]\w+|(?:Args|Arguments|Returns?|Raises|Yields|Parameters|Example)s?:)"
 )
-_NOT_PROSE = re.compile(r"://|^namespace(?:\s+\w+)?\s*$|^(?:end|endif)\b", re.IGNORECASE)
+# `end`/`endif` close a block in lower case; a description can start with "End".
+_NOT_PROSE = re.compile(r"://|^namespace(?:\s+\w+)?\s*$|(?-i:^(?:end|endif)\b)", re.IGNORECASE)
 _WORD = re.compile(r"[A-Za-z]{2}")
 _NOT_DESCRIPTION = ("todo", "fixme", "xxx", "hack", "copyright", "spdx", "noqa", "type:", "pylint")
 

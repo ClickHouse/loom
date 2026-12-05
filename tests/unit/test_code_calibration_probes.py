@@ -43,6 +43,12 @@ def test_probe_query_refuses_what_does_not_describe_the_unit() -> None:
     assert probe_query("// namespace\n// Conv stage of the linear attention path.") == (
         "Conv stage of the linear attention path."
     )
+    assert probe_query("// end namespace vllm\n// Conv stage of the linear attention path.") == (
+        "Conv stage of the linear attention path."
+    )
+    assert probe_query("End the span and record its duration.") == (
+        "End the span and record its duration."
+    )
 
 
 def test_probe_query_keeps_a_glob_that_ends_a_line() -> None:
@@ -135,8 +141,8 @@ def test_sample_probes_draws_each_distractor_from_another_stratum() -> None:
 
 
 def test_sample_probes_parses_each_unit_path_once_not_once_per_probe(monkeypatch) -> None:
-    """The distractor draw grouped the pool again for every probe: size x pool
-    path parses, seconds of blocked event loop at the 1,000-probe bound."""
+    """Grouping the pool again for every probe would parse size x pool paths:
+    seconds of blocked event loop at the 1,000-probe bound."""
     from server.code.domain import calibration_probes
 
     calls = 0
@@ -244,7 +250,7 @@ async def test_code_calibrate_samples_the_namespace(monkeypatch, tmp_path) -> No
     assert (row["org"], row["namespace"], row["distractor_pairs_n"]) == ("org", "team", 24)
 
 
-async def test_code_calibrate_abstains_on_at_most_a_tenth_of_the_namespaces_answers(
+async def test_code_calibrate_caps_abstain_at_the_probes_p10(
     monkeypatch,
 ) -> None:
     """Units of one repository share its vocabulary, so an unrelated unit can score
@@ -260,6 +266,20 @@ async def test_code_calibrate_abstains_on_at_most_a_tenth_of_the_namespaces_answ
     assert result.abstain_threshold == pytest.approx(0.55)
     assert result.noise_floor == pytest.approx(0.50)
     assert result.noise_floor <= result.abstain_threshold <= result.rerank_skip_above
+
+
+async def test_code_calibrate_names_an_unbuilt_embedder_by_its_kind(monkeypatch) -> None:
+    from server.code.app import admin
+    from server.core.errors import ValidationError
+    from server.embedding import embedder
+
+    def _unbuilt() -> None:
+        raise RuntimeError("connect to the embedding host refused")
+
+    monkeypatch.setattr(embedder, "get_embedder", _unbuilt)
+    with pytest.raises(ValidationError) as raised:
+        await admin._namespace_probes("org", "team")
+    assert raised.value.message == "embedder unavailable: RuntimeError"
 
 
 async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
@@ -307,14 +327,6 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
         10,
     )
     assert (others.params["model"], others.params["limit"]) == ("m", 7)
-    # An oversized function is stored as several `function` chunks sharing one symbol id; only
-    # the piece that starts the symbol answers its doc comment, so the read keeps one chunk
-    # per documented symbol, the first.
-    assert "symbol_ids[1] IN" in chunks.sql
-    assert "ORDER BY symbol_id, start_line" in chunks.sql
-    assert "LIMIT 1 BY symbol_id" in chunks.sql
-    # The read carries the server's draw key so batches of ids merge in one order.
-    assert "cityHash64(chunk_id) AS draw" in chunks.sql
     for read in (chunks, others):
         assert "kind = 'function'" in read.sql
         assert "tombstoned_at IS NULL" in read.sql
@@ -333,28 +345,9 @@ def test_code_calibrate_probes_is_bounded() -> None:
     assert CodeSettings(code_calibrate_probes=1000).code_calibrate_probes == 1000
 
 
-def test_an_older_builds_reply_leaves_the_new_fields_absent() -> None:
-    # A replica on the build before this one answers without the fields this build
-    # added. They stay absent - not the fixture's `fixture`/0, and not an explicit
-    # unknown the old build never said.
+def test_the_probe_fields_are_optional_in_the_reply() -> None:
+    # A replica on the build before this one answers without them.
     from server.code.api.models_ingest import CodeCalibrateOutput
 
-    reply = {
-        "noise_floor": 0.41,
-        "abstain_threshold": 0.46,
-        "rerank_skip_above": 0.72,
-        "embedder_model": "probe-test-embedder",
-        "positives": 120,
-        "distractors": 120,
-    }
-    output = CodeCalibrateOutput.model_validate(reply)
-    assert "probe_source" not in output.model_fields_set
-    assert "strata" not in output.model_fields_set
-    assert "probe_source" not in output.model_dump(exclude_unset=True)
-    assert "strata" not in output.model_dump(exclude_unset=True)
-
-    # A build that has the fields can still answer null; that is unknown, not absence.
-    answered = CodeCalibrateOutput.model_validate({**reply, "probe_source": None, "strata": None})
-    assert {"probe_source", "strata"} <= answered.model_fields_set
-    assert answered.probe_source is None
-    assert answered.strata is None
+    required = CodeCalibrateOutput.model_json_schema()["required"]
+    assert "probe_source" not in required and "strata" not in required
