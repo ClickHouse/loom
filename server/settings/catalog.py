@@ -2619,6 +2619,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds one response frame may spend acquiring authority locks and sending. At most
     # 1, the default; the remaining publication deadline can shorten it further.
     knowledge_source_worker_frame_timeout_s: float = Field(default=1.0, gt=0, le=1.0)
+    # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy
+    # in the collection's mirror. Turn it on only once every replica runs a build that has it.
+    knowledge_source_worker_copies_enabled: bool = False
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)

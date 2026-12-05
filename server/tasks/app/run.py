@@ -38,6 +38,7 @@ from server.core.naming import SENTINEL, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import run_feedback, run_retention
+from server.observability.run_context import current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
 from server.tasks.api.models_run import (
     RunBeginInput,
@@ -61,7 +62,7 @@ from server.tasks.api.models_run import (
 )
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reported, reliance
-from server.tasks.domain.session_runs import is_session_run_id
+from server.tasks.domain.session_runs import SESSION_RUN, is_session_run_id, session_run_of
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
 
@@ -94,16 +95,41 @@ def _metadata_json(meta: dict[str, Any]) -> str:
     text = _dumps(meta)
     keys = meta.get("recalled_keys")
     if len(text) > _METADATA_LIMIT and isinstance(keys, list):
-        # Drop the last recalled keys, not the run's own keys (`implicit`, `subject`).
+        # Drop the last recalled keys first: the marker below keeps three keys only
+        # (`_kept_when_cut`).
         over = len(text) - _METADATA_LIMIT
         kept = list(keys)
         while kept and over > 0:
             over -= len(_dumps(kept.pop())) + 1
         text = _dumps({**meta, "recalled_keys": kept})
     if len(text) > _METADATA_LIMIT:
-        session_keys = {k: meta[k] for k in ("implicit", "subject") if k in meta}
-        return _dumps({"_truncated": True, "_bytes": len(text), **session_keys})
+        return _dumps({"_truncated": True, "_bytes": len(text), **_kept_when_cut(meta)})
     return text
+
+
+def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
+    """The three keys a cut metadata keeps: `implicit` and `subject`, by which a
+    session's run is found and closed, and `session_run` in its session-run form, which
+    ties a run to the reads of the session it was opened in. Every other key goes,
+    `role` and `recalled_keys` included, which the server also reads from the row."""
+    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
+    if session_run := session_run_of(meta):
+        kept[SESSION_RUN] = session_run
+    return kept
+
+
+def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
+    """The metadata a begin stores: the client's, with its role, and the session run.
+    Only the server writes `session_run`, so one the client sent is dropped: it is the
+    run of the MCP session the call came in, else the one the run's row already names
+    (a begin re-sent outside the session keeps it)."""
+    metadata = {k: v for k, v in input.metadata.items() if k != SESSION_RUN}
+    if input.role.strip():
+        metadata["role"] = input.role.strip().lower()
+    session_run = current_session_run() or session_run_of(_parse_metadata(prior.get("metadata")))
+    if session_run:
+        metadata[SESSION_RUN] = session_run
+    return metadata
 
 
 def _dumps(value: Any) -> str:
@@ -431,8 +457,6 @@ async def _open_run(
     # The begin row in the ledger carries the run it opened, so begin and complete join
     # on `run_id` (the body names none; the transport's fallback is the header run, empty
     # for a bare client).
-    from server.observability.run_context import set_ledger_run
-
     set_ledger_run(run_id)
     started = started_at or _now()
     if existing is not None and existing.get("started_at"):
@@ -462,11 +486,7 @@ async def _open_run(
         "memories_written": [],
         # A re-sent begin keeps a grade the run already has.
         **_grade_columns(existing),
-        "metadata": _metadata_json(
-            {**input.metadata, "role": input.role.strip().lower()}
-            if input.role.strip()
-            else input.metadata
-        ),
+        "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
         "budget_seconds": budget_seconds,
     }
@@ -676,8 +696,8 @@ async def _complete(
     retain_mode, retention = await _retain_run_rows(ch, input, now)
 
     meta = _parse_metadata(existing.get("metadata"))
-    if input.metadata:
-        meta.update(input.metadata)
+    # `session_run` is the server's, written at the begin: a close cannot set or change it.
+    meta.update({k: v for k, v in input.metadata.items() if k != SESSION_RUN})
     if input.recalled_keys:
         # What the session's tools served, kept beside the run for run.get's `recalled`;
         # never a usage event.

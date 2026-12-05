@@ -2,10 +2,11 @@
 mirrored folder source into the namespace's mirror: one pass over every active source,
 run by the `knowledge_source_sync` worker and by `loom knowledge sync`. The
 shared-folder turn, over its items (`source_gdrive_items`), is below; each other kind,
-and a mirrored folder source, has its own turn module (`source_sync_linear`,
-`source_sync_notion`, `source_sync_recording`, `source_sync_mirror`), chosen by
-`_turn_of`, which builds on the public helpers here (`__all__`). A kind's own
-bookkeeping goes in `TurnResult.kind_state`, which the sync state keeps.
+a mirrored folder source and an owner's worker copy have their own turn module
+(`source_sync_linear`, `source_sync_notion`, `source_sync_recording`, `source_sync_mirror`,
+`source_sync_worker`), chosen by `_turn_of`, which builds on the public helpers here
+(`__all__`). A kind's own bookkeeping goes in `TurnResult.kind_state`, which the sync
+state keeps.
 
 A pass reads the active sources and drops those whose namespace is inactive. The
 mirrored sources go first, starting work during the first quarter of the pass under
@@ -116,6 +117,7 @@ from server.knowledge.app import extractors, private_sync, writes
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, convert, transcripts
+from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
     SYNC_WORKER_ACTOR,
@@ -361,12 +363,12 @@ async def run_sync(
         for src in usable:
             await source_ops.request_full_sync(src)
     states = await _states(usable)
-    mirrored = [s for s in usable if mirror_synced(s)]
+    mirrored = [s for s in usable if _mirrored(s)]
     if mirrored:
         # Until a third of the pass's start window; the namespace sources then have the
         # rest of the pass's own budget, and their document bound is their own.
         await _sync_mirrored(mirrored, states, run.budget, result)
-    usable = [s for s in usable if not mirror_synced(s)]
+    usable = [s for s in usable if not _mirrored(s)]
     asked = sorted(
         (s for s in usable if _requested(states, s)),
         key=lambda s: _requested(states, s),
@@ -416,18 +418,22 @@ async def _sync_mirrored(
         return str(detail.get("last_synced_at") or "")
 
     for src in sorted(mirrored, key=synced_at):
-        if run.spent():
+        if run.budget.exhausted():
             return
+        # A worker copy's access checks spend only time, so its turn starts past the
+        # document bound; its copies wait for a pass with room.
+        if run.left <= 0 and not worker_copied(src):
+            continue
         await _sync_one(src, states.get(_cursor_of(src), {}), run, result)
 
 
 async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs: those whose namespace is active, of the sources this
-    build serves and the mirrored ones its worker writes, the latter only while auth is
-    on."""
+    build serves and the mirrored ones its worker writes (worker copies among them), the
+    latter only while auth is on."""
     # With auth off there is no reader a mirror's lists could be checked against.
     mirrors_on = settings.auth_actually_required()
-    syncable = [s for s in found if served(s) or (mirror_synced(s) and mirrors_on)]
+    syncable = [s for s in found if served(s) or (_mirrored(s) and mirrors_on)]
     inactive = await store.inactive_namespaces(sorted({(s.org, s.namespace) for s in syncable}))
     return [s for s in syncable if (s.org, s.namespace) not in inactive]
 
@@ -463,7 +469,7 @@ async def _source_turn(src: KnowledgeSource) -> AsyncIterator[leases.Lease]:
 async def _sync_one(
     src: KnowledgeSource, state: dict[str, str], run: Pass, result: PassResult
 ) -> TurnResult | None:
-    if not mirror_synced(src):
+    if not _mirrored(src):
         return await _sync_turn(src, state, run, result)
     result.private_work = True
     with private_sync.scope():
@@ -487,7 +493,7 @@ async def _sync_turn(
                 log.info("knowledge_source_sync: %s was removed during its turn", _cursor_of(src))
                 return None
             except Exception as e:  # noqa: BLE001 — recorded as the source's failed turn
-                if not mirror_synced(src):
+                if not _mirrored(src):
                     log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
                 turn = TurnResult()
                 turn.fail("failed", type(e).__name__)
@@ -496,7 +502,7 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
         return None
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
-        if mirror_synced(src):
+        if _mirrored(src):
             _mirror_failure(src, result)
             return None
         result.errors.append(f"{_cursor_of(src)}: {type(e).__name__}")
@@ -504,7 +510,7 @@ async def _sync_turn(
         log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
         pass_context.note_failure(e, _cursor_of(src))
         return None
-    if mirror_synced(src):
+    if _mirrored(src):
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
@@ -525,6 +531,22 @@ async def _sync_turn(
     return turn
 
 
+def _mirrored(src: KnowledgeSource) -> bool:
+    """Whether the sync writes `src` into its namespace's mirror: a mirrored native source,
+    or a worker source whose owner's copy it keeps."""
+    return mirror_synced(src) or worker_copied(src)
+
+
+async def _registered(src: KnowledgeSource) -> KnowledgeSource | None:
+    """The active registration a turn read `src` from, or None once it was removed or
+    replaced."""
+    if worker_copied(src):
+        from server.knowledge.app import source_sync_worker
+
+        return await source_sync_worker.registered(src)
+    return await source_ops.current_native_source(src)
+
+
 def _mirror_failure(src: KnowledgeSource, result: PassResult) -> None:
     """Report the same code for every cause without exporting turn details."""
     result.errors.append(f"{_cursor_of(src)}: SYNC_FAILED")
@@ -535,6 +557,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
     """The turn function of a source; this module's `_turn` reads a folder, and a
     mirrored folder source writes into its namespace's mirror."""
     # Imported here: a kind's module builds on this one's helpers.
+    if worker_copied(src):
+        from server.knowledge.app import source_sync_worker
+
+        return source_sync_worker.turn
     if src.credential_mode == "crawl" and src.kind == "gdrive" and mirror_synced(src):
         from server.knowledge.app import source_sync_crawl
 
@@ -1415,12 +1441,12 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`)."""
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
-            if await source_ops.current_native_source(src) is None:
+            if await _registered(src) is None:
                 return
             states = await store.read_states(src.org, src.namespace, [src.name])
             mirror_row = await mirror_state(src, turn.mirror) if turn.mirror else {}
         current = states.get(src.name) or {}
-        if mirror_synced(src):
+        if _mirrored(src):
             await _write_mirrored_state(src, read, turn, current, mirror_row)
             return
         detail = json_object(current.get("detail", ""))

@@ -157,6 +157,19 @@ def _source_argv(command: str, selection: str) -> list[str]:
     ]
 
 
+def test_a_selected_refresh_preview_sends_its_interval(tmp_path: Path, posted: Server) -> None:
+    argv = _source_argv("worker-preview", _selection(tmp_path))
+    argv[argv.index("live")] = "selected_refresh"
+    assert _run([*argv, "--interval-seconds", "3600"]) == 0
+    body = posted[0]["body"]
+    assert body["mode"] == "selected_refresh" and body["interval_seconds"] == 3600
+
+
+def test_no_interval_is_sent_unless_given(tmp_path: Path, posted: Server) -> None:
+    assert _run(_source_argv("worker-preview", _selection(tmp_path))) == 0
+    assert "interval_seconds" not in posted[0]["body"]
+
+
 def test_preview_sends_the_selection_and_waits_out_the_proof(
     tmp_path: Path, posted: Server
 ) -> None:

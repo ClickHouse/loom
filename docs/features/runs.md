@@ -4,7 +4,8 @@ A run is one execution of a task, such as "triage issue 1234". `run.begin` opens
 agent passes that id on its writes (`memory.set`, `memory.update`, `observe.record`); `run.complete` closes it with
 a status, the memories the agent relied on, and optionally a reflection. A body `run_id` on a read (`memory.search`,
 `memory.ask`) filters to the run's own rows, so reads are labelled instead: by the `X-Loom-Run-Id` header over HTTP
-(`run_scope` in the Python SDK), and by the session's own run over MCP. A memory that a successful run relied on
+(`run_scope` in the Python SDK), and by the session's run over MCP, which a run opened there records
+([MCP sessions](#mcp-sessions)). A memory that a successful run relied on
 ranks higher next time; one that a failed run relied on loses the boost it earned.
 
 ## What a run records
@@ -33,7 +34,24 @@ changes. Not every read writes a receipt
 "not recorded", not "not served". `run.reliance` lists a run's receipts beside what its
 client reported ([what a run read](#what-a-run-read)); any other question of the table
 is answered with SQL
-([reading the table](../architecture/read-receipts.md#reading-the-table)).
+([reading the table](../architecture/read-receipts.md#reading-the-table)). For a run
+opened over MCP, its session's reads made while it was open are there under the run's
+own id and under its session's run, except those filed under `-` or under another run
+the read names ([MCP sessions](#mcp-sessions)).
+
+`metadata` holds the client's key/values beside keys the server writes. One key has a
+fixed meaning and is the server's alone: `session_run`, the id of the MCP session's run,
+recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client sends
+is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
+does not prove that the server wrote it: a build that does not reserve the key stores a
+client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
+The server also writes `role` (from `run.begin`) and `recalled_keys` (from
+`run.complete`), and on a session's own run `implicit`, `transport`, `subject` and
+`closed_by`, so a client's value under one of those names can be replaced.
+
+Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
+first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
+keeps `implicit` and `subject`, and `session_run` when it has the session-run form.
 
 ## Budgets
 
@@ -181,13 +199,13 @@ for item in answer["items"]:
 A read is listed when its receipt names the run. Which reads carry the run depends on the
 caller:
 
-| Caller                           | Its reads are listed when                                                                                                                                                                                                                                                                                                                                                                                             |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Any HTTP client                  | The request's body names the run (`run_id`), or the request carries the `X-Loom-Run-Id` header. On a recall read a body `run_id` also filters to the run's own rows, so label such a read with the header.                                                                                                                                                                                                            |
-| The Python SDK                   | In a run scope, `memory.search` and `memory.ask` carry the header, and `memory.get`, `memory.bulk_get` and `context.pack` carry the run in their body; `memory.get_by_id`, `procedure.match` and the document reads carry neither. With `auto_run` and no scope open, every `memory.*`, `working_memory.*`, `observe.*` and `context.*` read carries the header; `procedure.match` and the document reads carry none. |
-| The Rust SDK                     | The client is bound to a run: it sends the header on every call.                                                                                                                                                                                                                                                                                                                                                      |
-| The TypeScript, Go and Ruby SDKs | The call's input names the run. These SDKs send no run header.                                                                                                                                                                                                                                                                                                                                                        |
-| An MCP session                   | The read is one the session's run labels ([reading the table](../architecture/read-receipts.md#reading-the-table) names them). No answer gives an agent the id of its session's run, so over MCP an agent calls `run.reliance` through `loom_op` for a run id it holds: one it opened with `run.begin`, or one a person gave it.                                                                                      |
+| Caller                           | Its reads are listed when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any HTTP client                  | The request's body names the run (`run_id`), or the request carries the `X-Loom-Run-Id` header. On a recall read a body `run_id` also filters to the run's own rows, so label such a read with the header.                                                                                                                                                                                                                                                                                                                                                              |
+| The Python SDK                   | In a run scope, `memory.search` and `memory.ask` carry the header, and `memory.get`, `memory.bulk_get` and `context.pack` carry the run in their body; `memory.get_by_id`, `procedure.match` and the document reads carry neither. With `auto_run` and no scope open, every `memory.*`, `working_memory.*`, `observe.*` and `context.*` read carries the header; `procedure.match` and the document reads carry none.                                                                                                                                                   |
+| The Rust SDK                     | The client is bound to a run: it sends the header on every call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| The TypeScript, Go and Ruby SDKs | The call's input names the run. These SDKs send no run header.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| An MCP session                   | The read is one the session's run labels ([reading the table](../architecture/read-receipts.md#reading-the-table) names them). It is listed under the session's run, not under a run the agent opened with `run.begin`: that run lists the reads that name it, and its row names the session's run in `metadata.session_run`, which `run.get` returns ([MCP sessions](#mcp-sessions)). `run.reliance` reads the one id it is given and does not follow that key, so over MCP an agent calls it through `loom_op` once for each id, in the namespace that holds the run. |
 
 A document read with the header:
 
@@ -378,9 +396,50 @@ of the reviewed content. See [writing memory](memory/writing.md).
 
 `run.list(grade="ungraded")` lists the closed runs still owed a verdict.
 
+## MCP sessions
+
 An MCP session gets an implicit run without asking: its first run-scoped tool
 call begins one, and `DELETE /mcp` or the `mcp_session_run_sweep` worker closes
-it (see [MCP](../reference/mcp.md)). The sweep closes an active run with
+it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
+`run_id` (`run.*` and `code.*` apart), or when it is a read that writes a
+[read receipt](../architecture/read-receipts.md), so a session that only reads
+documents has a run too. A write that names no run carries the session's run
+(`working_memory.*` and `conversation.update` apart, where `run_id` scopes or
+binds the row), and a read is labelled with it: its receipts, its request
+ledger row and its exposure row are filed under it.
+[Reading the table](../architecture/read-receipts.md#reading-the-table) names
+the calls that are filed otherwise, and those that begin no run.
+
+`run.begin` over MCP opens a second run under an id of its own, which the
+agent passes on its writes. A `run_id` on a read filters to the run's own rows,
+so the session's reads name none and stay under the session's run, and the row
+of the run that was opened names that run in `metadata.session_run`. The
+receipts under the run's own id and under its session's run, made while the run
+was open, are therefore the session's reads of that time filed under either id;
+a session read filed under `-` or under another run it names is not among them
+([reading the table](../architecture/read-receipts.md#reading-the-table)). A
+`run.begin` sent again with the same `run_id` keeps the session it was first
+opened in, unless it is sent from another MCP session, which it then names.
+
+That is the session's reads filed under either id, which is not always the run's:
+
+- Two runs open at once in one session name the same session run, so each is
+  read with the other's reads.
+- A run opened again after it closed keeps its first start (a begin sent again
+  after `run.complete` clears the close), so it is read with the session's
+  reads made while it was closed.
+- A client that reconnects under a new `Mcp-Session-Id` reads under an id the
+  run's row does not name.
+- A begin sent again from another MCP session replaces the stored id, so the
+  first session's reads are no longer tied to the run.
+
+Two runs record no `session_run`. One is opened in a session that has no run:
+its calls send no `Mcp-Session-Id`, or its token has no default namespace. The
+other is opened over HTTP while its agent reads over MCP: those reads are under
+the session's run, and nothing ties them to the run. The coding-agent plugins
+work this way: a hook calls `run.begin`, the model calls the MCP tools.
+
+The sweep closes an active run with
 `environment='mcp'` and `metadata.implicit` true whose id is `mcp-` plus 40 hex
 characters (the shape only the transport makes). It closes one once no call of
 its token (of anyone, for a run that records no token) reached it within
@@ -416,15 +475,15 @@ so no run dated before the erasure comes back.
 
 ## Operations
 
-| Operation                                                    | Role   | Does                                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`                                                  | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
-| `run.complete`                                               | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                   |
-| `run.get`                                                    | viewer | One run with its live derivations.                                                                                                                                                                                                                                                 |
-| `run.list`                                                   | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                   |
-| [`run.reliance`](../reference/operations/run.md#runreliance) | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item ([what a run read](#what-a-run-read)).                                                                                                                                 |
-| `run.grade`                                                  | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                            |
-| `run.retract_credit`                                         | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                         |
+| Operation                                                    | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run.begin`                                                  | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
+| `run.complete`                                               | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                                       |
+| `run.get`                                                    | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                                                                                     |
+| `run.list`                                                   | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                                                                                                                       |
+| [`run.reliance`](../reference/operations/run.md#runreliance) | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item ([what a run read](#what-a-run-read)).                                                                                                                                                                                                                                     |
+| `run.grade`                                                  | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                |
+| `run.retract_credit`                                         | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                             |
 
 `run.list` pages with `order_by` (start time, duration or memories relied on, each
 ascending or descending; `started_desc`, newest first, by default) and `offset` (at most

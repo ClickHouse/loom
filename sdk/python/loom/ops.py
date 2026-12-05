@@ -12655,7 +12655,7 @@ class KnowledgeSourceWorkerEnrollOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
-    "Preview a live worker source on the caller's linked account; nothing is written."
+    "Preview a worker source on the caller's linked account; nothing is written."
 
     org: Required[str]
     namespace: Required[str]
@@ -12664,6 +12664,7 @@ class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
     profile_digest: Required[str]
     connection_id: Required[str]
     mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
 
@@ -12674,7 +12675,7 @@ class ResourceIdentity(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerPreviewBody(TypedDict, total=False):
-    "Preview a live worker source on the caller's linked account; nothing is written."
+    "Preview a worker source on the caller's linked account; nothing is written."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12683,6 +12684,7 @@ class KnowledgeSourceWorkerPreviewBody(TypedDict, total=False):
     profile_digest: Required[str]
     connection_id: Required[str]
     mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
 
@@ -12745,7 +12747,7 @@ class WorkerProfileChoice(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
-    "Register the live worker source a preview showed, with its fingerprint and evidence."
+    "Register the worker source a preview showed, with its fingerprint and evidence."
 
     org: Required[str]
     namespace: Required[str]
@@ -12754,6 +12756,7 @@ class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
     profile_digest: Required[str]
     connection_id: Required[str]
     mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
     fingerprint: Required[str]
@@ -12761,7 +12764,7 @@ class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerRegisterBody(TypedDict, total=False):
-    "Register the live worker source a preview showed, with its fingerprint and evidence."
+    "Register the worker source a preview showed, with its fingerprint and evidence."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12770,6 +12773,7 @@ class KnowledgeSourceWorkerRegisterBody(TypedDict, total=False):
     profile_digest: Required[str]
     connection_id: Required[str]
     mode: Required[Literal["live", "snapshot", "selected_refresh"]]
+    interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
     fingerprint: Required[str]

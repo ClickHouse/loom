@@ -13,19 +13,21 @@ receives the result controls what it retains.
 
 The source worker owns upstream credentials, outbound MCP requests and account
 consent. Loom owns source configuration, access policy and the erasure of what it
-stores; this build keeps no worker copies and schedules no worker refresh. Loom
-stores opaque worker and connection identifiers, their generations and the approved
-profile digest. The worker resolves the connection within its own credential
-authority. Neither side uses the other side's credential at the upstream endpoint.
+stores, an owner-only source's private copy included ([Stored copies and
+refresh](#stored-copies-and-refresh)). Loom stores opaque worker and connection
+identifiers, their generations and the approved profile digest. The worker resolves the
+connection within its own credential authority. Neither side uses the other side's
+credential at the upstream endpoint.
 
 This build serves the live read, the collection approval operations described in
 [Collection approvals](#collection-approvals), the account link described in
-[Account enrollment](#account-enrollment) and the registration of an owner-only live
-source described in [Source registration](#source-registration). No operation links a
-team reader or registers a snapshot or selected-refresh source; the checks those need
-ship uncalled, and this page describes what they require. A write to an approval,
-account or team link row locks that row, which the frame fence locks shared, so a
-revocation that commits before a frame's handoff withholds that frame.
+[Account enrollment](#account-enrollment), the registration of an owner-only source
+described in [Source registration](#source-registration) and, while
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on, the private copy of an owner-only
+snapshot or selected-refresh source. No operation links a team reader; the checks a team
+reader needs ship uncalled, and this page describes what they require. A write to an
+approval, account or team link row locks that row, which the frame fence locks shared,
+so a revocation that commits before a frame's handoff withholds that frame.
 
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never
@@ -52,9 +54,10 @@ worker](../../source_worker/README.md#running-the-companion)).
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by
-that registration's mode. The worker's digest must match the stored revision, which must
-not change during the check. The evidence carries Loom's own clock time, not the
-worker's `fetched_at`, and expires within its bounded lifetime.
+that registration's mode. It confirms the owner's access only: the worker's digest is
+not compared with the stored copy's, so a changed resource keeps its copy until the copy
+is due again. The evidence carries Loom's own clock time, not the worker's `fetched_at`,
+and expires within its bounded lifetime.
 
 ## Worker provisioning
 
@@ -311,9 +314,11 @@ audit row records the caller. Its owner or the namespace's administrator removes
 `knowledge.source.remove`, namespace retirement writes it inactive, and its owner's
 erasure deletes it ([document sources](document-sources.md#erasure-and-audit)).
 
-Only `live` is registered, with the `owner_only` reader policy: a snapshot or a selected
-refresh needs a stored copy and its refresh, and team access a linked team reader,
-neither of which ships, so each answers `unavailable`. Both operations answer one
+Every registration has the `owner_only` reader policy: team access needs a linked team
+reader, which no operation makes, so it answers `unavailable`. A `snapshot` or
+`selected_refresh` registration, the latter with its `interval_seconds` (300 to 86400),
+answers `unavailable` too unless `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on,
+since only then does the sync keep its copy. Both operations answer one
 `status`. The caller check of [Collection approvals](#collection-approvals) at the
 writer role runs first; `denied` covers its refusal, an account the caller has not
 linked there, an erasure that may still reach the collection and a proof the worker
@@ -379,5 +384,106 @@ follows that ownership:
 
 ## Stored copies and refresh
 
-Worker copies, refresh and retirement are not built: no store this page lists accepts a
-worker copy.
+While `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on, the sync worker keeps a
+private copy of each active, unpaused, owner-only `snapshot` or `selected_refresh`
+source in its collection's mirror (`source_sync_worker`), inside the same private scope
+as a connected source's turn. A copy is a document at the resource's address
+(`mcp_identity.resource_uri`), written by the sync actor with the source's `source-id`
+tag and a permission list naming the owner alone; its metadata carries the worker's
+`content_sha256` and revision.
+
+A turn reads the collection's current approval of the registration's mode and the
+owner's worker account at the registered generation first; one that no longer matches
+ends the registration (below). It then needs the owner's standing: an active directory
+account, no revocation since the registration, and a writer grant in the collection.
+Each worker request resolves that authority again as a live read does (`CurrentRead`
+with the `stored` purpose), with the owner as requester: before a copy request and after
+its reply, and for an access check also just before it is sent. A resource with no copy,
+or a selected-refresh one whose interval has passed, is read through the worker's live
+path; a reply with the stored digest writes nothing. A process's turns run one after
+another, so it has at most one copy in flight, in a channel share of one request per
+worker that Loom's live reads never wait on. That share guards only Loom's own channel
+slots: on the worker, a copy and a live read take the same `read_limits.concurrent` and
+`concurrent_per_org` slots, so on a small worker a copy in flight can make a live read
+answer `overloaded`. Every other copy whose access was last confirmed more than half of
+`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
+returns the digest only. Resources without a copy go first, then the stored copies by
+oldest confirmation. Copies count against the pass's mirror document bound; checks count
+against its time alone, so a worker source's turn still starts once other mirrored
+sources have used up the bound, and only its due copies wait for a pass with room. A
+copy's address is fixed by its source ID and its resource, and a registration's
+selection never changes, so every stored copy belongs to a selected resource.
+
+Capacity: a process sends its copies and checks one at a time, within the mirrored phase
+of each `knowledge_source_sync` pass, which native mirrored sources share. Every stored
+copy needs a check every half of `knowledge_source_acl_stale_seconds`, so the copies one
+deployment keeps served are bounded by the mirrored phase time in that window divided by
+one check's time (Loom's authority reads and the worker's upstream session). Past that
+bound the oldest listings lapse and those copies stop being served, which fails closed;
+a turn the bound cuts reads `pass bound reached`, and a source the phase does not reach
+keeps its last state. A `selected_refresh` copy is read again at most once a pass and
+spends the mirror document bound even when its digest is unchanged, so
+`interval_seconds` is the least time between copies, not a schedule. This feature is
+experimental and off by default.
+
+Of the worker's answers, only its report that the upstream refused the account retires a
+copy at once: a `403` whose body is exactly
+`{"status": "denied", "reason": "upstream_access"}`, read whole within 256 bytes, which
+the worker sends only for the upstream's own HTTP 403 to the resource request itself,
+the `resources/read` or the mapped read's `tools/call`
+([source worker responses](../../source_worker/README.md#responses)); a 403 to
+`initialize`, tool discovery, the GET stream or the closing `DELETE` stays a plain
+`denied`. Even then the registration, the owner's standing, the approval and the worker
+account are read again and must still hold. Any other `denied` ends the turn with every
+copy kept: a grant the worker refused (a rotated or mismatched grant key, a clock
+outside the grant's lifetime), Loom's own check of authority that changed during the
+turn, or a reply that failed validation. A worker build that names no reason never
+causes a retirement on a denial; its copies stop being served once their access goes
+unconfirmed past the stale window. A copy answering `unsupported` follows the lapsing
+rule below with either build. `reconnect`, `overloaded` and `unavailable` end the turn
+and keep every copy, and a stored copy whose request keeps ending turns keeps every copy
+of the source unserved until it answers or the source is removed, which fails closed;
+`timeout` and `unsupported` keep that resource's copy and let the turn go on. A
+`timeout` may be the upstream's or the worker's, so it never retires a copy. A stored
+copy that answers `unsupported` once its confirmation would lapse before the next pass
+(older than `knowledge_source_acl_stale_seconds` less
+`knowledge_source_sync_interval_seconds`; only a copy whose check fell due can have a
+peer confirmed since, so none goes before half the window) is retired before it can hold
+back the listing of the others, its state noting `copy_unconfirmable`, but only when
+another copy was confirmed after its own check fell due, which shows the failure is the
+resource's, and with the registration and the owner's authority read again and still
+holding, in a turn no other refusal ended. Removal, namespace retirement, owner erasure
+and the end of a registration (below) also retire every copy of the source. A resource
+left without a copy, denied by the upstream or unsupported, is read again only after its
+refresh interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`; one
+that timed out, or whose refusal ended the turn, after half of
+`knowledge_source_acl_stale_seconds`. The mirror read gate needs a listing no older than
+`knowledge_source_acl_stale_seconds`, and the turn records the listing at the oldest
+confirmation among the stored copies, so a copy whose access was not confirmed in that
+window stops every copy of the source being served until it is confirmed or retired.
+Nothing confirms a copy while the owner's standing, the approval or the worker account
+fails, so they fail closed together.
+
+An approval or worker account read that no longer matches the registration (the
+collection's approval at another generation or gone, the owner's worker account
+inactive or at another generation) ends the registration, since nothing restores that
+generation: under the namespace's source lease, once a read there confirms it, the row
+goes inactive, its copies are queued for retirement and its sync state reads
+`owner_inactive`, as for a connected source whose owner left
+(`source_sync_connected.ensure_current`). A read that fails, a routes file that does not
+provision the profile in that process, and a lost writer grant or directory standing
+keep the registration and every copy, unserved once the stale window passes.
+
+The mirror read gate admits a worker source's copies to its owner alone: the latest row
+of the name must be the same registration the request first read, still copied, the
+reader's own sign-in subject must be its owner with the viewer role, and the approval
+and the owner's worker account must be current. Any other reader, a changed registration
+or a failed check admits no copy. While copies are on, the gate's registration read
+returns only worker rows whose stored registration names an owner-only copy mode, so a
+live worker source costs a reader nothing.
+
+`knowledge.source.remove`, namespace retirement and owner erasure queue the source's
+copies for the `knowledge_source_retire` worker before its row goes inactive or is
+deleted; that worker deletes them as it deletes a mirrored folder source's copies, and
+an active row of the same source ID stops it. A namespace erasure purges the mirror with
+every copy in it.
