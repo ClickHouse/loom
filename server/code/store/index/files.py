@@ -5,6 +5,7 @@ the read path assembles.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
@@ -451,8 +452,12 @@ class FilesMixin(CodeRepoBase):
         itself (a heal) is not counted. A tombstone keeps the `indexed_commit` of the row it
         retires, which can be `head`, so every tombstone after the head counts; that
         includes the ones a reconcile writes at the head, which read as unstable until the
-        next commit (a lower bound). A chunk an embedding pass rewrites after the head keeps
-        the commit it was written at, which can be an older one, so it reads the same way.
+        next commit (a lower bound). A tombstone stamped after the second the head's row was
+        written counts whatever version its writer gave it: a previous build's clock trails the
+        head's, and a deleted file has no live row for the head's tree to be compared with.
+        One written in the head's own second is not seen. A chunk an embedding pass rewrites
+        after the head keeps the commit it was written at, which can be an older one, so it
+        reads the same way.
         Row versions are the writers' clocks and the head's is past its key's newest row
         (`set_state`), so this build's commits are fenced by their slice cursor, not by
         this check. A previous-build row on a clock that trails the head's by more than
@@ -466,7 +471,8 @@ class FilesMixin(CodeRepoBase):
         (three columns), once per call and side, and not measured at scale."""
         published = await self._ch.query_one(
             """
-            SELECT max(version) AS v FROM loom.code_index_state
+            SELECT max(version) AS v, argMax(updated_at, version) AS t
+            FROM loom.code_index_state
             WHERE org = {org:String} AND namespace = {ns:String}
               AND state_key = 'git_head' AND state_value = {head:String}
             """,
@@ -477,17 +483,23 @@ class FilesMixin(CodeRepoBase):
             SELECT
               (SELECT count() FROM loom.code_files
                WHERE org = {org:String} AND namespace = {ns:String}
-                 AND startsWith(path, {prefix:String}) AND version > {v:UInt64}
-                 AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
+                 AND startsWith(path, {prefix:String})
+                 AND ((version > {v:UInt64}
+                       AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
+                      OR tombstoned_at > {t:DateTime}))
               + (SELECT count() FROM loom.code_symbols
                  WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
-                   AND startsWith(path, {prefix:String}) AND version > {v:UInt64}
-                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
+                   AND startsWith(path, {prefix:String})
+                   AND ((version > {v:UInt64}
+                         AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
+                        OR tombstoned_at > {t:DateTime}))
               + (SELECT count() FROM loom.code_chunks
                  WHERE org = {org:String} AND namespace = {ns:String}
                    AND embedding_model = {model:String}
-                   AND startsWith(path, {prefix:String}) AND version > {v:UInt64}
-                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL)) AS n
+                   AND startsWith(path, {prefix:String})
+                   AND ((version > {v:UInt64}
+                         AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
+                        OR tombstoned_at > {t:DateTime})) AS n
             """,
             {
                 "org": org,
@@ -496,6 +508,7 @@ class FilesMixin(CodeRepoBase):
                 "model": embedding_model,
                 "head": head,
                 "v": int((published or {}).get("v") or 0),
+                "t": (published or {}).get("t") or datetime(1970, 1, 1),
             },
         )
         return bool(row and int(row["n"] or 0))
