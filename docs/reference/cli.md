@@ -196,7 +196,8 @@ See [OKF](../features/integrations/okf.md) and
 `loom report` prints the bug form's Environment field with the `loom doctor`
 output; `--open` opens the form with the versions filled in. `loom drops`
 prints the memory ingest drop ledger for a namespace. `loom erasure-re-verify`
-re-checks failed erasure sagas. The backfill and repair commands
+re-checks failed erasure sagas and, with `--completed-since`, completed ones.
+The backfill and repair commands
 (`integrity-repair`, `reconcile-status`, `repair-value-bytes`,
 `entity-edges-invalidate-junk`, `rechunk`, `lexical-stats-rebuild`, …) and
 when to run each are in [Maintenance](../operations/maintenance.md) and
@@ -262,6 +263,11 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server-url`, `--token` |
 | `loom knowledge source add` | Register a source from links or items, probed with the credential before anything is stored (knowledge.source.add). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--credential-file`, `--dry-run` |
 | `loom knowledge source update` | Add and remove a source's items or change its file kinds, the added items probed with the stored credential (knowledge.source.update). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json` |
+| `loom knowledge source worker-profiles` | List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
+| `loom knowledge source worker-approve` | Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--mode`, `--revoke`, `--team-access`, `--expected-generation` |
+| `loom knowledge source worker-enroll` | Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--connection-id`, `--connection-generation` |
+| `loom knowledge source worker-preview` | Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--team-access`, `--selection-file` |
+| `loom knowledge source worker-register` | Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--team-access`, `--selection-file`, `--preview-file` |
 | `loom knowledge migrate-originals` | Move the document originals still held in ClickHouse, that a document, upload or ingestion needs, to LOOM_DOCUMENT_S3_BUCKET: each is copied to its own object, hash-verified and switched, fenced by… | `--org`, `--namespace`, `--dry-run` |
 | `loom export-okf` | Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory. | `--server-url`, `--token`, `--org`, `--namespace`, `--out`, `--title`, `--include-tombstoned`, `--limit`, `--dry-run`, `--no-evidence`, `--no-links`, `--include-high` |
 | `loom import-okf` | Write the concepts of an OKF v0.2 bundle into a namespace via memory.set. | `<path>`, `--server-url`, `--token`, `--org`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--keep-sessions`, `--verify`, `--dry-run`, `--no-evidence`, `--no-lint`, `--force-import`, `--no-links`, `--prune` |
