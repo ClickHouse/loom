@@ -1852,6 +1852,10 @@
               "body",
               "options"
             ],
+            "decide": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"

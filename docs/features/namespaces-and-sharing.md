@@ -582,7 +582,7 @@ are refused. It changes nothing it reads and gives no recall credit. Like
   `projection`).
 - **`activity`**: the calls the ledger files under the subject per operation in
   `window_seconds` (default 7 days), attempted and succeeded, without worker rows or the
-  dashboard's and the assistant's calls. The ledger files a call under the `agent`,
+  calls of the dashboard, the assistant and the command line's inspection commands. The ledger files a call under the `agent`,
   `user_id` and `session_id` its arguments name, or the user and session a narrowed token
   is pinned to, so a call made by anyone that names the subject is counted, and a served
   `memory.inspect`, which names none, is not. A call shows that a tool ran, not that its

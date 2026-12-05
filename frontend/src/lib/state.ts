@@ -114,8 +114,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs.
   runs: ["run", "agent"],
-  // The skill whose page is open (`?skill=builtin/<name>`) and the tab open on it.
-  skills: ["skill", "tab"],
+  // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
+  // with the revision shown), and the tab open on it.
+  skills: ["skill", "tab", "revision"],
   // The regression suite whose page is open.
   "admin:suites": ["suite"],
 };

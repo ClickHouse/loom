@@ -1,47 +1,85 @@
-// The Skills page: the skills this server holds, a skill's own page, and a check of a folder
-// against the package rules. Every name, description, count and state shown is the server's:
-// the page keeps no record of its own.
+// The Skills page: the skills this server holds and the ones the caller's namespaces hold,
+// a skill's own page, a check of a folder against the package rules, and the authoring of a
+// namespace's skill: a draft written or imported, and a delete. Every name, description,
+// count and state shown is the server's: the page keeps no record of its own.
 import { useState } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
+import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
+import { Select } from "@clickhouse/click-ui/Select";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
-import { getSkill, listSkills, type SkillDetail, type SkillFileEntry, type SkillRow } from "../api";
+import {
+  getLatestSkill,
+  getSkill,
+  heldRevisions,
+  listSkills,
+  revisionText,
+  savedAt,
+  type SkillDetail,
+  type SkillFileEntry,
+  type SkillKind,
+  type SkillRow,
+  type SkillState,
+} from "../api";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import {
   Alert,
   ExternalLink,
   ListRow,
+  ListTime,
   Loading,
   LoadingSkeleton,
+  MetaList,
+  MetaRow,
   PageHeader,
   SectionHeading,
   TabTrigger,
+  Unavailable,
 } from "../components/ui";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
+import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { PageContainer } from "../layout/PageContainer";
+import { callReason } from "../lib/callReason";
 import { docsUrl } from "../lib/docsLinks";
-import { formatBytesShort } from "../lib/format";
+import { formatBytesShort, sentenceCase } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
+import { isMemoryNamespace } from "../lib/namespace";
+import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { readBackLabel } from "../lib/place";
-import { urlParam, useIdentity, useStore } from "../lib/state";
+import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
+import { useOpReason } from "../lib/useOpReason";
 import { useRowNav } from "../lib/useRowNav";
 import { useUrlParam } from "../lib/useUrlParam";
 import { AnswerText, inline } from "./assistant/AnswerText";
 import { CodeBlock } from "./assistant/CodeBlock";
 import { CheckFolder } from "./skills/CheckFolder";
+import { DeleteSkillButton, DeleteSkillDialog, type DeleteTarget } from "./skills/DeleteSkill";
+import { ImportFolder } from "./skills/ImportFolder";
 import { NotServed } from "./skills/NotServed";
+import { authorName, revisionLine } from "./skills/revision";
+import { SkillEditor } from "./skills/SkillEditor";
 
 const SEARCH_DEBOUNCE_MS = 250;
 /** The longest search the server takes. */
 const MAX_SEARCH_CHARS = 128;
+
+/** The words for a skill's state. */
+const STATE_LABEL: Record<SkillState, string> = {
+  published: "Published",
+  unpublished: "Not published",
+  archived: "Archived",
+};
+const STATE_FILTERS = ["all", "published", "unpublished", "archived"] as const;
+const SCOPES = ["all_mine", "this"] as const;
 
 /** A skill's address on this page: the holder (`builtin` for one built into the server, else
  *  the namespace), then its name. */
@@ -49,11 +87,20 @@ function addressOf(row: SkillRow): string {
   return `${row.kind === "builtin" ? "builtin" : row.namespace}/${row.name}`;
 }
 
-/** The name an address gives a built-in skill; null for any other address. */
-function builtinName(address: string): string | null {
+/** What an address names: a skill built into the server, or a namespace's skill. Null for
+ *  an address with no holder or no name. */
+function skillAt(address: string): { kind: SkillKind; namespace: string; name: string } | null {
   const at = address.indexOf("/");
+  const holder = address.slice(0, at);
   const name = address.slice(at + 1);
-  return at > 0 && address.slice(0, at) === "builtin" && name ? name : null;
+  if (at <= 0 || !name) return null;
+  return holder === "builtin" ? { kind: "builtin", namespace: "", name } : { kind: "team", namespace: holder, name };
+}
+
+/** The skill an editor is open on: with no name, a new skill of the namespace. */
+interface Editing {
+  namespace: string;
+  name: string | null;
 }
 
 export function Skills() {
@@ -69,6 +116,8 @@ interface ListRead {
   key: string;
   skills: SkillRow[];
   total: number | null;
+  /** How many of the caller's namespaces the read left out. */
+  skipped: number;
   error: unknown;
 }
 
@@ -76,34 +125,52 @@ function SkillList() {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
   const phone = useMedia(PHONE_QUERY);
+  const whoami = useStore((s) => s.whoami);
+  const mine = useStore((s) => s.myNamespaces);
   const [query, setQuery] = useState("");
   const [builtinOnly, setBuiltinOnly] = useState(false);
+  // Which namespaces are read, which state a skill is in, and whether its latest revision
+  // is a draft: each is sent with the read, so it covers what the server holds.
+  const [within, setWithin] = useState<(typeof SCOPES)[number]>("all_mine");
+  const [state, setState] = useState<(typeof STATE_FILTERS)[number]>("all");
+  const [draftOnly, setDraftOnly] = useState(false);
   // Bumped by Clear filters: the search box empties with the filters.
   const [searchBox, setSearchBox] = useState(0);
-  const [retry, setRetry] = useState(0);
+  // Bumped by Retry, and by a save or a delete, whose row the list must show or drop.
+  const [reads, setReads] = useState(0);
   const [read, setRead] = useState<ListRead | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const rowNav = useRowNav();
 
   const scope = `${identity.org}/${identity.namespace}`;
-  const key = `${scope}/${builtinOnly}/${query}/${retry}`;
+  const key = `${scope}/${builtinOnly}/${within}/${state}/${draftOnly}/${query}/${reads}`;
   useAbortableEffect(
     async (signal, live) => {
       const asked = { scope, key };
       try {
-        const answer = await listSkills(identity, { kind: builtinOnly ? "builtin" : "all", query, signal });
+        const answer = await listSkills(identity, {
+          kind: builtinOnly ? "builtin" : "all",
+          scope: within,
+          state,
+          openDraftOnly: draftOnly,
+          query,
+          signal,
+        });
         if (!live()) return;
         setRead({
           ...asked,
           skills: answer.skills ?? [],
           // A count the server did not send is no count, never zero.
           total: typeof answer.total === "number" ? answer.total : null,
+          skipped: (answer.namespaces_skipped ?? []).length,
           error: null,
         });
       } catch (e) {
-        if (live()) setRead({ ...asked, skills: [], total: null, error: e });
+        if (live()) setRead({ ...asked, skills: [], total: null, skipped: 0, error: e });
       }
     },
-    [identity.org, identity.namespace, builtinOnly, query, retry],
+    [identity.org, identity.namespace, builtinOnly, within, state, draftOnly, query, reads],
   );
 
   // Rows of another namespace never show under this one; rows of this one stay, marked
@@ -112,15 +179,52 @@ function SkillList() {
   const current = here?.key === key ? here : null;
   const error = current?.error ?? null;
   const shown = error === null && here && here.error === null ? here : null;
-  const filtering = builtinOnly || query !== "";
+  const filtering = builtinOnly || within !== "all_mine" || state !== "all" || draftOnly || query !== "";
   const clearFilters = () => {
     setQuery("");
     setBuiltinOnly(false);
+    setWithin("all_mine");
+    setState("all");
+    setDraftOnly(false);
     setSearchBox((n) => n + 1);
   };
 
+  // A skill is written to the namespace the header shows, and only a memory namespace
+  // holds one. A row's actions follow the role on the row's own namespace.
+  const roleRead = useNamespaceRoleRead(identity.namespace);
+  const roleOn = (namespace: string): NamespaceRoleRead =>
+    namespace === identity.namespace
+      ? roleRead
+      : { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, namespace) };
+  const holdsSkills = isMemoryNamespace(identity.namespace, mine);
+  const newReason = callReason("skill.save", roleRead, whoami, identity.namespace);
+  const newSkill = () => setEditing({ namespace: identity.namespace, name: null });
+  const reload = () => setReads((n) => n + 1);
+
+  // The empty state of a writer's namespace offers New skill: the header's copy of it
+  // leaves while that one shows.
+  const noneHeld =
+    !!current && current.error === null && !filtering && !current.skills.some((r) => r.kind !== "builtin");
+  const offeredBelow = noneHeld && holdsSkills && newReason === null;
   const header = (action: boolean) => (
-    <PageHeader title="Skills" actions={action ? <CheckFolder /> : undefined}>
+    <PageHeader
+      title="Skills"
+      actions={
+        action ? (
+          <>
+            <CheckFolder />
+            {holdsSkills && <ImportFolder onSaved={reload} />}
+            {holdsSkills && !offeredBelow && (
+              <Unavailable reason={newReason}>
+                <Button type="primary" htmlType="button" iconLeft="plus" onClick={newSkill}>
+                  New skill
+                </Button>
+              </Unavailable>
+            )}
+          </>
+        ) : undefined
+      }
+    >
       <span className="hidden sm:contents">
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </span>
@@ -140,13 +244,67 @@ function SkillList() {
       ? countText(current.skills.length, current.total)
       : undefined;
   const filter = (
-    <Checkbox
-      label="Built into this server"
-      checked={builtinOnly}
-      onCheckedChange={(c) => setBuiltinOnly(c === true)}
-    />
+    <>
+      <Select
+        value={within}
+        onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "all_mine")}
+        triggerProps={{ "aria-label": "Namespace" }}
+        className="w-auto"
+      >
+        <Select.Item value="all_mine">All my namespaces</Select.Item>
+        <Select.Item value="this">{identity.namespace} only</Select.Item>
+      </Select>
+      <Select
+        value={state}
+        onSelect={(value) => setState(oneOf(STATE_FILTERS, value) ?? "all")}
+        triggerProps={{ "aria-label": "State" }}
+        className="w-auto"
+      >
+        <Select.Item value="all">Any state</Select.Item>
+        <Select.Item value="published">{STATE_LABEL.published}</Select.Item>
+        <Select.Item value="unpublished">{STATE_LABEL.unpublished}</Select.Item>
+        <Select.Item value="archived">{STATE_LABEL.archived}</Select.Item>
+      </Select>
+      <Checkbox label="Has a draft" checked={draftOnly} onCheckedChange={(c) => setDraftOnly(c === true)} />
+      <Checkbox
+        label="Built into this server"
+        checked={builtinOnly}
+        onCheckedChange={(c) => setBuiltinOnly(c === true)}
+      />
+      {/* The read's own word on what it left out, never a count the page made. */}
+      {current && current.skipped > 0 && (
+        <span className="text-xs text-text-muted">
+          {current.skipped === 1
+            ? "1 of your namespaces is not shown"
+            : `${current.skipped.toLocaleString()} of your namespaces are not shown`}
+        </span>
+      )}
+    </>
   );
-  const open = (row: SkillRow) => navigate("skills", { query: { skill: addressOf(row) }, back: "Skills" });
+  // A namespace's skill opens at its latest revision, which the address then names.
+  const open = (row: SkillRow) =>
+    navigate("skills", {
+      query: {
+        skill: addressOf(row),
+        ...(row.kind !== "builtin" && row.latest_revision ? { revision: String(row.latest_revision) } : {}),
+      },
+      back: "Skills",
+    });
+  const menu = (row: SkillRow): RowMenuItem[] => [
+    {
+      label: "Edit…",
+      icon: "pencil",
+      reason: callReason("skill.save", roleOn(row.namespace), whoami, row.namespace),
+      onSelect: () => setEditing({ namespace: row.namespace, name: row.name }),
+    },
+    {
+      label: "Delete…",
+      icon: "trash",
+      danger: true,
+      reason: callReason("skill.delete", roleOn(row.namespace), whoami, row.namespace),
+      onSelect: () => setDeleting({ namespace: row.namespace, name: row.name, revision: 0 }),
+    },
+  ];
   const builtin = shown?.skills.filter((r) => r.kind === "builtin") ?? [];
   const held = shown?.skills.filter((r) => r.kind !== "builtin") ?? [];
 
@@ -166,12 +324,18 @@ function SkillList() {
         </ListToolbarSearch>
         {!phone && filter}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only: the filter sits under it. */}
-      {phone && <div className="mb-3">{filter}</div>}
-
-      {error !== null && (
-        <ListState kind="error" things="skills" error={error} onRetry={() => setRetry((n) => n + 1)} />
+      {/* A phone's toolbar has room for the search only: the filters sit under it. */}
+      {phone && <div className="mb-3 flex flex-wrap items-center gap-2">{filter}</div>}
+      {!holdsSkills && (
+        <div className="mb-3">
+          <Alert
+            state="info"
+            text="Skills live in memory namespaces. Pick one in the header to write or import a skill."
+          />
+        </div>
       )}
+
+      {error !== null && <ListState kind="error" things="skills" error={error} onRetry={reload} />}
       {/* Also the read in flight after an answer with no rows: there are no rows to mark busy. */}
       {error === null && current === null && (shown === null || shown.skills.length === 0) && (
         <LoadingSkeleton label="Loading skills">
@@ -186,17 +350,21 @@ function SkillList() {
       {current && current.error === null && current.skills.length === 0 && filtering && (
         <ListState kind="filtered" things="skills" filter={query || undefined} onClear={clearFilters} />
       )}
-      {current && current.error === null && current.skills.length === 0 && !filtering && (
-        <ListState
-          kind="empty"
-          icon="puzzle-piece"
-          title="No skills yet"
-          description="A skill is a folder of instructions an agent loads by its description. The ones this server holds are listed here."
-        />
+      {/* No namespace of the caller holds a skill: said above the built-in ones. */}
+      {noneHeld && holdsSkills && (
+        <div className="mb-4">
+          <ListState
+            kind="empty"
+            icon="puzzle-piece"
+            title="No skills yet"
+            description="A skill is a folder of instructions an agent loads by its description. The skills of your namespaces are listed here: the published ones, and the drafts where you can write."
+            action={offeredBelow ? { label: "New skill", onClick: newSkill } : undefined}
+          />
+        </div>
       )}
       {shown && shown.skills.length > 0 && (
         <div ref={rowNav} aria-busy={shown !== current || undefined} className="space-y-4">
-          {held.length > 0 && <SkillRows label="Skills" rows={held} onOpen={open} />}
+          {held.length > 0 && <SkillRows label="Skills" rows={held} onOpen={open} menu={menu} />}
           {builtin.length > 0 && (
             <section aria-labelledby="skills-builtin">
               <SectionHeading id="skills-builtin" level={2} label="Built into this server" />
@@ -216,6 +384,25 @@ function SkillList() {
           )}
         </div>
       )}
+      {editing && (
+        <SkillEditor
+          namespace={editing.namespace}
+          name={editing.name}
+          onClose={(saved) => {
+            setEditing(null);
+            if (saved) reload();
+          }}
+        />
+      )}
+      {deleting && (
+        <DeleteSkillDialog
+          target={deleting}
+          onClose={(deleted) => {
+            setDeleting(null);
+            if (deleted) reload();
+          }}
+        />
+      )}
     </PageContainer>
   );
 }
@@ -229,13 +416,28 @@ function countText(shown: number, total: number): string {
     : `${total.toLocaleString()} ${noun}`;
 }
 
-function SkillRows({ label, rows, onOpen }: { label: string; rows: SkillRow[]; onOpen: (row: SkillRow) => void }) {
+/** The rows of one group. A namespace's skill also shows its state, the revision that is
+ *  served, a mark for a draft the read answered, when it last changed, and its menu. */
+function SkillRows({
+  label,
+  rows,
+  onOpen,
+  menu,
+}: {
+  label: string;
+  rows: SkillRow[];
+  onOpen: (row: SkillRow) => void;
+  menu?: (row: SkillRow) => RowMenuItem[];
+}) {
   return (
     <ul aria-label={label} className="space-y-2">
       {rows.map((row) => (
         <li key={addressOf(row)}>
-          <ListRow data-focus-key={`skill:${addressOf(row)}`}>
-            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <ListRow
+            data-focus-key={`skill:${addressOf(row)}`}
+            trailing={menu && <RowMenu name={row.name} items={menu(row)} />}
+          >
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
               <button
                 type="button"
                 data-row-open=""
@@ -247,6 +449,23 @@ function SkillRows({ label, rows, onOpen }: { label: string; rows: SkillRow[]; o
               <span className="text-xs text-text-muted">
                 {row.kind === "builtin" ? "Built into this server" : <span className="font-mono">{row.namespace}</span>}
               </span>
+              {row.kind !== "builtin" && (
+                <>
+                  {row.state && (
+                    <Badge
+                      text={STATE_LABEL[row.state]}
+                      state={row.state === "published" ? "success" : "neutral"}
+                      size="sm"
+                    />
+                  )}
+                  {/* Only where the read answered a draft: the page infers none. */}
+                  {row.open_draft && <Badge text="Draft" state="info" size="sm" />}
+                  {!!row.published_revision && (
+                    <span className="text-xs text-text-muted">revision {row.published_revision}</span>
+                  )}
+                  <ListTime time={row.updated_at} quiet className="text-xs text-text-muted" />
+                </>
+              )}
             </div>
             {row.description && <p className="m-0 mt-0.5 line-clamp-2 text-xs text-text-muted">{row.description}</p>}
           </ListRow>
@@ -268,29 +487,48 @@ const SKILL_TABS = ["files"] as const;
 function SkillPage({ address }: { address: string }) {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
-  const name = builtinName(address);
-  const [retry, setRetry] = useState(0);
+  const skill = skillAt(address);
+  const team = skill?.kind === "team";
+  // A built-in is read under the header's namespace; a namespace's skill in its own.
+  const namespace = team ? skill.namespace : identity.namespace;
+  // The revision the address names; without one, a namespace's skill opens at its latest.
+  const asked = team ? revisionParam() : 0;
+  const [reads, setReads] = useState(0);
   const [read, setRead] = useState<SkillRead | null>(null);
   const [view, setView] = useState<"raw" | "rendered">("raw");
+  const [editing, setEditing] = useState(false);
+  const saveReason = useOpReason("skill.save", namespace);
 
-  const key = `${identity.org}/${identity.namespace}/${retry}`;
+  const key = `${identity.org}/${namespace}/${asked}/${reads}`;
   useAbortableEffect(
     async (signal, live) => {
-      // Only a built-in has a page: any other address is the not-found state, with no read.
-      if (name === null) return;
+      // An address that names no skill is the not-found state, with no read.
+      if (skill === null) return;
+      const id = { org: identity.org, namespace };
       try {
-        const detail = await getSkill(identity, { name, kind: "builtin" }, { signal });
+        const detail =
+          skill.kind === "builtin"
+            ? await getSkill(id, { name: skill.name, kind: skill.kind }, { signal })
+            : await readTeamSkill(id, skill.name, asked, signal);
         if (live()) setRead({ key, detail, error: null });
       } catch (e) {
         if (live()) setRead({ key, detail: null, error: e });
       }
     },
-    [identity.org, identity.namespace, name, retry],
+    [identity.org, namespace, skill?.kind, skill?.name, asked, reads],
   );
   const now = read?.key === key ? read : null;
   const detail = now?.detail?.found ? now.detail : null;
-  const missing = name === null || (now !== null && now.error === null && detail === null);
+  const missing = skill === null || (now !== null && now.error === null && detail === null);
   const tab = oneOf(SKILL_TABS, urlParam("tab")) ?? "files";
+  const text = detail ? revisionText(detail) : null;
+  const revision = detail?.revision ?? 0;
+  // After a save or a revision's delete the address names no revision, so the read that
+  // follows answers the latest one the skill holds.
+  const showLatest = () => {
+    setViewParam("revision", null);
+    setReads((n) => n + 1);
+  };
 
   // The way back: the entry the row was opened from (its scroll and focus restored), else
   // the list, for a page a link or a reload opened.
@@ -308,8 +546,28 @@ function SkillPage({ address }: { address: string }) {
           Back to {back ?? "Skills"}
         </Link>
       </div>
-      <PageHeader title={detail ? detail.name : "Skills"} tab={detail ? "Files" : undefined}>
-        {detail && <span className="text-xs text-text-muted">Built into this server</span>}
+      <PageHeader
+        title={detail ? detail.name : "Skills"}
+        tab={detail ? "Files" : undefined}
+        actions={
+          detail && team ? (
+            <>
+              <DeleteSkillButton
+                target={{ namespace, name: detail.name, revision: 0 }}
+                label="Delete…"
+                onDeleted={() => navigate("skills", { query: {} })}
+              />
+              <Unavailable reason={saveReason}>
+                <Button type="primary" htmlType="button" iconLeft="pencil" onClick={() => setEditing(true)}>
+                  Edit
+                </Button>
+              </Unavailable>
+            </>
+          ) : undefined
+        }
+      >
+        {detail && !team && <span className="text-xs text-text-muted">Built into this server</span>}
+        {detail && team && <span className="font-mono text-xs text-text-muted">{namespace}</span>}
       </PageHeader>
       {/* One state for a skill that is not there and one the caller may not read, and
           nothing of the address in it. */}
@@ -318,13 +576,47 @@ function SkillPage({ address }: { address: string }) {
         (isOpAbsent(now.error) ? (
           <NotServed />
         ) : (
-          <ListState kind="error" things="this skill" error={now.error} onRetry={() => setRetry((n) => n + 1)} />
+          <ListState kind="error" things="this skill" error={now.error} onRetry={() => setReads((n) => n + 1)} />
         ))}
-      {name !== null && now === null && <Loading label="Loading skill" />}
-      {detail && (
+      {skill !== null && now === null && <Loading label="Loading skill" />}
+      {detail && text && (
         <div className="space-y-4">
-          {/* The server's own words for how it serves the skill; a name in backticks is code. */}
-          {detail.notice && <Alert state="info" text={<span>{inline(detail.notice)}</span>} />}
+          {/* The server's own words for how it serves the skill, or for whether the revision
+              was reviewed; a name in backticks is code. Text that is not served is marked. */}
+          {(detail.notice || text.unserved) && (
+            <Alert
+              state={text.unserved ? "warning" : "info"}
+              text={<span>{detail.notice ? inline(detail.notice) : "Not reviewed."}</span>}
+            />
+          )}
+          {team && (
+            <MetaList>
+              <MetaRow label="State">{detail.state ? STATE_LABEL[detail.state] : "—"}</MetaRow>
+              <MetaRow label="Revision">
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    {revisionLine(revision, "", savedAt(detail, revision))}
+                    {detail.revision_state && ` · ${sentenceCase(detail.revision_state)}`}
+                  </span>
+                  <DeleteSkillButton
+                    target={{
+                      namespace,
+                      name: detail.name,
+                      revision,
+                      served: detail.revision_state === "published",
+                    }}
+                    label="Delete this revision"
+                    // The last revision's delete leaves no skill: back to the list.
+                    onDeleted={() =>
+                      heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
+                    }
+                  />
+                </span>
+              </MetaRow>
+              <MetaRow label="Author">{detail.author ? authorName(detail.author) : "—"}</MetaRow>
+              <MetaRow label="Contributors">{(detail.contributors ?? []).map(authorName).join(", ") || "—"}</MetaRow>
+            </MetaList>
+          )}
           {detail.description && <p className="m-0 text-sm wrap-anywhere">{detail.description}</p>}
           <section aria-labelledby="skill-text">
             <SectionHeading id="skill-text" level={2} label="SKILL.md" />
@@ -342,10 +634,10 @@ function SkillPage({ address }: { address: string }) {
             {/* The rendered view draws emphasis, lists, tables and code as text nodes: a link
                 or an image in the skill shows as it is written, and nothing is fetched. */}
             {view === "raw" ? (
-              <CodeBlock testId="skill-raw">{detail.content}</CodeBlock>
+              <CodeBlock testId="skill-raw">{text.content}</CodeBlock>
             ) : (
               <div data-testid="skill-rendered">
-                <AnswerText text={detail.content} />
+                <AnswerText text={text.content} />
               </div>
             )}
           </section>
@@ -354,13 +646,53 @@ function SkillPage({ address }: { address: string }) {
               <TabTrigger value="files">Files</TabTrigger>
             </Tabs.TriggersList>
             <Tabs.Content value="files">
-              <SkillFiles key={key} name={detail.name} files={detail.files ?? []} />
+              <SkillFiles
+                key={key}
+                namespace={namespace}
+                name={detail.name}
+                kind={team ? "team" : "builtin"}
+                revision={revision}
+                files={text.files}
+              />
             </Tabs.Content>
           </Tabs>
         </div>
       )}
+      {editing && detail && (
+        <SkillEditor
+          namespace={namespace}
+          name={detail.name}
+          onClose={(saved) => {
+            setEditing(false);
+            if (saved) showLatest();
+          }}
+        />
+      )}
     </PageContainer>
   );
+}
+
+/** A namespace's skill as the caller may read it, at `revision` or, with 0, at its latest.
+ *  The history is a writer's: the server answers nothing to a read that asks for it from
+ *  anyone else. Where that read finds nothing, the read without it answers what a reader
+ *  of the namespace is served: the published revision, or by its number one that was. */
+async function readTeamSkill(
+  id: { org: string; namespace: string },
+  name: string,
+  revision: number,
+  signal: AbortSignal,
+): Promise<SkillDetail> {
+  const named = { name, kind: "team" as const };
+  const full = revision
+    ? await getSkill(id, named, { revision, history: true, signal })
+    : await getLatestSkill(id, name, { signal });
+  return full.found ? full : getSkill(id, named, { revision, signal });
+}
+
+/** The revision the address names (`?revision=`): a whole number from 1, else 0. */
+function revisionParam(): number {
+  const n = Number(urlParam("revision"));
+  return Number.isInteger(n) && n > 0 ? n : 0;
 }
 
 /** One file's read: its text, or the failure. */
@@ -371,9 +703,21 @@ interface FileRead {
 }
 
 /** A skill's files beside `SKILL.md`: each one's path and size. Picking one reads that file
- *  alone and shows its text; one file is open at a time. */
-function SkillFiles({ name, files }: { name: string; files: SkillFileEntry[] }) {
-  const identity = useIdentity();
+ *  alone, at the revision shown, and shows its text; one file is open at a time. */
+function SkillFiles({
+  namespace,
+  name,
+  kind,
+  revision,
+  files,
+}: {
+  namespace: string;
+  name: string;
+  kind: SkillKind;
+  revision: number;
+  files: SkillFileEntry[];
+}) {
+  const { org } = useIdentity();
   const [picked, setPicked] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [read, setRead] = useState<FileRead | null>(null);
@@ -382,16 +726,16 @@ function SkillFiles({ name, files }: { name: string; files: SkillFileEntry[] }) 
     async (signal, live) => {
       if (picked === null) return;
       try {
-        const answer = await getSkill(identity, { name, kind: "builtin" }, { path: picked, signal });
+        const answer = await getSkill({ org, namespace }, { name, kind }, { path: picked, revision, signal });
         if (!live()) return;
         // The read answers the one file asked for; a path the skill no longer holds has none.
-        const file = answer.found ? (answer.files ?? []).find((f) => f.path === picked) : undefined;
+        const file = answer.found ? revisionText(answer).files.find((f) => f.path === picked) : undefined;
         setRead({ path: picked, text: file ? file.text : null, error: null });
       } catch (e) {
         if (live()) setRead({ path: picked, text: null, error: e });
       }
     },
-    [identity.org, identity.namespace, name, picked, retry],
+    [org, namespace, name, kind, revision, picked, retry],
   );
   const now = read?.path === picked ? read : null;
 

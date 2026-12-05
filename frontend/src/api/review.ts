@@ -1,8 +1,76 @@
-// The Review queue's duplicate, proposal and revision reads and decisions.
+// The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
+// decisions.
 import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
+
+// ===== Conflicts (the decisions, and the pairs allowed to differ) =====
+
+export type ResolveDecision = "revise" | "contract" | "allow";
+
+export interface AllowlistRow {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string;
+  allowed_by: string;
+  reason: string;
+}
+
+export async function listAllowlist(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { limit?: number } & RequestOpts = {},
+): Promise<{ rows: AllowlistRow[] }> {
+  return post(
+    "/v1/conflicts.allowlist_list",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      limit: opts.limit || 100,
+    },
+    opts.signal,
+  );
+}
+
+export async function removeAllowlist(
+  id: Pick<Identity, "org" | "namespace">,
+  memory_key_a: string,
+  memory_key_b: string,
+  opts: { reason?: string; removed_by?: string } = {},
+): Promise<{ removed: boolean }> {
+  return post("/v1/conflicts.allowlist_remove", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_key_a,
+    memory_key_b,
+    reason: opts.reason ?? "",
+    removed_by: opts.removed_by ?? "",
+  });
+}
+
+export async function resolveConflict(
+  id: Pick<Identity, "org" | "namespace">,
+  memory_id: string,
+  decision: ResolveDecision,
+  opts: { peer_id?: string; reason?: string; resolved_by?: string } = {},
+): Promise<{
+  resolved: boolean;
+  affected_memory_ids: string[];
+  /** The namespace's conflicted count after the writes; absent from a server a release
+   *  behind, null when nothing was resolved. */
+  total?: number | null;
+}> {
+  const body: Record<string, unknown> = {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id,
+    decision,
+    reason: opts.reason ?? "",
+    resolved_by: opts.resolved_by ?? "",
+  };
+  if (opts.peer_id) body["peer_id"] = opts.peer_id;
+  return post("/v1/conflicts.resolve", body);
+}
 
 // ===== Duplicate memories (the dedup worker's pairs) =====
 

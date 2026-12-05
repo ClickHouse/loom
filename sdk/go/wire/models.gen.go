@@ -12614,6 +12614,33 @@ type SkillCurrent struct {
 	ContentSHA256 string `json:"content_sha256"`
 }
 
+// SkillDecideInput is the request to skill.decide.
+type SkillDecideInput struct {
+	Org            string  `json:"org"`
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Decision       string  `json:"decision"`
+	Revision       *int64  `json:"revision,omitempty"`
+	ApprovedSHA256 *string `json:"approved_sha256,omitempty"`
+	Note           *string `json:"note,omitempty"`
+}
+
+// SkillDecideOutput is the response from skill.decide.
+type SkillDecideOutput struct {
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Namespace         string             `json:"namespace"`
+	Name              string             `json:"name"`
+	Decision          string             `json:"decision"`
+	Revision          *int64             `json:"revision,omitempty"`
+	ContentSHA256     *string            `json:"content_sha256,omitempty"`
+	State             string             `json:"state"`
+	RevisionState     *string            `json:"revision_state,omitempty"`
+	PublishedRevision *int64             `json:"published_revision,omitempty"`
+}
+
 // SkillDeleteInput is the request to skill.delete.
 type SkillDeleteInput struct {
 	Org       string `json:"org"`
@@ -12683,6 +12710,8 @@ type SkillGetOutput struct {
 	UnservedContent *string                     `json:"unserved_content,omitempty"`
 	UnservedFiles   *[]SkillFileEntry           `json:"unserved_files,omitempty"`
 	Author          *string                     `json:"author,omitempty"`
+	ApprovedBy      *string                     `json:"approved_by,omitempty"`
+	PublishedAt     Optional[string]            `json:"published_at,omitempty"`
 	Contributors    *[]string                   `json:"contributors,omitempty"`
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`

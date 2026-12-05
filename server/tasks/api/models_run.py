@@ -184,7 +184,8 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except
-    # `session_run`, which only the server writes (one sent is dropped).
+    # `session_run`, which only the server writes (one sent is dropped), and `retain`,
+    # which the close sets to the retain mode it applied.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -433,10 +434,10 @@ class RunRelianceRevision(BaseModel):
 
 
 class RunRelianceItem(BaseModel):
-    # `memory` or `document`. A plain string: a reader of a stored value takes one it
-    # does not know.
+    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
+    # one it does not know.
     kind: str
-    # The memory key, or the document's source URI.
+    # The memory key, the document's source URI, or the skill's name.
     key: str
     # One of the four states; `items` says what each means.
     state: RelianceState
