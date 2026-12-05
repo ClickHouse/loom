@@ -78,9 +78,9 @@ def demoted_confidence(conf: float, *, factor: float, floor: float) -> float:
 async def load_run_rows(
     ch: Any, *, org: str, namespace: str, run_id: str, limit: int
 ) -> list[dict[str, Any]]:
-    """The run's live rows with the columns `select` and the mirror need.
-    Locked rows are excluded in SQL (the lock refuses the value / expiry
-    write) and count as retained by the caller."""
+    """The run's live rows with the columns `select` needs. A locked row is
+    marked `locked` (the lock refuses the value / expiry write) and counts as
+    retained by the caller."""
 
     from server.identity.app.request_scope import request_scope
     from server.identity.domain.read_scope import scope_and
@@ -91,9 +91,8 @@ async def load_run_rows(
     in_scope = scope_and(request_scope(), params)
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS memory_id, memory_key, memory_type, agent, user_id,
-               session_id, pinned, verified_at, status, confidence, expires_at,
-               {locked_predicate()} AS locked
+        SELECT toString(memory_id) AS memory_id, memory_key, memory_type, pinned,
+               verified_at, status, {locked_predicate()} AS locked
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND run_id = {{rid:String}} AND tombstoned_at IS NULL{in_scope}
@@ -159,6 +158,8 @@ async def apply(
         expires_at = now + timedelta(days=int(expire_days))
         reason = f"run {run_id} completed (retain={mode})"
         revised: list[dict[str, Any]] = []
+        # Each head the write revises, with the columns of its change that search reads.
+        mirrors: list[tuple[Any, dict[str, Any]]] = []
 
         def _update(existing: Any) -> dict[str, Any]:
             # Drawn after the row is read, so a write that landed before the
@@ -166,14 +167,14 @@ async def apply(
             version = memory_repo.next_version()
             revised.append(memory_change(existing, version))
             if mode == "demote":
-                return {
-                    "confidence": demoted_confidence(
-                        float(getattr(existing, "confidence", 0.0) or 0.0),
-                        factor=demote_factor,
-                        floor=demote_floor,
-                    ),
-                    "version": version,
-                }
+                lowered = demoted_confidence(
+                    float(getattr(existing, "confidence", 0.0) or 0.0),
+                    factor=demote_factor,
+                    floor=demote_floor,
+                )
+                mirrors.append((existing, {"confidence": lowered}))
+                return {"confidence": lowered, "version": version}
+            mirrors.append((existing, {"expires_at": expires_at}))
             return {
                 "expires_at": expires_at,
                 "on_expire": "demote",
@@ -188,27 +189,16 @@ async def apply(
             namespace=namespace,
             ch=ch,
         )
-        await webhooks.announce([("memory.revised", change) for change in revised])
-        # The embeddings row is what search reads: mirror the same change.
-        for r in act:
-            row = _RowShim(
-                org=org,
-                namespace=namespace,
-                **{
-                    k: str(r.get(k) or "") for k in ("agent", "user_id", "session_id", "memory_key")
-                },
-            )
-            if mode == "demote":
-                conf = demoted_confidence(
-                    float(r.get("confidence") or 0.0), factor=demote_factor, floor=demote_floor
-                )
-                await _mirror(row, confidence=conf)
-            else:
-                await _mirror(row, expires_at=expires_at)
+        # The count is the memory rows revised, whatever becomes of their mirror.
         if mode == "demote":
             counts.demoted = n
         else:
             counts.expiring = n
+        await webhooks.announce([("memory.revised", change) for change in revised])
+        # The embeddings row is what search reads: mirror the same change, from the head
+        # the write revised (`_mirror` skips a 'high' one, which keeps no vector).
+        for head, change in mirrors:
+            await _mirror(head, **change)
         log.info(
             "run retention (%s): %d rows acted on, %d retained for run %s in %s/%s",
             mode,
@@ -221,11 +211,3 @@ async def apply(
     except Exception as e:  # noqa: BLE001 — the run row is the contract; retention is best effort
         log.warning("run retention failed (non-fatal) for run %s: %s", run_id, e)
     return counts
-
-
-class _RowShim:
-    """The identity fields memory_apply._mirror reads off a MemoryRow."""
-
-    def __init__(self, **fields: str) -> None:
-        for k, v in fields.items():
-            setattr(self, k, v)
