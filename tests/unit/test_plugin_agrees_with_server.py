@@ -20,6 +20,9 @@ PLUGIN = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plu
 SKILL = PLUGIN / "skills" / "loom-memory"
 # The values `MemorySetOutput.status` takes where the write path sets it.
 RECEIPT_STATUSES = {"active", "duplicate", "proposed"}
+# A merge answers these too and writes nothing at the requested key, so a
+# receipt passage that names one reads a merge as a saved row.
+MERGE_ALSO_ANSWERS = {"memory_id", "version"}
 # `name` or `name: value`, as the skill writes a field of the receipt.
 _FIELD = re.compile(r"([a-z_]+)(?:: (\w+))?")
 
@@ -79,12 +82,18 @@ def test_the_memory_skill_names_only_receipt_fields_and_statuses() -> None:
     not have, or a `status` no receipt carries (`conflicted` is a row's later
     state, never a receipt's): an agent then reads a write as saved, or waits
     for a status that never comes. Fails too when a passage does not name
-    `noop`: a merge answers `memory_id` and `version` and writes nothing at
-    the requested key, so those two fields do not say a row was saved."""
+    `noop`, or names `memory_id` or `version`: a merge answers both and writes
+    nothing at the requested key, and a passage can name `noop` for the merge
+    and still read saved from those two."""
     for where, text in _receipt_passages().items():
         named = [m for token in re.findall(r"`([^`]+)`", text) if (m := _FIELD.fullmatch(token))]
         assert named, f"{where} names no field of the receipt"
-        assert "noop" in {m.group(1) for m in named}, f"{where} does not read saved from noop"
+        names = {m.group(1) for m in named}
+        assert "noop" in names, f"{where} does not read saved from noop"
+        assert not names & MERGE_ALSO_ANSWERS, (
+            f"{where} reads saved from a field a merge also answers: "
+            f"{sorted(names & MERGE_ALSO_ANSWERS)}"
+        )
         for field in named:
             name, value = field.groups()
             assert name in MemorySetOutput.model_fields, f"{where}: `{field.group(0)}`"
