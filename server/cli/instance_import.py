@@ -48,6 +48,7 @@ from server.cli.instance_plan import (
     gate_fold,
     is_account,
     landed_row,
+    legacy_handle,
     plan,
     revoked_subject,
     takes_approval,
@@ -235,7 +236,8 @@ async def _name_problems(
 ) -> None:
     """`check`'s created names the target holds no row of: one in use there, as the apply
     tests it (`directory().in_use`), or an account handle that holds access there or that
-    the target revoked outright, is a problem with a `-legacy` name proposed."""
+    the target revoked outright, is a problem with another name proposed (`-legacy`, or
+    for a single sign-on account one of its form: `legacy_handle`)."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -277,7 +279,8 @@ async def _name_problems(
         key = f"{d.source_org}/{d.source}"
         if d.account:
             p.problems.append(f"{d.source_org}: account {d.source!r}: {d.target!r} {why}")
-            p.proposals.setdefault("subjects", {})[key] = {"claim": f"{d.target}-legacy"}
+            claim = legacy_handle(d.target, d.account == "sso")
+            p.proposals.setdefault("subjects", {})[key] = {"claim": claim}
         else:
             p.problems.append(f"{d.source_org}: namespace {d.source!r}: {d.target!r} {why}")
             p.proposals.setdefault("namespaces", {})[key] = {"rename": f"{d.target}-legacy"}

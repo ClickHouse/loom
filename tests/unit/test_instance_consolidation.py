@@ -749,6 +749,33 @@ async def test_a_run_reads_a_tables_column_types_once() -> None:
     assert reads == ["t1"]
 
 
+def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
+    """With no password, a single sign-on account's row stays an account only under a
+    name of the form single sign-on gives a person: a handle the target holds is replaced
+    by one of that form, a refused proposal yields another, and a handle of another form
+    is refused."""
+    from server.cli.instance_plan import legacy_handle
+    from server.core.naming import is_sso_namespace_name
+
+    name = "u-alice-1a2b3c4d"
+    for h in (name, f"{name}-2", f"u-{'a' * 40}-1a2b3c4d-deadbeef"):
+        assert is_sso_namespace_name(legacy_handle(h, True)), h
+    assert legacy_handle(legacy_handle(name, True), True) != legacy_handle(name, True)
+    assert legacy_handle("bob", False) == "bob-legacy"
+    rows = [{**_account("acme", name, "alice@x"), "password_hash": ""}]
+    target = TargetOrg({name: {"kind": "memory"}}, frozenset())
+    refused = _plan(rows, target=target, rules={"sso_same_issuer": True})
+    proposals = {"subjects": {f"acme/{name}": {"claim": legacy_handle(name, True)}}}
+    assert refused.proposals == proposals
+    ok = _plan(rows, target=target, rules={"sso_same_issuer": True, **proposals})
+    assert ok.problems == []
+    assert [(d.target, d.account) for d in ok.namespaces] == [(legacy_handle(name, True), "sso")]
+    other = {"subjects": {f"acme/{name}": {"claim": f"{name}-legacy"}}}
+    assert _plan(rows, target=target, rules={"sso_same_issuer": True, **other}).problems == [
+        f"acme: subjects.acme/{name}: '{name}-legacy' is not a handle for this kind of account"
+    ]
+
+
 def test_an_accounts_namespace_follows_its_subjects_entry() -> None:
     """A claimed or dropped account's namespace goes with it: a namespaces entry for it
     refuses the plan. A mapped one is no longer an account, so its entry decides."""
@@ -1734,13 +1761,22 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
         ("bob", "claim", False),
         ("cy", "claim", False),
     ):
-        row = {**_account("acme", name, f"{name}@x"), "rerank_endpoint": "http://src"}
+        row = _account("acme", name, f"{name}@x") | {
+            "rerank_endpoint": "http://src/rerank",
+            "classify_endpoint": "http://src/classify",
+            "released_aliases": [f"{name}-old"],
+            "budget_alert_inbox": "ops",
+        }
         d = NsDecision("acme", name, "acme", name, "create", account=account, approval=approval)
         await imp._land(run, d, row)
 
     def landed(name: str, owner: str, hashed: str, email: str, **more: Any) -> dict[str, Any]:
         return {
-            **imp._CLEARED,
+            # The settings that name the source's services, cleared.
+            "rerank_endpoint": "",
+            "classify_endpoint": "",
+            "released_aliases": [],
+            "budget_alert_inbox": "",
             "org": "acme",
             "namespace": name,
             "owner_email": owner,
@@ -2562,7 +2598,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
             raise HTTPException(409)
 
     monkeypatch.setattr(self_signup, "refuse_empowered", empowered)
-    taken = ("notes", "docs-x", "eve", "old", "kept")
+    taken = ("notes", "docs-x", "eve", "u-gil-1a2b3c4d", "old", "kept")
     # The source org's names are free: only the target org's count.
     _in_use(monkeypatch, *(("corp", n) for n in taken), ("acme", "team"), ("acme", "fay"))
     w = BundleWriter(tmp_path / "b")
@@ -2576,6 +2612,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
             NsDecision("acme", "team", "corp", "team", "create"),
             NsDecision("acme", "eve", "corp", "eve", "create", account="claim"),
             NsDecision("acme", "fay", "corp", "fay", "create", account="claim"),
+            NsDecision("acme", "u-gil-1a2b3c4d", "corp", "u-gil-1a2b3c4d", "create", account="sso"),
             NsDecision("acme", "old", "corp", "old", "create"),
             NsDecision("acme", "kept", "corp", "kept", "create"),
         ],
@@ -2600,13 +2637,18 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         f"acme: account 'eve': 'eve' {why}",
         "acme: account 'fay': 'fay' already holds access on the target (a grant, a namespace, "
         "a token, a task or a setting names it)",
+        f"acme: account 'u-gil-1a2b3c4d': 'u-gil-1a2b3c4d' {why}",
     ]
     assert p.proposals == {
         "namespaces": {
             "acme/notes": {"rename": "notes-legacy"},
             "acme/docs": {"rename": "docs-x-legacy"},
         },
-        "subjects": {"acme/eve": {"claim": "eve-legacy"}, "acme/fay": {"claim": "fay-legacy"}},
+        "subjects": {
+            "acme/eve": {"claim": "eve-legacy"},
+            "acme/fay": {"claim": "fay-legacy"},
+            "acme/u-gil-1a2b3c4d": {"claim": imp.legacy_handle("u-gil-1a2b3c4d", True)},
+        },
     }
 
 

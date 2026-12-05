@@ -209,7 +209,9 @@ subjects: # "<org>/<subject>": rule
     person, so it needs a mapping, or `sso_same_issuer: true` when both deployments use
     the same identity provider, which also carries its links. An account single sign-on
     made on the source lands as one it did not make on the target, so the target never
-    gives back an owner grant the source revoked.
+    gives back an owner grant the source revoked. With no password, its row stays an
+    account only under a name of the form single sign-on gives a person, so a new handle
+    for one keeps that form, and the plan proposes one that does.
   - **Revoked accounts.** An account the source revoked, by an operator or by SCIM,
     lands with no password, email or links, and its grants stay behind; nobody signs in
     to it, so the plan checks none of its emails. The grants to an address the source's

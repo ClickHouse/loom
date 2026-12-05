@@ -313,6 +313,19 @@ def _org_problem(org: str) -> str | None:
     return None
 
 
+def legacy_handle(handle: str, sso: bool) -> str:
+    """The handle to propose for an account in place of `handle`, which the target refuses:
+    `handle` with `-legacy`, or for a single sign-on account a name of the form single
+    sign-on gives a person, which its row needs to stay an account (`is_account`): 8 hex
+    drawn from `handle` added to it, or in place of its last part where the form takes no
+    more, so a refused proposal yields another."""
+    if not sso:
+        return f"{handle}-legacy"
+    h = hashlib.sha256(handle.encode()).hexdigest()[:8]
+    added = f"{handle}-{h}"
+    return added if is_sso_namespace_name(added) else f"{handle.rsplit('-', 1)[0]}-{h}"
+
+
 def _name_problem(name: str) -> str | None:
     try:
         validate_namespace_name(name)
@@ -480,7 +493,9 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     if handle != name and (bad := _name_problem(handle)):
         o.problem(f"subjects.{key}: {bad}")
         return
-    if handle != name and handle.startswith(SSO_NAMESPACE_PREFIX) != sso:
+    # With no password, only a name of single sign-on's form keeps the row an account.
+    fits = is_sso_namespace_name(handle) if sso else not handle.startswith(SSO_NAMESPACE_PREFIX)
+    if handle != name and not fits:
         o.problem(f"subjects.{key}: {handle!r} is not a handle for this kind of account")
         return
     if o.occupied(handle, name):
@@ -488,7 +503,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             f"account {name!r}: the target already has namespace {handle!r}",
             key,
             "subjects",
-            {"claim": f"{handle}-legacy"},
+            {"claim": legacy_handle(handle, sso)},
         )
         return
     if not o.claim_name(handle, name):
