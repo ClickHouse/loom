@@ -40,10 +40,12 @@ description:
 
 `;
 
-/** The revision the text is saved on top of: its number (0 for a skill the namespace does
- *  not hold), who saved it and when, its SKILL.md, and its other files, which a save
- *  carries as they are. */
+/** The revision the text is saved on top of: the skill it was read from (null for a new
+ *  one, which no read answered), its number (0 for a skill the namespace does not hold),
+ *  who saved it and when, its SKILL.md, and its other files, which a save carries as they
+ *  are. */
 interface Base {
+  name: string | null;
   revision: number;
   author: string;
   savedAt: string | null;
@@ -51,12 +53,13 @@ interface Base {
   files: SkillFile[];
 }
 
-const NEW: Base = { revision: 0, author: "", savedAt: null, content: STARTER, files: [] };
+const NEW: Base = { name: null, revision: 0, author: "", savedAt: null, content: STARTER, files: [] };
 
 function baseOf(detail: SkillDetail): Base {
   const { content, files } = revisionText(detail);
   const revision = detail.revision ?? 0;
   return {
+    name: detail.name,
     revision,
     author: detail.author ?? "",
     savedAt: savedAt(detail, revision),
@@ -72,7 +75,8 @@ type Checked = { text: string; base: Base } & ({ report: SkillCheckResponse } | 
 /**
  * The editor dialog. With a `name` it opens the latest revision of that skill; with none
  * it starts a new one. `onClose` gets whether the page is to read again: a draft was
- * saved, or the save answered a revision the editor did not open.
+ * saved, a conflict named a revision the page has not read, or the save answered a
+ * revision the editor did not open.
  */
 export function SkillEditor({
   namespace,
@@ -168,7 +172,7 @@ export function SkillEditor({
   const current = checked !== null && checked.text === text && checked.base === base ? checked : null;
   const report = current && "report" in current ? current.report : null;
   const checkError = current && "error" in current ? current.error : null;
-  const saveReason = whyNot(report, checkError, name);
+  const saveReason = whyNot(report, checkError, base?.name ?? null);
 
   const save = async () => {
     if (base === null || saveReason || busy) return;
@@ -210,8 +214,9 @@ export function SkillEditor({
         answer.written ? `Saved revision ${answer.revision} of ${answer.name} as a draft` : "No change to save",
         "ok",
       );
-      // An answer at a revision the editor did not open is a skill the page has not read.
-      onClose(answer.written || answer.revision !== base.revision);
+      // A conflict, or an answer at a revision the editor did not open, is a skill the page
+      // has not read.
+      onClose(answer.written || conflict !== null || answer.revision !== base.revision);
     } catch (e) {
       if (mounted.current) setSaveError(humanizeError(e));
     } finally {
@@ -342,12 +347,14 @@ function filesOf(base: Base, text: string): SkillFile[] {
 }
 
 /** Why the text cannot be saved now, or null: a save is offered only on a check of this
- *  text that names no refusal. `name` is the skill the editor opened, null for a new one. */
+ *  text that names no refusal. `name` is the skill the revision under the text was read
+ *  from, null for a new one. */
 function whyNot(report: SkillCheckResponse | null, checkError: unknown, name: string | null): string | null {
   if (checkError !== null) return "The text could not be checked, so it cannot be saved.";
   if (report === null) return "The text is still being checked.";
   if (!accepts(report)) return "The check refuses the text: see Blocks saving.";
-  // A draft is saved under the name in its text: another name would save another skill.
+  // A draft is saved under the name in its text: another name would save another skill,
+  // on this one's revision and with this one's files.
   if (name !== null && report.name !== name) return `The name in the text must stay ${name}.`;
   return null;
 }

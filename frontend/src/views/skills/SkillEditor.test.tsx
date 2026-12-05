@@ -210,17 +210,27 @@ describe("The skill editor", () => {
   });
 
   // Fails if a conflict overwrites the newer revision, replaces the person's text with it,
-  // or saves again on top of the revision that was already replaced.
+  // or saves again on top of the revision that was already replaced, or if a save of the
+  // newer revision's own text leaves the page on the revision it read before the conflict.
   it("shows the newer revision on a conflict", async () => {
     const theirs = "---\nname: deploy-notes\ndescription: Theirs.\n---\n\n# Theirs\n";
     const mine = `${TEXT}Mine.\n`;
-    vi.mocked(saveSkill).mockResolvedValueOnce({
+    const conflict: SkillSaveResponse = {
       ...SAVED,
       written: false,
       conflict: true,
       revision: 3,
       current: { revision: 3, content_sha256: "c".repeat(64) },
-    });
+    };
+    const newer: SkillDetail = {
+      ...DRAFT,
+      revision: 3,
+      author: "human:carol",
+      unserved_content: theirs,
+      unserved_files: [{ path: "references/steps.md", bytes: 4, sha256: "b".repeat(64), text: "two\n" }],
+      history: [...HISTORY, { ...act("save", 3), actor: "human:carol" }],
+    };
+    vi.mocked(saveSkill).mockResolvedValueOnce(conflict);
     const closed = vi.fn();
     const user = userEvent.setup();
     render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
@@ -228,14 +238,7 @@ describe("The skill editor", () => {
     await waitFor(() => expect(field().value).toBe(TEXT));
     type(mine);
     await live();
-    vi.mocked(getSkill).mockResolvedValueOnce({
-      ...DRAFT,
-      revision: 3,
-      author: "human:carol",
-      unserved_content: theirs,
-      unserved_files: [{ path: "references/steps.md", bytes: 4, sha256: "b".repeat(64), text: "two\n" }],
-      history: [...HISTORY, { ...act("save", 3), actor: "human:carol" }],
-    });
+    vi.mocked(getSkill).mockResolvedValueOnce(newer);
     await user.click(saveButton());
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
@@ -260,6 +263,74 @@ describe("The skill editor", () => {
         { path: "references/steps.md", text: "two\n" },
       ],
       3,
+    ]);
+    cleanup();
+
+    // The person takes revision 3's text as it is: the save stores nothing and answers
+    // revision 3, which the page has not read.
+    closed.mockClear();
+    vi.mocked(saveSkill)
+      .mockResolvedValueOnce(conflict)
+      .mockResolvedValueOnce({ ...SAVED, written: false, revision: 3 });
+    vi.mocked(getSkill).mockResolvedValueOnce(newer);
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    type(mine);
+    await live();
+    await user.click(saveButton());
+    await screen.findByTestId("skill-newer");
+    type(theirs);
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+    expect(closed).toHaveBeenCalledWith(true);
+  });
+
+  // Fails if a new skill's text can be saved under another name on the revision a
+  // conflict read: the other skill would get this one's files, on top of a revision
+  // number that is not its own.
+  it("saves on a held name's revision under that name alone", async () => {
+    const mine = TEXT.replace("# Deploy", "# Mine");
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      revision: 2,
+      current: { revision: 2, content_sha256: "c".repeat(64) },
+    });
+    vi.mocked(getSkill).mockResolvedValueOnce(DRAFT);
+    const closed = vi.fn();
+    const user = userEvent.setup();
+    render(<SkillEditor namespace="team" name={null} onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "New skill" });
+    type(mine);
+    await live();
+    await user.click(saveButton());
+    await within(dialog).findByTestId("skill-newer");
+    expect(within(dialog).getByText(/1 other file is saved with it, unchanged/)).toBeInTheDocument();
+
+    // The text now names another skill: nothing is saved on deploy-notes's revision.
+    vi.mocked(checkSkill).mockResolvedValue({ ...ACCEPTED, name: "my-notes" });
+    type(mine.replace("name: deploy-notes", "name: my-notes"));
+    await waitFor(() => expect(saveButton()).toHaveAccessibleDescription(/must stay deploy-notes/));
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    await user.click(saveButton());
+    expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(1);
+
+    // Under the held name again, the save is on that revision, with its other file.
+    vi.mocked(checkSkill).mockResolvedValue(ACCEPTED);
+    type(mine);
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[1]).toEqual([
+      TEAM,
+      [
+        { path: "SKILL.md", text: mine },
+        { path: "references/steps.md", text: "one\n" },
+      ],
+      2,
     ]);
   });
 

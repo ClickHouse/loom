@@ -275,6 +275,8 @@ served it.
   stored: someone saved or deleted a revision in between, or a new skill's name is already
   held. The editor shows the latest revision beside your text to merge, and the next save
   names it. With no revision left, the next save starts the skill as a new one.
+- A text saved on top of a revision keeps that skill's name: **Save draft** is off while
+  the text names another skill.
 - A save the server refuses, such as a namespace at its limit of skills, shows the
   server's reason and keeps the text.
 - Closing the editor with unsent text asks first, and so does leaving the page. The
@@ -295,14 +297,14 @@ again**, which asks once more, or that no text is left. [Skills](skills.md#delet
 describes what a delete removes and how often a namespace may delete.
 
 The list, a built-in skill's page and **Check a folder** need `viewer` on the namespace
-the header selects; a namespace's skill is read in its own namespace. **New skill** and
-**Import a folder** need `writer` on the header's namespace, **Edit** needs `writer` on the
-skill's namespace, and the deletes need `admin` on it; a control your role cannot use
-stays in view and says the role it needs. A collection, a repository and a tracker hold no
-skill: with one in the header the page says so and offers no way to write one. A server
-that does not serve the skill operations, as a replica of the earlier build during a
-[rolling upgrade](../architecture/rolling-upgrades.md), shows one line saying skills are
-not available, with no action.
+the header selects; a namespace's skill is read in its own namespace, by a writer of it.
+**New skill** and **Import a folder** need `writer` on the header's namespace, **Edit**
+needs `writer` on the skill's namespace, and the deletes need `admin` on it; a control your
+role cannot use stays in view and says the role it needs. A collection, a repository and a
+tracker hold no skill: with one in the header the page says so and offers no way to write
+one. A server that does not serve the skill operations, as a replica of the earlier build
+during a [rolling upgrade](../architecture/rolling-upgrades.md), shows one line saying
+skills are not available, with no action.
 
 ### Ask AI
 
