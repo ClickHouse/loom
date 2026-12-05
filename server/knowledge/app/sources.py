@@ -80,10 +80,12 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowOutput,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
+    KnowledgeSourceWorker,
 )
 from server.knowledge.app import source_access, source_probes, source_publication, source_titles
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, decode_assigned_source
+from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, decode_worker_source
 from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_source_lock
@@ -481,6 +483,35 @@ def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
     return shown, config.selection
 
 
+async def _worker_registration(src: KnowledgeSource) -> KnowledgeSourceWorker | None:
+    """What list and inspect show of a source worker's registration: how it reads to every
+    reader of the namespace, and the worker, profile and account it runs on only to the
+    callers who may remove it (`connected_sources.require_operator`: its owner or a
+    namespace administrator). None for any other row."""
+    try:
+        config, items = decode_worker_source(src)
+    except WorkerSourceRefused:
+        return None
+    shown = KnowledgeSourceWorker(
+        mode=config.mode,
+        interval_seconds=config.interval_seconds,
+        team_access=config.reader_policy == "current_team_access",
+        resource_count=len(items),
+    )
+    from server.knowledge.app.connected_sources import require_operator
+
+    with private_work():
+        try:
+            await require_operator(src)
+        except Exception:  # noqa: BLE001 — an unverifiable caller sees no worker binding
+            return shown
+    shown.worker_id = config.worker_id
+    shown.profile_digest = config.profile_digest
+    shown.connection_id = config.owner_connection_id
+    shown.connection_generation = str(config.owner_connection_generation)
+    return shown
+
+
 class _Caller:
     """The caller's canonical (org, subject), read at most once per request, inside private
     work, and only once a connected source needs it."""
@@ -569,6 +600,7 @@ async def handle_knowledge_source_list(
                 access_rule=_access_rule(
                     s, items_shown=details or bool(assigned), selection=selection
                 ),
+                worker=await _worker_registration(s),
             )
         )
     return KnowledgeSourceListOutput(
@@ -615,6 +647,7 @@ async def handle_knowledge_source_inspect(
             access_rule=_access_rule(
                 src, items_shown=details or bool(assigned), selection=selection
             ),
+            worker=await _worker_registration(src),
         )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(

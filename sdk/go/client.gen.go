@@ -1526,6 +1526,9 @@ type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput = wire.KnowledgeSourceUpdateOutput
 
+// KnowledgeSourceWorker is a model used by Loom operations.
+type KnowledgeSourceWorker = wire.KnowledgeSourceWorker
+
 // KnowledgeSourceWorkerAccountsInput is the request to knowledge.source.worker_accounts.
 type KnowledgeSourceWorkerAccountsInput = wire.KnowledgeSourceWorkerAccountsInput
 

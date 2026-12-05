@@ -5,6 +5,7 @@ output carries a credential."""
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,6 +14,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
@@ -133,6 +135,34 @@ class KnowledgeSourceAccessRule(BaseModel):
     limits: list[str] = Field(default_factory=list)
 
 
+class KnowledgeSourceWorker(BaseModel):
+    """How a source worker's registration reads, and, for its owner and a namespace
+    administrator alone, the worker, profile and account it runs on."""
+
+    # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
+    # interval.
+    mode: WorkerMode
+    # Seconds between refreshes of a `selected_refresh` registration; None for another
+    # mode.
+    interval_seconds: int | None = None
+    # Whether it serves reads by the namespace's current team as well as its owner.
+    team_access: bool = False
+    # How many resources the registration selected.
+    resource_count: int = 0
+    # The worker it runs on; None unless the caller is its owner or a namespace
+    # administrator.
+    worker_id: UUID | None = None
+    # The worker profile's digest; '' unless the caller is its owner or a namespace
+    # administrator.
+    profile_digest: str = ""
+    # The owner's account on that profile; None unless the caller is its owner or a
+    # namespace administrator.
+    connection_id: UUID | None = None
+    # That account's generation as exact decimal text; '' unless the caller is its owner
+    # or a namespace administrator.
+    connection_generation: str = ""
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -179,6 +209,9 @@ class KnowledgeSourceEntry(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -533,6 +566,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
 
 
 class KnowledgeSourceCheckInput(BaseModel):

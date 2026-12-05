@@ -343,6 +343,15 @@ audit row records the caller. Its owner or the namespace's administrator removes
 `knowledge.source.remove`, namespace retirement writes it inactive, and its owner's
 erasure deletes it ([document sources](document-sources.md#erasure-and-audit)).
 
+`knowledge.source.list` and `knowledge.source.inspect` describe the registration in its
+`worker` entry. Every reader of the namespace sees its `mode`, `interval_seconds`,
+`team_access` and `resource_count`, but never the resource ids. Only the callers who may
+remove it, its owner and the namespace's administrator, also see `worker_id`,
+`profile_digest`, `connection_id` and `connection_generation` (exact decimal text). For
+anyone else, or when the check cannot be completed, those fields are empty. The entry
+carries no approval generation, route or credential, and it is `null` for every other
+source, including one assigned to a worker subject.
+
 Every registration has the `owner_only` reader policy: team access needs a linked team
 reader, which no operation makes, so it answers `unavailable`. A `snapshot` or
 `selected_refresh` registration, the latter with its `interval_seconds` (300 to 86400),
