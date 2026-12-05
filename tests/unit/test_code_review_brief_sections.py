@@ -2806,6 +2806,7 @@ async def test_rationale_reads_source_paths_first_and_the_rows_its_settings_allo
     test_path, src_path = "tests/queries/0_stateless/03999_x.sql", "src/Core/Settings.cpp"
     paths = [{"path": test_path, "class": "test"}, {"path": src_path, "class": "src"}]
     payload = {
+        "v": rb.PAYLOAD_VERSION,
         "pr_number": 117354,
         "merge_sha": SHA,
         "sections": {"paths": rb.section(rb.SERVED, verdict="src", rows=paths)},
@@ -2928,6 +2929,11 @@ async def test_a_stored_path_list_that_may_be_cut_is_never_clear(
         },
     }
     wired["repo"] = _HandlerRepo(stored={"payload": json.dumps(payload)})
+
+    async def _no_build(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("no rebuild")  # an older payload is served only when this fails
+
+    monkeypatch.setattr(review_brief_build, "build_for_merge", _no_build)
     out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354))
     sec = out.sections["rationale"]
     assert sec["rows"][0]["verdict"] == "clear" and sec["verdict"] == verdict
@@ -2966,6 +2972,7 @@ async def test_rationale_is_unknown_when_the_brief_stores_no_changed_path(
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
     monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _decisions)
     payload = {
+        "v": rb.PAYLOAD_VERSION,
         "pr_number": 117354,
         "merge_sha": SHA,
         "sections": {"paths": rb.section(rb.SERVED, verdict="no_paths", rows=[])},

@@ -8,6 +8,7 @@ measurement consumer's. A ledger-backed build is byte-identical to the base brie
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import commit_coverage, review_brief_build, review_brief_sources
 from server.code.app.index import review_brief as rb
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.test_code_review_brief_sections import (
     DIFF,
@@ -542,6 +544,91 @@ async def test_a_stored_mirror_brief_is_served_only_while_the_head_holds_its_mer
     monkeypatch.setattr(h, "present_dir", _no_mirror_here)
     kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
     assert kept.source == "precomputed"
+
+
+@pytest.mark.asyncio
+async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored brief of an older payload version records no cap or failed read, so it
+    never settles: a read builds it again and stores the new one. When that build cannot
+    run, the stored brief is served as it was."""
+    built = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    [(_table, [row])] = wired["repo"].inserted
+    old = json.loads(row["payload"])
+    old["v"] = 1
+    wired["repo"].stored = {**row, "payload": json.dumps(old)}
+    wired["repo"].inserted.clear()
+
+    async def _on_this_host(cfg: Any) -> str:
+        return "/nonexistent/mirror.git"
+
+    monkeypatch.setattr(h, "present_dir", _on_this_host)
+    rebuilt = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert rebuilt.source == "built_from_mirror" and rebuilt.stored
+    assert "brief:v1" not in rebuilt.verdict_causes
+    assert (rebuilt.verdict, rebuilt.sections) == (built.verdict, built.sections)
+    [(_table, [again])] = wired["repo"].inserted
+    assert json.loads(again["payload"])["v"] == rb.PAYLOAD_VERSION
+
+    # A measurement consumer gets the rebuilt brief and stores nothing.
+    wired["repo"].inserted.clear()
+    measured = await h.handle_code_review_brief(
+        CodeReviewBriefInput(pr_number=74989, tier="full", consumer="eval-replay")
+    )
+    assert measured.source == "built_from_mirror" and measured.stored is False
+    assert wired["repo"].inserted == []
+
+    async def _no_build(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("mirror unreadable")
+
+    async def _no_facts(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise TimeoutError("ledger read timed out")
+
+    async def _no_diff(git_dir: str, *args: str, **kw: Any) -> str:
+        raise RuntimeError("mirror not cloned")
+
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    # A rebuild that cannot read the diff, a build that fails, and a read before it that
+    # raises: each time the stored brief is served, named as such, and the rebuild's own
+    # notes are dropped.
+    wired["repo"].inserted.clear()
+    for step in ("diff", "build", "facts"):
+        if step == "diff":
+            monkeypatch.setattr(gitrepo_mod, "run", _no_diff)
+        if step == "build":
+            monkeypatch.setattr(review_brief_build, "build_for_merge", _no_build)
+        if step == "facts":
+            monkeypatch.setattr(wired["repo"], "pr_merge_facts", _no_facts)
+        degradations.begin()
+        kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+        assert kept.source == "precomputed" and kept.sections == built.sections
+        assert kept.stored is False and wired["repo"].inserted == []
+        notes = [n.split(" (")[0] for n in degradations.current()]
+        assert "code.review_brief: stored_brief_served" in notes
+        assert "code.review_brief: brief_missing" not in notes
+        assert not any(n.startswith("git_mirror") for n in notes)
+
+    # A host without the mirror cannot read the diff: it serves the stored brief and
+    # builds nothing.
+    builds: list[int] = []
+
+    async def _counted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        builds.append(1)
+        raise AssertionError("no build on a host without the mirror")
+
+    async def _no_mirror_here(cfg: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(review_brief_build, "build_for_merge", _counted)
+    monkeypatch.setattr(h, "present_dir", _no_mirror_here)
+    degradations.begin()
+    here = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert here.source == "precomputed" and here.sections == built.sections and builds == []
+    assert any(
+        n.startswith("code.review_brief: stored_brief_served") for n in degradations.current()
+    )
 
 
 # ---- the ledger path is byte-identical to the base brief ---------------------
