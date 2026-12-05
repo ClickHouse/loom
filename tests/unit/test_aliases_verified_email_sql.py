@@ -278,11 +278,16 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
         "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
         " password_hash, active, created_at, updated_at) VALUES"
         f" ('{ORG}', 'hana', 'Hana@Corp.Example', 'hana.home@x.example', '', 1, now(), now()),"
-        f" ('{ORG}', 'hana-home', 'hana.home@x.example', '', '', 1, now(), now())",
+        f" ('{ORG}', 'hana-home', 'hana.home@x.example', '', '', 1, now(), now()),"
+        # A second SSO account for carol's address, its handle an email.
+        f" ('{ORG}', 'a-carol', 'a.carol@corp.example', 'carol@corp.example', '', 1, now(),"
+        " now())",
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     for typed in ("Hana.Home@X.Example", "hana@corp.example"):
         assert await aliases.verified_owner(ORG, typed) == "Hana@Corp.Example"
+    # A handle that is no email first, as canonical_subject picks.
+    assert await aliases.verified_owner(ORG, "carol@corp.example") == "u-carol"
     assert await aliases.verified_owner(ORG, "bob@corp.example") is None  # unverified
 
 

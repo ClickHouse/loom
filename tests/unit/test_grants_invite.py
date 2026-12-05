@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 import pytest
 
-from server.auth import fail_closed, revocation
+from server.auth import aliases, fail_closed, revocation
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.ch import own_write_reads, sequential_reads_active
@@ -129,11 +129,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             return None
         return next(a for a in w.accounts if a.lower() == subject.lower())
 
-    async def verified_tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
-        alias = w.verified.get(subject.lower())
-        spellings = [subject, alias] if alias else [subject]
-        return spellings, bool(alias) or subject.lower() in w.email_handles
-
     async def create_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> None:
         # Written under the handle a verified email ties to, as the real one writes it.
         input = input.model_copy(update={"subject": canonical_of(input.subject)})
@@ -192,7 +187,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.grants_repo, "granted_spelling", granted_spelling)
     monkeypatch.setattr(mod.namespaces_repo, "is_active", is_active)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
-    monkeypatch.setattr("server.auth.aliases.verified_tie", verified_tie)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "create_grant", create_grant)
     monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
@@ -403,38 +397,12 @@ async def test_past_the_mail_limits_the_link_is_still_made_and_not_emailed(world
 
 
 @pytest.mark.asyncio
-async def test_mail_waits_for_the_settings_checks_mailbox_and_org_then_counts_all_three(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_mail_waits_for_the_settings_counting_nothing(
+    auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[tuple[str, str]] = []
-
-    class Gate:
-        def __init__(self, name: str, answer: bool) -> None:
-            self.name, self.answer = name, answer
-
-        async def blocked(self, key: str) -> bool:
-            asked.append((f"{self.name} blocked", key))
-            return False
-
-        async def allow(self, key: str) -> bool:
-            asked.append((self.name, key))
-            return self.answer
-
-    monkeypatch.setattr(mod, "_mail_by_org", Gate("org", True))
-    monkeypatch.setattr(mod, "_mail_by_inviter", Gate("inviter", True))
-    monkeypatch.setattr(mod, "_mail_by_address", Gate("address", False))
     monkeypatch.setattr(invite_mail, "can_send", lambda: False)
-    assert await mod._may_mail("o", "ann", "M+news@example.com") is False
-    assert asked == []
-    monkeypatch.setattr(invite_mail, "can_send", lambda: True)
-    assert await mod._may_mail("o", "ann", "M+news@example.com") is False
-    assert asked == [
-        ("address blocked", "m@example.com"),
-        ("org blocked", "o"),
-        ("inviter", "o/ann"),
-        ("org", "o"),
-        ("address", "m@example.com"),
-    ]
+    assert await mod._may_mail("o", "ann", "m@example.com") is False
+    assert auth_attempts.rows == []
 
 
 @pytest.mark.asyncio
@@ -450,8 +418,8 @@ async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_addr
     tagged = [await mod._may_mail("o", "cid", f"m+{i}@example.com") for i in range(20)]
     assert tagged == [False] * 20
     assert await mod._may_mail("o", "cid", "fresh@example.com") is True
-    # A domain's Unicode and ASCII spellings are one mailbox.
-    spelled = ["jo@bücher.example", "jo@xn--bcher-kva.example", "jo@BÜCHER.example"] * 2
+    # Dots in the local part and a domain's Unicode and ASCII spellings are one mailbox.
+    spelled = ["jo@bücher.example", "j.o@xn--bcher-kva.example", "jo@BÜCHER.example"] * 2
     assert [await mod._may_mail("o", f"dan-{i}", a) for i, a in enumerate(spelled)] == [
         True,
         True,
@@ -469,6 +437,8 @@ async def test_mail_stops_at_a_hundred_an_hour_per_org_however_many_inviters_sig
     monkeypatch.setattr(invite_mail, "can_send", lambda: True)
     sent = [await mod._may_mail("o", f"new-{i}", f"p{i}@example.com") for i in range(101)]
     assert sent == [True] * 100 + [False]
+    # An org at its limit spends none of an inviter's.
+    assert sum(r["kind"] == "invite.mail.inviter" for r in auth_attempts.rows) == 100
     # Another org's room is its own.
     assert await mod._may_mail("p", "new-0", "q@example.com") is True
 
@@ -725,10 +695,15 @@ async def test_the_held_handle_reads_see_another_replicas_write() -> None:
         async def query_one(self, *_a: object, **_k: object) -> None:
             seen.append(sequential_reads_active())
 
+        async def query_all(self, *_a: object, **_k: object) -> list[Any]:
+            seen.append(sequential_reads_active())
+            return []
+
     await mod.namespaces_repo.account_handle("acme", "robin", ch=_CH())  # type: ignore[arg-type]
     await mod.grants_repo.granted_spelling("acme", "robin", ch=_CH())  # type: ignore[arg-type]
     await mod.namespaces_repo.is_active("acme", "team", ch=_CH())  # type: ignore[arg-type]
-    assert seen == [True, True, True]
+    await aliases.verified_owner("acme", "robin@corp.example", ch=_CH())
+    assert seen == [True, True, True, True]
 
 
 @pytest.mark.asyncio

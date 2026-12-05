@@ -137,16 +137,12 @@ async def _held(org: str, person: str) -> str | None:
     (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
     refuses such a name (`self_signup._refuse_empowered`), so no later account takes
     a grant meant for it."""
-    from server.auth.aliases import verified_owner, verified_tie
+    from server.auth.aliases import verified_owner
 
     if "@" in person:
-        spellings, tied = await verified_tie(org, person)
-        handle = next((s for s in spellings if "@" not in s), None)
-        if handle or not tied:
-            return handle
-        # An account whose login handle is itself an email: that handle as stored, whether
-        # it or the account's verified contact email was typed.
-        return await verified_owner(org, person) or person.lower()
+        # One read: the account's handle as stored, an email itself or not, whether that
+        # or the account's verified contact email was typed.
+        return await verified_owner(org, person)
     handle = await namespaces_repo.account_handle(org, person)
     return handle or await grants_repo.granted_spelling(org, person)
 
@@ -264,8 +260,11 @@ def _mailbox(email: str) -> str:
     """The mailbox an address reaches, its `+tag` dropped, so tagged spellings share one
     limit."""
     local, _, domain = email.lower().rpartition("@")
-    # In IDNA's ASCII form, as the email is sent: a domain's two spellings are one mailbox.
-    return f"{local.split('+', 1)[0]}@{idna.encode(domain).decode('ascii')}"
+    # A provider may ignore dots and a `+tag` in the local part, so every such spelling
+    # counts as one; two people's addresses folded together only share a limit, past
+    # which the link is still made. The domain in IDNA's ASCII form, as the email is sent.
+    box = local.split("+", 1)[0].replace(".", "")
+    return f"{box}@{idna.encode(domain).decode('ascii')}"
 
 
 async def _may_mail(org: str, inviter: str, email: str) -> bool:
