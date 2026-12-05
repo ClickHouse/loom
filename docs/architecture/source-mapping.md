@@ -3,11 +3,11 @@
 A read mapping is a JSON document that tells the source worker's mapped reader which
 tools of a protocol server list a source's documents, fetch one and show that one was
 removed. This page states the format, the three rules that set it apart from the live
-read's tool mapping, what the reader answers in each case, and how a server's results
-are recorded as test fixtures.
+read's tool mapping, what the reader answers in each case, the turn in which the sync
+engine runs a reader, and how a server's results are recorded as test fixtures.
 
-The reader is a library of the worker package. No route of the
-[source worker](mcp-source-worker.md) calls it: a live read uses the tool mapping of
+The reader and the engine are libraries of the worker package. No route of the
+[source worker](mcp-source-worker.md) calls them: a live read uses the tool mapping of
 the [outbound MCP source client](mcp-source-client.md), which this format does not
 replace.
 
@@ -20,6 +20,12 @@ replace.
   fetches and checks removals through a `ToolCaller`.
 - `source_worker/loom_source_worker/sync_types.py`: `SourceReader`, `ToolCaller`, the
   values they exchange and `ReaderError` with its codes.
+- `source_worker/loom_source_worker/sync.py` (`run_turn`, `SyncLimits`, `TurnReport`):
+  the sync engine, one turn of one source a call.
+- `source_worker/loom_source_worker/sync_binding.py`: `SyncBinding`, the source a claim
+  answered, and `SyncBackend`, which supplies its reader.
+- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the four turn ops, and
+  `ToolCallerLoom`, which sends them through the server's generic op tool.
 - `source_worker/qualification/record_mapped.py`: the recorder, and `Replay`, which
   answers a reader from a recording.
 
@@ -39,6 +45,11 @@ replace.
   only on the last page of an unfiltered listing that the mapping declares complete.
 - `removed` answers `gone` only for the mapped not-found answer, and only when the scope
   answered the same reader before that answer and answers it again after.
+- The engine is the only caller of a reader and of the Loom client, and a reader imports
+  neither. The engine acts only on the source its claim answered.
+- The engine sends one op at a time, holds one document in memory, writes no file, keeps
+  no sync state between turns and logs no claim, title or text.
+- The engine reports no removal without evidence, and sends no op after a lost claim.
 
 ## The format
 
@@ -190,6 +201,95 @@ the fetch.
 A `ToolCaller` raises the same error for its own failures, with one of the remaining
 codes: `reconnect_required`, `access_revoked`, `tool_not_allowed`, `server_off`,
 `rate_limited` or `upstream_unavailable`.
+
+## The engine's turn
+
+`run_turn(loom, backend, readers=..., digests=..., limits=..., now=...)` runs one turn of
+one source and answers a `TurnReport`. It uses the four turn ops:
+[`knowledge.source.worker.claim`](../reference/operations/knowledge.md#knowledgesourceworkerclaim),
+[`.stored`](../reference/operations/knowledge.md#knowledgesourceworkerstored),
+[`.put`](../reference/operations/knowledge.md#knowledgesourceworkerput) and
+[`.commit`](../reference/operations/knowledge.md#knowledgesourceworkercommit).
+
+- `loom` is a `LoomOps`. `ToolCallerLoom` sends each op as `{"op": ..., "arguments": ...}`
+  through the server's generic op tool, so a worker beside an account host reaches Loom
+  through the host's tool channel alone. That tool leaves an empty string or list out of
+  an answer, so the engine reads a missing one as empty.
+- `backend` is a `SyncBackend`: it holds the connection and gives the engine a reader.
+- `now` reads the clock the readers' deadlines are measured on.
+
+A turn, in order:
+
+1. **Claim.** `claim` names the readers and the profile digests the worker holds. An
+   answer of `none` ends the call with the wait and the sources that wait for a person.
+   A server that does not serve the ops ends it with `unavailable`: no other op is sent,
+   and the engine logs one line a day in a process.
+2. **Bind.** `backend.bind` is given a `SyncBinding` built from the claimed source. A
+   refusal is committed as the turn's `error` with `done`, and nothing is read.
+3. **Stored.** The engine reads every page of `stored`: per document id, the copy's
+   revision and whether it is searchable.
+4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
+   whose copy is searchable and has the listed revision is skipped. Any other is
+   fetched, and uploaded with `put` unless its copy is searchable and has the fetched
+   revision. A text over 64 KiB is sent as one gzip member, and every `put` declares
+   `text/plain`: a reader's document carries no format. Before each `put` the engine
+   asks `backend.still_bound`; `false` ends the turn with `reconnect_required`. After
+   each page, one `commit` carries the next `seq`, the page's checkpoint and the counts
+   so far.
+5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads (40),
+   or 30 seconds before the claim ends. The page that was cut is not committed, so the
+   next turn lists it again, and the turn ends with `listing: partial`.
+6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
+   page's checkpoint is committed with the last of them. `absent` observations follow
+   the last page.
+7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
+   its end and, when the turn failed, its `error`.
+
+The engine reports a removal only for a copy the source holds, and only on evidence:
+
+| Observation | Evidence                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------ |
+| `gone`      | A page's `gone` list names the id, or its fetch failed with `protocol` and `removed` answered so |
+| `denied`    | Its fetch failed with `denied`                                                                   |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id  |
+
+A listing is read whole when the turn started it from no checkpoint, read it to its end,
+its last page is `complete` and it named at least one document. A time-out, a listing
+that was cut, a listing that is not `complete` and an empty listing report nothing. A
+`full` turn that starts from a stored checkpoint reports no absence either: a listing
+that goes on from a cursor names only its remaining pages, and neither the claim nor a
+page says whether the listing started over.
+
+What is counted and what ends the turn:
+
+| Event                                                                                                          | Result                                                                                           |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| A fetch fails with `protocol` or `denied`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                |
+| A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent         |
+| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched                  |
+| `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
+| `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
+| `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |
+| An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                    |
+| An op is answered `RATE_LIMITED`, or a `put` is answered `MODEL_CALL_DEFERRED`                                 | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn |
+| An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                            |
+
+A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
+`over_budget` the turn still updates what it can, reports removals and ends without an
+error. When an answer that asks for a wait ends the turn, the last commit has
+`listing: partial` and no error, so the next claim goes on from the checkpoint.
+`SyncLimits.max_put_bytes` is the longest `put` the backend's channel carries, measured
+as the JSON of the op's arguments; a backend with no cap leaves it unset.
+
+The engine keeps nothing between turns. A turn that stops anywhere, a killed process
+included, is resumed by the next claim from the last committed checkpoint. A document
+uploaded before the stop is skipped from `stored`, or its `put` answers `unchanged`.
+
+`source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
+scripted server, which checks every request against
+`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the four ops.
+`tests/unit/test_source_worker_wire_fixture.py` fails when that file differs from the op
+models, and rewrites it when run with `LOOM_UPDATE_WORKER_OPS_FIXTURE=1`.
 
 ## Recording fixtures
 

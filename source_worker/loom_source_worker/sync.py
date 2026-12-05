@@ -1,0 +1,433 @@
+"""One turn of one document source: claim it, compare the upstream's listing with what
+the source holds, upload what changed, report what the upstream no longer serves, and
+commit.
+
+The engine is the only caller of a reader and of the Loom client. It sends one op at a
+time, holds one document in memory, writes no file, keeps no sync state between turns
+and logs no claim, title or text. The server's state row is the truth: a turn that
+stops anywhere is resumed by the next claim from the last committed checkpoint.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, NamedTuple
+
+from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
+from .sync_binding import SyncBackend, SyncBinding
+from .sync_types import Listed, ReaderError, SourceReader, SyncDocument
+
+log = logging.getLogger(__name__)
+
+# The turn stops reading this long before its claim ends, so its last commit lands.
+COMMIT_RESERVE_S = 30
+# How long a caller waits before the next claim when the server gave no hint.
+POLL_INTERVAL_S = 300
+# Observations one commit carries at most: the commit op's bound.
+OBSERVATIONS_PER_COMMIT = 40
+# A text over this many bytes is sent as one gzip member.
+GZIP_ABOVE_BYTES = 64 * 1024
+# The put op's bounds on a title and a link, in characters, and on a modified time.
+_TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS = 4096, 2048, 40
+_UNAVAILABLE_LOG_EVERY_S = 86_400
+
+_COUNTS = ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget")
+# What a put may answer besides `stored`; each is a count of the same name.
+_PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget"})
+# A reader's codes that concern one document: it is counted and the turn goes on.
+_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied"})
+# The codes a commit's `error` may name.
+_TURN_ERRORS = frozenset(
+    {
+        "reconnect_required",
+        "access_revoked",
+        "mapping_changed",
+        "tool_not_allowed",
+        "server_off",
+        "rate_limited",
+        "upstream_unavailable",
+        "timeout",
+        "protocol",
+        "internal",
+    }
+)
+# A put the server refused for the one document it carries.
+_ONE_PUT = frozenset({"SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
+
+# When the line about a server without the turn ops was last logged, on `now`'s clock.
+_unavailable_logged_at: float | None = None
+
+
+@dataclass(frozen=True)
+class SyncLimits:
+    """`documents_per_turn`: uploads one turn sends at most. `max_put_bytes`: the
+    longest put the backend's channel carries, as the JSON of its arguments; None for a
+    channel with no cap."""
+
+    documents_per_turn: int = 40
+    max_put_bytes: int | None = None
+
+
+@dataclass(frozen=True)
+class TurnReport:
+    """What one call did. `outcome` is `none` (no source was due), `unavailable` (the
+    server does not serve the turn ops), `done` (the turn's last commit landed), `lost`
+    (the claim was lost, and no further op was sent) or `stopped` (the server refused an
+    op, and the turn is left to end by its age)."""
+
+    outcome: str
+    # Seconds until the next claim is worth sending; 0 after a turn.
+    retry_after_s: int = 0
+    # With `none`: the caller's sources that wait for a person, as the claim named them.
+    attention: list[dict[str, str]] = field(default_factory=list)
+    # With `done`: the last commit's `listing` and `error`.
+    listing: str = ""
+    error: str = ""
+    counts: dict[str, int] = field(default_factory=dict)
+    # Copies the turn's commits retired.
+    retired: int = 0
+
+
+class _Spent(Exception):
+    """The turn reached its document or time bound."""
+
+
+class _Copy(NamedTuple):
+    """One copy the source holds: the revision it was uploaded at, and whether it can
+    be searched."""
+
+    revision: str
+    searchable: bool
+
+
+def _read(answer: dict[str, Any], key: str, kind: type) -> Any:
+    """`answer[key]`, which the op's output declares as `kind`. The generic op tool
+    leaves an empty string or list out of an answer, so a missing one reads as empty."""
+    value = answer.get(key)
+    if value is None and kind in (str, list):
+        return kind()
+    if type(value) is not kind:
+        raise LoomError("UNREADABLE")
+    return value
+
+
+async def run_turn(
+    loom: LoomOps,
+    backend: SyncBackend,
+    *,
+    readers: list[str],
+    digests: list[str],
+    limits: SyncLimits,
+    now: Callable[[], float],
+) -> TurnReport:
+    """Claim one source and run its turn. `readers` and `digests` are what this worker
+    runs and holds; `now` reads the clock a reader's deadline is measured on."""
+    global _unavailable_logged_at
+    try:
+        claimed = await loom.claim(readers, digests)
+    except OpsUnavailable:
+        at = now()
+        if (
+            _unavailable_logged_at is None
+            or at - _unavailable_logged_at >= _UNAVAILABLE_LOG_EVERY_S
+        ):
+            _unavailable_logged_at = at
+            log.info("the server does not serve the source turn ops; nothing is synced")
+        return TurnReport("unavailable", retry_after_s=POLL_INTERVAL_S)
+    except LoomError:
+        return TurnReport("none", retry_after_s=POLL_INTERVAL_S)
+    if claimed.get("status") != "claimed":
+        retry, attention = claimed.get("retry_after_s"), claimed.get("attention")
+        return TurnReport(
+            "none",
+            retry_after_s=retry if type(retry) is int and retry > 0 else POLL_INTERVAL_S,
+            attention=[
+                {key: value for key, value in waiting.items() if isinstance(value, str)}
+                for waiting in (attention if isinstance(attention, list) else [])
+                if isinstance(waiting, dict)
+            ],
+        )
+    try:
+        turn = _Turn(loom, backend, claimed, limits, now)
+    except LoomError:
+        return TurnReport("stopped")
+    report = await turn.run()
+    log.info(
+        "source turn: outcome=%s listing=%s error=%s counts=%s retired=%d",
+        report.outcome,
+        report.listing,
+        report.error,
+        report.counts,
+        report.retired,
+    )
+    return report
+
+
+class _Turn:
+    """One claimed turn: the claim, the source it binds and what was done so far."""
+
+    def __init__(
+        self,
+        loom: LoomOps,
+        backend: SyncBackend,
+        claimed: dict[str, Any],
+        limits: SyncLimits,
+        now: Callable[[], float],
+    ) -> None:
+        source = _read(claimed, "source", dict)
+        items = _read(source, "items", list)
+        self._loom, self._backend, self._limits, self._now = loom, backend, limits, now
+        self._claim: str = _read(claimed, "claim", str)
+        self._binding = SyncBinding(
+            org=loom.org,
+            namespace=_read(source, "namespace", str),
+            name=_read(source, "name", str),
+            source_id=_read(source, "source_id", str),
+            reader=_read(source, "reader", str),
+            profile_digest=_read(source, "profile_digest", str),
+            ref=_read(source, "ref", str),
+            generation=_read(source, "generation", int),
+            selection=_read(source, "selection", str),
+            changed_since=_read(source, "changed_since", bool),
+            items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
+        )
+        self._full: bool = _read(source, "full", bool)
+        self._checkpoint: str = _read(source, "checkpoint", str)
+        # Only a listing this turn started from no checkpoint is known to be whole.
+        self._whole = self._full and not self._checkpoint
+        self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
+        self._seq = 0
+        self._counts = dict.fromkeys(_COUNTS, 0)
+        self._puts = 0
+        self._retired = 0
+        # After the first `over_cap` no new address is sent; after the first
+        # `over_budget`, no put.
+        self._at_cap = self._over_budget = False
+
+    def _report(self, outcome: str, listing: str = "", error: str = "") -> TurnReport:
+        return TurnReport(
+            outcome, listing=listing, error=error, counts=dict(self._counts), retired=self._retired
+        )
+
+    async def run(self) -> TurnReport:
+        listing, error = "partial", ""
+        try:
+            reader = await self._backend.bind(self._binding)
+            listing = await self._sync(reader)
+        except ClaimLost:
+            return self._report("lost")
+        except RateLimited:
+            pass  # the server paces the source: the next turn goes on from the checkpoint
+        except ReaderError as e:
+            error = e.code if e.code in _TURN_ERRORS else "protocol"
+        except LoomError:
+            error = "internal"
+        if error:
+            listing = "partial"
+        try:
+            await self._commit(done=True, listing=listing, error=error)
+        except ClaimLost:
+            return self._report("lost")
+        except LoomError:
+            return self._report("stopped")
+        return self._report("done", listing, error)
+
+    def _scope(self) -> dict[str, Any]:
+        binding = self._binding
+        return {"namespace": binding.namespace, "name": binding.name, "claim": self._claim}
+
+    async def _commit(
+        self,
+        *,
+        done: bool = False,
+        listing: str = "partial",
+        error: str = "",
+        observations: list[tuple[str, str]] | None = None,
+    ) -> None:
+        self._seq += 1
+        answer = await self._loom.commit(
+            {
+                **self._scope(),
+                "seq": self._seq,
+                "checkpoint": self._checkpoint,
+                "counts": dict(self._counts),
+                "done": done,
+                "listing": listing,
+                "error": error,
+                "observations": [
+                    {"document_id": document_id, "kind": kind}
+                    for document_id, kind in observations or []
+                ],
+            }
+        )
+        if answer.get("status") != "ok":
+            raise LoomError("UNREADABLE")
+        retired = answer.get("retired")
+        if type(retired) is int:
+            self._retired += retired
+
+    async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
+        """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
+        the last of them: the cursor never passes a removal that was not reported."""
+        while len(observations) > OBSERVATIONS_PER_COMMIT:
+            await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
+            observations = observations[OBSERVATIONS_PER_COMMIT:]
+        self._checkpoint = checkpoint
+        await self._commit(observations=observations)
+
+    async def _stored(self) -> dict[str, _Copy]:
+        """What the source holds, by document id."""
+        copies: dict[str, _Copy] = {}
+        after = ""
+        while True:
+            page = await self._loom.stored({**self._scope(), "after": after})
+            for item in _read(page, "items", list):
+                if not isinstance(item, dict):
+                    raise LoomError("UNREADABLE")
+                copies[_read(item, "document_id", str)] = _Copy(
+                    _read(item, "revision", str), _read(item, "searchable", bool)
+                )
+            following = _read(page, "next", str)
+            if not following:
+                return copies
+            if following == after:
+                raise LoomError("UNREADABLE")
+            after = following
+
+    async def _sync(self, reader: SourceReader) -> str:
+        """List the source, upload what changed and report removals, a commit a page.
+        The answer is the last commit's `listing`: `complete` when the listing reached
+        its end."""
+        stored = await self._stored()
+        seen: set[str] = set()
+        observed: list[tuple[str, str]] = []
+        complete = False
+        pages = reader.list_since(
+            self._checkpoint or None, full=self._full, deadline=self._deadline
+        )
+        try:
+            async for page in pages:
+                self._counts["listed"] += len(page.items)
+                complete = page.complete
+                observed = [(gone, "gone") for gone in page.gone if gone in stored]
+                for item in page.items:
+                    seen.add(item.id)
+                    kind = await self._document(reader, item, stored.get(item.id))
+                    if kind:
+                        observed.append((item.id, kind))
+                await self._page(observed, page.checkpoint)
+                observed = []
+                if self._now() >= self._deadline:
+                    raise _Spent
+        except _Spent:
+            # The page that was cut is listed again by the next turn: its checkpoint is
+            # not committed, what its documents showed is.
+            if observed:
+                await self._page(observed, self._checkpoint)
+            return "partial"
+        finally:
+            close = getattr(pages, "aclose", None)
+            if close is not None:
+                await close()
+        # Absence is evidence only after a listing this turn read whole, that named
+        # every document of the scope and at least one.
+        if self._whole and complete and self._binding.selection == "listed" and seen:
+            absent = [(held, "absent") for held in sorted(stored) if held not in seen]
+            for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
+                if self._now() >= self._deadline:
+                    return "partial"
+                await self._commit(
+                    listing="complete", observations=absent[start : start + OBSERVATIONS_PER_COMMIT]
+                )
+        return "complete"
+
+    async def _document(self, reader: SourceReader, item: Listed, held: _Copy | None) -> str:
+        """Sync one listed document, whose stored copy is `held`. The answer is the
+        observation the copy earned: `gone`, `denied` or '' for none."""
+        counts = self._counts
+        if held and held.searchable and item.revision and held.revision == item.revision:
+            counts["unchanged"] += 1
+            return ""
+        if held is None and (self._over_budget or self._at_cap):
+            # Nothing to compare or retire, and its put would not be sent.
+            counts["over_budget" if self._over_budget else "over_cap"] += 1
+            return ""
+        if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
+            raise _Spent
+        try:
+            document = await reader.fetch(item.id, deadline=self._deadline)
+        except ReaderError as e:
+            if e.code not in _ONE_DOCUMENT:
+                raise
+            if e.code == "too_large":
+                counts["too_large"] += 1
+                return ""
+            if held and e.code == "protocol":
+                # A fetch that found nothing fails as any unreadable answer does; only
+                # the reader's own removal check says the document is gone.
+                if await reader.removed(item.id, deadline=self._deadline) == "gone":
+                    return "gone"
+            counts["failed"] += 1
+            return "denied" if held and e.code == "denied" else ""
+        if held and held.searchable and document.revision and held.revision == document.revision:
+            counts["unchanged"] += 1
+            return ""
+        if self._over_budget:
+            counts["over_budget"] += 1
+            return ""
+        try:
+            arguments = {**self._scope(), **_upload(document)}
+        except UnicodeError:  # text that is not UTF-8 is no document
+            counts["failed"] += 1
+            return ""
+        most = self._limits.max_put_bytes
+        if most is not None and len(json.dumps(arguments)) > most:
+            counts["too_large"] += 1
+            return ""
+        if not await self._backend.still_bound(self._binding):
+            raise ReaderError("reconnect_required")
+        self._puts += 1
+        try:
+            answer = await self._loom.put(arguments)
+        except LoomError as e:
+            if e.code not in _ONE_PUT:
+                raise
+            counts["failed"] += 1
+            return ""
+        status = answer.get("status")
+        if status == "stored":
+            counts["uploaded"] += 1
+        elif status in _PUT_COUNTED:
+            counts[status] += 1
+            self._at_cap = self._at_cap or status == "over_cap"
+            self._over_budget = self._over_budget or status == "over_budget"
+        else:
+            raise LoomError("UNREADABLE")
+        return ""
+
+
+def _upload(document: SyncDocument) -> dict[str, Any]:
+    """The put op's arguments for `document`, less the turn's own."""
+    text = document.text.encode()
+    payload, encoding = document.text, "identity"
+    if len(text) > GZIP_ABOVE_BYTES:
+        payload = base64.b64encode(gzip.compress(text, mtime=0)).decode("ascii")
+        encoding = "gzip"
+    return {
+        "document_id": document.id,
+        "revision": document.revision,
+        "text_sha256": hashlib.sha256(text).hexdigest(),
+        "title": document.title[:_TITLE_CHARS],
+        # A value over the op's bound is left out: the op would refuse the document.
+        "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
+        "mime_type": "text/plain",
+        "modified_at": document.modified_at if len(document.modified_at) <= _MODIFIED_CHARS else "",
+        "payload": payload,
+        "payload_encoding": encoding,
+    }
