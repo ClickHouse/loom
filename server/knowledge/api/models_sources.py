@@ -57,8 +57,22 @@ class KnowledgeSourceSync(BaseModel):
     requested_at: str = ""
     # When the worker last finished a turn on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
-    # How that turn ended: ok, failed, rate_limited or credential_invalid; '' = never run.
+    # How that turn ended: ok, failed, rate_limited or credential_invalid; for a source
+    # assigned to a worker subject ok, importing (the listing goes on in the next turn),
+    # failed (retried by itself), needs_reconnect or blocked (a person must act, then
+    # ask for a sync) or revoked (access was withdrawn at the provider: assign the
+    # source again); '' = never run.
     status: str = ""
+    # Why an assigned source's turn ended `blocked` (tool_not_allowed, server_off,
+    # mapping_changed) or `failed` (rate_limited, upstream_unavailable, timeout,
+    # protocol, internal); '' for another status and for every other source.
+    reason: str = ""
+    # When an assigned source's worker last completed a turn without an error, ISO UTC;
+    # '' = never, and for every other source.
+    verified_at: str = ""
+    # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
+    # person or is paused, and for every other source.
+    next_due_at: str = ""
     # Files the turn's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
@@ -74,7 +88,9 @@ class KnowledgeSourceSync(BaseModel):
     # Why, as reason -> files: no_address (no https link), no_extractor, too_large,
     # http_<status> (the source refused or failed that file), unreachable,
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
-    # write_refused:<code>, write_failed:<error>.
+    # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
+    # subject too_large, failed, over_cap (the source is at its document limit) and
+    # over_budget (the namespace's document budget is spent).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -209,6 +225,8 @@ class KnowledgeSourceEntry(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # The documents an assigned source keeps, at most; 0 for every other source.
+    max_documents: int = 0
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -566,6 +584,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # The documents an assigned source keeps, at most; 0 for every other source.
+    max_documents: int = 0
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -682,7 +702,9 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     """Record a request to sync one document source in its sync state: the sync
     worker starts its next pass with it. Nothing is fetched on the request. A
     namespace admin may, a connected source's owner with writer, and for a crawl source
-    only an admin who also holds the org-wide role."""
+    only an admin who also holds the org-wide role. A source assigned to a worker
+    subject takes the request from any writer of the namespace, one waiting at a time:
+    the worker's next claim starts the turn. A paused one answers SOURCE_NOT_FOUND."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -698,6 +720,7 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
     # The source the request was recorded for.
     name: str
     # Whether this deployment runs the sync worker; false: the request waits until it does.
+    # Always true for a source assigned to a worker subject, which that subject syncs.
     enabled: bool = False
 
 

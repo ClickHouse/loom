@@ -29,7 +29,6 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRotateInput,
-    KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceWorkerAssignInput,
 )
@@ -553,15 +552,10 @@ def _native_calls() -> list[tuple[str, Any, Any]]:
             source_ops.handle_knowledge_source_rotate,
             KnowledgeSourceRotateInput(**at, credential="secret"),
         ),
-        (
-            "knowledge.source.sync_now",
-            source_ops.handle_knowledge_source_sync_now,
-            KnowledgeSourceSyncNowInput(**at),
-        ),
     ]
 
 
-def test_every_source_op_but_list_inspect_and_remove_refuses_an_assigned_row(
+def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigned_row(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def admin(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
