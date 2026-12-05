@@ -253,7 +253,9 @@ async def test_reseal_push_registry_uses_the_supplied_client(
     async def source_lease(name: str, *, ttl_s: float, wait_s: float, ch=None, settle_writes: bool):
         assert ch is client and name == "knowledge-source:o:docs"
         assert settle_writes is True
-        assert ttl_s == 60.0 and wait_s == 5.0
+        # The process queue comes first and the lease store gets the rest of the caller's
+        # 5 s wait: never more, and nearly all of it with nobody queued.
+        assert ttl_s == 60.0 and 4.0 < wait_s <= 5.0
         calls.append("lease")
         yield True
 
