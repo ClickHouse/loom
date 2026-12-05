@@ -838,8 +838,9 @@ def _scope_dir(paths: set[str]) -> str:
     dirs = {p.rpartition("/")[0] for p in paths}
     if len(dirs) == 1:
         return dirs.pop()
-    shared = os.path.commonprefix(sorted(dirs))
-    return shared.rsplit("/", 1)[0] if "/" in shared else ""
+    split = [d.split("/") if d else [] for d in dirs]
+    shared = os.path.commonprefix(split)
+    return "/".join(shared)
 
 
 async def tree_blobs_at(
