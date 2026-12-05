@@ -1500,14 +1500,14 @@ module ClickHouse
         end
 
         # `knowledge.source.inspect` (viewer, read-only, experimental).
-        # One registered document source: its items, its sync state and the
+        # One document source: its items, sync state, documents and who reads its copies.
         # Required: org, namespace, name.
         def source_inspect(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.inspect", body, fields, request_options)
         end
 
         # `knowledge.source.list` (viewer, read-only, experimental).
-        # The document sources registered on a namespace, with each one's sync
+        # A namespace's document sources, each with its sync state and who reads its copies.
         # Required: org, namespace.
         def source_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.list", body, fields, request_options)
