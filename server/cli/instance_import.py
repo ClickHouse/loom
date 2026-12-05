@@ -87,10 +87,10 @@ def carried(bundle: Bundle) -> set[tuple[str, str]]:
     return {(o, n) for o, names in bundle.manifest["content"].items() for n in names}
 
 
-# Whom an email signs in as, as sign-in reads the rows (`login.resolve_identity_for_email`):
-# the owner of each active row whose contact it is, a linked one too (a link's email is the
-# contact of the account it links), a namespace that is no account too; a deleted row,
-# whose links stay, none.
+# Whom an email signs in as: the owner of each active row whose contact it is, any row a
+# sign-in by the address can reach (single sign-on, `login.resolve_identity_for_email`,
+# directly or once a password links it, and password login, `login._check_credentials`),
+# a namespace that is no account too; a deleted row, whose links stay, none.
 SIGNS_IN = (
     "SELECT lower(contact_email) AS email, org, owner_email AS holder FROM loom.namespaces "
     "FINAL WHERE contact_email != '' AND active"
@@ -249,6 +249,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     from pydantic import ValidationError as ModelError
 
     from server.core.errors import ValidationError
+    from server.knowledge.store.documents import check_storable
     from server.memory.app.blacklist_guard import (
         REGEX_PROGRAM_PER_SCOPE,
         compile_regex,
@@ -305,8 +306,17 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"refuses it ({why}): change it on the source and export again"
             )
     for doc in bundle.records("documents"):
+        if (into := todo.get((doc["org"], doc["namespace"]))) is None:
+            continue
+        try:  # under the Postgres authority, an address it cannot store
+            check_storable([{**doc, "org": into.target_org, "namespace": into.target}])
+        except ValidationError as e:
+            p.problems.append(
+                f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: the target "
+                f"refuses it ({e}): change it on the source and export again"
+            )
         sha = doc.get("blob_path")
-        if (doc["org"], doc["namespace"]) in todo and sha and not doc.get("blob_erased_at"):
+        if sha and not doc.get("blob_erased_at"):
             try:
                 bundle.original(str(sha))
             except BundleError as e:

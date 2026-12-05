@@ -149,7 +149,7 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
 def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     rows = [_ns("acme", "team", "ci-bot"), _ns("acme", "u-ann-ab12cd34", "x")]
     target = TargetOrg({"team": {"kind": "memory"}}, frozenset())
-    sa = ("sa:ci", "sa:ci@x-1a2b3c")  # a token's name may hold an `@`
+    sa = ("sa:ci", "sa:ci@x-1a2b3c", "SA:ci-2b3c4d")  # a token's name may hold an `@`
     subjects = {"ci-bot", "group:eng", "agent:helper", "everyone", *sa, "bob@x"}
     p = _plan(rows, subjects=subjects, target=target)
     assert p.proposals["namespaces"]["acme/team"] == {"rename": "team-legacy"}
@@ -253,7 +253,7 @@ def test_an_email_subject_is_no_principal_or_end_user_key() -> None:
     from server.cli.instance_plan import is_email
 
     assert is_email("Bob@X") and is_email("bob@x")
-    for s in ("sa:ci@x-1a2b3c", "user:bob@x", "Group:eng@x", "acme/user:bob@x", "everyone"):
+    for s in ("sa:ci@x-1a2b3c", "SA:ci@x-1a2b3c", "user:bob@x", "Group:eng@x", "acme/user:bob@x"):
         assert not is_email(s), s
 
 
@@ -585,7 +585,7 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         signs_in={"alice@x": ["acme/alice"]},
         rules={"subjects": moved},
     )
-    assert any("already signs in to 'acme/alice'" in s for s in p.problems), p.problems
+    assert any("already signs in as 'acme/alice'" in s for s in p.problems), p.problems
     # A finished landing is the target's now, whatever its owners did to the row.
     done = TargetOrg(taken.namespaces, landed.subjects, landed=dict.fromkeys(marks, AT), done=marks)
     p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
@@ -1456,6 +1456,36 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         "acme/team memory 'demoted'",
     ], p.problems
     assert "a merge expires it by 'tombstone', not its own 'demote'" in p.problems[-1]
+
+
+async def test_the_dry_run_names_a_document_address_postgres_cannot_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority `knowledge.upsert` refuses a document whose address holds
+    a NUL character, which a ClickHouse source can hold: the apply would stop at it."""
+    from server.cli import instance_import as imp
+    from server.cli.instance_plan import Plan
+    from server.core import pg
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("documents") as sink:
+        for uri in ("file:///ok", "file:///bad\x00name"):
+            sink.write({"org": "acme", "namespace": "notes", "source_uri": uri, "user_id": "-"})
+    w.finish({"source": {"deployment_id": SOURCE}})
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme"},
+        namespaces=[NsDecision("acme", "notes", "acme", "notes", "create")],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
+    assert p.problems == []  # the ClickHouse authority stores it
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
+    assert len(p.problems) == 1 and "'file:///bad\\x00name'" in p.problems[0], p.problems
+    assert "source_uri holds a NUL character" in p.problems[0]
 
 
 async def test_the_dry_run_names_the_refusals_the_target_cannot_take(

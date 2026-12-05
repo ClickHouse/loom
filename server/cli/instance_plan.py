@@ -69,7 +69,7 @@ def is_email(subject: str) -> bool:
     """Whether a grant subject or revocation key is an address: an `@` in one that is not
     a one-spelling subject (`sa:`, `user:`, `group:`, `agent:`) or `everyone`, nor an end
     user's `<org>/user:<id>` key, whose ids may hold an `@` too."""
-    return "@" in subject and has_aliases(subject) and not is_reserved_subject(subject)
+    return "@" in subject and has_aliases(subject.lower()) and not is_reserved_subject(subject)
 
 
 class MapError(ValueError):
@@ -304,7 +304,7 @@ class _Org:
     target_org: str
     rules: MapFile
     target: TargetOrg
-    # Lower-cased email → "<org>/<account>" of every target account it signs in to, in
+    # Lower-cased email → each "<org>/<subject>" it signs in as on the target, in
     # any org: single sign-on refuses an email whose accounts are in two orgs.
     signs_in: Mapping[str, list[str]]
     rows: dict[str, Mapping[str, Any]]  # the source org's namespace rows by name
@@ -346,7 +346,7 @@ class _Org:
 
 def _signs_in_elsewhere(o: _Org, name: str, handle: str, email: str) -> str:
     """The first target account other than this source's landing of `name` as `handle`,
-    while it is still the import's, that `email` signs in to; '' when none."""
+    while it is still the import's, that `email` signs in as; '' when none."""
     landed = f"{o.source}/{o.org}/{name}"
     for h in o.signs_in.get(email, []):
         if h != f"{o.target_org}/{handle}" or not o.target.holds(handle, landed):
@@ -419,7 +419,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     if email and (holder := _signs_in_elsewhere(o, name, handle, email)):
         # Nothing proves that account's contact email: the proposal hands it nothing.
         o.problem(
-            f"account {name!r}: its email already signs in to {holder!r} on the target; map "
+            f"account {name!r}: its email already signs in as {holder!r} on the target; map "
             "it there if it is the same person (same org only), or drop it",
             key,
             "subjects",
@@ -595,7 +595,7 @@ def _plan_subject(o: _Org, subject: str) -> None:
             note = "revoked on the source: its grants stay behind" if revoked else ""
             o.subject(SubjectDecision(o.org, subject, "keep", subject, note=note))
         return
-    if subject.startswith(DROPPED_PREFIXES):
+    if subject.lower().startswith(DROPPED_PREFIXES):  # the gate folds its case
         if action == "keep":
             o.problem(
                 f"{subject!r} is a service account, whose credentials do not move: its owner "
@@ -679,7 +679,7 @@ def plan(
     deployment `source`. `named` is, per source org and namespace, the subjects it names
     by kind: `grant` subjects, its `owner`, its memories' end users (`user:<id>`), each
     decided where the namespace needs it (`_needs`); `targets` the target state of each
-    target org; `signs_in` every target account by email; `revoked` the bundle's
+    target org; `signs_in` whom each email signs in as on the target; `revoked` the bundle's
     revocations, lower-cased: the source subjects revoked outright and the emails its
     single sign-on refuses, revoked or deactivated by SCIM."""
     p = Plan(

@@ -65,7 +65,8 @@ search once the embedding worker's next full pass embeds them
    namespace it lands, as the run would write it, so one the target cannot store (a date
    past 2106, text the Postgres memory authority refuses, a value past its `char_limit`)
    is named here, not part way through the run; it may name one the run would then leave
-   out, such as a key the target holds.
+   out, such as a key the target holds. Under the Postgres authority it also names a
+   document whose address holds text Postgres cannot store.
 
 5. Apply the plan it printed. `--expect-plan` refuses to apply a plan that changed since
    the dry run, because the target or the map changed:
