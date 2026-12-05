@@ -375,16 +375,17 @@ class _Reader:
 
     def _owner(self, node: Any, names: tuple[str, ...]) -> tuple[str, ...]:
         """The class a constant names where the reader stands, () for any other expression.
-        Ruby looks it up from the innermost namespace out: the first this file defined above
-        wins, else the innermost one. `::X` is the top level."""
+        Ruby looks up its first name from the innermost namespace out: the first this file
+        defined above wins. Else a lone name takes the innermost one and a path (`A::B`) is
+        read as written, for it names a library. `::X` is the top level."""
         parts, rooted = _const_parts(node, self.source)
         if rooted or not parts:
             return tuple(parts)
         for depth in range(len(names), -1, -1):
-            owner = (*names[:depth], *parts)
-            if owner in self.defined:
-                return owner
-        return (*names, *parts)
+            scope = names[:depth]
+            if (*scope, parts[0]) in self.defined or (*scope, *parts) in self.defined:
+                return (*scope, *parts)
+        return (*names, *parts) if len(parts) == 1 else tuple(parts)
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
         self.pf.symbols.append(

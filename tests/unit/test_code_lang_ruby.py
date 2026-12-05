@@ -366,6 +366,36 @@ end
     ]
 
 
+def test_a_qualified_constant_the_file_never_defines_is_read_as_written() -> None:
+    # `ActiveRecord::Base` in a gem's namespace names a library class; a path whose
+    # first segment the file defines in an enclosing namespace resolves from there
+    src = b"""module MyGem
+  ActiveRecord::Base.class_eval { def extended; end }
+  class << ActiveRecord::Base
+    def make; end
+  end
+end
+module Admin
+  class Auth
+  end
+  Auth::User.class_eval { def known; end }
+  class Inner
+    Auth::User.instance_eval { def seen; end }
+  end
+end
+"""
+    assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
+        "root.a::MyGem",
+        "root.a::ActiveRecord::Base#extended",
+        "root.a::ActiveRecord::Base.make",
+        "root.a::Admin",
+        "root.a::Admin::Auth",
+        "root.a::Admin::Auth::User#known",
+        "root.a::Admin::Inner",
+        "root.a::Admin::Auth::User.seen",
+    ]
+
+
 def test_requires_are_include_specifiers_and_dynamic_ones_are_not() -> None:
     pf = parse_ruby("lib/billing.rb", BILLING)
     # `require_relative "x"` keeps a leading `./` so it resolves beside the file
