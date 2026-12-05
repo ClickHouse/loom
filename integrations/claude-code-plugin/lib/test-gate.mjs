@@ -1304,7 +1304,9 @@ const STOPS = /(?:^|\s)(?:-[A-Za-z]*x|--exitfirst|--maxfail)/;
 // configuration file or in PYTEST_ADDOPTS, which the command does not.
 const ENDED = /^!{3,} .*(?:stopping after \d+ failures|Interrupted: ).* !{3,}$/;
 // The directory a command moves to before it runs something, and any move.
-const CD = /(?:^|[;&|(\n])\s*cd\s+([^\s;&|)]+)/g;
+// Only spaces and tabs are read between a separator and `cd`: a line's end is
+// a separator itself, and a run of blank lines is then read once.
+const CD = /(?:^|[;&|(\n])[ \t]*cd\s+([^\s;&|)]+)/g;
 const MOVE = /\b(?:cd|pushd|popd)\s/g;
 const unquoted = (word) => word.replace(/^["']|["']$/g, "");
 // pytest flags known to take no value. The word after any other flag written
@@ -1336,16 +1338,33 @@ const onlyRuns = (tail, runs = Infinity) =>
     .split(/[;&|()\n]/)
     .every((part, at) => !/[<>`]/.test(part) && (OUTPUT.test(part) || (at < runs && part.match(PYTEST))));
 // What a command may hold before the simple command of its pytest run: `cd`,
-// `export`, `source` and `.`, with no backquote. Anything else may start
-// pytest itself (`make test`, a script), and its last line and result file
-// are read as the run's where the run did not start (`make test || pytest
-// <file>`, an interpreter with no pytest).
+// `export`, `source` and `.`, with no backquote, joined to the run in any
+// way (`cd pkg && pytest <file>`).
 const SETS_UP = /^\s*(?:(?:cd|export|source|\.)\s[^`]*)?$/;
 const onlySetsUp = (head) =>
   head
     .split(/[;&|(\n]/)
     .slice(0, -1)
     .every((part) => SETS_UP.test(part));
+// Or any other commands, as a session writes them that edits and then checks
+// in one shell call (an inline script, `git diff --stat`, `sed`), where none
+// can pass for the run: a command that starts pytest itself prints a last
+// line and writes the result file, and both are read as the run's where the
+// run did not start or wrote none. So the text before the run names no test
+// runner (`startsRunner`: `make test`, `tox`, a `run_tests` script), no
+// pytest (`pytest.main` in an inline script) and no `||`, and the run does
+// not wait on what those commands returned: `;` or a line's end stands
+// before its simple command, not `&&`, `&`, a pipe or a parenthesis. A
+// script that starts pytest under another name is not told apart. The text
+// is read once from the run backwards, so a long one (an inline script of
+// blank lines) costs time in proportion to its length.
+const startsNoRun = (head) => {
+  // What ends the command before the run's, and what stands before that.
+  let end = head.length - head.split(/[;&|(\n]/).pop().length;
+  if (!/[;\n]/.test(head[end - 1] || "")) return false;
+  while (end > 0 && /[;\s]/.test(head[end - 1])) end -= 1;
+  return !/[&|(]/.test(head[end - 1] || "") && !/\|\||py\.?test/.test(head) && !startsRunner(head);
+};
 
 /** True when the output holds a whole pytest summary for each of `runs`
  *  and no other summary: `| tail -5; echo exit=$?` hides the exit status,
@@ -1423,11 +1442,13 @@ const counted = (line, kinds) =>
  * `PYTEST` does not count) writes the session's result file and prints the
  * last line. Quotes are not read there or in the run's words (`PYTEST`), so
  * a run piped into `grep -E "passed|failed"` is none, and neither is one
- * with `-k "parse and (empty or nested)"`. Nor is a run that anything stands
- * before in the command but `cd`, `export`, `source` and `.` (`onlySetsUp`):
- * a command before it may start pytest too (`make test || pytest <file>`),
- * and where the run does not start, the last line and the result file are
- * that command's.
+ * with `-k "parse and (empty or nested)"`. Nor is a run that a command stands
+ * before which may start pytest too, or after which the run may not start
+ * (`make test; pytest <file>`, `python edit.py && pytest <file>`): the last
+ * line and the result file are then that command's. What may stand before
+ * the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or commands
+ * that name no test runner and are followed by `;` or a line's end
+ * (`startsNoRun`).
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1452,7 +1473,7 @@ export function fileRun(command, output = "") {
     .replace(/\d?>&\d/g, " ");
   const runs = [...text.matchAll(PYTEST)];
   const head = runs.length === 1 ? text.slice(0, runs[0].index) : "";
-  if (runs.length !== 1 || !ranHere(head) || !onlySetsUp(head)) return null;
+  if (runs.length !== 1 || !ranHere(head) || !(onlySetsUp(head) || startsNoRun(head))) return null;
   // Only what reads the run's output may follow it. A redirect to a file is
   // the run's own, and is left out of that reading.
   if (!onlyRuns(text.slice(runs[0].index).replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;

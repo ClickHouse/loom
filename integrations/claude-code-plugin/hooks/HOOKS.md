@@ -1475,11 +1475,17 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     follows in its command but `tail`, `head`, `grep` and `echo`, a
     redirect of the run to a file aside (`onlyRuns`): a runner started after
     it (`&& make test`, `; tox`) writes the result file and prints the last
-    line. So is a run that anything stands before in its command but `cd`,
-    `export`, `source` and `.` (`onlySetsUp`): a command before it may
-    start pytest too, and where the run does not start
-    (`make test || pytest <file>`, an interpreter with no pytest) the
-    result file and the last line are that command's. Quotes are not read,
+    line. So is a run that a command stands before which may start pytest
+    too, or after which the run may not start
+    (`make test || pytest <file>`, `python edit.py && pytest <file>`): the
+    result file and the last line are then that command's. What may stand
+    before the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or
+    the commands of a session that edits and then checks in one shell call
+    (an inline script, `git diff --stat`, `sed`): text that names no test
+    runner (`startsRunner`), no pytest and no `||`, with `;` or a line's
+    end before the run's own command, not `&&`, `&`, a pipe or a
+    parenthesis (`startsNoRun`). A script that starts pytest under another
+    name is not told apart. Quotes are not read,
     so a `|`, `;`, `&`, `<`, backquote or
     parenthesis inside one counts as if unquoted: a run piped into
     `grep -E "passed|failed"` and one with
@@ -1503,10 +1509,22 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     The report is the command's when the command's visible output shows
     pytest's summary line with the cases, the failures and the seconds
     the report holds, the seconds within a second or a twentieth of them,
-    and the report's first case is in the file the command names: a run
+    the report's first case is in the file the command names, and the run
+    that wrote the report began after a hook last read the report: a run
     the option did not reach writes no report, and the one read after it
     is an earlier run's, which the seconds of two short runs do not tell
-    apart. The summary is pytest's last line, whatever it counts
+    apart. Nor does the line where a command before the run printed it:
+    `tail -5 out.txt; pytest <file>` shows the last line of the run that
+    wrote `out.txt`, and where its own run outlives the call, the report
+    read with it is that earlier run's too. That run began before the
+    hook's last read, which the state keeps for every command the hook
+    runs after, and the command's own run after it. A run put in the
+    background at once begins after its own command's hook, and is not
+    told apart that way. The first case is in the file where its `file`
+    attribute names it from pytest's root. A case that a data-driven suite
+    reads from a data file names that file, which is no Python file: it is
+    in the file where its `classname` is under the file's module (`ofFile`
+    in lib/test-cost.mjs). The summary is pytest's last line, whatever it counts
     (`8000 deselected in 1.20s` and `no tests ran in 0.01s` too), read
     without the colours of a pytest told to colour its output. A run
     whose output shows no such line may not have ended: one that outlives
@@ -1600,7 +1618,7 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     files, at any session's start a day after their last write. The row
     is written when a bug report reads it and not again: once it is gone,
     the session stores nothing unless a later bug report reads the row
-    again. The runs go a day after the last one was noted. A session
+    again. The runs go a day after the hook last ran. A session
     whose report state went that way (**The file's end**, above) reads no
     row, prints no line and notes no run.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops

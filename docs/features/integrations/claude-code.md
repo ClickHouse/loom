@@ -1757,18 +1757,31 @@ session's private state, by the file:
   parenthesis inside one counts as if unquoted: a run piped into
   `grep -E "passed|failed"` and one with `-k "parse and (empty or nested)"` count as
   neither;
-- a run that anything stands before in its command but `cd`, `export`, `source` and `.`
-  counts as neither (`make build && pytest tests/test_big.py`): a command before it may
-  start pytest too, and where the run then does not start, as in
-  `make test || pytest tests/test_big.py`, the result file and the summary line are that
-  command's.
+- a run counts as neither where a command before it may start pytest too, or where the
+  run may not start after it (`make test || pytest tests/test_big.py`,
+  `make build && pytest tests/test_big.py`): the result file and the summary line are
+  then that command's. What may stand before the run is `cd`, `export`, `source` and `.`,
+  or the commands of a session that edits and then checks in one shell call, such as
+  `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`: they name
+  no test runner, no `pytest` and no `||`, and `;` or a line's end stands before the
+  run's own command, not `&&`, `&`, a pipe or a parenthesis.
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the
-seconds within a second, or a twentieth of them), and the file's first case is in the
-test file the command names. The seconds alone do not tell two short runs apart: a run
-that wrote no file, such as one that sets its own `PYTEST_ADDOPTS`, is read with the
-file an earlier run left.
+seconds within a second, or a twentieth of them), the file's first case is in the test
+file the command names, and the run that wrote the file began after a hook last read it.
+The seconds alone do not tell two short runs apart: a run that wrote no file, such as
+one that sets its own `PYTEST_ADDOPTS`, is read with the file an earlier run left. Nor
+does the summary line where a command before the run printed it:
+`tail -5 out.txt; pytest tests/test_big.py` shows the summary of the run that wrote
+`out.txt`, and where its own run outlives the call, the result file read with it is that
+earlier run's. That run began before the hook's last read, and the command's own run
+after it.
+
+A case that a data-driven suite reads from a data file names that file in the result
+file, not the test file that collected it. Such a case is in the command's test file
+when its class is under that file's module (`tests.test_big.Suite` for
+`tests/test_big.py`).
 
 A run that outlives its shell call writes the file after the hook ran: it is read after
 the next shell command that names a test runner, or when the session ends. That file is
@@ -1860,11 +1873,17 @@ What it does not do:
   session's start removes the state files untouched for a day. The row is written when a
   bug report reads it and not again: once it is removed, the session stores nothing
   unless a later bug report reads the row again. What the session noted of its runs goes
-  a day after the last run it noted. A session that runs no pytest for a day has no test
-  report after that: its bug reports read no row and print no line, and its runs are not
-  noted;
+  a day after its last shell command that names a test runner. A session that runs no
+  pytest for a day has no test report after that: its bug reports read no row and print
+  no line, and its runs are not noted;
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not;
+- a command before the run that starts pytest under no runner's name, such as a script
+  of the repository, is not told apart from an edit: where the run after it does not
+  start, the script's result file and summary line are counted as the run's. Nor is the
+  result file of a run put in the background at once, of two paths or another selection
+  of the test file, told apart from the run of a later command that prints its saved
+  summary and whose own run outlives the call;
 - the session keeps one run that outlives its call. A later one of another test file
   takes its place, and the earlier run is not counted. A later one of the same file and
   the other kind, whole after `-k` or `-k` after whole, drops both, since the earlier
