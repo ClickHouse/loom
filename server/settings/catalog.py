@@ -4005,9 +4005,10 @@ class MemorySearchSettings(BaseModel):
     # (token subject, returned keys, query digest never the text, scope) plus
     # an hourly per-actor roll-up. Carries no user content.
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
-    # Read receipts in loom.read_receipts: one row per memory row or document chunk a read's
-    # answer carried, with the revision the read held (version and hash, never content or
-    # query text). Off stops new rows; stored ones expire by the table's TTL.
+    # Read receipts in loom.read_receipts: one row per memory row, document chunk or
+    # namespace's skill a read's answer carried, with the revision the read held (version
+    # and hash, never content or query text). Off stops new rows; stored ones expire by
+    # the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
@@ -7019,14 +7020,19 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,
+    # The claim on the namespace's skills, one read of the name's rows without text, for
+    # a publish one sequential read of the caller's aliases, one waited audit insert and
+    # one waited insert.
+    "skill.decide": 600,
     # The claim on the namespace's skills, one read of the name's rows without text, one
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.
     "skill.delete": 600,
     # The built-in skills are files of the image, read once per process. A namespace's
-    # skill is one read of its rows without text and one of a revision's text; a listing
-    # is one read of the fan-out's rows without text.
-    "skill.get": 200,
+    # skill is one read of its rows without text and one of a revision's text, each
+    # sequential for every reader, so each waits for a Keeper round trip; a listing is
+    # one read of the fan-out's rows without text.
+    "skill.get": 300,
     "skill.list": 200,
     # The package check (at most 400,000 bytes of text, off the event loop), the claim
     # on the namespace's skills, two reads and one waited insert.
