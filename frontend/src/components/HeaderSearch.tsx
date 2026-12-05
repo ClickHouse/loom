@@ -12,6 +12,7 @@ import {
   listProfile,
   searchMemory,
   setSavedNamespace,
+  type Identity,
   type MemoryListEntry,
   type MyNamespaceEntry,
   type BrowseEntry,
@@ -331,18 +332,19 @@ export function HeaderSearch({
   // A namespace switch keeps the page: the view re-reads under the new namespace, and the
   // toast says what changed (a switch never also moves the person to another view). The
   // switch itself drops the URL keys that name an object of the namespace left. The toast
-  // follows the namespace changing, not the request: a page that holds unsent work asks
-  // first, and may keep its namespace.
-  const switchingTo = useRef<string | null>(null);
-  const namespace = identity?.namespace;
+  // follows the identity this search asked for becoming the store's, not the request: a
+  // page that holds unsent work asks first, and may keep its namespace. Another control's
+  // switch to the same namespace sets an identity of its own, which is not said here.
+  const switchingTo = useRef<Identity | null>(null);
   useEffect(() => {
-    if (namespace && switchingTo.current === namespace) toast(`Switched to ${namespace}`, "info");
+    if (identity && switchingTo.current === identity) toast(`Switched to ${identity.namespace}`, "info");
     switchingTo.current = null;
-  }, [namespace]);
+  }, [identity]);
   const switchNs = (ns: string) => {
     if (!identity) return;
-    switchingTo.current = ns;
-    setIdentity({ ...identity, namespace: ns });
+    const next = { ...identity, namespace: ns };
+    switchingTo.current = next;
+    setIdentity(next);
     setSavedNamespace(ns);
     setOpen(false);
     setQ("");

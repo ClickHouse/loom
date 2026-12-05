@@ -79,6 +79,27 @@ describe("HeaderSearch namespace switch", () => {
     }
   });
 
+  // Fails if a switch the page kept from happening is said later, when another control
+  // makes the same switch and says nothing itself.
+  it("does not say a switch another control made after its own was kept from happening", async () => {
+    const setIdentity = useStore.getState().setIdentity;
+    // A page that asks first, and keeps its namespace.
+    useStore.setState({ setIdentity: () => {} });
+    try {
+      const user = userEvent.setup();
+      render(<HeaderSearch />);
+      await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "alerts");
+      await user.click(await screen.findByRole("option", { name: /team-alerts/ }));
+      expect(useStore.getState().identity?.namespace).toBe("team");
+      // The namespace picker's switch to the namespace the search asked for.
+      act(() => setIdentity({ org: "dev", namespace: "team-alerts", agent: "dashboard" }));
+      expect(useStore.getState().identity?.namespace).toBe("team-alerts");
+      expect(toast).not.toHaveBeenCalled();
+    } finally {
+      useStore.setState({ setIdentity });
+    }
+  });
+
   it("drops the URL keys that name an object of the namespace it left, and keeps the entry's state", async () => {
     history.replaceState({ loomPlace: { scrollTop: 40 } }, "", "/library?doc=s3%3A%2F%2Fa&view=grid");
     const user = userEvent.setup();
