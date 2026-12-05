@@ -283,8 +283,8 @@ the deployment has no routes file or Postgres authority, or that the runtime sto
 during the read. Where an enrollment would answer `unavailable` because the collection
 does not approve the profile or the worker has no enrollment key, this list answers
 `ok`, with the profile left out or with `enrollment_configured` false. The cursor is the
-last entry shown, and a next page is returned exactly when another approved profile
-sorts after it.
+last entry shown, and a next page is returned exactly when another listed profile sorts
+after it.
 
 ## Source registration
 
