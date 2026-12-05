@@ -163,7 +163,7 @@ subjects: # "<org>/<subject>": rule
   (`forgotten`). A namespace's refusals, and those of its users there, land with it
   under the mapped user; a user erasure's apply to the mapped user across the target
   org. A dropped user's do not land. A merge stores its users' refusals but not a
-  namespace erasure's: the target namespace is not the source's to refuse for. A
+  namespace erasure's, nor those of rows with no user: the target namespace is not the source's to refuse for. A
   source row that a later deletion's fingerprint matches lands as the source served it.
 - **Documents.** A document whose `source_uri` the target namespace holds or has held is
   left as it is, read just before its write, and of two namespaces merged into one, the

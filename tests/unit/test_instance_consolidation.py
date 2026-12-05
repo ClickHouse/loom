@@ -1019,6 +1019,36 @@ async def test_the_deletion_refusals_an_export_carries_and_the_import_finds_held
     assert await imp._held_refusals(Local(), "o", [held, other]) == {held}
 
 
+def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -> None:
+    """An erased user has no rows left: the users the bundle's deletion refusals name are
+    decided as any end user's, a user erasure's for the whole org, so `keep` lands them."""
+    from server.cli import instance_import as imp
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "team", "x"))
+    with w.section("memory_refusals") as sink:
+        for ns, user, kind, value in (
+            ("team", "u1", "identity", "team"),
+            ("gone", "-", "user_id", "u2"),  # erased from a namespace the bundle lacks
+            ("team", "u3", "namespace", "team"),  # binds the namespace, not its writer
+            ("team", "-", "identity", "team"),
+        ):
+            sink.write(
+                {"org": "acme", "namespace": ns, "user_id": user}
+                | {
+                    "scope_kind": kind,
+                    "scope_value": value,
+                }
+            )
+    w.finish({"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["team"]}})
+    rules = parse_map({"subjects": {"acme/x": "drop"}})
+    p = imp.build_plan(Bundle.open(tmp_path / "b"), rules, {"acme": EMPTY}, {})
+    assert p.problems == []
+    users = [(s.subject, s.action) for s in p.subjects if s.subject.startswith("user:")]
+    assert users == [("user:u1", "keep"), ("user:u2", "keep")]
+
+
 def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
     """A namespace's refusals land with it under the mapped user, a user erasure's in the
     target org; a dropped user's do not, nor, in a merge, a namespace erasure's."""
@@ -1049,11 +1079,13 @@ def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
             }
         )
 
-    def lands(r: dict[str, Any]) -> tuple[str, str, str, str] | None:
+    def lands(r: dict[str, Any]) -> tuple[str, str, str, str] | str | None:
         got = imp._deletion_refusal(run, firsts, r)
         if got is None:
             return None
         d, row = got
+        if row is None:
+            return f"left out of {d.target}"
         assert (row["org"], row["actor"], row["source_class"]) == (
             "t",
             "process:cli:instance",
@@ -1079,8 +1111,10 @@ def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
         "team-legacy",
         "-",
     )
-    assert lands(refusal("notes", "-", "namespace", "notes")) is None  # the target's to refuse
-    assert lands(refusal("team", "gone", "identity", "team")) is None
+    # A merge leaves the target's to refuse for: the namespace, and its rows with no user.
+    assert lands(refusal("notes", "-", "namespace", "notes")) == "left out of team"
+    assert lands(refusal("notes", "-", "identity", "notes")) == "left out of team"
+    assert lands(refusal("team", "gone", "identity", "team")) == "left out of team-legacy"
     assert lands(refusal("elsewhere", "-", "identity", "elsewhere")) is None
     # A user erasure: org-wide under the mapped user, with its namespace's landing, else
     # the org's first.
@@ -1091,7 +1125,7 @@ def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
         "v7",
         "-",
     )
-    assert lands(refusal("notes", "u7", "user_id", "gone")) is None
+    assert lands(refusal("notes", "u7", "user_id", "gone")) == "left out of team"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

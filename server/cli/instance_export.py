@@ -475,6 +475,9 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
     from server.core.ch_params import chunks
 
     cols = ", ".join(REFUSAL_COLUMNS)
+    as_text = ", ".join(
+        "toString(digest) AS digest" if c == "digest" else c for c in REFUSAL_COLUMNS
+    )
     with w.section("memory_refusals") as sink:
         for org, names in content.items():
             if pg.enabled():
@@ -491,10 +494,7 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
                         sink.write(dict(r))
                 continue
             p = {"org": org, "kinds": list(_NAMESPACE_SCOPES)}
-            sql = (
-                f"SELECT {cols.replace('digest', 'toString(digest) AS digest')} "
-                "FROM loom.memory_refusals WHERE org = {org:String} AND "
-            )
+            sql = f"SELECT {as_text} FROM loom.memory_refusals WHERE org = {{org:String}} AND "
             async for r in stream_rows(ch, sql + "scope_kind = 'user_id'", p):
                 sink.write(r)
             for part in chunks(names):

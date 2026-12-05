@@ -121,7 +121,8 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     if n := bundle.rows("memory_refusals"):
         print(
             f"  deletion refusals: {n} source row(s), each with the namespace it reaches once "
-            "its content lands; a merge stores its users' own, not a namespace erasure's"
+            "its content lands; a merge stores only a named user's, and the receipt counts the "
+            "rest as deletion_refusals_left_out"
         )
     for section in ("service_accounts", "bots", "connected_accounts"):
         if n := bundle.rows(section):

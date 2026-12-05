@@ -179,6 +179,14 @@ def build_plan(
     for m in bundle.records("memories"):  # an end user's rows follow their decision
         if not is_anonymous_user(str(m.get("user_id") or "")):
             add(m, "user", f"{USER}{m['user_id']}")
+    # So do their deletion refusals, which an erased user may have nothing else left of: a
+    # user erasure's reach the whole org, so they are named under no namespace ('').
+    for r in bundle.records("memory_refusals"):
+        org_wide = r["scope_kind"] == "user_id"
+        user = str(r["scope_value" if org_wide else "user_id"])
+        if r["scope_kind"] != "namespace" and not is_anonymous_user(user):
+            where = {"org": r["org"], "namespace": "" if org_wide else r["scope_value"]}
+            add(where, "user", f"{USER}{user}")
     return plan(
         bundle=bundle.digest,
         source=bundle.manifest["source"]["deployment_id"],
@@ -1131,24 +1139,28 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
 
 def _deletion_refusal(
     run: _Run, firsts: Mapping[str, NsDecision], r: Mapping[str, Any]
-) -> tuple[NsDecision, dict[str, Any]] | None:
-    """Source refusal `r` where the writes it refuses on the source now land, and the
-    landing it is counted under; None when none of this run's landings takes it. One of a
-    namespace and its users lands with the namespace, under the mapped user, and a user's
-    org-wide one in the target org under the mapped user (counted with its namespace's
-    landing, else the org's first): a dropped user's do not land. A merge stores its users'
-    own, not a namespace erasure's: the target namespace is not the source's to refuse for."""
+) -> tuple[NsDecision, dict[str, Any] | None] | None:
+    """Source refusal `r` where the writes it refuses on the source now land, with the
+    landing it is counted under, or None in place of the row when that landing leaves it
+    out; None when none of this run's landings takes it. One of a namespace and its users
+    lands with the namespace, under the mapped user, and a user's org-wide one in the
+    target org under the mapped user (counted with its namespace's landing, else the org's
+    first): a dropped user's do not land. A merge stores only a named user's: the target
+    namespace's rows with no user, and the namespace as a whole, are not the source's to
+    refuse for."""
     org, kind = str(r["org"]), str(r["scope_kind"])
     org_wide = kind == "user_id"
     d = run.by_source.get((org, str(r["namespace" if org_wide else "scope_value"])))
     if org_wide and d is None:
         d = firsts.get(org)
-    if d is None or (kind == "namespace" and d.action == "merge"):
+    if d is None:
         return None
+    if d.action == "merge" and (kind == "namespace" or is_anonymous_user(str(r["user_id"]))):
+        return d, None
     user = run.user_id(org, str(r["user_id"]))
     scope = run.user_id(org, str(r["scope_value"])) if org_wide else d.target
     if scope is None or (user is None and kind != "namespace" and not org_wide):
-        return None
+        return d, None
     row = {c: r[c] for c in REFUSAL_COLUMNS}
     row |= {"org": d.target_org, "namespace": d.target, "user_id": user or "-"}
     row |= {"scope_value": scope, "actor": run.actor, "source_class": "imported"}
@@ -1167,13 +1179,18 @@ async def _deletion_refusals(run: _Run) -> None:
     for part in batched((t for t in taken if t is not None), _BATCH):
         by_org: dict[str, dict[tuple[str, ...], tuple[NsDecision, dict[str, Any]]]] = {}
         for d, row in part:
-            by_org.setdefault(d.target_org, {})[_refusal_key(row)] = (d, row)
+            if row is None:
+                run.count(d, "deletion_refusals_left_out")
+            else:
+                by_org.setdefault(d.target_org, {})[_refusal_key(row)] = (d, row)
         for org, rows in by_org.items():
             held = await _held_refusals(run.ch, org, list(rows))
             new = [v for k, v in rows.items() if k not in held]
             await _write_refusals(run.ch, [row for _, row in new])
             for d, _ in new:
                 run.count(d, "deletion_refusals")
+            for k in held & rows.keys():
+                run.count(rows[k][0], "deletion_refusals_the_target_holds")
 
 
 def _refusal_key(row: Mapping[str, Any]) -> tuple[str, ...]:

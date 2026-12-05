@@ -28,6 +28,7 @@ import yaml
 from server.auth.jit import JIT_TAG
 from server.auth.login import resolve_identity_for_email
 from server.cli.instance_bundle import ORIGINALS, Bundle
+from server.core import pg
 from server.core.ch import get_client
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from tests.integration._resources import unique_org
@@ -76,6 +77,7 @@ POLICY = {
 }
 HOME = "the team lead lives at 12 Main Street"
 PIN = "the badge PIN of the release manager is 4711"
+GATE = "the side gate code is 2580"
 # A created namespace's own rows, each compared field for field but for its org and name.
 CARRIED = ("namespace_types", "namespace_policies", "namespace_guides")
 
@@ -262,6 +264,8 @@ async def _seed_source(ch: Any, src: _Api) -> None:
     src.set("notes", KEYS[0], "the notes' own deploy rule")  # a key the target's team holds
     src.op("memory.set", namespace="notes", agent="a", user_id="u7", memory_key="pin", value=PIN)
     src.op("memory.delete", namespace="notes", agent="a", user_id="u7", memory_key="pin")
+    src.set("notes", "gate", GATE)  # with no user, which a merge's target shares
+    src.op("memory.delete", namespace="notes", agent="a", memory_key="gate")
     # One key in two sessions, values far apart so the source's admission marks neither,
     # and a key the target's team holds in another session.
     for key, session, at, value in (
@@ -326,6 +330,19 @@ async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
     async def rows(sql: str) -> list[tuple[Any, ...]]:
         return sorted(tuple(r.values()) for r in await ch.query_all(sql + SEQ, params=p))
 
+    async def refusals() -> list[tuple[Any, ...]]:  # on the memory authority
+        sql = (
+            "SELECT namespace, scope_kind, scope_value, user_id, kind, units, actor "
+            "FROM loom.memory_refusals WHERE org = "
+        )
+        if not pg.enabled():
+            return await rows(sql + "{org:String}")
+        try:
+            async with pg.connection() as conn:
+                return sorted(tuple(r.values()) for r in await conn.fetch(sql + "$1", dst.org))
+        finally:
+            await pg.close_pool()  # this loop's: each test runs on its own
+
     return {
         "memories": {key: dst.get("team-legacy", key)["version"] for key in KEYS},
         "document": dst.op("knowledge.get", namespace="team-legacy", source_uri="runbook.md")[
@@ -350,10 +367,7 @@ async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
         "carried": [
             await rows(f"SELECT count() FROM loom.{t} WHERE org = {{org:String}}") for t in CARRIED
         ],
-        "deletion_refusals": await rows(  # a duplicate row would show
-            "SELECT namespace, scope_kind, scope_value, user_id, kind, units, actor "
-            "FROM loom.memory_refusals WHERE org = {org:String}"
-        ),
+        "deletion_refusals": await refusals(),  # a duplicate row would show
     }
 
 
@@ -618,7 +632,9 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
             "memory.set", namespace=ns, agent="b", user_id=user, memory_key="k", value=value
         )
         assert r.status_code == 422 and "forgotten" in r.text, r.text
-    dst.op("memory.set", namespace="team", agent="b", memory_key="k", value=PIN)
+    for value in (PIN, GATE):  # the merged namespace's own writer, with no user
+        dst.op("memory.set", namespace="team", agent="b", memory_key=f"k-{value[-4:]}", value=value)
+    assert receipt["counts"][f"{dst_org}/team"]["deletion_refusals_left_out"] > 0
     assert {r[1] for r in state["deletion_refusals"]} == {"identity"}
     assert {r[6] for r in state["deletion_refusals"]} == {"process:cli:instance"}
 
