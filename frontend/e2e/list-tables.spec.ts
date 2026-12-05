@@ -40,6 +40,20 @@ const conflict = (i: number) => ({
   content_sha256: "",
 });
 
+const proposal = (i: number) => ({
+  memory_key: `alerts/threshold/lane-${i}`,
+  memory_id: `proposal-${i}`,
+  content_sha256: String(i).repeat(64),
+  agent: "oncall-agent",
+  actor: i % 2 ? "human:alice@example.com" : "process:sa:release-bot",
+  value_preview: `page when lane ${i} p95 latency is over ${300 + i} ms`,
+  sensitivity: "",
+  created_at: ago(i * 45),
+  graded_passes: i,
+  graded_fails: 0,
+  ready: i ? "accept" : "",
+});
+
 const WORKERS = {
   workers: {
     embedding_worker: {
@@ -103,6 +117,9 @@ async function withRows(page: Page) {
       },
     }),
   );
+  await page.route("**/v1/memory.proposals", (r) =>
+    r.fulfill({ json: { proposals: [0, 1, 2].map(proposal), total: 3 } }),
+  );
   await page.route("**/v1/admin/workers.status", (r) => r.fulfill({ json: WORKERS }));
 }
 
@@ -128,6 +145,7 @@ const TABLES: [string, string][] = [
   ["/admin/users", "Users"],
   ["/admin/activity", "Audit events"],
   ["/admin/review_queue", "Conflicts"],
+  ["/admin/review_queue?tab=proposals", "Proposals"],
   ["/admin/health", "Workers"],
 ];
 
