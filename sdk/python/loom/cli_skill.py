@@ -1,5 +1,5 @@
-"""`loom skill list | show | check | save`: read the skills a server holds, check a
-folder, and save one as a draft.
+"""`loom skill list | show | check | save | delete`: read the skills a server holds,
+check a folder, save one as a draft, and delete a revision or a whole skill.
 
 `list` prints the catalog `skill.list` answers. `show` prints one skill as `skill.get`
 answers it: the server's notice, `SKILL.md`, then the files beside it. Exit 0 when the
@@ -16,6 +16,13 @@ the folder to `skill.save` with the `--expected-revision` given, 0 when none is:
 number is never filled from a read, so a save never replaces a revision its writer has
 not seen. Exit 0 when the save would be accepted or was stored, 1 on a refusal or a
 conflict, 2 when the folder cannot be read.
+
+`delete` names a skill `<namespace>/<name>` and, without `--apply`, only reads it: which
+revisions would go and whether the published one is among them. With `--apply` it calls
+`skill.delete` for `--revision N`, or for the whole skill when the flag is absent, and
+prints whether the deleted text has left the table. Exit 0 when the plan was printed or
+the op answered, 1 when there is no such skill or revision to plan for, 2 when
+`--revision` is below 1.
 
 Every action exits 2 when the server does not serve its op.
 """
@@ -35,14 +42,16 @@ OP = "skill.check"
 LIST_OP = "skill.list"
 GET_OP = "skill.get"
 SAVE_OP = "skill.save"
+DELETE_OP = "skill.delete"
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
-its package rules, and save one as a draft.
+its package rules, save one as a draft, and delete a revision or a whole skill.
 
   loom skill list
   loom skill show loom --builtin
   loom skill check skills/deploy-notes
   loom skill save skills/deploy-notes --namespace team
+  loom skill delete team/deploy-notes --revision 2
 """
 
 _LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
@@ -111,6 +120,29 @@ Exit 0 when the save would be accepted or was stored, 1 on a refusal or a confli
 when the folder cannot be read or the server does not serve skill.save.
 """
 
+_DELETE_HELP = """Delete one revision of a namespace's skill, or the whole skill. An
+administrator of the namespace may.
+
+  loom skill delete team/deploy-notes --revision 2
+  loom skill delete team/deploy-notes --revision 2 --apply
+  loom skill delete team/deploy-notes --apply
+
+Without --apply nothing is deleted: the command prints which revisions would go,
+whether the published one is among them, and the command that deletes them.
+
+--apply deletes revision N, or every revision when --revision is absent. A deleted
+revision is not served and not read again, and its number is not given to another
+revision. Deleting the published revision archives the skill: no older revision is
+served in its place. The audit rows stay.
+
+The deleted text leaves the table after the call answers. Run the command again to
+check: it deletes nothing more and says whether the text is gone.
+
+Exit 0 when the plan was printed or the delete was answered, 1 when there is no such
+skill or revision to plan for, 2 when the skill is not named <namespace>/<name>,
+--revision is below 1 or the server does not serve skill.delete.
+"""
+
 
 def _action(actions: Any, name: str, help: str, description: str) -> Any:
     return actions.add_parser(
@@ -131,7 +163,7 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, check a skill folder, save a draft",
+        help="list and read the server's skills, check a folder, save a draft, delete",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -183,6 +215,13 @@ def add_parser(sub: Any) -> None:
     save.add_argument("--source-commit", metavar="C", help="the commit the files are from")
     save.add_argument("--apply", action="store_true", help="save the draft (default: only read)")
     _caller_flags(save)
+    delete = _action(actions, "delete", "delete a revision or a whole skill", _DELETE_HELP)
+    delete.add_argument("skill", help="<namespace>/<name>")
+    delete.add_argument(
+        "--revision", type=int, metavar="N", help="delete revision N (default: the whole skill)"
+    )
+    delete.add_argument("--apply", action="store_true", help="delete (default: only read)")
+    _caller_flags(delete)
 
 
 def local_findings(
@@ -559,7 +598,108 @@ def _plan(args: argparse.Namespace, server: str | None, folder: Path, files: Fol
     return 0 if answer.get("ok") else 1
 
 
+def delete_plan(revision: int, answer: dict[str, Any]) -> dict[str, Any] | None:
+    """What a delete of `revision` (0: the whole skill) would remove, from a read of the
+    skill with its history: the revisions that go and the published one, 0 when none
+    is. None when there is no such skill or revision."""
+    # The history holds a `save` act for each revision that was not deleted.
+    saves = [h for h in answer.get("history") or [] if h.get("act") == "save"]
+    held = sorted({int(h.get("revision") or 0) for h in saves})
+    if not answer.get("found") or not held or (revision and revision not in held):
+        return None
+    return {
+        "revisions": [revision] if revision else held,
+        # Read without a revision, the answer names the published one.
+        "published_revision": int(answer.get("revision") or 0),
+    }
+
+
+def render_delete_plan(skill: str, revision: int, plan: dict[str, Any]) -> str:
+    """The plan as text, and the command that deletes."""
+    command = f"loom skill delete {skill} --apply"
+    if revision:
+        lines = [f"would delete: revision {revision} of {skill}"]
+        command += f" --revision {revision}"
+    else:
+        numbers = ", ".join(str(n) for n in plan["revisions"])
+        lines = [f"would delete: every revision of {skill} ({numbers}), and the skill"]
+    published = plan["published_revision"]
+    if not published:
+        lines.append("no revision is published")
+    elif published in plan["revisions"]:
+        lines.append(
+            f"revision {published} is the published one: the skill stops being served, and "
+            "no older revision is served in its place"
+        )
+    else:
+        lines.append("the published revision is not among them")
+    lines += ["the audit rows stay", "nothing was deleted. To delete:", f"  {command}"]
+    return "\n".join(_shown(line) for line in lines)
+
+
+def render_deleted(skill: str, revision: int, answer: dict[str, Any]) -> str:
+    """The answer of `skill.delete` as text: what the call deleted, then whether the
+    deleted text has left the table."""
+    what = f"revision {revision} of {skill}" if revision else skill
+    count = int(answer.get("deleted_revisions") or 0)
+    if not count:
+        lines = [f"nothing was deleted: there is no {what}, or it was deleted before"]
+    elif revision:
+        lines = [f"deleted {what}"]
+    else:
+        lines = [f"deleted {what}: {count} revision{'' if count == 1 else 's'}"]
+    if answer.get("archived"):
+        lines.append("the skill is archived: no revision is served")
+    scope = "this revision" if revision else "this skill"
+    lines.append(
+        f"no text of {scope} is left in the table"
+        if answer.get("text_removed")
+        else "removal started; run the command again to confirm"
+    )
+    return "\n".join(_shown(line) for line in lines)
+
+
+def _delete(args: argparse.Namespace, server: str | None) -> int:
+    namespace, _, name = args.skill.rpartition("/")
+    if not namespace or not name:
+        print("loom skill delete: name the skill <namespace>/<name>", file=sys.stderr)
+        return 2
+    # The op reads 0 as the whole skill, so a number below 1 is never sent: a script
+    # that passes a number it read would delete every revision.
+    if args.revision is not None and args.revision < 1:
+        print(
+            "loom skill delete: --revision takes a number from 1; leave it out to delete "
+            "the whole skill",
+            file=sys.stderr,
+        )
+        return 2
+    revision = args.revision or 0
+    if not args.apply:
+        answer, _ = _ask(args, server, GET_OP, {"name": name, "history": True}, namespace)
+        if answer is None:
+            return 2
+        plan = delete_plan(revision, answer)
+        if plan is None:
+            missing = f"revision {revision} of {args.skill}" if revision else args.skill
+            print(f"loom skill delete: there is no {_shown(missing)}", file=sys.stderr)
+            return 1
+        print(
+            json.dumps(plan, indent=2)
+            if args.json
+            else render_delete_plan(args.skill, revision, plan)
+        )
+        return 0
+    answer, _ = _ask(args, server, DELETE_OP, {"name": name, "revision": revision}, namespace)
+    if answer is None:
+        return 2
+    shown = (
+        json.dumps(answer, indent=2) if args.json else render_deleted(args.skill, revision, answer)
+    )
+    print(shown)
+    return 0
+
+
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
-    actions = {"list": _list, "show": _show, "check": _check, "save": _save}
+    actions = {"list": _list, "show": _show, "check": _check, "save": _save, "delete": _delete}
     return actions[args.action](args, server)

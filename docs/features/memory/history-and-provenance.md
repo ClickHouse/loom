@@ -59,6 +59,48 @@ reverse an automatic tombstone within 14 days when no permanent refusal exists. 
 `memory.get`, `memory.search` and `memory.ask`
 ([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
 
+### Bringing an earlier version back
+
+An earlier version comes back as a new version on top of the current one. No version is
+removed or rewritten: the history then holds the text that was wrong, the versions
+around it and the restore. It takes two calls: read the versions, then revise the row by
+its id with the chosen `value` and the newest version's `content_sha256` as
+`if_match_sha256`. A row written with a `char_limit` takes a third: a version does not
+carry the cap, so `memory.get` reads it and the revision passes it back.
+
+```python
+from loom import Agent
+
+async with Agent(org="acme", namespace="support", agent="auditor") as agent:
+    versions = await agent.memory.history("customer/4812/plan", agent_id="*")
+    head, earlier = versions[0], versions[2]
+    # Needed only for a row written with a char_limit.
+    row = await agent.memory.get("customer/4812/plan", agent_id=head["agent"])
+    await agent.memory.update_by_id(
+        head["memory_id"],
+        earlier["value"],
+        if_match_sha256=head["content_sha256"],
+        char_limit=row.get("char_limit"),
+    )
+```
+
+`memory.update_by_id` changes the value alone: the row keeps its tags, pin, files and
+expiry. It writes `char_limit` as the call gives it, so a revision that leaves it out
+removes the row's cap. The write is refused where any revision is:
+
+- a row that changed since the read answers 409 `PRECONDITION_FAILED` and writes nothing;
+- a `read_only` lock answers 423 `LOCKED`, and an expired row 409 `EXPIRED`;
+- a row deleted since the read answers `updated: false`, and so does an id that two
+  namespaces the caller can write both hold (a namespace restored from a snapshot keeps
+  the memory ids): `memory.update` revises that row by its key.
+
+A redacted version holds no value to bring back. A namespace's guide is restored the same
+way: read the earlier revision with `namespace.guide_get` and its `revision`, then save
+its `content` with `namespace.guide_set` and the current revision as `expected_revision`
+([a namespace's guide](../namespaces-and-sharing.md#a-namespaces-guide)). The dashboard
+makes both pairs of calls from a memory's and a guide's **History**
+([the pages](../dashboard.md#the-pages)).
+
 ## Who wrote it: actor and source class
 
 The server stamps `actor` (`human:<subject>` or `process:<subject>`) and `source_class`

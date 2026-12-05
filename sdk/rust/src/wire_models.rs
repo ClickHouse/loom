@@ -2052,6 +2052,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("skill.list", true, true, &["namespace", "org"], &[]),
     ("skill.get", true, true, &["namespace", "org"], &[]),
     ("skill.save", true, false, &["namespace", "org"], &[]),
+    ("skill.delete", true, false, &["namespace", "org"], &[]),
     (
         "stewardship.assign",
         true,
@@ -58393,6 +58394,67 @@ impl SkillCheckInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<SkillCheckOutput>, crate::CallFailure> {
         client.call("skill.check", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillDeleteOutput {
+    pub deleted_revisions: Integer,
+    pub archived: bool,
+    pub text_removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillDeleteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub revision: Option<Integer>,
+}
+impl SkillDeleteInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            revision: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn revision(mut self, revision: impl Into<Integer>) -> Self {
+        self.revision = Some(revision.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SkillDeleteOutput>, crate::CallFailure> {
+        client.call("skill.delete", &self, options).await
     }
 }
 

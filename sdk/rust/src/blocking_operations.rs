@@ -6771,6 +6771,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::SkillSaveOutput>, crate::CallFailure> {
         self.call("skill.save", &request, options)
     }
+    /// Call `skill.delete`.
+    pub fn skill_delete(
+        &self,
+        request: crate::SkillDeleteInput,
+    ) -> Result<crate::SkillDeleteOutput, crate::Error> {
+        self.skill_delete_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.delete` with per-request options and metadata.
+    pub fn skill_delete_with_options(
+        &self,
+        request: crate::SkillDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillDeleteOutput>, crate::CallFailure> {
+        self.call("skill.delete", &request, options)
+    }
     /// Call `stewardship.assign`.
     pub fn stewardship_assign(
         &self,
