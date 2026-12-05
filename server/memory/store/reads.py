@@ -710,7 +710,7 @@ async def whole_rows(
     if not heads:
         return {}
     if all(_is_full_row(h) for h in heads):
-        return {str(h["memory_id"]): _hydrate(dict(h)) for h in heads}
+        return {str(h["memory_id"]): _hydrate(h) for h in heads}
     ch = ch or _default_client()
     fetched = await ch.query_all(
         _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}",
