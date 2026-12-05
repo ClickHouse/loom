@@ -136,8 +136,8 @@ server/knowledge/app/restore.py::_purge_found::1                                
 server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::2                            fail_closed  # an unverifiable connection admits no private leg, as a refused one
-server/knowledge/app/source_access.py::_reader_own_subject::1                         fail_closed  # a reader without standing owns no worker source, so no copy is admitted
-server/knowledge/app/source_access.py::_worker_copy_eligible::1                       fail_closed  # an unverifiable worker registration admits no copy, as a refused one
+server/knowledge/app/source_access.py::_reader_own_subject::1                          fail_closed  # a reader without standing owns no worker source, so no copy is admitted
+server/knowledge/app/source_access.py::_worker_copy_eligible::1                        fail_closed  # unverifiable worker authority admits no copy, as a refused one
 server/knowledge/app/source_corpus.py::load::1                                         fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::chunks::1                                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::get::1                                       fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
