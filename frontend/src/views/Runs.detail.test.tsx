@@ -119,6 +119,8 @@ describe("Runs page", () => {
     vi.clearAllMocks();
     getRun.mockResolvedValue(detail());
     getRunReliance.mockResolvedValue({ found: true, items: [], truncated: false });
+    // The open run is in the address: a run the test before left open would open here.
+    window.history.replaceState(null, "", "/runs");
     useStore.setState({
       authed: true,
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },

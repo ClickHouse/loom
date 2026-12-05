@@ -473,6 +473,21 @@ of every session that never took a run. A re-opened run keeps its original
 finds no row at all, because an erasure deleted it, begins a new run started then,
 so no run dated before the erasure comes back.
 
+## A link to a run
+
+In the dashboard, `/runs?namespace=<namespace>&run=<run_id>` opens that run's replay. The
+address holds the namespace and the run id, and nothing the run recorded.
+
+The Runs page keeps the open run in its address: opening a run writes `run`, closing it
+removes it, and neither adds a history entry. A reload reopens the run, and so does Back
+from a document or the recall history opened from it. Switching namespace removes `run`.
+
+The page reads the run with `run.get` under the reader's own token, whether or not the
+list shows it. A run id the namespace holds no run for and a run the reader may not read
+show one notice, "No run with this id in this namespace.", and neither prints the id the
+address carried. A namespace the reader holds no role on opens the page that says so, as
+for [every address](dashboard.md#a-pages-address-and-its-namespace).
+
 ## Operations
 
 | Operation                                                    | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                   |
