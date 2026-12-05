@@ -72,6 +72,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         keys=asked_keys,
         scope=scope,
         cap=settings.memory_proposals_scan_cap,
+        oldest_first=input.order == "oldest",
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     keys = [str(r["memory_key"]) for r in rows]

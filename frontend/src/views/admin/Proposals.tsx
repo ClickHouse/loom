@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
@@ -12,6 +13,7 @@ import {
   type MemoryProposal,
   type MemoryById,
   type ProposalDecision,
+  type ProposalOrder,
   type Scope,
 } from "../../api";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
@@ -57,6 +59,14 @@ const ACCEPT_OVER = `Accept at most ${ACCEPT_MAX} proposals at a time: each is s
 
 const ADVICE_TEXT = { accept: "Ready to accept", reject: "Suggest rejecting" } as const;
 
+/** The ends of the queue the list can start from. */
+const ORDERS: { value: ProposalOrder; label: string }[] = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+];
+// A server a release behind lists the newest first whatever order it is asked for.
+const ORDER_IGNORED = "Oldest first is not available on this deployment yet.";
+
 /** The complete row of a proposal once it is read, and why it cannot be shown. */
 interface Read {
   row?: MemoryById;
@@ -99,9 +109,9 @@ const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "
 
 /** Facts on trial (written with `proposed=true`) and how the runs that relied on each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
- *  it to retire it. The address names the proposal under review (`?key=`). A caller who can
- *  decide ticks rows and rejects or accepts them in one batch, from a plan that shows what
- *  is sent. */
+ *  it to retire it. The address names the proposal under review (`?key=`). The toolbar's
+ *  toggle lists the newest or the oldest end of the queue. A caller who can decide ticks
+ *  rows and rejects or accepts them in one batch, from a plan that shows what is sent. */
 export function ProposalsPanel() {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
@@ -148,22 +158,40 @@ export function ProposalsPanel() {
     setViewParam("key", null);
   };
 
+  // The end of the queue the toggle asks for, and the end the rows on screen came from.
+  const [order, setOrder] = useState<ProposalOrder>("newest");
+  const [listed, setListed] = useState<ProposalOrder>("newest");
+  // Says why the toggle went back to the newest; the next choice clears it.
+  const [orderIgnored, setOrderIgnored] = useState(false);
+  const reorder = (next: ProposalOrder) => {
+    setOrderIgnored(false);
+    setOrder(next);
+  };
+
   // A decision holds every row until the list is read again.
   const [reading, setReading] = useState(false);
   useAbortableEffect(
     (signal, live) => {
       setError(null);
       setReading(true);
-      listProposals(scope, { signal })
+      listProposals(scope, { order, signal })
         .then((r) => {
           if (!live()) return;
+          // A server a release behind names the order among the inputs it ignored and lists
+          // the newest first: the toggle goes back, and the read that starts brings the rows.
+          if (order === "oldest" && r.ignored_args?.includes("order")) {
+            setOrderIgnored(true);
+            setOrder("newest");
+            return;
+          }
           setRows(r.proposals);
           setTotal(r.total);
+          setListed(order);
         })
         .catch((e) => live() && setError(e))
         .finally(() => live() && setReading(false));
     },
-    [identity.org, identity.namespace, reload],
+    [identity.org, identity.namespace, reload, order],
   );
 
   // The key the address names, as the panel opens and as Back or Forward lands on it.
@@ -268,8 +296,8 @@ export function ProposalsPanel() {
   // Escape clears the selection only while no dialog is over the list.
   const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
   const selected = selection.selected;
-  // The selection bar leaves with its last row, and the count that takes its place holds no
-  // control: the focus one of the bar's controls held goes to the panel. The panel holds the
+  // The selection bar leaves with its last row, and the bar that takes its place holds no
+  // search: the focus one of the bar's controls held goes to the panel. The panel holds the
   // whole table, so the focus must not scroll it into view.
   const selecting = selected.size > 0;
   const wasSelecting = useRef(selecting);
@@ -393,12 +421,12 @@ export function ProposalsPanel() {
           <ListToolbar
             label="Proposal count and selection"
             search={false}
-            // A cut list says how much of the whole it shows.
+            // A cut list says how much of the whole it shows, and from which end.
             count={
               rows === null
                 ? undefined
                 : total > rows.length
-                  ? `the newest ${rows.length.toLocaleString()} of ${counted(total)}`
+                  ? `the ${listed} ${rows.length.toLocaleString()} of ${counted(total)}`
                   : counted(rows.length)
             }
             selection={
@@ -420,7 +448,20 @@ export function ProposalsPanel() {
                 : null
             }
           >
-            {null}
+            {/* Beside a long count on a phone the toggle scrolls in place, not the page. */}
+            <div className="-m-1 flex min-w-0 items-center gap-2 overflow-x-auto p-1">
+              <ButtonGroup
+                aria-label="Proposal order"
+                options={ORDERS}
+                selected={order}
+                onClick={(value) => reorder(value === "oldest" ? "oldest" : "newest")}
+              />
+              {orderIgnored && (
+                <span role="status" className="whitespace-nowrap text-xs text-text-muted">
+                  {ORDER_IGNORED}
+                </span>
+              )}
+            </div>
           </ListToolbar>
           <div ref={rowNav}>
             <Table
