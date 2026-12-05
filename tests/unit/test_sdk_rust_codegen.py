@@ -483,15 +483,16 @@ def test_a_group_file_no_op_names_is_reported_by_check_and_removed_by_a_write(
     monkeypatch.setattr(gen, "build_contract_tests", lambda *_: "")
     monkeypatch.setattr(gen, "rustfmt", lambda text: text)
     monkeypatch.setattr(gen, "ROOT", tmp_path)
-    monkeypatch.setattr(gen, "TARGET", tmp_path / "wire_models")
-    gone = [tmp_path / "wire_models" / f"{name}.rs" for name in ("gone", "left")]
-    gone[0].parent.mkdir()
+    target = tmp_path / "wire_models"
+    monkeypatch.setattr(gen, "TARGET", target)
+    gone = [target / f"{name}.rs" for name in ("gone", "left")]
+    target.mkdir()
     for path in gone:
         path.write_text("// a group no op names\n")
     assert gen.main([]) == 0 and not any(p.exists() for p in gone)
-    head = (tmp_path / "wire_models" / "mod.rs").read_text()
+    head = (target / "mod.rs").read_text()
     declared = re.findall(r"^mod (\w+);$", head, flags=re.M)
-    assert declared == sorted(p.stem for p in gone[0].parent.glob("*.rs") if p.stem != "mod")
+    assert declared == sorted(p.stem for p in target.glob("*.rs") if p.stem != "mod")
     assert gen.main(["--check"]) == 0
     capsys.readouterr()
     for path in gone:
@@ -514,5 +515,16 @@ def test_an_op_group_that_is_no_rust_module_name_is_refused(
 
 @pytest.mark.parametrize("name", sorted(gen.HEAD_NAMES))
 def test_a_model_named_as_a_type_the_head_names_is_refused(name: str) -> None:
-    with pytest.raises(ValueError, match="invalid Rust type name"):
+    with pytest.raises(ValueError, match="taken by wire_models/mod.rs"):
         gen.Emitter().claim(name, {"type": "object"})
+
+
+def test_head_names_are_the_types_the_head_declares_and_imports() -> None:
+    head, _, _ = gen.emit(gen.MEMORY_OPS)
+    declared = re.findall(r"\b(?:struct|enum|type|trait)\s+(\w+)", head)
+    imported = [
+        name.strip()
+        for group in re.findall(r"^use [\w:]+::\{([^}]*)\};$", head, flags=re.M)
+        for name in group.split(",")
+    ] + re.findall(r"^use [\w:]+::(\w+);$", head, flags=re.M)
+    assert set(declared + imported) == gen.HEAD_NAMES

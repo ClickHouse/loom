@@ -278,8 +278,13 @@ class Emitter:
         self.ref_names: dict[str, str] = {}
 
     def claim(self, name: str, schema: dict[str, Any]) -> bool:
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in KEYWORDS | HEAD_NAMES:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in KEYWORDS:
             raise ValueError(f"invalid Rust type name {name}")
+        if name in HEAD_NAMES:
+            raise ValueError(
+                f"Rust type name {name} is taken by wire_models/mod.rs: "
+                "rename the model in MODEL_NAMES"
+            )
         shape = json.dumps({k: v for k, v in schema.items() if k != "$defs"}, sort_keys=True)
         if name in self.shapes:
             if self.shapes[name] != shape:

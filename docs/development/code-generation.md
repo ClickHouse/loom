@@ -120,6 +120,8 @@ operations for a preview; production generation covers the full registry. The ge
 `wire_models/mod.rs` holds the support code, the policy tables and the fields' default
 helpers, and each op group's models are a file of their own, so none nears the 2 MiB per
 file that `.github/workflows/codeql.yml` extracts; a group no op names any more is removed.
+A model several groups use is in the file of the first op that emits it (the convenience
+ops first, then by name), so a new op in an earlier group can move it.
 The models include identity, idempotence and
 read-only policies for the full registry, used by the public generic client call.
 Caller and authorship inputs receive bound identity; reader filters remain explicit.
