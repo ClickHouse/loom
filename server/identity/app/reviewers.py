@@ -43,7 +43,12 @@ def person() -> AuthInfo | None:
 def independent(reviewers: set[str], authors: Iterable[str]) -> bool:
     """Whether the reviewer whose subjects are `reviewers` (`reviewer_subjects`) is none
     of `authors`, compared case-folded. Never for an empty `authors`: a caller that
-    cannot say who wrote the content cannot show its reviewer is someone else."""
+    cannot say who wrote the content cannot show its reviewer is someone else.
+
+    A blank author names no principal (`trust.subject_of` gives `''` for a pipeline's
+    actor) and is never the reviewer, so a caller for which blank means an unknown
+    author drops it or refuses first, as `memory.proposal_decide` does with
+    `trust.is_valid_actor`."""
     folded = {author.casefold() for author in authors}
     return bool(folded) and folded.isdisjoint(reviewers)
 
