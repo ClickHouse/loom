@@ -6263,6 +6263,66 @@ type KnowledgeSourceWorkerRegisterInput = WorkerRegisterInput
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = WorkerRegisterOutput
 
+// KnowledgeSuitesGetInput is the request to knowledge.suites.get.
+type KnowledgeSuitesGetInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Suite     string `json:"suite"`
+	Revision  *int64 `json:"revision,omitempty"`
+}
+
+// KnowledgeSuitesGetOutput is the response from knowledge.suites.get.
+type KnowledgeSuitesGetOutput struct {
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Found             bool               `json:"found"`
+	Revision          *int64             `json:"revision,omitempty"`
+	MemoryKeys        *[]string          `json:"memory_keys,omitempty"`
+	MemoryKeyPrefixes *[]string          `json:"memory_key_prefixes,omitempty"`
+	Cases             *[]SuiteCase       `json:"cases,omitempty"`
+	WrittenBy         *string            `json:"written_by,omitempty"`
+	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
+}
+
+// KnowledgeSuitesListInput is the request to knowledge.suites.list.
+type KnowledgeSuitesListInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+}
+
+// KnowledgeSuitesListOutput is the response from knowledge.suites.list.
+type KnowledgeSuitesListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Suites      *[]SuiteHead       `json:"suites,omitempty"`
+}
+
+// KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
+type KnowledgeSuitesPublishInput struct {
+	Org               string      `json:"org"`
+	Namespace         string      `json:"namespace"`
+	Suite             string      `json:"suite"`
+	ExpectedRevision  int64       `json:"expected_revision"`
+	MemoryKeys        []string    `json:"memory_keys"`
+	MemoryKeyPrefixes []string    `json:"memory_key_prefixes"`
+	Cases             []SuiteCase `json:"cases"`
+}
+
+// KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
+type KnowledgeSuitesPublishOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Written     bool               `json:"written"`
+	Conflict    *bool              `json:"conflict,omitempty"`
+	Revision    int64              `json:"revision"`
+}
+
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput struct {
 	Org            string          `json:"org"`
@@ -12582,6 +12642,33 @@ type StackEntry struct {
 	LastRecalledAt Optional[string] `json:"last_recalled_at,omitempty"`
 	Actor          *string          `json:"actor,omitempty"`
 	Namespace      *string          `json:"namespace,omitempty"`
+}
+
+// SuiteCase is a model used by Loom operations.
+type SuiteCase struct {
+	CaseID      string         `json:"case_id"`
+	Kind        string         `json:"kind"`
+	Prompt      string         `json:"prompt"`
+	Expectation *string        `json:"expectation,omitempty"`
+	Withdrawn   *string        `json:"withdrawn,omitempty"`
+	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
+}
+
+// SuiteHead is a model used by Loom operations.
+type SuiteHead struct {
+	Suite             string           `json:"suite"`
+	Revision          int64            `json:"revision"`
+	MemoryKeys        []string         `json:"memory_keys"`
+	MemoryKeyPrefixes []string         `json:"memory_key_prefixes"`
+	CaseCounts        map[string]int64 `json:"case_counts"`
+	WrittenBy         string           `json:"written_by"`
+	WrittenAt         string           `json:"written_at"`
+}
+
+// SuiteOrigin is a model used by Loom operations.
+type SuiteOrigin struct {
+	Namespace string `json:"namespace"`
+	RunID     string `json:"run_id"`
 }
 
 // SynthesizeCalculation is a model used by Loom operations.

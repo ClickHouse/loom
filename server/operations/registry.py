@@ -38,6 +38,7 @@ from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_sources as knowledge_sources
+from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -120,6 +121,7 @@ _OPERATION_MODULES = (
     ui,
     curator,
     skills,
+    knowledge_suites,
 )
 
 
