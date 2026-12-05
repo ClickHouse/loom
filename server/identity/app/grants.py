@@ -199,7 +199,7 @@ async def create_grant(
     not write over, checked on the row read under the grant's claim. `issuer`
     is stamped as `granted_by` in place of the caller: the maker of an
     invitation the caller accepts."""
-    now, _ = await grant_stored(input, may_replace, issuer=issuer)
+    now, _ = await store_grant(input, may_replace, issuer=issuer)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
@@ -209,14 +209,14 @@ async def create_grant(
     )
 
 
-async def grant_stored(
+async def store_grant(
     input: GrantsCreateInput,
     may_replace: Callable[[GrantState], None] | None = None,
     *,
     issuer: str | None = None,
 ) -> tuple[datetime, str]:
-    """`create_grant`'s write: when it was granted, and the subject the row is stored
-    under, which `grants.create` does not answer."""
+    """Write the grant as `create_grant` does, and return when it was granted and the
+    subject the row is stored under, which `grants.create` does not answer."""
     await enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
     async with _group_held(input.org, input.subject):

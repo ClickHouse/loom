@@ -65,7 +65,7 @@ from server.identity.app.grants import (
     create_grant,
     enforce_code_ceiling,
     enforce_principal_target,
-    grant_stored,
+    store_grant,
 )
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
@@ -178,7 +178,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
 async def _granted(input: GrantsInviteInput, subject: str) -> GrantsInviteOutput:
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
-    _, stored = await grant_stored(
+    _, stored = await store_grant(
         GrantsCreateInput(
             org=input.org, namespace=input.namespace, subject=subject, role=input.role
         )

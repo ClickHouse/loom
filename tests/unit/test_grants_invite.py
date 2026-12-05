@@ -130,7 +130,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             return None
         return next(a for a in w.accounts if a.lower() == subject.lower())
 
-    async def grant_stored(
+    async def store_grant(
         input: GrantsCreateInput, *_a: Any, issuer: str | None = None
     ) -> tuple[None, str]:
         # Written under the handle a verified email ties to, as the real one writes it.
@@ -149,7 +149,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return None, input.subject
 
     async def create_grant(input: GrantsCreateInput, *a: Any, issuer: str | None = None) -> None:
-        await grant_stored(input, *a, issuer=issuer)
+        await store_grant(input, *a, issuer=issuer)
 
     async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | None:
         return w.maker_roles.get(subject)
@@ -196,7 +196,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "create_grant", create_grant)
-    monkeypatch.setattr(mod, "grant_stored", grant_stored)
+    monkeypatch.setattr(mod, "store_grant", store_grant)
     monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
     monkeypatch.setattr(mod, "creator_account_active", account_active)
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)

@@ -1470,7 +1470,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N's side, and the mixed-version gate does not check this rule.
 
 95. **Namespace invitations** (`loom.namespace_invites`, migration
-    `131_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
+    `135_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1
     serves, an add or an acceptance can fail on an N-1 replica and succeed on a retry that
