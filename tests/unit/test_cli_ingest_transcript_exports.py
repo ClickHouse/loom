@@ -981,25 +981,69 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     )
     assert stored_embs["m-cancel"][1].dim == 2
 
-    # Replay repairing a dim=0 failure placeholder strictly advances ts past version_ts.
-    placeholder_ts = recent.replace(tzinfo=None, microsecond=123000)
-    stored_msgs["m-fail"] = {
+    # Replay repairing a dim=0 failure placeholder strictly advances ts past version_ts
+    # even when the placeholder sits at the last millisecond of a month.
+    month_end_ts = datetime(2026, 1, 31, 23, 59, 59, 999000)
+    for mid, p_ts in (
+        ("m-fail", recent.replace(tzinfo=None, microsecond=123000)),
+        ("m-month", month_end_ts),
+    ):
+        stored_msgs[mid] = {
+            "role": "user",
+            "content": f"failed earlier embed {mid}",
+            "user_id": "alice",
+            "run_id": "-",
+            "ts": p_ts,
+            "tombstoned": False,
+        }
+        stored_embs[mid] = (
+            "alice",
+            h.EmbeddedTurn(f"failed earlier embed {mid}", [], 0, "fake-model", "timeout"),
+            p_ts,
+        )
+        out_fail = await h.handle_conversation_import(req.model_copy(update={"msg_id": mid}))
+        assert out_fail.stored is True and out_fail.reason == "duplicate"
+        assert stored_embs[mid][1].dim == 2
+        assert stored_embs[mid][2] > p_ts
+
+    # A concurrent dim=0 placeholder written while _embed_turn is in flight still loses
+    # to the subsequent _store_turn_embedding write because version_ts is checked inside the lock.
+    late_ts = recent.replace(tzinfo=None, microsecond=456000)
+    stored_msgs["m-race"] = {
         "role": "user",
-        "content": "failed earlier embed",
+        "content": "raced turn",
         "user_id": "alice",
         "run_id": "-",
-        "ts": placeholder_ts,
+        "ts": late_ts,
         "tombstoned": False,
     }
-    stored_embs["m-fail"] = (
+    stored_embs["m-race"] = (
         "alice",
-        h.EmbeddedTurn("failed earlier embed", [], 0, "fake-model", "timeout"),
-        placeholder_ts,
+        h.EmbeddedTurn("raced turn", [], 0, "fake-model", "transient"),
+        late_ts,
     )
-    out_fail = await h.handle_conversation_import(req.model_copy(update={"msg_id": "m-fail"}))
-    assert out_fail.stored is True and out_fail.reason == "duplicate"
-    assert stored_embs["m-fail"][1].dim == 2
-    assert stored_embs["m-fail"][2] > placeholder_ts
+    await h._store_turn_embedding(
+        conversation_repo,
+        MessageInsert(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="thr-cancel",
+            msg_id="m-race",
+            role="user",
+            content="raced turn",
+            user_id="alice",
+            run_id="-",
+            ts=late_ts,
+        ),
+        req,
+        "m-race",
+        late_ts,
+        h.EmbeddedTurn("raced turn", [0.3, 0.4], 2, "fake-model", ""),
+        guard_existing_vector=True,
+    )
+    assert stored_embs["m-race"][1].dim == 2
+    assert stored_embs["m-race"][2] > late_ts
 
     # Sensitivity check on stored content blocks embedding on replay.
     stored_msgs["m-sens"] = {
@@ -1043,3 +1087,29 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             content="ancient",
             ts=datetime(1899, 12, 31, tzinfo=UTC),
         )
+
+
+def test_read_export_zip_handles_utf8_bom_and_pre_1900_timestamps(tmp_path: Path) -> None:
+    payload = [
+        {
+            "uuid": "conv-bom",
+            "name": "BOM test",
+            "created_at": "1850-01-01T00:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "m1",
+                    "sender": "human",
+                    "text": "hello",
+                    "created_at": "1899-12-31T23:59:59Z",
+                }
+            ],
+        }
+    ]
+    src = tmp_path / "bom.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("conversations.json", b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8"))
+    fmt, convs = read_export_zip(src)
+    assert fmt == "claude"
+    assert len(convs) == 1
+    assert convs[0].created_at is None
+    assert convs[0].turns[0].ts is None

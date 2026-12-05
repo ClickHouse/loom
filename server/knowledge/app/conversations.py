@@ -206,6 +206,10 @@ async def _store_turn_embedding(
                     embedding_model=embedded.model,
                 )
             should_store = existing.current == 0
+            if should_store and existing.version_ts is not None:
+                next_ver = to_naive_utc(existing.version_ts) + timedelta(milliseconds=1)
+                if to_naive_utc(msg_row.ts) < next_ver:
+                    msg_row = msg_row.model_copy(update={"ts": next_ver})
         if should_store:
             await _store_embedding(msg_row, embedded)
         # A save can finish while embedding runs. Copy its saved state onto
@@ -265,15 +269,6 @@ async def _replay_import_turn(
         thread_id=input.thread_id,
         msg_id=msg_id,
     )
-    if emb.version_ts is not None:
-        ver_ts = to_naive_utc(emb.version_ts)
-        stepped = ver_ts + timedelta(milliseconds=1)
-        next_ver = (
-            stepped if (stepped.year, stepped.month) == (ver_ts.year, ver_ts.month) else ver_ts
-        )
-        emb_ts = max(stored_ts, next_ver)
-    else:
-        emb_ts = stored_ts
     replay_row = conversation_repo.MessageInsert(
         org=input.org,
         namespace=input.namespace,
@@ -284,7 +279,7 @@ async def _replay_import_turn(
         content=stored.content,
         user_id=stored.user_id,
         run_id=stored.run_id,
-        ts=emb_ts,
+        ts=stored_ts,
     )
     out = await _store_turn_embedding(
         conversation_repo,

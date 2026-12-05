@@ -100,18 +100,18 @@ def _parse_iso_ts(raw: Any) -> datetime | None:
         dt = datetime.fromisoformat(s)
     except ValueError:
         return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
+    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return dt if dt.year >= 1900 else None
 
 
 def _parse_epoch_ts(raw: Any) -> datetime | None:
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
         return None
     try:
-        return datetime.fromtimestamp(float(raw), tz=UTC)
+        dt = datetime.fromtimestamp(float(raw), tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None
+    return dt if dt.year >= 1900 else None
 
 
 def _fallback_msg_id(conv_id: str, idx: int, role: str, content: str) -> str:
@@ -353,7 +353,7 @@ def read_export_zip(path: Path) -> tuple[str, list[ExportConversation]]:
         if not member:
             raise ValueError(f"no conversations.json found in {path}")
         try:
-            records = json.loads(zf.read(member).decode("utf-8"))
+            records = json.loads(zf.read(member).decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise ValueError(f"invalid JSON in {member}: {e}") from e
     if not isinstance(records, list):
