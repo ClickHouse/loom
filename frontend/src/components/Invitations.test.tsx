@@ -77,6 +77,23 @@ describe("OpenInvitations", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Open invitations" })).toBeNull());
   });
 
+  it("keeps a cancelled invitation off the list when a read begun before the cancel lands after it", async () => {
+    let answer: (v: { rows: (typeof open)[]; truncated: boolean }) => void = () => {};
+    vi.mocked(listInvites)
+      .mockResolvedValueOnce({ rows: [open], truncated: false })
+      .mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const scope = { org: "dev", namespace: "team" };
+    const user = userEvent.setup();
+    const { rerender } = render(<OpenInvitations scope={scope} version={0} onJoined={() => {}} />);
+    const cancel = await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" });
+    rerender(<OpenInvitations scope={scope} version={1} onJoined={() => {}} />);
+    await user.click(cancel);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Open invitations" })).toBeNull());
+    answer({ rows: [open, { ...open, invite_id: "def", email: "lee@example.com" }], truncated: false });
+    expect(await screen.findByText("lee@example.com")).toBeInTheDocument();
+    expect(screen.queryByText("pat@example.com")).toBeNull();
+  });
+
   it("says a link used meanwhile was not cancelled, and reads the members again", async () => {
     vi.mocked(listInvites).mockResolvedValue({ rows: [{ ...open, created_by: "user:42" }], truncated: false });
     vi.mocked(cancelInvite).mockResolvedValueOnce({ cancelled: false });

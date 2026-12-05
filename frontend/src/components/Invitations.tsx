@@ -42,7 +42,11 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
  *  failed read with Retry. `version` changes to read them again after an invitation is made.
  *  `onJoined` reads the members again when a link turns out to have been used meanwhile. */
 export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; version: number; onJoined: () => void }) {
-  const [rows, setRows] = useState<OpenInvite[]>([]);
+  const [read, setRead] = useState<OpenInvite[]>([]);
+  // Links closed from here: a read begun before the cancel can still list them, and a closed
+  // link never opens again.
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const rows = read.filter((r) => !closed.has(r.invite_id));
   const [cut, setCut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
@@ -52,7 +56,7 @@ export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; ve
     listInvites(scope)
       .then((r) => {
         if (!live) return;
-        setRows(r.rows);
+        setRead(r.rows);
         setCut(r.truncated);
         setError(null);
       })
@@ -81,7 +85,7 @@ export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; ve
     setBusy(row.invite_id);
     try {
       const out = await cancelInvite(scope, row.invite_id);
-      setRows((all) => all.filter((r) => r.invite_id !== row.invite_id));
+      setClosed((ids) => new Set(ids).add(row.invite_id));
       if (!out.cancelled) {
         // Accepted or expired between the read and the click: the person may be in.
         toast(`The invitation to ${row.email} was already used or had expired`, "info");
