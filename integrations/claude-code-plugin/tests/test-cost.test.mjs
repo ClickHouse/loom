@@ -234,6 +234,9 @@ test("a run that follows commands which name no test runner is a file run", () =
     `cat >> src/parser.py <<'E'\nclass Finder:\n    found = False\nE\ntimeout 590 python -m pytest -q ${FILE}`,
     `git checkout src/parser.py; sed -i 's/a/b/' src/parser.py; echo 'x = 1' >> /tmp/t.py; pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt`,
     `rm /tmp/ex.py; pytest ${FILE}`,
+    // The run starts whatever a command before it returned, an `||` list too.
+    `git stash pop -q || true; pytest ${FILE}`,
+    `git diff --quiet || git stash -q\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
     // A quote or a parenthesis left open in a script's own text is not the
     // shell's, and the run's own quotes close.
     `python - <<'E'\nprint("it's (")\nE\npytest ${FILE} -q | grep "passed"`,
@@ -248,12 +251,21 @@ test("a run that follows commands which name no test runner is a file run", () =
   assert.deepEqual(fileRun(`cd pkg && git stash -q; pytest ${FILE} -k parse`), { ...whole, dir: "pkg", whole: false });
   // The last line of the output is the run's where the run ended in the call.
   assert.equal(fileRun(`${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -3`, WHOLE_OUTPUT).seconds, 140.21);
+  // A comment before the run is no command.
+  assert.deepEqual(fileRun(`git diff --stat\n# check the edit\npytest ${FILE}`), whole);
+  assert.deepEqual(fileRun(`git diff --stat; # check the edit\npytest ${FILE}`), whole);
   // A long text before the run is read in time linear in its length: without
-  // that, 80,000 blank lines cost seconds of CPU.
+  // that, 80,000 blank lines cost seconds of CPU. Each filler stands after a
+  // command that is no set-up, so the text is read as commands that start no
+  // run: back from the run over the separators and the comments, and forward
+  // for a `set`.
   const before = process.cpuUsage();
   assert.deepEqual(fileRun(`${"x = 1\n".repeat(20000)}pytest ${FILE}`), whole);
-  for (const filler of ["\n", " \n", " ", "; ", "&& ", "cd a\n", "set "])
-    fileRun(`${filler.repeat(80000)}pytest ${FILE}`);
+  for (const filler of ["\n", " \n", " ", "; ", "set ", "# \n", "#"])
+    assert.deepEqual(fileRun(`git status\n${filler.repeat(80000)}\npytest ${FILE}`), whole, JSON.stringify(filler));
+  assert.equal(fileRun(`git status\n${"& ".repeat(80000)}\npytest ${FILE}`), null);
+  // And from the command's start, for the folder of a `cd`.
+  for (const filler of ["\n", " \n", "cd a\n"]) fileRun(`${filler.repeat(80000)}pytest ${FILE}`);
   assert.ok(process.cpuUsage(before).user < 2e6);
 });
 
@@ -325,10 +337,16 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `python -c "import pytest; pytest.main(['tests'])"; python -m pytest ${FILE}`,
     `pip install -U pytest; pytest ${FILE}`,
     `rm -rf .pytest_cache; pytest ${FILE}`,
-    // The run may not start after `||`, or where `&&`, `&` or a pipe joins it to a command that is no set-up.
-    `git stash pop -q || true; pytest ${FILE}`,
+    // The run may not start where `&&`, `||`, `&` or a pipe joins it to a command that is no set-up,
+    // on the run's line or at the end of the line before it, with or without a comment between them.
     `python /tmp/edit.py && pytest ${FILE}`,
+    `python /tmp/edit.py || pytest ${FILE}`,
     `git diff --stat &&\npytest ${FILE}`,
+    `python /tmp/edit.py ||\npytest ${FILE}`,
+    `git diff --stat &&\n# check the edit\npytest ${FILE}`,
+    `python /tmp/edit.py ||\n  # check the edit\n\npytest ${FILE}`,
+    `git diff --stat && # check the edit\npytest ${FILE}`,
+    `cat /tmp/names.txt |\n# the names\npytest ${FILE}`,
     `cat /tmp/names.txt | pytest ${FILE}`,
     `sleep 600 & pytest ${FILE}`,
     `git stash -q; (pytest ${FILE})`,
@@ -1123,8 +1141,7 @@ function run(script, event, env, payload) {
 }
 
 /** The launcher after a shell command of the session whose pytest wrote `xml`. */
-function afterCommand(box, command, output, xml, extra) {
-  rested(box.runs);
+function afterCall(box, command, output, xml, extra) {
   if (xml !== undefined) fs.writeFileSync(box.report, xml);
   return run("loom-record.mjs", "PostToolUse", box.env(extra), {
     cwd: box.cwd,
@@ -1132,6 +1149,11 @@ function afterCommand(box, command, output, xml, extra) {
     tool_input: { command },
     tool_response: { stdout: output, stderr: "" },
   });
+}
+/** The same, a day after the session's last shell command. */
+function afterCommand(box, command, output, xml, extra) {
+  rested(box.runs);
+  return afterCall(box, command, output, xml, extra);
 }
 
 const endSession = (box, extra) =>
@@ -1217,6 +1239,30 @@ test("a whole run of a data-driven file that follows an edit in its shell call i
   await endSession(box);
   await arrived(server, box, "memory.set");
   assert.equal(server.sent("memory.set")[0].body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 140 }));
+});
+
+test("the report of a run that a command naming no test runner started is not a later command's", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  // A recipe runs the suite and saves its output: 9,000 cases in 300 s, the
+  // first of them in the file. Its command names no test runner, so the
+  // report's hook is not loaded for it and the report stays unread.
+  const recipe = "just check 2>&1 | tee /tmp/out.txt";
+  const suite = report({ tests: 9000, time: "300.1" });
+  // A session that hands nothing to memory notes nothing of the call.
+  await afterCall(box, recipe, "9000 passed in 300.12s", suite, { LOOM_SESSION_MEMORY: "off" });
+  assert.equal(fs.existsSync(box.runs), false);
+  await afterCall(box, recipe, "9000 passed in 300.12s", suite);
+  // The next command prints the saved last line and starts a run of the file
+  // that outlives the call: the report read with it is the suite's.
+  await afterCall(box, `tail -5 /tmp/out.txt; python -m pytest -q ${FILE} 2>&1 | tail -5`, "9000 passed in 300.12s");
+  assert.deepEqual(noted(box.runs), {});
+  await endSession(box);
+  await settled(box);
+  assert.deepEqual(server.sent("memory.set"), []);
 });
 
 test("a session whose prompts read no row stores nothing", { skip: WINDOWS }, async (t) => {
