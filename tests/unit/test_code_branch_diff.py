@@ -1288,6 +1288,62 @@ def test_the_commits_a_read_named_are_asked_of_the_head(tmp_path) -> None:
     assert run(["f" * 40]) == set()
 
 
+def test_ancestry_git_cannot_read_is_unknown_and_one_call_decides_the_rest(
+    tmp_path, monkeypatch
+) -> None:
+    """A head the mirror lacks is not proof that the commits a row names are outside it:
+    `commits_outside` raises, and the fence keeps the evidence it has. With a readable head
+    one `rev-list` answers however many commits are asked about, so a commit outside does
+    not turn into a git call per candidate."""
+    import asyncio
+    import subprocess
+
+    from server.code.app.index import gitrepo
+
+    work = tmp_path / "r"
+    work.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *gitrepo.UNQUOTED_PATHS, "-C", str(work), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    commits = []
+    for i in range(6):
+        (work / "a.py").write_text(f"{i}\n")
+        git("add", "-A")
+        git("commit", "-qm", str(i))
+        commits.append(git("rev-parse", "HEAD").strip())
+    git("checkout", "-q", "-b", "side", commits[2])
+    (work / "b.py").write_text("c\n")
+    git("add", "-A")
+    git("commit", "-qm", "side")
+    side = git("rev-parse", "HEAD").strip()
+    git_dir = str(work / ".git")
+
+    with pytest.raises(gitrepo.GitError):
+        asyncio.run(gitrepo.commits_outside(git_dir, "f" * 40, commits[:3]))
+
+    calls: list[tuple[str, ...]] = []
+    real = gitrepo._git
+
+    async def counting(directory: str, *args: str, **kw):
+        calls.append(args)
+        return await real(directory, *args, **kw)
+
+    monkeypatch.setattr(gitrepo, "_git", counting)
+    outside = asyncio.run(gitrepo.commits_outside(git_dir, commits[-1], [*commits, side]))
+    assert outside == {side}
+    assert [c[0] for c in calls].count("rev-list") == 1
+    assert not any(c[0] == "merge-base" for c in calls)
+
+
 def test_the_index_must_hold_the_head_tree() -> None:
     """Every live row in scope must be a file of the head's tree: its blob is the blob
     there, and its path is in the tree at all. One direction only — a tree path with no

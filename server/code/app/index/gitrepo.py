@@ -19,6 +19,7 @@ import re
 import signal
 import struct
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -946,33 +947,24 @@ async def commits_outside(
     git_dir: str, head: str, commits: Sequence[str], *, timeout_s: float | None = None
 ) -> set[str]:
     """The `commits` the mirror holds that `head` does not contain: rows of a commit the
-    head does not name yet. One `rev-list --count` over all of them against `head` answers
-    the common case (no prune of `head`'s own history is walked, so a settled namespace
-    costs a few ms), and the per-commit `merge-base --is-ancestor` runs only when it says
-    one of them is outside. A commit the mirror does not hold is left out: the fence has no
-    evidence either way there, and a clone that pruned history is not a publish."""
+    head does not name yet. One `rev-list` of them against `head` lists what is reachable
+    from them and not from the head, and the commits asked about among that are the answer;
+    a settled namespace lists nothing and costs a few ms. `timeout_s` is one deadline for the
+    whole check. A commit the mirror does not hold is left out: the fence has no evidence
+    either way there, and a clone that pruned history is not a publish. When git cannot say
+    (a head the mirror lacks, a timeout) this raises GitError: ancestry that cannot be read
+    is unknown, never proof that a commit is outside."""
     wanted = sorted({c for c in commits if _SHA40.fullmatch(c)})
     if not wanted or not _is_rev(head):
         return set()
+    started = time.monotonic()
     missing = set(await missing_commits(git_dir, wanted, timeout_s=timeout_s))
     present = [c for c in wanted if c not in missing]
     if not present:
         return set()
-    outside: list[str] = []
-    try:
-        counted = await _git(
-            git_dir, "rev-list", "--count", *present, "--not", _rev(head), timeout_s=timeout_s
-        )
-    except GitError:
-        counted = "1"
-    if counted.strip() == "0":
-        return set()
-    for c in present:
-        try:
-            await _git(git_dir, "merge-base", "--is-ancestor", c, _rev(head), timeout_s=timeout_s)
-        except GitError:
-            outside.append(c)
-    return set(outside)
+    left = None if timeout_s is None else max(timeout_s - (time.monotonic() - started), 0.001)
+    listed = await _git(git_dir, "rev-list", *present, "--not", _rev(head), timeout_s=left)
+    return set(present) & set(listed.split())
 
 
 async def head_sha(git_dir: str, branch: str) -> str:
