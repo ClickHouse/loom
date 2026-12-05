@@ -1390,3 +1390,15 @@ review; an explicit false field on an ordinary rejected fact preserves its corre
 Clients accepting proposals must send `approved_sha256` for each key and use an
 authenticated human administrator independent of the proposer. Automatic policies continue
 to reject failed proposals and leave passing proposals pending human review.
+
+A rejection is bound to the text that was read by the same field, which a build a release
+behind does not check:
+
+- Build N refuses a rejection that sends no `approved_sha256` for a key with
+  `hash_required` and writes nothing. A client that rejects without it, such as a
+  dashboard page loaded from build N-1, is refused until it sends the hash. A result
+  without `code`, from N-1, is shown by its `reason`.
+- Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
+  newest row of the key, whichever pending proposal the reviewer read. While both builds
+  serve, decide a key that several pending proposals hold only once every server is on N;
+  the dashboard offers no decision for such a key.

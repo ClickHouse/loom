@@ -4132,7 +4132,8 @@ settings:
 
   # A listing reads at most this many proposals before `only` / `limit` — the graded
   # counts are read for all of them; a namespace holding more on trial than this is a
-  # queue nobody is deciding, not a page. [live]
+  # queue nobody is deciding, not a page. A decision whose keys hold more pending
+  # proposals than this is refused with a 422. [live]
   # memory_proposals_scan_cap: 2000
 
   # Seconds the entity vocabulary of a namespace's summaries is cached for the summary

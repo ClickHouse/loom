@@ -7343,6 +7343,8 @@ export interface MemoryProposalDecision {
   decided: boolean;
   status?: string;
   reason?: string;
+  code?: string;
+  memory_id?: string;
 }
 
 export interface MemoryProposalDecideOutput {
