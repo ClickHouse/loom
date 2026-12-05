@@ -88,6 +88,7 @@ _REFUSED: dict[str, Callable[[dict[str, Any]], None]] = {
         "list.arguments", {"data": {"id": {"$value": "document_id"}}}
     ),
     "a cursor path with no cursor placeholder": _set("list.arguments.data.start_cursor", _DROP),
+    "a cursor path in a result that is the list": _set("list.items_path", []),
     "a time filter the listing does not declare": _set("list.changed_since", False),
     "a time filter with no modified time": _set("list.modified_path", _DROP),
     "an empty field path": _set("list.id_path", []),

@@ -264,6 +264,17 @@ def _prose(result: dict[str, Any]) -> None:
     result["content"][0]["text"] = "Here are the pages of the collection."
 
 
+def _one_page_at(time: str) -> Callable[[dict[str, Any]], None]:
+    """A listing that ends on its first page, each item modified at one time."""
+
+    def change(value: dict[str, Any]) -> None:
+        value.update(next_cursor=None)
+        for row in value["results"]:
+            row.update(last_edited_time=time)
+
+    return _listing(change)
+
+
 _UNREADABLE: dict[str, tuple[str, Callable[[dict[str, Any]], Any]]] = {
     "a second block on a fetch": ("fetch", _second_block),
     "a fetch without its text frame": ("fetch", _prose),
@@ -283,6 +294,9 @@ _UNREADABLE: dict[str, tuple[str, Callable[[dict[str, Any]], Any]]] = {
         "list_first",
         _listing(lambda value: value.update(next_cursor=3)),
     ),
+    # The zero time some servers send for a time that is not set.
+    "times with no minute before them": ("list_first", _one_page_at("0001-01-01T00:00:00Z")),
+    "times that are out of range in UTC": ("list_first", _one_page_at("0001-01-01T00:30:00+01:00")),
 }
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -32,6 +33,8 @@ class _Upstream:
 
     def __init__(self) -> None:
         self.documents = {f"page-{n}": f"The whole text of page {n}." for n in range(1, 6)}
+        # A page's modified time, where it is not the scripted one.
+        self.edited: dict[str, str] = {}
         self.readable = True
         self.cursor_prefix = ""
         self.echo: str | None = None
@@ -56,7 +59,7 @@ class _Upstream:
             {
                 "id": key,
                 "title": "Title of " + key,
-                "edited": f"2026-01-0{6 - int(key[-1])}T00:00:00Z",
+                "edited": self.edited.get(key, f"2026-01-0{6 - int(key[-1])}T00:00:00Z"),
             }
             for key in ids[start : start + 2]
         ]
@@ -163,6 +166,9 @@ async def test_gone_needs_the_scope_to_stay_readable(case: Any) -> None:
     assert await case.reader().removed(case.missing, deadline=_soon()) == "unknown"
 
     case.lose_scope()
+    # Nor does a scope that answered this reader before it was lost.
+    assert await reader.removed(case.missing, deadline=_soon()) == "unknown"
+    assert await reader.removed(case.present, deadline=_soon()) == "unknown"
     lost = case.reader()
     with pytest.raises(ReaderError):
         await _pages(lost)
@@ -216,11 +222,17 @@ async def test_a_cursor_too_long_for_the_checkpoint_is_refused() -> None:
     assert refused.value.code == "protocol"
 
 
-async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() -> None:
+def _by_time(pages_per_turn: int) -> dict[str, Any]:
+    """The scripted mapping with a listing that can filter by time."""
     raw = _raw()
-    raw["limits"]["max_pages_per_turn"] = 2
+    raw["limits"]["max_pages_per_turn"] = pages_per_turn
     raw["list"]["changed_since"] = True
     raw["list"]["arguments"]["edited_after"] = {"$value": "since"}
+    return raw
+
+
+async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() -> None:
+    raw = _by_time(2)
     seen: list[dict[str, Any]] = []
 
     class _Recording(_Upstream):
@@ -257,6 +269,58 @@ async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() 
         MappedReader(_mapping(raw), upstream, items=[], scope="space"), changed[-1].checkpoint
     )
     assert seen == [{"space": "space"}, {"space": "space", "after": "2"}]
+
+
+async def test_an_edit_made_while_a_listing_runs_is_inside_the_next_listing_by_time() -> None:
+    upstream, clock = _Upstream(), [datetime(2026, 1, 6, 12, 0, tzinfo=UTC)]
+
+    def reader() -> MappedReader:
+        return MappedReader(
+            _mapping(_by_time(2)), upstream, items=[], scope="space", now=lambda: clock[0]
+        )
+
+    first = await _pages(reader())
+    # Before the listing's second turn, a page it has listed and one it has not are edited.
+    clock[0] += timedelta(minutes=5)
+    upstream.edited = {"page-1": "2026-01-06T12:00:10Z", "page-5": "2026-01-06T12:03:20Z"}
+    rest = await _pages(reader(), first[-1].checkpoint)
+    assert rest[-1].complete
+    # The next listing starts a minute before this one began, so it names page-1's edit.
+    assert json.loads(rest[-1].checkpoint)["since"] == "2026-01-06T11:59:00Z"
+
+
+async def test_a_time_in_the_future_never_moves_the_next_listing_past_the_clock() -> None:
+    upstream, clock = _Upstream(), [datetime(2026, 1, 6, 12, 0, tzinfo=UTC)]
+    upstream.edited = {"page-3": "2031-01-01T00:00:00Z"}
+
+    def reader() -> MappedReader:
+        return MappedReader(
+            _mapping(_by_time(8)), upstream, items=[], scope="space", now=lambda: clock[0]
+        )
+
+    *_, last = await _pages(reader())
+    assert json.loads(last.checkpoint)["since"] == "2026-01-06T11:59:00Z"
+    # Each listing by time names that page again, and still starts a minute before itself.
+    clock[0] += timedelta(hours=1)
+    *_, last = await _pages(reader(), last.checkpoint, full=False)
+    assert json.loads(last.checkpoint)["since"] == "2026-01-06T12:59:00Z"
+
+
+async def test_a_selected_source_reports_gone_only_while_a_document_it_read_still_reads() -> None:
+    raw = _raw()
+    del raw["list"]
+    upstream = _Upstream()
+    reader = MappedReader(_mapping(raw), upstream, items=["page-1", "page-2", "page-9"], scope="")
+    await reader.fetch("page-1", deadline=_soon())
+    assert await reader.removed("page-9", deadline=_soon()) == "gone"
+    # The one document this reader read is removed: nothing shows the scope still answers.
+    del upstream.documents["page-1"]
+    assert await reader.removed("page-1", deadline=_soon()) == "unknown"
+    assert await reader.removed("page-9", deadline=_soon()) == "unknown"
+    assert await reader.removed("page-2", deadline=_soon()) == "present"
+    assert await reader.removed("page-9", deadline=_soon()) == "gone"
+    upstream.readable = False
+    assert await reader.removed("page-9", deadline=_soon()) == "unknown"
 
 
 async def test_a_fetched_document_echoes_the_requested_id_and_keeps_only_an_approved_link() -> None:

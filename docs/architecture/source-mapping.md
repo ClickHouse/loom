@@ -37,8 +37,8 @@ replace.
   the scope, each at its placeholder.
 - The reader reports no absence. A page's `gone` list is empty, and `complete` is true
   only on the last page of an unfiltered listing that the mapping declares complete.
-- `removed` answers `gone` only for the mapped not-found answer, and only after the
-  scope answered the same reader.
+- `removed` answers `gone` only for the mapped not-found answer, and only when the scope
+  answered the same reader before that answer and answers it again after.
 
 ## The format
 
@@ -67,6 +67,11 @@ SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key writ
 | `link_template`                            | A link with `{id}` once, used when no other link is known            |
 | `truncated_marker`                         | Text that marks a result the server cut short                        |
 
+`truncated_marker` is searched in the result's text block as the server wrote it. In a
+`structured` result it is searched in the canonical JSON of the structured content:
+sorted keys, no space after `:` or `,`, and each string JSON-escaped. A flag is written
+`"truncated":true`, and a quote inside a string value `\"`.
+
 | `list` key                                                  | Meaning                                                            |
 | ----------------------------------------------------------- | ------------------------------------------------------------------ |
 | `items_path`                                                | The list of items in the result; empty when the result is the list |
@@ -75,6 +80,9 @@ SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key writ
 | `next_cursor_path`                                          | The cursor of the next page; absent, `null` or empty on the last   |
 | `complete`                                                  | Whether a listing read to its end names every document             |
 | `changed_since`                                             | Whether the tool can list only what changed since a time           |
+
+A result that is itself the list has no place for a cursor, so `load` refuses
+`next_cursor_path` beside an empty `items_path`.
 
 A path is a list of object keys. `not_found` and `denied` are matchers: `is_error` and
 `text_prefix`. A result matches when its error flag equals `is_error` and its one text
@@ -107,14 +115,28 @@ Without `list`, the reader yields the registration's items as one page that is n
 complete.
 
 Each page carries a checkpoint: JSON of at most 4,096 bytes that holds the pending
-cursor and two times, and no document text. A later call with that checkpoint resumes
-the listing at its cursor. A cursor too long for the checkpoint refuses with `protocol`.
+cursor and the listing's times, and no document text. A later call with that checkpoint
+resumes the listing at its cursor. A cursor too long for the checkpoint refuses with
+`protocol`.
 
 When a listing ends and the mapping sets `changed_since`, the checkpoint's `since` is
 the newest modified time the listing saw, less 60 seconds: an upstream may list a change
-a little after the time it stamps on it. A call with `full` false sends that time through
-the `since` placeholder. A listing filtered by time is never `complete`. A call with
-`full` true lists without the filter and restarts a filtered listing that was pending.
+a little after the time it stamps on it. `since` is never later than the time the
+listing started, less 60 seconds. The reader reads the wall clock when a listing starts
+without a cursor and carries that time in the checkpoint while a cursor is pending. The
+cap covers two cases:
+
+- A document that is edited after its page was listed, while the listing still runs or
+  waits for its next turn. Its new time is after the listing's start, so the next
+  listing by time names it.
+- An item stamped in the future. It would otherwise move `since` past every later edit.
+
+A newest modified time with no 60 seconds before it, such as a zero time sent for a time
+that is not set, refuses with `protocol`.
+
+A call with `full` false sends `since` through the `since` placeholder. A listing
+filtered by time is never `complete`. A call with `full` true lists without the filter
+and restarts a filtered listing that was pending.
 
 ## Fetch
 
@@ -138,9 +160,19 @@ document has an empty link.
 document is `present`. A denial, a timeout, any other error and an unreadable result are
 `unknown`, and so is every id under the modes `listing` and `none`, which make no call.
 
-`gone` also needs evidence that the scope still reads: a listing page with at least one
-item, or a fetched document, from the same reader. A server may answer for what a
-connection can no longer see as for what is not there.
+`gone` also needs evidence that the scope still reads, taken after the not-found answer.
+A server may answer for what a connection can no longer see as for what is not there,
+and a connection may lose the scope in the middle of a turn. The reader reads again what
+the scope already gave it:
+
+- When its listing named an item, it calls the listing again, without a cursor or a
+  time, and the first page must name an item.
+- Otherwise, or when that fails, it fetches the last document it read, other than the
+  one asked about, and that document must still read.
+
+A reader that has neither listed an item nor read another document answers `unknown`,
+and so does one whose evidence no longer reads. A `gone` answer takes at least one call
+after the fetch.
 
 ## Failure codes
 
@@ -172,12 +204,14 @@ python source_worker/qualification/record_mapped.py \
   --denied <id> --name "<a workspace or person name>"
 ```
 
-`factory()` returns the `ToolCaller`. The scope must list in exactly two pages. The
-recorder writes the mapped tools' definitions (`tools.json`), one file a call
-(`list_first`, `list_second`, `list_changed`, `list_empty`, `fetch`, `fetch_missing`,
-`fetch_truncated`, `fetch_denied`), each with the call's name, arguments and result, and
-`expected.json`: per document its id, title, link, revision, modified time and, for the
-fetched one, the SHA-256 of its text.
+`factory()` returns the `ToolCaller`. The scope must list in exactly two pages, and the
+listing of what changed since must fit one page: the recorder stops otherwise, because
+a recording holds one call of that listing. The recorder writes the mapped tools'
+definitions (`tools.json`), one file a call (`list_first`, `list_second`,
+`list_changed`, `list_empty`, `fetch`, `fetch_missing`, `fetch_truncated`,
+`fetch_denied`), each with the call's name, arguments and result, and `expected.json`:
+per document its id, title, link, revision, modified time and, for the fetched one, the
+SHA-256 of its text.
 
 Before anything is written, every upstream id, every cursor and every name given with
 `--name` is replaced by a neutral value such as `doc-0001`, the same wherever it recurs.

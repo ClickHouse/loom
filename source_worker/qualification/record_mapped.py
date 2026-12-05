@@ -10,10 +10,11 @@ never run in CI:
         [--denied <id>] [--name <text> ...]
 
 `factory()` returns the `ToolCaller`. The recorder lists the scope, which must fill
-exactly two pages, lists what changed since, lists the empty scope and fetches the
-documents. It writes one file a call, each `{name, arguments, result}`, beside
-`tools.json` (the mapped tools as advertised, without their descriptions) and
-`expected.json` (what the reader makes of the recording).
+exactly two pages, lists what changed since, which must fit one page, lists the empty
+scope and fetches the documents. It writes one file a call, each
+`{name, arguments, result}`, beside `tools.json` (the mapped tools as advertised,
+without their descriptions) and `expected.json` (what the reader makes of the
+recording).
 
 Every upstream id, every cursor and every given name is replaced by a neutral value,
 the same wherever it recurs, so the second page is still asked for by the first page's
@@ -243,6 +244,9 @@ async def record(
             page
             async for page in reader.list_since(pages[-1].checkpoint, full=False, deadline=deadline)
         ]
+        # One file holds the changed listing: a second page of it would not replay.
+        if len(tape.calls) != 3:
+            raise SystemExit("the changed listing must fit one page")
         files["list_changed"] = tape.calls[2]
     before = len(tape.calls)
     nothing = MappedReader(mapping, tape, items=[], scope=empty_scope)

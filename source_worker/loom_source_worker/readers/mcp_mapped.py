@@ -12,7 +12,7 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import quote
@@ -32,7 +32,9 @@ from ..sync_types import (
 
 MAX_CHECKPOINT_BYTES = 4096
 # The next listing by time starts this far before the newest time the last one saw:
-# an upstream may list a change a little after the time it stamps on it.
+# an upstream may list a change a little after the time it stamps on it. It starts no
+# later than this far before the last one began, so it names a change made while that
+# one ran, and a time stamped in the future never moves it past the clock.
 _SINCE_MARGIN = timedelta(seconds=60)
 _TITLE_BYTES = 4096
 
@@ -77,13 +79,23 @@ def _identity(value: Any) -> str:
 
 
 def _time(value: str) -> datetime:
+    """A time written with its offset, in UTC."""
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        if parsed.tzinfo is None:
+            raise ValueError
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
         raise ReaderError("protocol") from None
-    if parsed.tzinfo is None:
-        raise ReaderError("protocol")
-    return parsed
+
+
+def _stamp(when: datetime) -> str:
+    """A UTC time as a checkpoint and a `since` argument spell it: to the second."""
+    return when.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 def _matches(matcher: Matcher | None, result: ToolResult) -> bool:
@@ -104,35 +116,40 @@ def _framed(raw: str, frame: TextFrame | None) -> str:
     return raw[start + len(frame.start) : end]
 
 
-def _decode(checkpoint: str | None) -> tuple[str | None, str | None, str | None]:
-    """A checkpoint's `since`, `cursor` and `newest`."""
+def _decode(checkpoint: str | None) -> tuple[str | None, str | None, str | None, str | None]:
+    """A checkpoint's `since`, `cursor`, `newest` and `started`."""
     if not checkpoint:
-        return None, None, None
+        return None, None, None, None
     try:
         if len(checkpoint.encode()) > MAX_CHECKPOINT_BYTES:
             raise ValueError
         data = json.loads(checkpoint)
-        if not isinstance(data, dict) or set(data) != {"since", "cursor", "newest"}:
+        if not isinstance(data, dict) or set(data) != {"since", "cursor", "newest", "started"}:
             raise ValueError
-        since, cursor, newest = data["since"], data["cursor"], data["newest"]
+        since, cursor = data["since"], data["cursor"]
+        newest, started = data["newest"], data["started"]
         if any(
             part is not None and (not isinstance(part, str) or not part) for part in data.values()
         ):
             raise ValueError
+        # A pending cursor, and only one, comes with the time its listing began.
+        if (cursor is None) != (started is None):
+            raise ValueError
     except (ValueError, RecursionError):
         raise ReaderError("protocol") from None
-    for time in (since, newest):
+    for time in (since, newest, started):
         if time is not None:
             _time(time)
-    return since, cursor, newest
+    return since, cursor, newest, started
 
 
-def _encode(since: str | None, cursor: str | None, newest: str | None) -> str:
+def _encode(since: str | None, cursor: str | None, newest: str | None, started: str | None) -> str:
     """The checkpoint after a page: times and the upstream's cursor, never document text.
-    While a cursor is pending, `since` is the filter that cursor was issued under and
-    `newest` the newest modified time seen so far."""
+    While a cursor is pending, `since` is the filter that cursor was issued under,
+    `newest` the newest modified time seen so far and `started` when the listing began."""
     checkpoint = json.dumps(
-        {"since": since, "cursor": cursor, "newest": newest}, separators=(",", ":")
+        {"since": since, "cursor": cursor, "newest": newest, "started": started},
+        separators=(",", ":"),
     )
     # A cursor that does not fit is refused: a shortened one would resume elsewhere.
     if _size(checkpoint) > MAX_CHECKPOINT_BYTES:
@@ -143,21 +160,30 @@ def _encode(since: str | None, cursor: str | None, newest: str | None) -> str:
 class MappedReader:
     """One source read through one mapping. `items` are the registration's selected
     ids, listed when the mapping has no listing; `scope` is the container a listing
-    names. A reader lives for one turn: what it listed and read is its evidence."""
+    names; `now` is the wall clock. A reader lives for one turn: what it listed and
+    read is its evidence."""
 
     def __init__(
-        self, mapping: Mapping, caller: ToolCaller, *, items: list[str], scope: str
+        self,
+        mapping: Mapping,
+        caller: ToolCaller,
+        *,
+        items: list[str],
+        scope: str,
+        now: Callable[[], datetime] = _now,
     ) -> None:
         self._mapping = mapping
         self._caller = caller
         self._items = list(items)
         self._scope = scope
+        self._now = now
         self._verified = False
         # What this reader's listing said of each id; a fetch falls back on it.
         self._listed: dict[str, Listed] = {}
-        # Whether the scope answered a listing page or a document since this reader was
-        # made. Without it a not-found answer may be a lost connection, not a removal.
-        self._scope_read = False
+        # The last document this reader read. A not-found answer is a removal only
+        # while the scope still answers: the listing names an item again, or this
+        # document reads again. Otherwise it may be a lost connection.
+        self._read: str | None = None
 
     async def _verify(self) -> None:
         """Refuse before any call unless every mapped tool is advertised as pinned."""
@@ -232,7 +258,7 @@ class MappedReader:
             # A selected source: the registration's items, which prove no absence.
             yield Page([Listed(item, "", "", "", "") for item in self._items], [], "", False)
             return
-        since, cursor, newest = _decode(checkpoint)
+        since, cursor, newest, started = _decode(checkpoint)
         if full or not listing.changed_since:
             if since is not None:
                 # A pending cursor was issued under that filter: the full listing restarts.
@@ -240,6 +266,11 @@ class MappedReader:
             since = None
         if cursor is None:
             newest = None
+        # A listing that resumes keeps the time it began at.
+        if cursor is not None and started is not None:
+            began = _time(started)
+        else:
+            began = self._now().astimezone(UTC)
         for _ in range(limits.max_pages_per_turn):
             values = {"scope": self._scope, "since": since, "cursor": cursor}
             result = await self._call(listing.tool, fill(listing.arguments, values), deadline)
@@ -267,19 +298,20 @@ class MappedReader:
             following = _optional(value, listing.next_cursor_path) or None
             if following is not None and following == cursor:
                 raise ReaderError("protocol")
-            # An empty page is no evidence: a lost connection may list nothing.
-            self._scope_read = self._scope_read or bool(items)
             self._listed.update((item.id, item) for item in items)
             cursor = following
             if cursor is not None:
-                yield Page(items, [], _encode(since, cursor, newest), False)
+                yield Page(items, [], _encode(since, cursor, newest, _stamp(began)), False)
                 continue
             # A listing filtered by time names only what changed, so it is never complete.
             complete = listing.complete and since is None
             if listing.changed_since and newest is not None:
-                trailing = _time(newest).astimezone(UTC) - _SINCE_MARGIN
-                since = trailing.isoformat(timespec="seconds").replace("+00:00", "Z")
-            yield Page(items, [], _encode(since, None, None), complete)
+                try:
+                    since = _stamp(min(_time(newest), began) - _SINCE_MARGIN)
+                except OverflowError:
+                    # A newest time with no margin before it is no modified time.
+                    raise ReaderError("protocol") from None
+            yield Page(items, [], _encode(since, None, None, None), complete)
             return
 
     def _document(self, document_id: str, result: ToolResult) -> SyncDocument:
@@ -337,23 +369,45 @@ class MappedReader:
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
         document = self._document(document_id, await self._fetch(document_id, deadline))
-        self._scope_read = True
+        self._read = document_id
         return document
+
+    async def _still_reads(self, document_id: str, deadline: float) -> bool:
+        """Whether the scope answers now as it answered this reader before: its listing
+        names an item again, or another document this reader read reads again. An
+        empty page is no evidence: a lost connection may list nothing."""
+        listing = self._mapping.listing
+        if listing is not None and self._listed:
+            try:
+                arguments = fill(listing.arguments, {"scope": self._scope})
+                result = await self._call(listing.tool, arguments, deadline)
+                self._refuse_error(result)
+                found = _at(self._value(result, listing.result), listing.items_path)
+                if isinstance(found, list) and found:
+                    _identity(_at(found[0], listing.id_path))
+                    return True
+            except ReaderError:
+                pass
+        if self._read is None or self._read == document_id:
+            return False
+        self._document(self._read, await self._fetch(self._read, deadline))
+        return True
 
     async def removed(
         self, document_id: str, *, deadline: float
     ) -> Literal["gone", "present", "unknown"]:
         """Whether the upstream still has the document. `gone` needs the mapped
-        not-found answer and a scope that answered this reader; a denial, a timeout
-        and every other failure are `unknown`, and no failure is raised."""
+        not-found answer and a scope that answered this reader before it and answers
+        again after it; a denial, a timeout and every other failure are `unknown`,
+        and no failure is raised."""
         if self._mapping.removed.mode != "fetch_not_found":
             return "unknown"
         try:
             result = await self._fetch(document_id, deadline)
             if _matches(self._mapping.removed.not_found, result):
-                return "gone" if self._scope_read else "unknown"
+                return "gone" if await self._still_reads(document_id, deadline) else "unknown"
             self._document(document_id, result)
         except ReaderError:
             return "unknown"
-        self._scope_read = True
+        self._read = document_id
         return "present"

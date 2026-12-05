@@ -131,6 +131,8 @@ class Listing(_Model):
             raise ValueError("a listing names no document")
         if ("cursor" in named) != (self.next_cursor_path is not None):
             raise ValueError("a paged listing has a cursor placeholder and a cursor path")
+        if self.next_cursor_path is not None and not self.items_path:
+            raise ValueError("a result that is itself the list holds no cursor")
         if ("since" in named) != self.changed_since:
             raise ValueError("a listing by time has a since placeholder and declares it")
         if self.changed_since and self.modified_path is None:

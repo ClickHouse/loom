@@ -31,6 +31,8 @@ class _Workspace:
     scope, empty, cursor = _id("collection"), _id("empty"), "b64:" + _id("cursor")[:18]
     pages = [_id(f"page-{n}") for n in range(4)]
     missing, denied = _id("deleted"), _id("private")
+    # When page `n` was edited: a day apart, so one page changed since the newest.
+    edited = "2026-02-0{n}T08:00:00.000Z"
 
     async def list_tools(self) -> list[ToolDefinition]:
         return Replay(_EXAMPLE).tools
@@ -47,7 +49,7 @@ class _Workspace:
                 "title": f"Notes {n} by {_PERSON}",
                 # The link spells the id without its dashes.
                 "url": "https://docs.example.test/" + key.replace("-", ""),
-                "last_edited_time": f"2026-02-0{n + 1}T08:00:00.000Z",
+                "last_edited_time": self.edited.format(n=n + 1),
             }
             for n, key in enumerate(self.pages)
             if data["collection_id"] == self.scope
@@ -149,6 +151,25 @@ async def test_the_recorder_refuses_a_scope_that_is_not_two_pages(tmp_path: Path
             mapping,
             tmp_path / "out",
             scope=upstream.empty,
+            empty_scope=upstream.empty,
+            document=upstream.pages[0],
+            missing=upstream.missing,
+            truncated=upstream.pages[2],
+        )
+    assert not (tmp_path / "out").exists()
+
+
+async def test_the_recorder_refuses_a_changed_listing_that_pages(tmp_path: Path) -> None:
+    mapping = load((_EXAMPLE / "mapping.json").read_bytes())
+    upstream = _Workspace()
+    # Every page edited within the minute before the newest: the changed listing names all four.
+    upstream.edited = "2026-02-01T08:00:0{n}.000Z"
+    with pytest.raises(SystemExit):
+        await record(
+            upstream,
+            mapping,
+            tmp_path / "out",
+            scope=upstream.scope,
             empty_scope=upstream.empty,
             document=upstream.pages[0],
             missing=upstream.missing,
