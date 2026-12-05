@@ -286,6 +286,30 @@ def _side_path(header: str, prefix: str) -> str:
     return "" if p == "/dev/null" else (p[len(prefix) :] if p.startswith(prefix) else p)
 
 
+_INDEX_LINE = re.compile(r"index ([0-9a-f]+)\.\.[0-9a-f]+(?: \d+)?$")
+
+
+def old_blobs(diff: str) -> dict[str, str]:
+    """{path: the blob id its old side had} from the `index <old>..<new>` line of each
+    file of a git diff, all zeros for a file the diff adds; a file whose header has no
+    `index` line (a diff not made by git) is absent."""
+    out: dict[str, str] = {}
+    blob = old_path = ""
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if line.startswith("diff --git "):
+            blob = ""
+        elif blob == "" and (m := _INDEX_LINE.match(line)):
+            blob = m.group(1)
+        elif line.startswith("--- ") and blob not in ("", "-"):
+            old_path = _side_path(line, "a/")
+        elif line.startswith("+++ ") and blob not in ("", "-"):
+            if path := _side_path(line, "b/") or old_path:
+                out[path] = blob
+            blob = "-"  # the file's hunks follow: no more header lines
+    return out
+
+
 def parse_diff(diff: str) -> DiffFacts:
     """One pass over the unified diff. Deleted lines are tracked by their
     OLD-side number through each hunk (`-` lines advance the old cursor,

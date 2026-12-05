@@ -298,7 +298,10 @@ brief sends the diff as written, whose old side is its base. A changed source fi
 differs between that old side and the commit the rows are at is `drifted`: its line
 numbers land on other code, so the brief reads the file as unread and translates no
 line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
-brief unstored. A function the PR changes in a test file is not listed: it is no
+brief unstored. A diff the caller sends (`pr_diff`) is read against no base, which may
+be no commit the mirror holds: a file drifted when the old blob its `index` line names
+is not the file at the commit the rows are at (one `git ls-tree`), and a file whose diff
+names no old blob, as a diff not made by git does, drifted too. A function the PR changes in a test file is not listed: it is no
 coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row

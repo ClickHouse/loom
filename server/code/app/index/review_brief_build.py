@@ -49,6 +49,7 @@ from server.code.app.index.review_brief import (
     failed_section,
     failure_cause,
     history_verdict,
+    old_blobs,
     parse_diff,
     paths_verdict,
     refused,
@@ -1333,6 +1334,46 @@ async def _drift(
     return tuple(sorted(src & set(gitrepo.nul_fields(names)))), ""
 
 
+async def _drift_of_sent(
+    git_dir: str, diff: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
+) -> tuple[tuple[str, ...], str]:
+    """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
+    holds: a changed source file drifted when the blob its `index` line names is not
+    the file at `rows_at` (one `git ls-tree`); one it adds, when `rows_at` has it. A file
+    the diff names no old blob of cannot be placed and counts as drifted."""
+    from server.code.app.index import gitrepo
+
+    src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
+    src = {p for p in src if not is_test_path(p)}
+    if not src:
+        return (), ""
+    if not rows_at:
+        return (), "git_head:unread"
+    try:
+        listed = await gitrepo.run(
+            git_dir, "--literal-pathspecs", "ls-tree", "-z", rows_at, "--", *sorted(src)
+        )
+    except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
+        degradations.partial("git_mirror", "drift_unread", e)
+        logger.info("review_brief: sent drift read at %s failed: %s", rows_at[:12], e)
+        return (), failure_cause("git_ls_tree", e)
+    at_rows = {}
+    for entry in gitrepo.nul_fields(listed):
+        meta, _, path = entry.partition("\t")
+        at_rows[path] = meta.split(" ")[-1]
+    blobs = old_blobs(diff)
+
+    def moved(path: str) -> bool:
+        blob = blobs.get(path)
+        if blob is None:
+            return True
+        if not blob.strip("0"):
+            return path in at_rows
+        return not at_rows.get(path, "").startswith(blob)
+
+    return tuple(sorted(p for p in src if moved(p))), ""
+
+
 async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:
     """The ledger row's author, for a caller that has none; the row is one point read
     and may not exist yet. The whole ledger: the ingest briefs a merge before it moves
@@ -1380,11 +1421,13 @@ async def build_for_open(
     overlay on the impact read. Stored under the head as the row's `merge_sha` key, so a
     pushed head is a miss and a rebuild; the payload says `overlay: true`, `head_sha`,
     `base_sha`, and its `merge_sha` is ''. A `diff` the caller sent replaces the
-    mirror's, and git is not read."""
+    mirror's: git reads no diff, and its drift is read off the blobs it names, since the
+    base the caller names may be no commit the mirror holds."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         from server.code.app.index import gitrepo
 
+        sent = diff is not None
         if diff is None:
             diff = ""
             try:
@@ -1394,12 +1437,11 @@ async def build_for_open(
                 if changed_paths:
                     degradations.partial("git_mirror", "diff_unread", e)
         head = await _indexed_head(repo, org, ns)
-        drifted, drift_failed = await _drift(
-            git_dir,
-            base_sha,
-            head,
-            [*(changed_paths or []), *parse_diff(diff).paths],
-            path_prefixes,
+        paths = [*(changed_paths or []), *parse_diff(diff).paths]
+        drifted, drift_failed = await (
+            _drift_of_sent(git_dir, diff, head, paths, path_prefixes)
+            if sent
+            else _drift(git_dir, base_sha, head, paths, path_prefixes)
         )
         inp = BriefInputs(
             org=org,
