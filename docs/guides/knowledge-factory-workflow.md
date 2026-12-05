@@ -115,22 +115,22 @@ knowledge: no request of the example holds one of them.
 
 ## What Loom enforces and what the example arranges
 
-| Property                                                    | Loom                                                                                        | The example                                                                 |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Publication needs `admin` on the namespace                  | Enforced: `memory.promote` answers 403 to a `writer`                                        |                                                                             |
-| An approval names the exact text                            | Enforced: `approved_sha256`, else 409 `PRECONDITION_FAILED` with `current_sha256`           | Reads the text again after a 409                                            |
-| A write does not replace a revision its writer did not read | Enforced for a write that sends `if_match_sha256`: 409 when the row holds another hash      | Both of the curator's writes send it                                        |
-| The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                    | Preflight requires a person's token for the reviewer                        |
-| The approver is not the author                              | Not enforced for a promotion                                                                | By tokens: the curator holds `writer`; the result shows author and approver |
-| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                |                                                                             |
-| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals)) | The reviewer cannot accept a note it proposed: 200 with nothing decided     |
-| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                           | The same search returns the row once it is accepted                         |
-| A `writer` cannot change an active team row without review  | Not enforced                                                                                | A limit, below                                                              |
-| The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                       | The reporter uses a definition only from a governed hit                     |
-| The link from the problem to the correction                 | Not held                                                                                    | Text in the promotion's `rationale` that names run 1                        |
-| The revision a run was served                               | Kept as a read receipt where one is written; no op serves it ([runs](../features/runs.md))  | Prints `not_read`: it calls ops only                                        |
-| An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                | The reviewer's token grades; the audit row shows who called                 |
-| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                            | One call; one that gets no usable answer is settled by reads                |
+| Property                                                    | Loom                                                                                                                          | The example                                                                 |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Publication needs `admin` on the namespace                  | Enforced: `memory.promote` answers 403 to a `writer`                                                                          |                                                                             |
+| An approval names the exact text                            | Enforced: `approved_sha256`, else 409 `PRECONDITION_FAILED` with `current_sha256`                                             | Reads the text again after a 409                                            |
+| A write does not replace a revision its writer did not read | Enforced for a write that sends `if_match_sha256`: 409 when the row holds another hash                                        | Both of the curator's writes send it                                        |
+| The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                                                      | Preflight requires a person's token for the reviewer                        |
+| The approver is not the author                              | Not enforced for a promotion                                                                                                  | By tokens: the curator holds `writer`; the result shows author and approver |
+| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                  |                                                                             |
+| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                   | The reviewer cannot accept a note it proposed: 200 with nothing decided     |
+| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                             | The same search returns the row once it is accepted                         |
+| A `writer` cannot change an active team row without review  | Not enforced                                                                                                                  | A limit, below                                                              |
+| The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                                                         | The reporter uses a definition only from a governed hit                     |
+| The link from the problem to the correction                 | Not held                                                                                                                      | Text in the promotion's `rationale` that names run 1                        |
+| The revision a run was served                               | Kept as a read receipt where one is written; `run.reliance` lists it ([what a run read](../features/runs.md#what-a-run-read)) | Prints `not_read`: it does not call `run.reliance`                          |
+| An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                                                  | The reviewer's token grades; the audit row shows who called                 |
+| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                                                              | One call; one that gets no usable answer is settled by reads                |
 
 [Governed definitions in search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 explains when a definition is governed and how a query matches its term.
@@ -226,9 +226,9 @@ A governed hit carries no version and no hash, so the two run stages print
 `revision: "not_read"` beside what the read did carry. `not_read` says that the example
 did not read the revision, not that Loom holds none. Where receipts are written, Loom
 keeps the revision each labelled read held as a read receipt under the run's `run_id`
-([what gets none](../architecture/read-receipts.md#what-gets-none)). No op serves a
-receipt: it is read with SQL
-([reading the table](../architecture/read-receipts.md#reading-the-table)).
+([what gets none](../architecture/read-receipts.md#what-gets-none)). `run.reliance`
+lists the versions a run was served
+([what a run read](../features/runs.md#what-a-run-read)); the example does not call it.
 
 `returned` holds what `run.get` reports and nothing else. It reads `not_recorded` unless
 the server keeps the search trace log (`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then lists
@@ -239,14 +239,14 @@ means that it holds no count, not zero
 
 ## Coverage
 
-| Entry                                                                                            | Exercised | Needs                              |
-| ------------------------------------------------------------------------------------------------ | --------- | ---------------------------------- |
-| `run_1`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question`       | yes       |                                    |
-| `report`, `repeated_report`                                                                      | no        | Problem reports that Loom holds    |
-| `curation_pass`, `interrupted_pass_retry`, `stale_source_refusal`, `duplicate_publication_guard` | no        | A curation pass                    |
-| `revision_receipts`                                                                              | no        | An op that serves a read's receipt |
-| `real_agent_run`                                                                                 | no        | An agent runner; does not gate     |
-| `mcp_path`                                                                                       | no        | An MCP client; does not gate       |
+| Entry                                                                                            | Exercised | Needs                                                              |
+| ------------------------------------------------------------------------------------------------ | --------- | ------------------------------------------------------------------ |
+| `run_1`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question`       | yes       |                                                                    |
+| `report`, `repeated_report`                                                                      | no        | Problem reports that Loom holds                                    |
+| `curation_pass`, `interrupted_pass_retry`, `stale_source_refusal`, `duplicate_publication_guard` | no        | A curation pass                                                    |
+| `revision_receipts`                                                                              | no        | A call of `run.reliance` in the example, and a check of its answer |
+| `real_agent_run`                                                                                 | no        | An agent runner; does not gate                                     |
+| `mcp_path`                                                                                       | no        | An MCP client; does not gate                                       |
 
 The table is a constant of the example's version. An entry reads exercised only in the
 version that makes its calls and checks them, never at run time.

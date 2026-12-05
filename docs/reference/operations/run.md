@@ -163,6 +163,24 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest `started_at` first by default), projected to `fields` when given. |
 | `total` | `int \| None` | How many runs match the filters; null on a full page after the first. |
 
+## `run.reliance`
+
+What run `run_id` was served, at which revisions, and what its client reported relying on.
+
+`POST /v1/run.reliance` · MCP `loom_run_reliance` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `run_id` | `str` | required | The run whose reads and report are listed. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when the namespace holds no run with this id; `items` is then empty. |
+| `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a served revision), `not_recorded` (reported, no record: not a mismatch). |
+| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all, and the 32 highest recorded (content hash, version) pairs of each. |
+
 ## `run.retract_credit`
 
 Cancel the usage credit of one run, or of the caller's labels over at most 30 days.

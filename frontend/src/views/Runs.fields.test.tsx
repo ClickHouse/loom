@@ -25,6 +25,7 @@ vi.mock("../api", async (importOriginal) => {
       return { runs, total: runs.length, paged: true };
     },
     getRun: vi.fn(async () => ({ found: false, run: null })),
+    getRunReliance: vi.fn(async () => ({ found: true, items: [], truncated: false })),
     gradeRun: vi.fn(),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
