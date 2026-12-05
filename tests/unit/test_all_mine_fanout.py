@@ -236,7 +236,7 @@ def test_an_unaddressed_search_starts_at_home_even_past_the_cap(
 
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
     arguments = {"org": ORG, "namespace": "aaa-team", "namespace_scope": "all_mine"}
-    asyncio.run(mcp_call._address_home(arguments, _flat("*")))
+    asyncio.run(mcp_call._address_home(arguments, _flat("*"), "req-1"))
     assert arguments["namespace"] == "alice"
 
 

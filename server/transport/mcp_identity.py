@@ -19,6 +19,7 @@ from server.identity.app.caller_home import (
     default_and_readable,
     home_subject,
 )
+from server.operations.base import Role
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
 
@@ -156,10 +157,22 @@ async def _caller_defaults(
         "namespace": namespace,
         "agent": _client_name_to_agent(client_name),
     }
+    if auth is not None and (auth.org == "*" or auth.has_role(Role.PLATFORM_ADMIN)):
+        # It may act in other orgs (`authz.may_act_in_org`), where no default fills it.
+        defaults["crosses_orgs"] = True
     if not namespace:
         # What a token with no default names on its calls, and searches.
         defaults["readable"] = readable
     return defaults
+
+
+def other_orgs_note(defaults: dict[str, Any]) -> str:
+    """The default namespace's limit, for a caller that may act in other orgs."""
+    return (
+        " A call naming another org gets no default namespace."
+        if defaults.get("crosses_orgs")
+        else ""
+    )
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
@@ -195,9 +208,8 @@ async def _caller_default_context(auth: Any, defaults: dict[str, Any] | None = N
     return (
         f"\n\n**Default Loom workspace:** "
         f"namespace=`{defaults['namespace']}`, agent=`{defaults['agent']}`. "
-        f"The server fills these in automatically when you omit them in your "
-        f"own org (a call naming another org gets no default namespace) — "
+        f"The server fills these in automatically when you omit them — "
         f"call this tool with ONLY the action-specific args (e.g. query, "
         f"memory_key, value) and the defaults will be applied. Don't ask "
-        f"the user which namespace; the server knows."
+        f"the user which namespace; the server knows.{other_orgs_note(defaults)}"
     )

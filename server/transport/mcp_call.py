@@ -184,7 +184,7 @@ async def _tag_session_repository(op: Operation, arguments: dict[str, Any], auth
 SEARCH_OP = "search.query"
 
 
-async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = "") -> None:
+async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str) -> None:
     """An unaddressed `all_mine` search addresses the caller's own namespace
     first, even when the token's first claimed namespace is a teammate's (the
     page park, the exposures and the ledger row follow it): the namespace the

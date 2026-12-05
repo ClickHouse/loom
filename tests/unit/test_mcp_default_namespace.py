@@ -681,3 +681,38 @@ def test_an_optional_namespace_op_naming_another_org_runs_org_wide_there(
     bound = _bind(monkeypatch, "learnings.quality", {"org": "acme"}, _platform_admin())
     assert (bound["org"], bound.get("namespace")) == ("acme", None)
     model.model_validate(bound)  # valid as filled: the handler runs its org-wide rollup
+
+
+@pytest.mark.parametrize(
+    ("make", "crosses"),
+    [
+        (_platform_admin, True),
+        (_org_wide_writer, True),
+        (lambda: _list_token("alice", ("alice",)), False),
+        (lambda: None, False),
+    ],
+    ids=["platform-admin", "org-wide", "org-token", "no-token"],
+)
+def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_there(
+    monkeypatch: pytest.MonkeyPatch, make: Any, crosses: bool
+) -> None:
+    """A platform admin or an org-wide token gets no default namespace in another org, so
+    each primer's default line says so; an org token is refused there (`ORG_MISMATCH`) and a
+    call with no token takes the default in any org, so theirs stay as they were."""
+    from server.transport import mcp_identity, mcp_primer
+
+    async def _default(auth: Any, org: str) -> tuple[str, list[str]]:
+        return "alice", []
+
+    monkeypatch.setattr(mcp_identity, "default_and_readable", _default)
+    monkeypatch.setattr(mcp_identity, "caller_org", lambda auth: "o")  # single-user with none
+    defaults = asyncio.run(mcp_identity._caller_defaults(make(), assistant=False))
+    assert defaults is not None
+    lines = [
+        mcp_primer._assistant_defaults(defaults),
+        mcp_primer._defaults_clause(defaults),
+        mcp_primer._coding_workspace_line(defaults),
+        asyncio.run(mcp_identity._caller_default_context(None, defaults)),
+    ]
+    note = "A call naming another org gets no default namespace."
+    assert [note in line for line in lines] == [crosses] * 4
