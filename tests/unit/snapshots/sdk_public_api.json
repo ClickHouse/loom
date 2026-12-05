@@ -1736,6 +1736,10 @@
               "body",
               "options"
             ],
+            "reliance": [
+              "body",
+              "options"
+            ],
             "retract_credit": [
               "body",
               "options"
@@ -3300,7 +3304,8 @@
           "revoke",
           "actor",
           "user_id",
-          "session_id"
+          "session_id",
+          "if_match_sha256"
         ]
       },
       "nested": {
@@ -3627,6 +3632,9 @@
           "offset",
           "order_by",
           "q"
+        ],
+        "reliance": [
+          "run_id"
         ],
         "retract_credit": [
           "run_id",

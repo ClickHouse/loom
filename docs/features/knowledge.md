@@ -327,11 +327,10 @@ A removed source's row stays, inactive and with its credential cleared. With
 document is counted yet (a sync turn running at that moment may still write one); the
 worker clears it once none is left. A worker source's owner, with the writer role, or
 the namespace's administrator removes it the same way; it keeps its stored registration,
-and `delete_documents` queues nothing and counts no documents: this build writes no
-worker copy, and copies a later build wrote stay until that build's cleanup removes
-them. Removing a repository (`code.repo.remove`) retires the sources registered on its
-namespace the same way and names them in `sources_deactivated`; the purge of the
-repository's code index that follows deletes their sync state (it lives in
+and its copies are queued for retirement whatever `delete_documents` says, uncounted, as
+for any mirrored source. Removing a repository (`code.repo.remove`) retires the sources
+registered on its namespace the same way and names them in `sources_deactivated`; the
+purge of the repository's code index that follows deletes their sync state (it lives in
 `loom.code_index_state`) and the namespace's documents, and leaves the inactive source
 rows. An `add` that probed while the repository was being removed answers
 `NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired with

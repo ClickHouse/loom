@@ -1304,3 +1304,24 @@ async def test_resource_read_titles_the_document_with_its_uri(pin: list[str]) ->
     async with _client(_Source()) as client:
         item = await client.read(_DOCUMENT)
     assert item.title == item.uri == _DOCUMENT
+
+
+@pytest.mark.parametrize(
+    ("method", "reads", "code"),
+    [
+        ("POST", True, "forbidden"),
+        ("POST", False, "denied"),
+        ("GET", False, "denied"),
+        ("DELETE", False, "denied"),
+    ],
+)
+def test_only_the_reads_403_is_the_upstreams_access_refusal(
+    method: str, reads: bool, code: str
+) -> None:
+    # A refused initialize, discovery, stream or closing DELETE says nothing of the
+    # account's access to the resource.
+    response = httpx.Response(403, request=httpx.Request(method, _ENDPOINT))
+    with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
+        mcp_client._check_response(
+            method, response, has_session=True, expects_post_reply=True, reads=reads
+        )

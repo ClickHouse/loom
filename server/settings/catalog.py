@@ -153,7 +153,8 @@ class AuthSettings(BaseModel):
     # Comma-separated login handles and emails promoted to platform_admin
     # (org-wide visibility). A handle matches a password account's subject; an
     # email matches only an IdP-verified (OIDC) email, never the unverified
-    # self-signup address. Empty = no platform admins.
+    # self-signup address. Empty names nobody here; `oidc_platform_admin_group`
+    # also confers the role.
     platform_admins: str = ""
 
     @property
@@ -268,6 +269,9 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
+    # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
+    # verified ID token); a refresh keeps the role while listed, never adds it. Empty = none.
+    oidc_platform_admin_group: str = ""
     # Seconds one call to an identity provider may take: OIDC discovery, the token and
     # revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user
     # issuer's JWKS fetch.
@@ -410,8 +414,8 @@ class AuthSettings(BaseModel):
     # tokens this deployment accepts (a non-loopback bind refuses an RSA key under 2048
     # bits). Loom's own keys live in loom.signing_keys.
     jwt_public_keys_json: str = ""
-    # Clock-skew tolerance on iat/exp, seconds; small enough to give replay no
-    # useful post-exp window.
+    # Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID
+    # tokens, seconds; small enough to give replay no useful post-exp window.
     jwt_leeway_seconds: int = 30
 
     # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both
@@ -747,8 +751,9 @@ class ClickHouseSettings(BaseModel):
     # reconnect can land on the replica that just failed, so a single retry is not enough.
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
-    # pattern or globs, memory.aggregate, memory.record.query). A ceiling only
-    # lowers the statement's own value, so no request can widen it; 0 = none.
+    # pattern or globs, memory.aggregate, memory.record.query, run.reliance). A
+    # ceiling only lowers the statement's own value, so no request can widen it;
+    # 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -1842,7 +1847,9 @@ class CodeSettings(BaseModel):
     # The `retrieval_confidence` from which a code.search result reads `retrieval_risk`
     # "low": the best cosine is close to that of a confident hit. A prompt about other
     # code usually scores lower, but about one in five sent to another repository's
-    # index still read low. The coding-agent plugins send their prompt pointers from it.
+    # index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent
+    # plugins send their prompt pointers from it and, for a bug report, below it the
+    # first pick of an answer the pick model words `high` or `medium`.
     code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
@@ -2618,6 +2625,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds one response frame may spend acquiring authority locks and sending. At most
     # 1, the default; the remaining publication deadline can shorten it further.
     knowledge_source_worker_frame_timeout_s: float = Field(default=1.0, gt=0, le=1.0)
+    # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy
+    # in the collection's mirror. Turn it on only once every replica runs a build that has it.
+    knowledge_source_worker_copies_enabled: bool = False
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
@@ -6914,6 +6924,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.get": 300,
     "run.grade": 800,
     "run.list": 200,
+    # One point read and one grouped read of the namespace's receipts by the run_id index.
+    "run.reliance": 300,
     # Reads before the claim, a drain that can wait for an in-flight flush, then under the
     # claim one grouped read (a run's by the run_id index, a window's by the credited_at
     # and actor indexes) and one fenced insert.

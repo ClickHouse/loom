@@ -254,7 +254,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
    code identity, and `working_memory.*` and `conversation.update`, where `run_id` scopes
-   or binds the row.
+   or binds the row. A read is labelled with it. A call that takes no run still carries
+   the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
+   `run.begin` records on the run it opens.
 4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
    in its arguments, popped before validation.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A

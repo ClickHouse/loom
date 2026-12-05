@@ -4,8 +4,9 @@ Loom can hand the human sign-in to an OpenID Connect identity provider. With
 it on, the dashboard shows one **Sign in with SSO** button, `loom login` and
 `loom.login()` approve through the provider, MCP clients that connect with
 OAuth sign in there too, and Loom refuses password sign-in and self-signup.
-Loom still issues its own tokens; the provider only vouches for who the user
-is. Off by default: a fresh install signs in with passwords.
+Loom still issues its own tokens; the provider vouches for who the user is,
+and one of its groups can name the platform admins. Off by default: a fresh
+install signs in with passwords.
 
 ## How sign-in works without SSO
 
@@ -24,7 +25,13 @@ with their Loom password and approves. Nothing here needs configuring. See
    (for example `https://loom.example.com/oauth/callback`). No sign-out
    redirect is needed.
 4. **Assignments:** the people or groups allowed into Loom.
-5. Copy the client ID and secret, then set:
+5. Optionally, a platform-admin group: assign it to the app too, and under
+   **Sign On → OpenID Connect ID Token** set the groups claim to type
+   **Filter**, name `groups`, matching only that group. Its members sign in as
+   platform admins ([below](#platform-admins)). The filter matches group names
+   from every source, imported directories included, so pick a name no
+   connected directory can create.
+6. Copy the client ID and secret, then set:
 
 ```bash
 LOOM_OAUTH_LOGIN_PROVIDER=oidc
@@ -35,22 +42,27 @@ LOOM_OIDC_CLIENT_SECRET=…
 ```
 
 Loom refuses to start when one of these is missing. The org authorization
-server is enough: Loom reads only the ID token's standard claims.
+server is enough: Loom reads the ID token's standard claims, and `groups` when
+a platform-admin group is set.
 
 ### Scopes and claims
 
 Loom asks for `openid email profile`, plus `offline_access` when the
-provider's discovery document lists it (Okta's does). It needs:
+provider's discovery document lists it (Okta's does), and `groups` when it
+lists that and a [platform-admin group](#platform-admins) is set. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
   verified email is refused.
-- An Okta refresh token (from `offline_access`). Every Loom refresh, at most an
-  hour apart, spends it at Okta first. A user deactivated in Okta, or signed
-  out with **End all sessions**, therefore loses Loom at their next refresh.
-  A provider that issues no refresh token gets no Loom refresh token either:
-  its sessions end when the hour-long access token does.
+- An Okta refresh token (from `offline_access`). Every Loom refresh, at most
+  one access-token lifetime apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an
+  hour by default), spends it at Okta first. A user deactivated in Okta, or
+  signed out with **End all sessions**, therefore loses Loom at their next
+  refresh. A provider that issues no refresh token gets no Loom refresh token
+  either: its sessions end when the access token does.
 
-Group claims are not mapped. Namespace access comes from Loom's own grants.
+One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
+names ([platform admins](#platform-admins)). Namespace access comes from
+Loom's own grants.
 
 Loom checks an ID token's signature with the algorithms the discovery document
 lists in `id_token_signing_alg_values_supported`, among RS256, RS384, RS512,
@@ -138,8 +150,42 @@ For a person with no account:
   was turned on stays theirs, and the person gets the next free one
   (`-2`, `-3`, then a random suffix).
 
-Platform admins are the verified emails listed in `LOOM_PLATFORM_ADMINS`.
-The provider can never grant admin.
+### Platform admins
+
+A person signs in as a platform admin when `LOOM_PLATFORM_ADMINS` lists their
+verified email or the login handle of the password account they linked, or when
+their verified ID token's `groups` claim holds the group
+`LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
+
+```bash
+LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
+```
+
+A platform admin administers every org, so keep the group to as few people as
+you can. Loom matches the name exactly as the provider sends it, so pick a
+group only the provider's administrators can create and fill: on a provider
+that lets members create groups, any member who creates one of that name signs
+in as a platform admin. The Okta step above and the Keycloak note below name
+their cases.
+
+Loom does not keep the group's members, but each sign-in's audit row
+(`auth.sso_signin`, `auth.device_approved`, `auth.connect_approved`) carries
+the roles it minted, so the audit log names who signed in as a platform admin
+and when.
+
+With the group set, sign-in asks for the `groups` scope where the provider's
+discovery document lists it (Okta's org authorization server needs it). With a
+custom authorization server, define the groups claim on that server and
+include it in the ID token. Each refresh, at most one access-token lifetime
+apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the
+ID token the provider issues with it: the role lasts while those ID tokens
+list the group. A refresh that brings no ID token Loom can verify for the same
+email refreshes without the role; while discovery or the provider's keys
+cannot be fetched, the refresh answers 503 and is retried with the role kept.
+A refresh never adds the role: a person added to the group signs in again to
+get it. The provider grants nothing else: namespace roles come from Loom's own
+grants. Taking someone out of the group leaves the `--platform-admin` bots
+they registered working: disable those with `loom bot disable`.
 
 ## Bots and CI
 
@@ -892,6 +938,13 @@ one you revoked shows up once that one is revoked. Stop when it lists only
 tokens made from subjects you minted. While the previous build still serves, a
 token it lists, revokes or reuses the name of records no lineage.
 
+The previous build confers no role from `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. A
+sign-in it starts does not ask for `groups`, so an Okta org authorization
+server sends no groups claim and the person signs in as a member, and a
+refresh it serves demotes a group-conferred platform admin, who stays a
+member until they sign in again. Set the group once every replica runs this
+build.
+
 A browser sign-in whose steps land on both builds (a code exchanged, an
 identity provider's callback) fails and is started again. The SDK and `loom
 login` ride it out: this build marks its token and device sign-in answers with
@@ -933,7 +986,18 @@ The same settings work with any OIDC provider that serves discovery at
 
 - **Microsoft Entra ID:** `LOOM_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0`.
   Its ID tokens often carry no `email_verified`, and Loom refuses those.
-  Use a provider configuration that asserts it.
-- **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues
-  no refresh token to Loom, so sessions last an hour.
-- **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`.
+  Use a provider configuration that asserts it. For a platform-admin group,
+  add a groups claim to the ID token (**Token configuration → Add groups
+  claim**) with **Groups assigned to the application**, since a member of more
+  than 200 groups otherwise gets no `groups` claim. It lists group object
+  IDs: set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's object ID.
+- **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues no
+  refresh token to Loom, so a session lasts one access token
+  (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default). Its ID tokens
+  carry no `groups` claim, so no group confers `platform_admin`.
+- **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. For a
+  platform-admin group, add a **Group Membership** mapper to the client with
+  claim name `groups` and **Add to ID token** on. Keep **Full group path** on
+  and set the group to its path (`/loom-platform-admin`): Keycloak keeps names
+  unique only among siblings, so a short name would match a subgroup of that
+  name anywhere in the realm.

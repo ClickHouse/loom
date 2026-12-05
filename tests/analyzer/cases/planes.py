@@ -903,13 +903,16 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the idle sweep, a
-    run's spend over its window, and the time a re-sent turn is recorded with."""
+    run's spend over its window, the items its receipts name, and the time a re-sent
+    turn is recorded with."""
     from server.insights.store import cost
     from server.tasks.store import runs
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
     await runs.idle_session_runs(ch, idle_seconds=1800, limit=500)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
+    # run.reliance's handler stops at a missing run row, so its read is driven here.
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
 
 

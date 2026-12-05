@@ -208,13 +208,20 @@ What the plugins do and the SDKs do not:
 - **Ask for the pick.** For a prompt that reads as a bug report a plugin's search
   asks for the listwise pick and sends the answer by the model's word
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
-  The SDK method never asks for it.
+  With `LOOM_PROMPT_PACK_MIN_CONF` unset, at a `medium` or `high` `retrieval_risk` it
+  still sends the first pick of an answer the model words `high` or `medium`. The
+  SDK method never asks for it, so every answer of its search is held to
+  [the low-risk label](#send-nothing-when-the-index-does-not-stand-behind-its-answer).
 - **Print the cause sentence.** After a pick the model is confident of, the server's
   answer can carry one sentence that states the cause (`pick_cause`), and a plugin
   prints it as the last line of the block, under a label that calls it unchecked:
   `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
   An SDK's answer has no
   pick and so no sentence: its block ends with its last pointer.
+- **Count a first pick outside the definitions as a place.** The first result of an
+  answer the pick model words `high` or `medium` is a place also when it is module-level
+  code or the lines of a class outside its methods. An SDK's answer has no pick, so the
+  rule for its first result is the rule for every result.
 - **The install's options.** The test line under the pointers reads the checkout, and
   `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and
   no test line.

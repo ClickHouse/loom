@@ -209,8 +209,9 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   to a loopback host, or an app scheme (`cursor://…`). The sign-in page names
   the host the authorization goes to.
 - Each refresh re-checks that the account is still active and re-derives its
-  roles, so a released account, or a subject removed from
-  `LOOM_PLATFORM_ADMINS`, does not keep its access by refreshing.
+  roles, so a released account, or a subject that neither
+  `LOOM_PLATFORM_ADMINS` nor the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names
+  any more, does not keep its access by refreshing.
 
 [Security](../architecture/security.md) covers the token model behind this.
 
@@ -313,7 +314,11 @@ What a client gets with and without a plugin is in
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity, and
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
-  row), and reads are labelled with it but not filtered. The run closes on
+  row), and reads are labelled with it but not filtered, the reads that write a
+  read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
+  `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
+  of its own and records the session's run in `metadata.session_run`, so the
+  reads filed under the session's run while it is open are tied to it. The session's run closes on
   `DELETE /mcp`, or when the `mcp_session_run_sweep` worker finds no call of the
   token under it for `LOOM_MCP_SESSION_RUN_IDLE_SECONDS` (default 1800); a
   deployment that runs no background workers anywhere keeps idle runs open. The

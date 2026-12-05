@@ -35,6 +35,7 @@ test("a run's replay opens and has no WCAG A/AA violations", async ({ page }) =>
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("recalled keys")).toBeVisible();
+  await expect(dialog.getByRole("table", { name: "What this run read" })).toBeVisible();
   expect(errors).toEqual([]);
   expect(await violations(page)).toEqual([]);
 });

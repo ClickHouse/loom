@@ -179,7 +179,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     behind another memory, and the `relations` of `memory.set`, `memory.update` and
     `memory.update_by_id` are dropped there, so that write graphs none of the facts it
     names. `memory.get_by_id`'s `omit_high_value` does not hold there either: N-1 answers
-    a `high` row with its value and hash, and audits that read as a sensitive one. N's
+    a `high` row with its value and hash, and audits that read as a sensitive one.
+    `memory.verify`'s `if_match_sha256` does not hold on an N-1 replica, which attests or
+    revokes the row it reads. N's
     conflict resolver does not read the `memory.unsupersede` record of an Undo
     made on an N-1 replica, or before the upgrade: it carries neither the restored hash
     nor the restore version. The restored row then reads as a statement made at the Undo,
@@ -1149,6 +1151,48 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     ([read receipts](read-receipts.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
+
+76. **The session's run on a run row** (`metadata.session_run` on `loom.agent_runs`, no
+    migration): over MCP, N labels `knowledge.get`, `memory.get_by_id`, `memory.for_file`
+    and `procedure.match` with the session's run, and a run that `run.begin` opens there
+    stores that run's id in `metadata.session_run`, a key only N's server writes. N-1
+    labels none of the four, so a call it serves is filed under no run in every ledger it
+    writes. N-1 stores a `metadata.session_run` a client sends as sent, lets
+    `run.complete` overwrite the stored one, and drops the server's on a begin sent again;
+    its truncation marker drops the key. A run opened through an N-1 replica names no
+    session run, and nothing adds one later unless its begin is sent again in an MCP
+    session through N. N reads what N-1 wrote: a `session_run` of another form reads as
+    absent, and one of the session-run form can be a client's, so the value chooses which
+    receipts a run is read by and never whose
+    ([read receipts](read-receipts.md#the-receipt-row)). Both builds make the same id for
+    a session's run, so a session served by both keeps one run. No gate holds the
+    rollout. `tests/unit/test_run_ledger.py` and `tests/unit/test_mcp_session_runs.py`
+    check N's side, and the mixed-version gate does not check this rule.
+
+77. **Worker copies** (`knowledge_source_worker_copies_enabled`, no migration): with the
+    setting on, N registers owner-only `snapshot` and `selected_refresh` worker sources,
+    syncs their copies into the collection's mirror, serves those copies to the owner
+    and queues their retirement on `knowledge.source.remove`, namespace retirement and
+    owner erasure. N-1 registers no such source, its sync worker and mirror reads skip
+    every worker row, its `knowledge.source.live` refuses a non-live registration, and
+    its removal paths queue no worker copy. So the operator turns the setting on only
+    once every replica runs N; it is off by default, so the rollout itself writes no
+    copy. Whatever the setting, N's `knowledge.source.remove` and namespace retirement
+    queue a worker source's copies and write its inactive row with `pending_delete`,
+    since a copy written while the setting was on outlives turning it off. With no copy
+    the entry finds nothing to delete: N clears it, and N-1's retirement worker leaves
+    it pending, since it still counts an inactive worker row as blocking. A rollback to
+    N-1 leaves the copies in the mirror, unserved, and an owner erased or a source
+    removed under N-1 queues none of them: before rolling back, remove every snapshot
+    and selected-refresh worker source with N and let the `knowledge_source_retire`
+    worker drain. A source worker build older than N's names no reason on its `403`, so
+    N never retires a copy on its denial, and an N-1 Loom ignores the reason N's worker
+    adds: a refused resource's copy is kept and its source's copies stop being served
+    after the stale window, until a worker that names the reason answers. A copy
+    answering `unsupported` follows the
+    [lapsing rule](mcp-source-worker-boundary.md#stored-copies-and-refresh) with either
+    worker build. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
+    checks N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
