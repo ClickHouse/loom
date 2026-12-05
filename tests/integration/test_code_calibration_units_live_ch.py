@@ -134,7 +134,8 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
     )
 
     await get_client().connect()
-    units, pool = await CodeRepo().calibration_units(org, ns, "m", documented=10, pool=10)
+    units = await CodeRepo().calibration_units(org, ns, "m", limit=10)
+    pool = await CodeRepo().calibration_pool(org, ns, "m", limit=10)
 
     assert sorted((u["path"], u["context_text"], u["doc"], u["name"]) for u in units) == [
         ("a/merge.py", "merge", "Merge two parts.", "merge_parts"),

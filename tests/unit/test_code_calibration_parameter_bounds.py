@@ -34,7 +34,7 @@ _DOCUMENTED = _MAX_PROBES * 5
 
 
 class _BoundedCH:
-    """ClickHouse's HTTP field limit, and the three reads `calibration_units` makes."""
+    """ClickHouse's HTTP field limit, and the three reads `code.calibrate` makes."""
 
     def __init__(self, documented: int) -> None:
         self.symbols = [
@@ -77,9 +77,9 @@ class _BoundedCH:
 @pytest.mark.asyncio
 async def test_calibration_units_at_the_supported_maximum_fit_one_form_field() -> None:
     ch = _BoundedCH(_DOCUMENTED)
-    units, pool = await CodeRepo(ch).calibration_units(  # type: ignore[arg-type]
-        "org", "ns", "m", documented=_DOCUMENTED, pool=_DOCUMENTED
-    )
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    units = await repo.calibration_units("org", "ns", "m", limit=_DOCUMENTED)
+    pool = await repo.calibration_pool("org", "ns", "m", limit=_DOCUMENTED)
 
     # Every documented symbol was read, in the draw order the merge must preserve.
     text_of = {s: f"{ch.paths[s]} · src/d · symbol {s}" for s, _ in ch.symbols}

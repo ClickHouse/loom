@@ -328,12 +328,9 @@ async def calibrate_embedder(
     scalar settings).
 
     Each corpus arg: None → module-level default corpus; a custom list →
-    per-namespace operator-shipped corpus. The operator corpus carries
-    only similar/distractor pairs, so per-NS probes keep the module
-    question→fact corpus — the question-vs-fact register gap is a
-    property of the embedder, not the domain vocabulary. Ordinary memory
-    paraphrases use document/document vectors. Code calibration explicitly
-    supplies query/document positives for both positive distributions.
+    `code.calibrate`'s probes (the namespace's own or the fixed corpus), which
+    supplies all three and passes its query/document positives as both positive
+    distributions. Ordinary memory paraphrases use document/document vectors.
     """
     from server.embedding.embedder import get_embedder
 

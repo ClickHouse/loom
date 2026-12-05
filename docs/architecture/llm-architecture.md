@@ -197,8 +197,8 @@ it measured on its probe pairs (up to `LOOM_CODE_CALIBRATE_PROBES`, 200 by defau
 the fixed corpus) and keeps the noise floor 0.05 under it; the trigger gates are then
 clamped to that floor. When the distractors' 90th percentile reaches the pairs' 75th,
 no cosine separates a right function from an unrelated one, so the cap is skipped and
-the calibration has no confidence scale. That percentile describes the probe pairs, not
-the namespace: it places no bound on how often search abstains for a function the
+the calibration has no confidence scale. The 10th-percentile cap describes the probe
+pairs, not the namespace: it places no bound on how often search abstains for a function the
 sample did not draw, or for a query whose correct hit never enters the candidate set.
 
 Each search resolves thresholds in three tiers:
@@ -226,7 +226,8 @@ Each search resolves thresholds in three tiers:
   the scalar gates were tuned for), boot logs a warning. You own re-benching.
 - The `recalibration` worker (weekly, `LOOM_RECALIBRATION_ENABLED`, on the leader)
   re-runs the probe, publishes the result as the cluster calibration and warns on a
-  drift of 0.05 or more. Per-namespace calibrations come only from `code.calibrate`.
+  drift of 0.05 or more. Per-namespace calibrations come only from `code.calibrate`,
+  which the `code_calibration` worker also runs (`LOOM_CODE_CALIBRATION_ENABLED`).
 
 **Why.** Deriving thresholds from the model's own distribution makes an embedder swap a
 configuration change. The cost: thresholds are statistical. A namespace corpus whose

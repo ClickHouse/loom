@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from functools import partial
 from typing import Literal
 
 from server.code.api.models_ingest import (
@@ -73,27 +74,40 @@ def _fixture_probes() -> Probes:
 
 async def _namespace_probes(org: str, ns: str) -> Probes:
     """Probes sampled from the namespace's documented functions under the served
-    embedding model. Raises `ValidationError` when the embedder cannot be built: the
-    fixed corpus would need it too."""
-    from server.embedding.embedder import get_embedder
+    embedding model, each text clipped to the model's input limit. Raises
+    `ValidationError` when the embedder cannot be built: the fixed corpus would need it
+    too."""
+    from server.code.app.index.embed_text import clip_for_embedding
+    from server.embedding import count_tokens
+    from server.embedding.embedder import get_embedder, input_token_limit
 
     try:
-        model = str(get_embedder().model_name)
+        embedder = get_embedder()
+        model, limit = str(embedder.model_name), input_token_limit(embedder)
     except Exception as e:  # any build failure means no probe can run
         logger.warning("code.calibrate: embedder unavailable: %s", e)
         raise ValidationError(f"embedder unavailable: {caller_text(e)}") from e
     size = settings.code_calibrate_probes
+    repo = CodeRepo()
     # Most doc comments pass the query filter; five candidates per probe keep a
     # namespace with a few documented strata from running dry.
-    documented, pool = await CodeRepo().calibration_units(
-        org, ns, model, documented=size * 5, pool=size * 5
-    )
-    return sample_probes(
+    documented = await repo.calibration_units(org, ns, model, limit=size * 5)
+    if len(documented) < MIN_NAMESPACE_PROBES:
+        return Probes()  # the fixed corpus is certain: the pool is not read
+    pool = await repo.calibration_pool(org, ns, model, limit=size * 5)
+    probes = sample_probes(
         ns,
         [Unit(r["path"], r["context_text"], r["doc"], r["name"]) for r in documented],
         [Unit(r["path"], r["context_text"]) for r in pool],
         size=size,
     )
+    if limit:
+        # The provider refuses a longer text, which fails the phase; ingest embedded
+        # such a chunk by its head too.
+        clip = partial(clip_for_embedding, count_tokens=count_tokens, max_tokens=limit)
+        probes.positives = [(q, clip(text)) for q, text in probes.positives]
+        probes.distractors = [(q, clip(text)) for q, text in probes.distractors]
+    return probes
 
 
 async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutput:

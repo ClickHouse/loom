@@ -4,9 +4,9 @@ A documented function is a query and its answer that the repository already wrot
 the first paragraph of its doc comment says what the unit does, the way a question
 about it would. `code.calibrate` embeds each such query against its unit (with the
 doc comment taken out, so the answer does not contain the question) and against a
-unit from another part of the namespace as it is indexed, doc comment included, since a
-wrong hit in a search carries its doc comment too. The thresholds then follow the repository's
-own language and vocabulary instead of a fixed corpus.
+unit from another part of the namespace as it is indexed, doc comment included, since
+a wrong hit in a search carries its doc comment too. The thresholds then follow the
+repository's own language and vocabulary instead of a fixed corpus.
 """
 
 from __future__ import annotations
