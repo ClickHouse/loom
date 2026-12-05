@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
+from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.base import GrantRoleStr
@@ -203,6 +204,12 @@ class NamespaceRegisterInput(BaseModel):
     # one that no longer holds gets a suggested correction, from the code's next edit on).
     # No policy writes the memory. None keeps the stored policy.
     code_change_policy: CodeChangePolicy | None = None
+    # Whether the curator's scheduled pass reads this namespace: `off` (a fresh row) or
+    # `findings`, which reports what `curator.status` reports and calls no model. A mode
+    # other than `off` is refused on a person's own namespace (PERSONAL_NAMESPACE) and on
+    # a namespace whose kind is not `memory`. The mode records the choice: a pass also
+    # needs the deployment's own switch. None keeps the stored mode.
+    curator_mode: CuratorMode | None = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -238,6 +245,9 @@ class _NamespaceEntry(BaseModel):
     retention_days: int = 0
     warm_days: int = 0
     visibility: VisibilityStr = "private"
+    # Whether the curator's scheduled pass reads the namespace: the stored word, `off`
+    # for a row that never set one.
+    curator_mode: str = "off"
     created_at: datetime
     updated_at: datetime
 
@@ -312,6 +322,10 @@ class NamespaceGetOutput(BaseModel):
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.
     code_change_policy: CodeChangePolicy | None = None
+    # Whether the curator's scheduled pass reads the namespace: `off` for a row that
+    # never set a mode, else the stored word (`findings`, or a mode a newer build stored,
+    # served as it is).
+    curator_mode: str | None = None
     # Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy);
     # empty when none are registered.
     tag_registry: list[dict[str, Any]] | None = None
