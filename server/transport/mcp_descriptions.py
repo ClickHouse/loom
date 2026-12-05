@@ -944,6 +944,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "List facts on trial (memory.set proposed=true) with the graded runs "
         "that relied on each — passes, fails — and `ready`: `accept` = enough "
         "passes for a person to review, `reject` = at the fail limit. "
+        "`advice` is `ready` with `accept` emptied by a blocker, and "
+        "`advice_reasons` says why: advice, not a decision. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`count_only` only counts."
     ),
@@ -2351,6 +2353,17 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "their validity. Each check has a count and sample keys; `skipped` names checks "
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
+    ),
+    # The connection lists five rows of each kind (`ASSISTANT_FORCED_ARGS`), so the text
+    # offers no limit and sends the reader to each kind's count.
+    "namespace.worklist": (
+        "The live memories of a namespace that wait for a person's decision, read-only, "
+        "by kind (conflicts, then proposals): each kind's `total`, why its rows wait and "
+        "the role that settles them (`settle_role`), then at most five of its rows, the "
+        "most served key first. A kind is listed whole only when its `truncated` is false. "
+        "Items name the row and its key's served reads over `window_days`, never its "
+        "value. `served_recorded: false`: the namespace recorded no served read, so the "
+        "order is by last write; it does not say that nothing was read."
     ),
     "namespace.guide_get": (
         "The namespace's guide: Markdown its writers keep on what it holds, its key layout "
