@@ -279,8 +279,11 @@ async def _payload_for(
     )
     if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
         # A brief stored at an older payload version never settles (`brief:v<n>`):
-        # rebuild it. A rebuild that failed or noted a fallback (an unread diff) is
-        # dropped with its notes, and the stored brief is served.
+        # rebuild it where this host can. A rebuild that failed or noted a fallback (an
+        # unread diff) is dropped with its notes, and the stored brief is served.
+        if not await _can_rebuild(org, ns, is_open=is_open, pr_number=pr_number):
+            degradations.partial("code.review_brief", "stored_brief_served", "no mirror here")
+            return payload, "precomputed"
         try:
             with degradations.scoped():
                 rebuilt, source = await build()
@@ -295,6 +298,16 @@ async def _payload_for(
     if payload is not None:
         return payload, "precomputed"
     return await build()
+
+
+async def _can_rebuild(org: str, ns: str, *, is_open: bool, pr_number: int) -> bool:
+    """Whether this host can build a brief again: its mirror is here, or the open PR's
+    post-image was posted. Without either the build reads no diff and is thrown away."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    if is_open and po.posted(pr_number) is not None:
+        return True
+    return bool(await present_dir(repo_for_namespace(org, ns)))
 
 
 async def _build(

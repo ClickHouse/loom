@@ -73,8 +73,8 @@ from server.memory.domain import code_change
 logger = logging.getLogger(__name__)
 
 # The payload's shape. A stored brief of a lower version does not record its fan-out
-# caps or the reads that raised, so a read builds it again; served as stored, when that
-# build cannot run in full, its verdict cannot settle (`brief_verdict`).
+# caps or the reads that raised, so its verdict cannot settle (`brief_verdict`) and a
+# read builds it again; it is served as stored only when that build cannot run clean.
 PAYLOAD_VERSION = 2
 
 SECTION_ORDER: tuple[str, ...] = (

@@ -610,6 +610,26 @@ async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
         assert "code.review_brief: brief_missing" not in notes
         assert not any(n.startswith("git_mirror") for n in notes)
 
+    # A host without the mirror cannot read the diff: it serves the stored brief and
+    # builds nothing.
+    builds: list[int] = []
+
+    async def _counted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        builds.append(1)
+        raise AssertionError("no build on a host without the mirror")
+
+    async def _no_mirror_here(cfg: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(review_brief_build, "build_for_merge", _counted)
+    monkeypatch.setattr(h, "present_dir", _no_mirror_here)
+    degradations.begin()
+    here = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert here.source == "precomputed" and here.sections == built.sections and builds == []
+    assert any(
+        n.startswith("code.review_brief: stored_brief_served") for n in degradations.current()
+    )
+
 
 # ---- the ledger path is byte-identical to the base brief ---------------------
 
