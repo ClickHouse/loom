@@ -215,6 +215,22 @@ async def _append_turn(
         tokens=input.tokens,
         ts=msg_ts,
     )
+
+    async def _insert_message() -> None:
+        with traced("ch.insert.conversation", role=input.role):
+            await conversation_repo.append(msg_row, once_per_identity=once_per_identity)
+        if once_per_identity:
+            with traced("ch.query.conversation_message_exists"):
+                landed = await conversation_repo.message_exists(
+                    input.org, input.namespace, input.agent, input.thread_id, msg_id
+                )
+            if not landed:
+                # The deduplication window still holds a block of this turn whose
+                # rows were since erased, and dropped this one.
+                note_budget_shape("rewrite")
+                with traced("ch.insert.conversation", role=input.role):
+                    await conversation_repo.append(msg_row, once_per_identity=False)
+
     # Only user/assistant turns are embedded for recall. System/tool messages
     # stay in the transcript (loom.conversations) but are NOT indexed — they're
     # scaffolding (tool output, system reminders) that pollutes
@@ -224,13 +240,8 @@ async def _append_turn(
     if input.role not in ("user", "assistant") or await asyncio.to_thread(
         reads_high, input.content
     ):
-        with traced("ch.insert.conversation", role=input.role):
-            await conversation_repo.append(msg_row, once_per_identity=once_per_identity)
+        await _insert_message()
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
-
-    async def _insert_message() -> None:
-        with traced("ch.insert.conversation", role=input.role):
-            await conversation_repo.append(msg_row, once_per_identity=once_per_identity)
 
     # The message insert and the embed are independent, so they run concurrently: run
     # sequentially the ~66 ms insert would sit in front of a ~210 ms embed. The embedding

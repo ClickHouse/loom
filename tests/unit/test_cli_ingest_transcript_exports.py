@@ -304,20 +304,28 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
 
     written_rows: list[Any] = []
 
+    stored_ids: set[tuple[str, str]] = set()
+    drop_once_ids: set[str] = {"m-dropped"}
+
     async def enabled(org: str, ns: str, **k: Any) -> bool:
         return True
 
-    async def not_exists(*a: Any, **k: Any) -> bool:
-        return False
+    async def fake_exists(
+        org: str, ns: str, agent: str, thread_id: str, msg_id: str, **k: Any
+    ) -> bool:
+        return (thread_id, msg_id) in stored_ids
 
-    async def fake_append(msg: Any, **k: Any) -> None:
-        written_rows.append(msg)
+    async def fake_append(msg: Any, *, once_per_identity: bool = False, **k: Any) -> None:
+        if once_per_identity and msg.msg_id in drop_once_ids:
+            return
+        stored_ids.add((msg.thread_id, msg.msg_id))
+        written_rows.append((msg, once_per_identity))
 
     async def fake_retention(org: str, ns: str) -> int:
         return 30
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
-    monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
 
@@ -339,8 +347,28 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
     assert out_ok.stored is True
     assert out_ok.ts == recent.replace(tzinfo=None)
     assert len(written_rows) == 1
-    assert written_rows[0].ts == recent.replace(tzinfo=None)
-    assert json.loads(written_rows[0].metadata)["source_class"] == "imported"
+    assert written_rows[0][0].ts == recent.replace(tzinfo=None)
+    assert written_rows[0][1] is True
+    assert json.loads(written_rows[0][0].metadata)["source_class"] == "imported"
+
+    # Stale dedup window drop on once_per_identity=True falls back to once_per_identity=False.
+    out_fb = await h.handle_conversation_import(
+        ConversationImportInput(
+            org="dev",
+            namespace="x",
+            agent="ingest-cli",
+            thread_id="claude-conv-1",
+            msg_id="m-dropped",
+            role="system",
+            content="reimported after erasure",
+            ts=recent,
+            source_class="imported",
+        )
+    )
+    assert out_fb.stored is True
+    assert len(written_rows) == 2
+    assert written_rows[1][0].msg_id == "m-dropped"
+    assert written_rows[1][1] is False
 
     expired = datetime.now(UTC) - timedelta(days=60)
     out_old = await h.handle_conversation_import(
@@ -358,7 +386,7 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
     )
     assert out_old.stored is False
     assert out_old.reason == "deleted"
-    assert len(written_rows) == 1
+    assert len(written_rows) == 2
 
 
 def test_noninteractive_import_requires_select_or_filter(
