@@ -401,31 +401,40 @@ with the `stored` purpose), with the owner as requester: before a copy request a
 its reply, and for an access check also just before it is sent. A resource with no copy,
 or a selected-refresh one whose interval has passed, is read through the worker's live
 path; a reply with the stored digest writes nothing. A process's turns run one after
-another, so it has at most one copy in flight, in a channel share of one request per
-worker that Loom's live reads never wait on. That share guards only Loom's own channel
-slots: on the worker, a copy and a live read take the same `read_limits.concurrent` and
-`concurrent_per_org` slots, so on a small worker a copy in flight can make a live read
-answer `overloaded`. Every other copy whose access was last confirmed more than half of
+another, and a turn sends up to `knowledge_source_worker_copy_concurrency` requests at
+once (default 2), copies and checks together, in channel shares of that many requests
+per worker that Loom's live reads never wait on. Once a request ends the turn, no new
+one starts; those in flight finish and their answers apply, and a turn that ended on a
+refusal retires nothing, an upstream denial answered beside it included. Those shares
+guard only Loom's own channel slots: on the worker, a copy, a check and a live read take
+the same `read_limits.concurrent` and `concurrent_per_org` slots, so a worker needs
+`concurrent_per_org` of at least the setting plus room for the org's live reads. Below
+that, a turn's requests or a live read answer `overloaded`, which ends the turn. Every
+other copy whose access was last confirmed more than half of
 `knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
 returns the digest only. Resources without a copy go first, then the stored copies by
-oldest confirmation. Copies count against the pass's mirror document bound; checks count
-against its time alone, so a worker source's turn still starts once other mirrored
-sources have used up the bound, and only its due copies wait for a pass with room. A
-copy's address is fixed by its source ID and its resource, and a registration's
+oldest confirmation, in that order of starting. Copies count against the pass's mirror
+document bound, each taking its place before it is sent and giving it back when no
+document arrives, so the copies in flight never spend more than the bound has left;
+checks count against its time alone, so a worker source's turn still starts once other
+mirrored sources have used up the bound, and only its due copies wait for a pass with
+room. A copy's address is fixed by its source ID and its resource, and a registration's
 selection never changes, so every stored copy belongs to a selected resource.
 
-Capacity: a process sends its copies and checks one at a time, within the mirrored phase
-of each `knowledge_source_sync` pass, which native mirrored sources share. Every stored
-copy needs a check every half of `knowledge_source_acl_stale_seconds`, so the copies one
-deployment keeps served are bounded by the mirrored phase time in that window divided by
-one check's time (Loom's authority reads and the worker's upstream session). Past that
-bound the oldest listings lapse and those copies stop being served, which fails closed;
-a turn the bound cuts reads `pass bound reached`, and a source the phase does not reach
-keeps its last state. A `selected_refresh` copy is read again at most once a pass and
-spends the mirror document bound even when its digest is unchanged, so
-`interval_seconds` is the least time between copies, not a schedule. This feature is
-experimental and off by default. A dispatched workflow measures the bound on one hosted
-runner ([source worker copy
+Capacity: a process sends up to `knowledge_source_worker_copy_concurrency` copies and
+checks at once, within the mirrored phase of each `knowledge_source_sync` pass, which
+native mirrored sources share. Every stored copy needs a check every half of
+`knowledge_source_acl_stale_seconds`, so the copies one deployment keeps served are
+bounded by the mirrored phase time in that window, times the setting, divided by one
+check's time (Loom's authority reads and the worker's upstream session). Raising the
+setting raises the bound until the worker's own read slots or its upstream become the
+limit; it stays a bound. Past that bound the oldest listings lapse and those copies stop
+being served, which fails closed; a turn the bound cuts reads `pass bound reached`, and
+a source the phase does not reach keeps its last state. A `selected_refresh` copy is
+read again at most once a pass and spends the mirror document bound even when its digest
+is unchanged, so `interval_seconds` is the least time between copies, not a schedule.
+This feature is experimental and off by default. A dispatched workflow measures the
+bound on one hosted runner ([source worker copy
 capacity](../benchmarks/running.md#source-worker-copy-capacity)).
 
 Of the worker's answers, only its report that the upstream refused the account retires a

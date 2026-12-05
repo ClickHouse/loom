@@ -7,17 +7,20 @@ or a `selected_refresh` one whose interval has passed, is read through the worke
 owner and written with an access list naming the owner alone; an unchanged digest writes
 nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds` has its
 access checked (a digest, no content). Resources without a copy go first, then the stored
-copies by oldest confirmation. Only copies spend the pass's document bound.
+copies by oldest confirmation, up to `knowledge_source_worker_copy_concurrency` requests in
+flight at once. Only copies spend the pass's document bound, each reserving its place before
+it is sent.
 
 A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
 retires that resource's copy, once the registration and the owner's authority are read
-again and still hold; any other denial (a grant the worker refused, Loom's own check, a
-reply that failed validation) ends the turn with every copy kept. A `timeout` or
-`unsupported` answer keeps that resource's copy and the turn goes on. A timeout never
-retires a copy; a copy answering `unsupported` as its confirmation would lapse before the
-next pass is retired when another copy was confirmed after its own check fell due and the
-owner's authority, read again, still holds, so the others stay vouched for. Any other
-refusal keeps every copy, ends the turn and records no listing; a stored copy whose request
+again and still hold and no request in flight beside it has ended the turn; any other
+denial (a grant the worker refused, Loom's own check, a reply that failed validation) ends
+the turn with every copy kept. A `timeout` or `unsupported` answer keeps that resource's
+copy and the turn goes on. A timeout never retires a copy; a copy answering `unsupported`
+as its confirmation would lapse before the next pass is retired when another copy was
+confirmed after its own check fell due and the owner's authority, read again, still holds,
+so the others stay vouched for. Any other refusal keeps every copy, ends the turn (no new
+request starts; those in flight finish) and records no listing; a stored copy whose request
 keeps ending turns keeps every copy of the source unserved until it answers or the source
 is removed, which fails closed. A resource left without a copy is tried again after a wait:
 its refresh interval or, for a snapshot, half the stale window after the upstream's denial
@@ -36,6 +39,7 @@ reads `owner_inactive`, as for a connected source whose owner left."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import functools
 from datetime import UTC, datetime, timedelta
@@ -293,6 +297,19 @@ class _Turn:
             return await channel.copy(scope, require_current=current.resolve)
         return await channel.check_access(scope, require_current=current.resolve)
 
+    async def _ask(self, item: ResourceIdentity, *, content: bool) -> WorkerReading | WorkerAccess:
+        """`_exchange`, with a copy's place in the document bound reserved before it is sent,
+        so the copies in flight at once never spend more than the bound has left, and given
+        back when no document arrives."""
+        if not content:
+            return await self._exchange(item, content=False)
+        self.run.left -= 1
+        try:
+            return await self._exchange(item, content=True)
+        except BaseException:
+            self.run.left += 1
+            raise
+
     async def _write(self, copy: _Copy, reading: WorkerReading) -> None:
         src, document = self.src, reading.document
         if copy.stored and copy.entry.get("sha") == reading.content_sha256:
@@ -348,11 +365,10 @@ class _Turn:
                 return True
         asked = datetime.now(UTC)
         try:
-            answer = await self._exchange(copy.item, content=content)
+            answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
             return await self._refused(copy, refusal, asked)
         if isinstance(answer, WorkerReading):
-            self.run.left -= 1
             await self._write(copy, answer)
             if copy.stored:
                 copy.entry["copied_at"] = asked.isoformat()
@@ -406,6 +422,10 @@ class _Turn:
                 if not copy.stored:
                     self._retry_later(copy, asked, resource_word=False)
                 result.fail("denied", "denied")
+                return False
+            if copy.stored and result.status != "ok":
+                # A request in flight beside it already ended the turn, which retires
+                # nothing: the copy stays unconfirmed and the next turn asks again.
                 return False
             if copy.stored and await sync.retire(self.src, copy.uri):
                 result.removed += 1
@@ -511,19 +531,81 @@ async def _sync_copies(
     await _vouch(src, directory, copies, run, result)
 
 
+class _Visits:
+    """The turn's worker requests in flight, at most `limit` at once."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.running: set[asyncio.Task[bool]] = set()
+        self.going = True  # False once a request ended the turn
+        self.error: BaseException | None = None  # the first a request raised
+
+    async def settle(self, until: int) -> None:
+        """Take the outcome of every finished request, waiting until at most `until` are
+        still in flight."""
+        while True:
+            for task in [t for t in self.running if t.done()]:
+                self.running.discard(task)
+                if task.cancelled():
+                    continue
+                if (error := task.exception()) is not None:
+                    self.error = self.error or error
+                elif not task.result():
+                    self.going = False
+            if len(self.running) <= until:
+                return
+            await asyncio.wait(self.running, return_when=asyncio.FIRST_COMPLETED)
+
+    async def cancel(self) -> None:
+        """Cancel every request in flight and wait until each has stopped."""
+        for task in self.running:
+            task.cancel()
+        if self.running:
+            await asyncio.wait(self.running)
+        self.running.clear()
+
+    async def finish(self) -> None:
+        """Let the requests still in flight after an error finish, or cancel them when the
+        wait is cancelled, so none outlives the turn."""
+        try:
+            await self.settle(0)
+        except asyncio.CancelledError:
+            await self.cancel()
+            raise
+
+
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
+    """Visit the due resources, `knowledge_source_worker_copy_concurrency` at once. Once a
+    request ends the turn, raises, or the pass is out of time, no new one starts; those in
+    flight finish and their answers apply before the turn goes on or the error is raised."""
+    visits = _Visits(settings.knowledge_source_worker_copy_concurrency)
+    try:
+        await _start_due(work, due, now, visits)
+        await visits.settle(0)
+    except asyncio.CancelledError:
+        await visits.cancel()
+        raise
+    finally:
+        await visits.finish()
+    if visits.error is not None:
+        raise visits.error
+
+
+async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: _Visits) -> None:
     # Every resource without a copy first, then the stored copies by oldest confirmation,
     # so a turn the bound cuts leaves the newest confirmations for later.
     due.sort(key=lambda c: (c.stored, str(c.entry.get("verified_at") or "")))
     result = work.result
     for copy in due:
+        await visits.settle(visits.limit - 1)
+        if not visits.going or visits.error is not None:
+            return
         if work.run.budget.exhausted():
             result.mark(sync.TurnMark.PASS_BOUND)
             return
         pass_context.check_stop()
         result.documents_seen += 1
-        if not await work.visit(copy, now):
-            return
+        visits.running.add(asyncio.create_task(work.visit(copy, now)))
 
 
 def _keep(result: sync.TurnResult, copies: list[_Copy]) -> None:

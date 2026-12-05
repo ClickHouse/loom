@@ -30,12 +30,10 @@ _MAX_ENROLLMENT_BODY = 8192 + 64
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
 # Access checks have slots apart from live reads, so neither refuses the other here: one
-# selection proof reserves its share for its whole run, and stored-copy checks have theirs.
+# selection proof reserves its share for its whole run. A process's sync turns run one after
+# another, each with at most `copy_slots` worker requests in flight, so stored-copy checks
+# and copies each have that many slots of their own and never take a live read's.
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
-_STORED_CHECK_SLOTS = SELECTION_PARALLELISM  # not a setting: a share proofs never take
-# The sync's turns and their resources run one after another, so a process has at most one
-# copy in flight; its own share keeps it from taking a live read's channel slot.
-_COPY_SLOTS = 1  # not a setting: the one copy a process's sequential sync turns send
 # The request slots each share holds on one channel.
 type _Share = Literal["live", "proof", "stored", "copy", "enroll"]
 # not a setting: the fixed check-access answer (ids, a digest, a time), with margin
@@ -253,6 +251,7 @@ class WorkerReadChannel:
         grant_seconds: int,
         max_response_bytes: int,
         max_inflight: int = 8,
+        copy_slots: int = 1,
         tls: ssl.SSLContext | None = None,
         _transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -277,8 +276,8 @@ class WorkerReadChannel:
         self._slots: dict[_Share, int] = {
             "live": max_inflight,
             "proof": _PROOF_SLOTS,
-            "stored": _STORED_CHECK_SLOTS,
-            "copy": _COPY_SLOTS,
+            "stored": copy_slots,
+            "copy": copy_slots,
             "enroll": _ENROLLMENT_CAPACITY,
         }
         self._busy: dict[_Share, int] = dict.fromkeys(self._slots, 0)
@@ -290,13 +289,7 @@ class WorkerReadChannel:
             timeout=grant_seconds,
             verify=tls or True,
             limits=httpx.Limits(
-                max_connections=(
-                    max_inflight
-                    + _PROOF_SLOTS
-                    + _STORED_CHECK_SLOTS
-                    + _COPY_SLOTS
-                    + _ENROLLMENT_CAPACITY
-                ),
+                max_connections=sum(self._slots.values()),
                 max_keepalive_connections=max_inflight,
             ),
         )

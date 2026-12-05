@@ -2628,6 +2628,10 @@ class KnowledgeSettings(BaseModel):
     # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy
     # in the collection's mirror. Turn it on only once every replica runs a build that has it.
     knowledge_source_worker_copies_enabled: bool = False
+    # Worker requests (copies and access checks) one process's copy turn sends at once; 1
+    # sends them one at a time. Each worker's `read_limits.concurrent_per_org` needs this
+    # much room beside the org's live reads, or the turn answers `overloaded`.
+    knowledge_source_worker_copy_concurrency: int = Field(default=2, ge=1, le=16)
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
