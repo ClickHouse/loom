@@ -127,11 +127,12 @@ refused. An email is granted at once only when it is verified for an account; an
 email gets an [invitation](namespaces-and-sharing.md#membership-and-grants). The add
 shows its link to copy, and the server emails it when it sends mail. The members dialog
 and a repository's Access tab list it under **Invited**, with who made it and **Cancel**,
-until it is accepted. Where sign-in is single sign-on only, the email is granted instead
-and reaches that person at their first sign-in. Whoever opens the link signed in accepts
-it on Namespaces in your org, which then switches to the namespace; a collection opens in
-the Library. With sign-in on, **Settings** › **Tokens** links to Namespaces in your org
-for giving a person access: a token is for a tool, agent or script.
+while it still admits someone: until it is accepted, cancelled or expired, or its maker no
+longer administers the namespace. Where sign-in is single sign-on only, the email is
+granted instead and reaches that person at their first sign-in. Whoever opens the link
+signed in accepts it on Namespaces in your org, which then switches to the namespace; a
+collection opens in the Library. With sign-in on, **Settings** › **Tokens** links to
+Namespaces in your org for giving a person access: a token is for a tool, agent or script.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its

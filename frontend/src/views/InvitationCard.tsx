@@ -44,10 +44,11 @@ export function InvitationCard() {
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
   const navigate = useStore((s) => s.navigate);
-  // A link pasted into a tab already on this page changes only the fragment.
+  // A link pasted into a tab already on this page changes only the fragment. Only a link
+  // the address carries now: one Not now set aside stays aside.
   useEffect(() => {
     const opened = () => {
-      const next = stashed();
+      const next = takeInviteLink();
       if (!next) return;
       setLink(next);
       setRefused(false);
@@ -86,6 +87,8 @@ export function InvitationCard() {
         setRefused(true);
       }
       setError(humanizeError(e));
+    } finally {
+      // The card stays mounted after an accept, and the next pasted link reuses it.
       setBusy(false);
     }
   };

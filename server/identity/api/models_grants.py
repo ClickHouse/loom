@@ -217,8 +217,9 @@ class GrantsInviteInput(BaseModel):
 
     org: str
     namespace: str
-    # The person to give `role`: a login handle, or an email, which is granted at once
-    # only when it is verified for an account and otherwise gets an invitation link.
+    # The person to give `role`: a login handle, granted at once when an account or a live
+    # grant holds it and refused otherwise, or an email, granted at once when it is verified
+    # for an account or sign-in is single sign-on only, and otherwise sent an invitation link.
     to: str = Field(min_length=1, max_length=320)
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`.
     role: GrantRoleStr

@@ -734,12 +734,10 @@ async def test_only_a_person_of_the_org_accepts(
 
 
 @pytest.mark.asyncio
-async def test_no_mail_settings_send_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[Any] = []
     monkeypatch.setattr(invite_mail, "_send", sent.append)
-    monkeypatch.setattr(settings, "smtp_url", "")
     args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
-    assert await invite_mail.send_invite("m@example.com", **args) is False
     monkeypatch.setattr(settings, "smtp_url", "smtp://mail.example.com")
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")

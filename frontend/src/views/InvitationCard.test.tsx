@@ -82,18 +82,15 @@ describe("InvitationCard", () => {
     useStore.setState({ navigate: real });
   });
 
-  it("says why a spent link is refused and offers only Close", async () => {
-    vi.mocked(acceptInvite).mockRejectedValue(
-      new ApiError({
-        status: 404,
-        code: "RESOURCE_NOT_FOUND",
-        message: "this invitation link is used, cancelled or expired: ask for a new one",
-      }),
-    );
+  it.each([
+    [404, "RESOURCE_NOT_FOUND", "this invitation link is used, cancelled or expired: ask for a new one"],
+    [422, "VALIDATION_FAILED", "an invitation is accepted by a person, signed in as themselves"],
+  ])("says why a refused link is refused and offers only Close (%i %s)", async (status, code, message) => {
+    vi.mocked(acceptInvite).mockRejectedValue(new ApiError({ status, code, message }));
     const user = userEvent.setup();
     opened();
     await user.click(screen.getByRole("button", { name: "Accept invitation" }));
-    expect(await screen.findByText(/used, cancelled or expired/)).toBeInTheDocument();
+    expect(await screen.findByText(message, { exact: false })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
     expect(useStore.getState().identity?.namespace).toBe("home");
@@ -119,6 +116,38 @@ describe("InvitationCard", () => {
     });
     try {
       expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("offers Accept for a link pasted after one was accepted", async () => {
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer" });
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    history.replaceState(null, "", "/spaces#invite=other&org=dev&namespace=ops");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("leaves a link set aside by Not now aside when the fragment changes", async () => {
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    history.replaceState(null, "", "/spaces#token=x");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
     } finally {
       history.replaceState(null, "", "/");
     }

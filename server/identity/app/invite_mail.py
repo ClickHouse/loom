@@ -65,9 +65,8 @@ def _send(msg: EmailMessage) -> None:
 async def send_invite(
     to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
 ) -> bool:
-    """Email the link to `to`; True when the mail server took it."""
-    if not (to and can_send()):
-        return False
+    """Email the link to `to`, which the caller has checked may be mailed; True when the
+    mail server took it."""
     try:
         # Inside: the email library refuses a header with a line break in it.
         msg = _message(
