@@ -5,7 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -699,7 +699,7 @@ async def pending_heads_by_keys(
 async def whole_rows(
     org: str,
     namespace: str,
-    heads: Sequence[Mapping[str, Any]],
+    heads: Sequence[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
 ) -> dict[str, MemoryRow]:
@@ -709,7 +709,7 @@ async def whole_rows(
     again."""
     if not heads:
         return {}
-    if all("value" in h for h in heads):
+    if all(_is_full_row(h) for h in heads):
         return {str(h["memory_id"]): _hydrate(dict(h)) for h in heads}
     ch = ch or _default_client()
     fetched = await ch.query_all(

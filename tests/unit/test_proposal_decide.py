@@ -252,6 +252,46 @@ async def test_a_shared_key_is_decided_for_the_row_the_hash_names(bench: _Bench)
 
 
 @needs_clickhouse
+async def test_a_shared_key_names_its_row_by_the_listed_hash(bench: _Bench) -> None:
+    """Among several pending rows of a key only a stored hash names one, and an
+    acceptance compares the hash of the served value. Fails when a row whose two hashes
+    differ is accepted beside a pending sibling, is not rejected with its listed hash, or
+    is not accepted once it is the key's only pending row."""
+    written = {"window": "tuesday", "owner": None}
+    listed, whole = sha256_value(written), sha256_value({"window": "tuesday"})
+    await bench.seed(
+        _row(1, "kept", written, user="u1"),
+        _row(2, "kept", "a sibling", user="u2", version=2),
+        _row(3, "dropped", written, user="u1"),
+        _row(4, "dropped", "a sibling", user="u2", version=2),
+    )
+    for decision, sent, judged in (
+        ("accept", whole, ""),
+        ("accept", listed, _id(1)),
+        ("reject", whole, ""),
+    ):
+        [out] = await bench.decide(decision, {"kept": sent})
+        assert (out.decided, out.status, out.code, out.memory_id) == (
+            False,
+            "proposed",
+            "changed",
+            judged,
+        )
+    [out] = await bench.decide("reject", {"dropped": listed})
+    assert (out.decided, out.status, out.memory_id) == (True, "rejected", _id(3))
+    [out] = await bench.decide("reject", {"kept": sha256_value("a sibling")})
+    assert (out.decided, out.memory_id) == (True, _id(2))
+    [out] = await bench.decide("accept", {"kept": whole})
+    assert (out.decided, out.status, out.memory_id) == (True, "active", _id(1))
+    assert {row: status for row, (status, _) in (await bench.table()).items()} == {
+        ("kept", _id(1)): "active",
+        ("kept", _id(2)): "rejected",
+        ("dropped", _id(3)): "rejected",
+        ("dropped", _id(4)): "proposed",
+    }
+
+
+@needs_clickhouse
 async def test_two_pending_rows_with_one_text_are_ambiguous(bench: _Bench) -> None:
     """Fails when a hash that two pending rows of the key hold decides either of them."""
     await bench.seed(

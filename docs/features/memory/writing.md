@@ -423,12 +423,12 @@ Learnings have a review of their own:
 A decision is three calls: list the proposals, read each chosen text whole, decide with
 the hashes of those reads. Every surface reaches the same three operations.
 
-| Step                       | HTTP                              | CLI                                  | Python                           | TypeScript                     | MCP                           |
-| -------------------------- | --------------------------------- | ------------------------------------ | -------------------------------- | ------------------------------ | ----------------------------- |
-| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       |
-| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`       | `loom.memory.getById()`        | `loom_memory_get_by_id`       |
-| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` |
-| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                 | `out.results`                  | `results` in the tool result  |
+| Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           |
+| -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- |
+| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       |
+| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       |
+| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` |
+| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  |
 
 An acceptance sends the hash of the full read (`memory.get_by_id`), because the reviewer
 read the whole text. A rejection sends that hash or the one `memory.proposals` listed
@@ -436,10 +436,13 @@ beside the preview; a `high` row lists none, so it is rejected with the hash of 
 read. Build `memory_keys` and `approved_sha256` from the keys the reviewer chose, never
 from every row the list answered. A call decides one pending row per key: when several
 identities hold pending proposals under one key, the hash names the row, and a hash that
-two of them share decides neither. A call whose keys hold more pending proposals than
-`memory_proposals_scan_cap` is refused with a 422 and decides nothing: send fewer keys.
-The owner's automatic policy names no text, so it rejects a key only while one pending
-proposal holds it.
+two of them share decides neither. Among several pending proposals of one key a row is
+named by the hash `memory.proposals` lists, so a value whose listed and full-read hashes
+differ, such as an object with a null field, is rejected with the listed hash, answers
+`changed` to an acceptance, and is accepted once it is the key's only pending proposal.
+A call whose keys hold more pending proposals than `memory_proposals_scan_cap` is refused
+with a 422 and decides nothing: send fewer keys. The owner's automatic policy names no
+text, so it rejects a key only while one pending proposal holds it.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
@@ -488,14 +491,14 @@ from loom import Agent
 chosen = ["deploy_window", "standup_time"]
 
 async with Agent(org="acme", namespace="platform-team", agent="review") as agent:
-    listed = await agent.memory.proposals(memory_keys=chosen)
+    listed = await agent.client.memory.proposals(memory_keys=chosen)
     read = {}
     for proposal in listed["proposals"]:
         if proposal["memory_key"] in chosen:
             row = await agent.memory.get_by_id(memory_id=proposal["memory_id"])
             print(proposal["memory_key"], proposal["actor"], row["value"])  # the reviewer reads it
             read[proposal["memory_key"]] = row["content_sha256"]
-    out = await agent.memory.proposal_decide(
+    out = await agent.client.memory.proposal_decide(
         memory_keys=list(read), decision="accept", approved_sha256=read
     )
     for result in out["results"]:
@@ -510,10 +513,10 @@ const chosen = ["deploy_window", "standup_time"];
 
 const listed = await loom.memory.proposals({ org, namespace, memory_keys: chosen });
 const read: Record<string, string> = {};
-for (const proposal of listed.proposals.filter((p) => chosen.includes(p.memory_key))) {
+for (const proposal of (listed.proposals ?? []).filter((p) => chosen.includes(p.memory_key))) {
   const row = await loom.memory.getById({ org, memory_id: proposal.memory_id });
   console.log(proposal.memory_key, proposal.actor, row.value); // the reviewer reads it
-  read[proposal.memory_key] = row.content_sha256;
+  if (row.content_sha256) read[proposal.memory_key] = row.content_sha256;
 }
 const out = await loom.memory.proposalDecide({
   org,
@@ -522,7 +525,9 @@ const out = await loom.memory.proposalDecide({
   decision: "accept",
   approved_sha256: read,
 });
-for (const result of out.results) console.log(result.memory_key, result.code || result.status);
+for (const result of out.results ?? []) {
+  console.log(result.memory_key, result.code || result.status);
+}
 ```
 
 Each result carries `decided`, the row's `status` after the call, the `memory_id` of the

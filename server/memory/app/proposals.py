@@ -325,8 +325,6 @@ def _refusal(row: Any, decision: Decision, reviewers: set[str], sent: str | None
     from server.core.hashing import hash_text, served_content_sha256, sha256_value
     from server.memory.domain.trust import is_valid_actor, subject_of
 
-    if sent == "":
-        return triage.HASH_REQUIRED
     if decision == "accept":
         proposer = str(row.actor or "")
         if not is_valid_actor(proposer):

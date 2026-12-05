@@ -130,7 +130,13 @@ async def test_proposal_counts_follow_the_queue(space: _Namespace) -> None:
 
     decided = await space.call(
         "memory.proposal_decide",
-        {"decision": "reject", "memory_keys": ["lesson-b"], "reason": "restates lesson-a"},
+        {
+            "decision": "reject",
+            "memory_keys": ["lesson-b"],
+            # A rejection names the text it rejects: `filed` is the write of lesson-b.
+            "approved_sha256": {"lesson-b": filed["content_sha256"]},
+            "reason": "restates lesson-a",
+        },
     )
     assert decided["decided"] == 1, decided
 
