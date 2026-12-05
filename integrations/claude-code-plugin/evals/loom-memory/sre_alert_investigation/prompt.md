@@ -1,5 +1,6 @@
 ---
 name: sre_alert_investigation
+tags: [loom-memory]
 max_turns: 40
 allowed_tools: [Read, Skill]
 ---
