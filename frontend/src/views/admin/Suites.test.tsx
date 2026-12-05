@@ -5,6 +5,7 @@ import { ApiError, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import { getSuite, listSuites, publishSuite, retireSuite, type SuiteDetail, type SuiteHead } from "../../api/suites";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
+import { openMemoriesSearching } from "../../lib/memoriesSearch";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { readPlace, restorePlace } from "../../lib/place";
 import { useStore } from "../../lib/state";
@@ -1019,6 +1020,13 @@ describe("Suites", () => {
     expect(useStore.getState().pendingDocSourceUri).toBeNull();
     expect(useStore.getState().view).toBe("admin:suites");
     expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+
+    // The search an assistant card opens Memories with: a later visit must not apply it.
+    act(() => openMemoriesSearching("agent:billing-bot", () => useStore.getState().navigate("memories")));
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useStore.getState().pendingMemoriesSearch).toBeUndefined();
+    expect(useStore.getState().view).toBe("admin:suites");
 
     act(() => useStore.getState().openDocument("s3://bucket/a.pdf"));
     await user.click(within(await leaveDialog()).getByRole("button", { name: "Discard" }));
