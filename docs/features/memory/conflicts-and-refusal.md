@@ -482,5 +482,5 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 - **A pattern matches values, not keys**, and a substring pattern is case-sensitive. On
   `memory.set`, `memory.update` and the bulk and extraction paths it reads the value's
   stored JSON text, so a non-ASCII character, a quote or a line break in the value is
-  matched by its escape there. An observation's narrative and a decision's fields are
-  matched as plain text ([the blacklist](#refusal-the-blacklist)).
+  matched by its escape there. An observation's string tool fields and a decision's
+  fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).
