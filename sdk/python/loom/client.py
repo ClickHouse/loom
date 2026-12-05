@@ -1785,6 +1785,33 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_register", body, **options),
         )
 
+    async def suites_get(
+        self, body: _ops.KnowledgeSuitesGetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesGetOutput:
+        """`knowledge.suites.get`."""
+        return cast(
+            "_ops.KnowledgeSuitesGetOutput",
+            await self._agent.call("knowledge.suites.get", body, **options),
+        )
+
+    async def suites_list(
+        self, body: _ops.KnowledgeSuitesListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesListOutput:
+        """`knowledge.suites.list`."""
+        return cast(
+            "_ops.KnowledgeSuitesListOutput",
+            await self._agent.call("knowledge.suites.list", body, **options),
+        )
+
+    async def suites_publish(
+        self, body: _ops.KnowledgeSuitesPublishBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesPublishOutput:
+        """`knowledge.suites.publish`."""
+        return cast(
+            "_ops.KnowledgeSuitesPublishOutput",
+            await self._agent.call("knowledge.suites.publish", body, **options),
+        )
+
     async def synthesize(
         self, body: _ops.KnowledgeSynthesizeBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSynthesizeOutput:

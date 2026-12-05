@@ -1424,6 +1424,13 @@ async def recent_run_heads(
     )
 
 
+async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Which of the `(namespace, run_id)` pairs the run ledger still holds, for a reader
+    outside the ledger that names runs. It authorizes nothing: the caller decides which
+    namespaces its reader may see."""
+    return await runs_store.existing_run_ids(get_client(), org, sorted(pairs))
+
+
 # ---------------------------------------------------------------- curator passes
 
 

@@ -181,7 +181,8 @@ def test_the_journal_files() -> None:
         "123_namespace_curator_mode.sql",
         "124_knowledge_source_worker_subject.sql",
         "128_skills.sql",
-        "129_namespace_invites.sql",
+        "130_knowledge_suites.sql",
+        "131_namespace_invites.sql",
     ]
 
 
