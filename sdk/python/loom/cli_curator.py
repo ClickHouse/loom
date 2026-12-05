@@ -4,7 +4,8 @@
   loom curator status --namespace support --json
 
 Prints one line per section and one per finding: why the fact is listed, its key and
-the operation that fixes it. No fact's value is printed. `--json` prints the
+the operation that fixes it. The primer line gives the tokens the guide and the pinned
+facts spend of their startup budgets. No fact's value is printed. `--json` prints the
 operation's answer, which holds each write's arguments. The caller is a namespace admin.
 """
 
@@ -15,7 +16,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-_FINDINGS = ("flagged", "stale")
+# The sections in the order they are printed; `proposals` and `primer` are counts, the
+# others list findings.
+_SECTIONS = ("proposals", "flagged", "stale", "primer", "pin", "unpin")
 
 
 def add_parser(sub: Any) -> None:
@@ -28,7 +31,7 @@ def add_parser(sub: Any) -> None:
     actions = p.add_subparsers(dest="action", required=True)
     status = actions.add_parser(
         "status",
-        help="the proposal queue and the facts that need a second look",
+        help="the proposal queue, the facts that need a second look and the startup budget",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -71,8 +74,6 @@ def _line(text: object) -> str:
 
 
 def _proposals(section: Mapping[str, Any]) -> list[str]:
-    if section.get("unavailable"):
-        return [f"proposals: not computed ({_line(section['unavailable'])})"]
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
         f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed and "
@@ -93,18 +94,32 @@ def _finding(item: Mapping[str, Any]) -> str:
     )
 
 
+def _primer(section: Mapping[str, Any]) -> list[str]:
+    over = "; over budget" if section.get("over") else ""
+    return [
+        f"primer: guide {section.get('guide_tokens', 0)} of "
+        f"{section.get('guide_budget_tokens', 0)} tokens; {section.get('pinned', 0)} pinned, "
+        f"{section.get('pinned_tokens', 0)} of {section.get('pinned_budget_tokens', 0)} "
+        f"tokens{over}"
+    ]
+
+
+_COUNTS = {"proposals": _proposals, "primer": _primer}
+
+
 def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
     """The report as lines: each section the answer holds, then its findings."""
     out: list[str] = []
-    if isinstance(answer.get("proposals"), Mapping):
-        out += _proposals(answer["proposals"])
     listed = 0
-    for name in _FINDINGS:
+    for name in _SECTIONS:
         section = answer.get(name)
         if not isinstance(section, Mapping):
             continue
         if section.get("unavailable"):
             out.append(f"{name}: not computed ({_line(section['unavailable'])})")
+            continue
+        if name in _COUNTS:
+            out += _COUNTS[name](section)
             continue
         items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
         out.append(f"{name}: {len(items)}")

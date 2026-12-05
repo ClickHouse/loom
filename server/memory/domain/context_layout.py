@@ -199,8 +199,14 @@ def _ordered_section_names(block_order: list[str]) -> list[str]:
     return ordered
 
 
+def tokens_of(chars: int) -> int:
+    """The token estimate of text `chars` characters long: 4 characters a token, and at
+    least one token for any text."""
+    return max(1, chars // 4) if chars else 0
+
+
 def _tokens_estimate(text: str) -> int:
-    return max(1, len(text) // 4) if text else 0
+    return tokens_of(len(text))
 
 
 def _stable_sections(input: Any) -> set[str]:

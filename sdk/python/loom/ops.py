@@ -9857,20 +9857,20 @@ class CostSummaryRow(TypedDict, total=False):
 
 
 class CuratorStatusInput(TypedDict, total=False):
-    "Report a namespace's proposal queue and the facts that need a second look."
+    "Report a namespace's proposal queue, the facts that need a second look, and what"
 
     org: Required[str]
     namespace: Required[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
     limit: NotRequired[int]
 
 
 class CuratorStatusBody(TypedDict, total=False):
-    "Report a namespace's proposal queue and the facts that need a second look."
+    "Report a namespace's proposal queue, the facts that need a second look, and what"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
     limit: NotRequired[int]
 
 
@@ -9880,6 +9880,9 @@ class CuratorStatusOutput(TypedDict, total=False):
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFindings"]]
     stale: NotRequired[Optional["CuratorFindings"]]
+    primer: NotRequired[Optional["CuratorPrimer"]]
+    pin: NotRequired[Optional["CuratorFindings"]]
+    unpin: NotRequired[Optional["CuratorFindings"]]
 
 
 class CuratorProposals(TypedDict, total=False):
@@ -9901,7 +9904,7 @@ class CuratorFindings(TypedDict, total=False):
 
 
 class CuratorFinding(TypedDict, total=False):
-    "One fact that needs a second look, and the write that fixes it."
+    "One fact that needs a second look, and the write that applies the finding."
 
     memory_id: Required[str]
     memory_key: Required[str]
@@ -9921,6 +9924,18 @@ class TuneApply(TypedDict, total=False):
     args_complete: NotRequired[bool]
     required_role: Required[str]
     guard: Required[str]
+
+
+class CuratorPrimer(TypedDict, total=False):
+    "What every session of the namespace starts with, in estimated tokens, against the"
+
+    guide_tokens: Required[int]
+    guide_budget_tokens: Required[int]
+    pinned: Required[int]
+    pinned_tokens: Required[int]
+    pinned_budget_tokens: Required[int]
+    over: Required[bool]
+    unavailable: NotRequired[str]
 
 
 class DecisionChainInput(TypedDict, total=False):

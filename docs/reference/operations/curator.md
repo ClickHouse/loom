@@ -10,7 +10,7 @@ Every op is `POST /v1/<op>` over HTTP and the MCP tool `loom_<op>`. The identity
 
 ## `curator.status`
 
-Report a namespace's proposal queue and the facts that need a second look.
+Report a namespace's proposal queue, the facts that need a second look, and what its sessions start with.
 
 `POST /v1/curator.status` · MCP `loom_curator_status` · role `admin` · idempotent · not listed under the MCP `all` toolset
 
@@ -18,7 +18,7 @@ Report a namespace's proposal queue and the facts that need a second look.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `sections` | `list[Literal['proposals', 'flagged', 'stale']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`; empty (the default) computes all of them. |
+| `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`; empty (the default) computes all of them. |
 | `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20). |
 
 | Output field | Type | Meaning |
@@ -26,5 +26,8 @@ Report a namespace's proposal queue and the facts that need a second look.
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |
 | `flagged` | `CuratorFindings \| None` | Accepted facts with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
 | `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first. |
+| `primer` | `CuratorPrimer \| None` | The tokens the guide and the pinned facts spend of the startup context's budgets. |
+| `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, most days first. |
+| `unpin` | `CuratorFindings \| None` | Pinned facts with no `used` label in 30 days, then, while the other pins are over the budget, the least used of them first. |
 
 <!-- prettier-ignore-end -->

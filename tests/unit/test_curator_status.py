@@ -1,9 +1,10 @@
-"""curator.status: the proposal queue in counts and the facts that need a second look.
+"""curator.status: the proposal queue in counts, the facts that need a second look, the
+startup budget the guide and the pinned facts spend, and the facts to pin or unpin.
 
 The handler is driven over a store that answers from lists, then its statements are run
 on clickhouse-local against the real tables: a rule that lives in SQL (which rows count
-as pending, filed or decided, which harm reports remain, which runs failed) is checked
-where it lives.
+as pending, filed or decided, which harm reports remain, which runs failed, which days
+a fact was served on, which labels fall inside the window) is checked where it lives.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.core.hashing import served_content_sha256
+from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_curator import (
     CuratorFinding,
@@ -21,6 +23,7 @@ from server.memory.api.models_curator import (
     CuratorStatusOutput,
 )
 from server.memory.app import curator_status, finding_evidence
+from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
 from server.memory.store import reads
@@ -52,6 +55,19 @@ def _row(n: int, key: str, status: str = "active", sha: str | None = None) -> di
     }
 
 
+def _revision(row: dict[str, Any]) -> dict[str, Any]:
+    """The live revision of a row as `live_revisions` answers: its id, the identity that
+    holds its key, and the hash a read serves for it."""
+    return {
+        "memory_id": row["id"],
+        "memory_key": row["memory_key"],
+        "agent": "writer",
+        "user_id": "-",
+        "session_id": "-",
+        "content_sha256": row["sha"],
+    }
+
+
 def _store(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -63,10 +79,52 @@ def _store(
     rows: list[dict[str, Any]] | None = None,
     tagged: list[dict[str, Any]] | None = None,
     links: list[dict[str, Any]] | None = None,
+    pinned: list[tuple[int, int]] | None = None,
+    served: list[tuple[int, int]] | None = None,
+    used: dict[int, int] | None = None,
+    labelled: bool = True,
+    guide: NamespaceGuideGetOutput | None = None,
 ) -> None:
     """Answer the handler's reads from lists: `harmed` as (row number, reports), `failed`
-    as (key, failed runs that relied on it), `rows` as the rows the namespace holds."""
+    as (key, failed runs that relied on it), `rows` as the rows the namespace holds,
+    `pinned` as (row number, characters of its value) in key order, `served` as (row
+    number, days served on) with the most days first, `used` as the `used` labels of a
+    row number inside the window, `labelled` as whether any fact has such a label at
+    all."""
     live = rows or []
+    pins = pinned or []
+
+    async def pinned_rows(
+        org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert statuses == ("active", "conflicted")
+        return [{"id": _id(n), "chars": chars} for n, chars in pins][:limit]
+
+    async def unpinned_ids(
+        org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
+    ) -> set[str]:
+        held = {_id(n) for n, _ in pins}
+        return {
+            r["id"]
+            for r in live
+            if r["id"] in ids and r["status"] in statuses and r["id"] not in held
+        }
+
+    async def served_days(
+        org: str, ns: str, *, window_days: int, min_days: int, limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert (window_days, min_days) == (7, 3)
+        return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+
+    async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
+        return labelled
+
+    async def used_since(org: str, ns: str, ids: list[str], *, days: int, **_: Any) -> dict:
+        assert days == 30
+        return {_id(n): uses for n, uses in (used or {}).items() if _id(n) in ids and uses > 0}
+
+    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return guide or NamespaceGuideGetOutput(found=False)
 
     async def proposal_queue(org: str, ns: str, **_: Any) -> dict[str, int]:
         return {"pending": queue[0], "oldest_days": queue[1]}
@@ -115,15 +173,7 @@ def _store(
         """The live revision of each row asked for by id, as `live_revisions` answers."""
         assert scope == WHOLE_NAMESPACE
         asked = {s["memory_id"] for s in samples}
-        return {
-            r["id"]: {
-                "memory_id": r["id"],
-                "memory_key": r["memory_key"],
-                "content_sha256": r["sha"],
-            }
-            for r in live
-            if r["id"] in asked
-        }
+        return {r["id"]: _revision(r) for r in live if r["id"] in asked}
 
     for name, fn in (
         ("proposal_queue", proposal_queue),
@@ -133,8 +183,14 @@ def _store(
         ("failed_keys", failed_keys),
         ("rows_by_key", rows_by_key),
         ("rows_tagged", rows_tagged),
+        ("pinned_rows", pinned_rows),
+        ("unpinned_ids", unpinned_ids),
+        ("served_days", served_days),
+        ("usage_labelled", usage_labelled),
+        ("used_since", used_since),
     ):
         monkeypatch.setattr(store, name, fn)
+    monkeypatch.setattr(curator_status, "current_guide", current_guide)
     monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
     monkeypatch.setattr(curator_status, "stale_links", stale_links)
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
@@ -158,11 +214,11 @@ async def test_an_unknown_section_is_refused(monkeypatch: pytest.MonkeyPatch) ->
         CuratorStatusInput(org=ORG, namespace=NS, sections=["proposal"])  # type: ignore[list-item]
     assert refused.value.errors()[0]["loc"] == ("sections", 0)
     _store(monkeypatch)
-    everything = await _status()
-    assert None not in (everything.proposals, everything.flagged, everything.stale)
-    only = await _status(sections=["stale"])
-    assert (only.proposals, only.flagged) == (None, None)
-    assert only.stale is not None and only.stale.unavailable == ""
+    everything = (await _status()).model_dump()
+    assert set(everything) == set(codes.SECTIONS) and None not in everything.values()
+    only = (await _status(sections=["stale"])).model_dump()
+    assert {name for name, section in only.items() if section is not None} == {"stale"}
+    assert only["stale"]["unavailable"] == ""
 
 
 async def test_a_section_not_asked_for_makes_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -171,11 +227,12 @@ async def test_a_section_not_asked_for_makes_no_read(monkeypatch: pytest.MonkeyP
     async def unread(*_: Any, **__: Any) -> Any:
         raise AssertionError("a section that was not asked for was read")
 
-    for name in ("harmed", "failed_keys", "rows_tagged"):
+    for name in ("harmed", "failed_keys", "rows_tagged", "pinned_rows", "served_days"):
         monkeypatch.setattr(store, name, unread)
-    monkeypatch.setattr(curator_status, "stale_links", unread)
-    out = await _status(sections=["proposals"])
-    assert out.proposals is not None and (out.flagged, out.stale) == (None, None)
+    for name in ("stale_links", "current_guide"):
+        monkeypatch.setattr(curator_status, name, unread)
+    out = (await _status(sections=["proposals"])).model_dump()
+    assert {name for name, section in out.items() if section is not None} == {"proposals"}
 
 
 async def test_an_empty_namespace_answers_zeros_and_empty_lists(
@@ -194,7 +251,208 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
         },
         "flagged": {"items": [], "unavailable": ""},
         "stale": {"items": [], "unavailable": ""},
+        "primer": {
+            "guide_tokens": 0,
+            "guide_budget_tokens": 200,
+            "pinned": 0,
+            "pinned_tokens": 0,
+            "pinned_budget_tokens": 500,
+            "over": False,
+            "unavailable": "",
+        },
+        "pin": {"items": [], "unavailable": ""},
+        # No pin, so nothing to lift: the namespace's usage labels are not asked about.
+        "unpin": {"items": [], "unavailable": ""},
     }
+
+
+# ---------------------------------------------------------------- the primer and the pins
+
+
+def test_the_primer_budgets_are_the_startup_budgets() -> None:
+    startup = context_layout._DEFAULT_SECTION_TOKENS["startup"]
+    assert codes.GUIDE_BUDGET_TOKENS == startup["namespace_guide"]
+    assert codes.PINNED_BUDGET_TOKENS == startup["memories"]
+
+
+async def test_the_primer_reports_the_budgets_and_what_is_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Another budget than the one shipped: the answer follows the startup context's.
+    monkeypatch.setattr(codes, "GUIDE_BUDGET_TOKENS", 30)
+    monkeypatch.setattr(codes, "PINNED_BUDGET_TOKENS", 40)
+    guide = NamespaceGuideGetOutput(
+        found=True, revision=3, content="k" * 80, summary="Keys", updated_by="human:ann"
+    )
+    _store(monkeypatch, pinned=[(1, 80), (2, 81), (3, 3), (4, 0)], guide=guide)
+    within = (await _status(sections=["primer"])).primer
+    assert within is not None
+    # 80 and 81 characters are 20 tokens each, a value under 4 is one token, none is 0.
+    assert within.model_dump() == {
+        "guide_tokens": 28,
+        "guide_budget_tokens": 30,
+        "pinned": 4,
+        "pinned_tokens": 41,
+        "pinned_budget_tokens": 40,
+        "over": True,
+        "unavailable": "",
+    }
+    _store(monkeypatch, pinned=[(1, 80), (2, 80)], guide=guide)
+    fits = (await _status(sections=["primer"])).primer
+    assert fits is not None and (fits.pinned_tokens, fits.over) == (40, False)
+    guide.content = "k" * 120
+    long_guide = (await _status(sections=["primer"])).primer
+    assert long_guide is not None and (long_guide.guide_tokens, long_guide.over) == (38, True)
+
+
+async def test_the_primer_measures_the_guide_as_the_startup_context_shows_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget is spent by the guide's section of the startup context: its head line
+    and its escaped text, not the stored text alone."""
+    from types import SimpleNamespace
+
+    from server.identity.app import namespace_guide
+    from server.memory.app import context_pack
+
+    guide = NamespaceGuideGetOutput(
+        found=True,
+        revision=7,
+        content="Keys are <team>/<topic>.\nTags name the product.",
+        summary="How this namespace is laid out",
+        updated_by="human:ann",
+    )
+
+    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return guide
+
+    shown: dict[str, str] = {}
+    state = SimpleNamespace(
+        input=SimpleNamespace(org=ORG, namespace=NS, section_token_budgets={}),
+        wanted=lambda name: True,
+        default_section_tokens=context_layout._DEFAULT_SECTION_TOKENS["startup"],
+        put=lambda name, body, **_: shown.update({name: context_layout.escape_data(body)}),
+    )
+    monkeypatch.setattr(namespace_guide, "current_guide", current_guide)
+    await context_pack._pack_namespace_guide(state)  # type: ignore[arg-type]
+    _store(monkeypatch, guide=guide)
+    primer = (await _status(sections=["primer"])).primer
+    assert primer is not None
+    assert primer.guide_tokens == context_layout._tokens_estimate(shown["namespace_guide"])
+    assert primer.guide_tokens > context_layout._tokens_estimate(guide.content)
+
+
+async def test_a_fact_served_often_is_a_pin_candidate_while_served_and_not_pinned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = [
+        _row(1, "a"),
+        _row(2, "b", "conflicted"),
+        _row(3, "c", "proposed"),
+        _row(4, "d"),
+        _row(5, "e", "rejected"),
+        _row(6, "f"),
+    ]
+    _store(
+        monkeypatch,
+        rows=live,
+        # Row 4 is pinned already, row 6 was served on two days, and the namespace no
+        # longer holds row 9.
+        served=[(2, 7), (9, 6), (3, 5), (4, 4), (5, 4), (1, 3), (6, 2)],
+        pinned=[(4, 40)],
+    )
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in pin.items] == [
+        ("served_often", "b", 7),
+        ("served_often", "a", 3),
+    ]
+    cut = (await _status(sections=["pin"], limit=1)).pin
+    assert cut is not None and [i.memory_key for i in cut.items] == ["b"]
+
+
+async def test_unpin_without_usage_labels_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where no fact has a `used` label, a pin without one says nothing about its use:
+    listing every pin as unused would tell the admin to unpin all of them."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, pinned=[(1, 40), (2, 40)], labelled=False)
+    out = await _status()
+    assert out.unpin is not None and out.primer is not None
+    assert (out.unpin.unavailable, out.unpin.items) == ("no_usage_labels", [])
+    # The primer needs no label, and still counts the pins.
+    assert (out.primer.pinned, out.primer.unavailable) == (2, "")
+    _store(monkeypatch, rows=live, pinned=[(1, 40), (2, 40)], used={2: 1})
+    labelled = (await _status(sections=["unpin"])).unpin
+    assert labelled is not None and labelled.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in labelled.items] == [("unused_pin", "a", 0)]
+
+
+async def test_over_budget_pins_come_least_used_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Six pins of 150 tokens against a budget of 500. The unused one is listed first;
+    750 tokens are left, so the two least used follow, which leaves 450. The order is
+    neither the keys' (a, b, c, d, e) nor the ids'."""
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
+    _store(
+        monkeypatch,
+        rows=live,
+        pinned=[(n, 600) for n in range(1, 7)],
+        used={1: 9, 2: 2, 3: 7, 4: 1, 5: 5},
+    )
+    unpin = (await _status(sections=["unpin"])).unpin
+    assert unpin is not None and unpin.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in unpin.items] == [
+        ("unused_pin", "f", 0),
+        ("over_budget_pin", "d", 1),
+        ("over_budget_pin", "b", 2),
+    ]
+    # Within the budget no used pin is listed, whatever its use.
+    _store(monkeypatch, rows=live, pinned=[(1, 600), (2, 600), (3, 600)], used={1: 9, 2: 1})
+    fits = (await _status(sections=["unpin"])).unpin
+    assert fits is not None
+    assert [(i.code, i.memory_key) for i in fits.items] == [("unused_pin", "c")]
+
+
+def test_pins_of_equal_use_are_lifted_in_the_order_given() -> None:
+    pins = [("b", 300, 2), ("a", 300, 2), ("c", 300, 1)]
+    assert codes.over_budget(pins) == ["c", "b"]
+    assert codes.over_budget(pins[:1]) == []
+
+
+class _Statements:
+    """A ClickHouse client that keeps each statement it is sent and answers no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sent.append((sql, params or {}))
+        return []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sent.append((sql, params or {}))
+        return None
+
+
+async def test_the_usage_probe_reads_the_totals_table() -> None:
+    """`loom.memory_usage_events` holds every event of the namespace and has no TTL: the
+    probe reads the totals, one row a memory, and the read of the events is bounded to
+    the pins and the window."""
+    ch = _Statements()
+    assert await store.usage_labelled(ORG, NS, ch=ch) is False  # type: ignore[arg-type]
+    assert await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    (probe, probe_params), (window, window_params) = ch.sent
+    assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
+    assert "used_count != 0" in probe and "LIMIT 1" in probe
+    assert probe_params == {"org": ORG, "ns": NS}
+    assert "FROM loom.memory_usage_events" in window
+    assert "ts >= now() - toIntervalDay({days:UInt32})" in window
+    assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
+    assert window_params == {"org": ORG, "ns": NS, "ids": [_id(1)], "days": 30, "lim": 1}
+    # No pin: no statement at all.
+    assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    assert len(ch.sent) == 2
 
 
 # ---------------------------------------------------------------- the scan cap
@@ -332,8 +590,9 @@ async def test_only_accepted_facts_are_flagged_and_limit_cuts_each_section(
 
 async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
     """The report's findings for a namespace that holds one fact for each code, in the
-    order the report lists them: rows 1, 2, 4 and 3."""
-    live = [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")]
+    order the report lists them: rows 1, 2, 4, 3, 5, 6 and 7. Row 5 is served often,
+    row 6 is a pin nobody used, and row 7 a used pin larger than the pinned budget."""
+    live = [_row(n, key) for n, key in enumerate("abcdefg", start=1)]
     _store(
         monkeypatch,
         harmed=[(1, 1)],
@@ -341,10 +600,13 @@ async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[Curator
         rows=live,
         tagged=[live[2]],
         links=[_link(4, "d", "src/app.py")],
+        served=[(5, 4)],
+        pinned=[(6, 40), (7, 4000)],
+        used={7: 3},
     )
     out = await _status()
-    assert out.flagged is not None and out.stale is not None
-    return [*out.flagged.items, *out.stale.items]
+    lists = (out.flagged, out.stale, out.pin, out.unpin)
+    return [item for section in lists if section is not None for item in section.items]
 
 
 async def test_every_apply_names_a_registered_op_with_its_declared_role(
@@ -352,17 +614,37 @@ async def test_every_apply_names_a_registered_op_with_its_declared_role(
 ) -> None:
     items = await _one_finding_per_code(monkeypatch)
     assert sorted(i.code for i in items) == sorted(codes.FINDING_TITLES)
-    for n, item in zip((1, 2, 4, 3), items, strict=True):
+    row = {"namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
+    for n, item in zip((1, 2, 4, 3, 5, 6, 7), items, strict=True):
         assert item.apply is not None
         op = OPERATIONS_BY_NAME[item.apply.op]
-        assert item.apply.required_role == op.required_role.name.lower() == "writer"
-        assert (item.apply.op, item.apply.via) == ("memory.update_by_id", "op")
-        # The person supplies the new value; every other argument is the op's own field.
-        assert item.apply.args_complete is False
-        assert item.apply.args == {"org": ORG, "memory_id": _id(n), "if_match_sha256": _sha(n)}
-        assert set(item.apply.args) <= set(op.input_model.model_fields)
-        assert "value" in op.input_model.model_fields
+        fields = op.input_model.model_fields
+        assert item.apply.required_role == op.required_role.name.lower()
+        assert item.apply.via == "op" and set(item.apply.args) <= set(fields)
+        missing = {name for name, f in fields.items() if f.is_required()} - set(item.apply.args)
+        if item.code in ("unused_pin", "over_budget_pin"):
+            # Lifting a pin is the privileged direction, and needs nothing from the person.
+            assert (item.apply.op, item.apply.required_role) == ("memory.unpin", "admin")
+            assert item.apply.args == {"org": ORG, **row, "memory_key": item.memory_key}
+            assert item.apply.args_complete is True and missing == set()
+            continue
+        # The person supplies the value; every other argument is the op's own field.
+        assert item.apply.required_role == "writer"
+        assert item.apply.args_complete is False and "value" in fields
         assert "if_match_sha256" in item.apply.guard
+        if item.code == "served_often":
+            # A pin is addressed as memory.set is: by the key, under the identity holding it.
+            assert item.apply.op == "memory.pin" and missing == {"value"}
+            assert item.apply.args == {
+                "org": ORG,
+                **row,
+                "memory_key": item.memory_key,
+                "if_match_sha256": _sha(n),
+            }
+            assert "the person who pins" in item.title
+            continue
+        assert item.apply.op == "memory.update_by_id"
+        assert item.apply.args == {"org": ORG, "memory_id": _id(n), "if_match_sha256": _sha(n)}
 
 
 async def test_a_fact_whose_hash_is_not_cited_is_listed_without_a_write(
@@ -376,6 +658,41 @@ async def test_a_fact_whose_hash_is_not_cited_is_listed_without_a_write(
     assert flagged is not None
     (item,) = flagged.items
     assert (item.memory_key, item.count, item.apply) == ("a", 2, None)
+    # A pin is guarded by the hash too. An unpin compares none, so it is still named.
+    rows = [_row(1, "a", sha=""), _row(2, "b", sha="")]
+    _store(monkeypatch, rows=rows, served=[(1, 3)], pinned=[(2, 40)], used={})
+    out = await _status(sections=["pin", "unpin"])
+    assert out.pin is not None and out.unpin is not None
+    assert [(i.memory_key, i.apply) for i in out.pin.items] == [("a", None)]
+    (lift,) = out.unpin.items
+    assert lift.apply is not None and lift.apply.op == "memory.unpin"
+
+
+async def test_the_pin_sections_at_their_scan_cap_say_too_large(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    live = [_row(n, key) for n, key in enumerate("abcd", start=1)]
+    _store(
+        monkeypatch,
+        rows=live,
+        served=[(1, 5), (2, 4), (3, 3)],
+        pinned=[(2, 40), (3, 40), (4, 40)],
+        used={2: 1},
+    )
+    out = await _status(sections=["primer", "pin", "unpin"])
+    assert out.primer is not None and out.pin is not None and out.unpin is not None
+    # Three served rows and three pins against a cap of two: a part of either list
+    # would read as the whole, and the tokens of a part are not the primer's.
+    assert (out.pin.unavailable, out.pin.items) == ("too_large", [])
+    assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
+    assert (out.primer.unavailable, out.primer.pinned, out.primer.over) == ("too_large", 0, False)
+    _store(monkeypatch, rows=live, served=[(1, 5), (2, 4)], pinned=[(3, 40), (4, 40)], used={3: 1})
+    at = await _status(sections=["primer", "pin", "unpin"])
+    assert at.primer is not None and at.pin is not None and at.unpin is not None
+    assert (at.primer.unavailable, at.primer.pinned) == ("", 2)
+    assert [i.memory_key for i in at.pin.items] == ["a", "b"]
+    assert [i.memory_key for i in at.unpin.items] == ["d"]
 
 
 async def test_a_fact_that_is_no_longer_live_when_its_revision_is_read_is_left_out(
@@ -460,6 +777,8 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "org": f"'{ORG}'",
         "namespace": f"'{kw.get('ns', NS)}'",
         "agent": f"'{kw.get('agent', 'writer')}'",
+        "user_id": "'-'",
+        "session_id": "'-'",
         "memory_key": f"'{key}'",
         "memory_type": "'semantic'",
         "value": f"'{VALUE}'",
@@ -471,8 +790,25 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "tags": "[" + ", ".join(f"'{t}'" for t in kw.get("tags", ())) + "]",
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+        "pinned": str(int(bool(kw.get("pinned")))),
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
+
+
+def _served_on(n: int, days_ago: int, agent: str = "reader", ns: str = NS) -> str:
+    """One agent label's reads of a memory on one day."""
+    return (
+        "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day, served, "
+        f"last_at) VALUES ('{ORG}', '{ns}', '{_id(n)}', '{agent}', today() - {days_ago}, 1, now())"
+    )
+
+
+def _event(n: int, kind: str, count: int, days_ago: int, ns: str = NS) -> str:
+    return (
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        f"event_count, ts) VALUES ('{_id(n)}', '{ORG}', '{ns}', '{kind}', {count}, "
+        f"now() - toIntervalDay({days_ago}))"
+    )
 
 
 def _decision(event: str, age_days: int, ns: str = NS) -> str:
@@ -618,31 +954,132 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
 
 
 @needs_clickhouse
+async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> None:
+    ch = LocalCH(
+        ddl("memory_served_daily"),
+        # Three days of the window, one of them under two agent labels.
+        _served_on(1, 0),
+        _served_on(1, 0, agent="other-reader"),
+        _served_on(1, 2),
+        _served_on(1, 6),
+        # Five agent labels on one day and one more day: two days.
+        *[_served_on(2, 1, agent=f"reader-{i}") for i in range(5)],
+        _served_on(2, 3),
+        # Three days, one of them before the window.
+        _served_on(3, 0),
+        _served_on(3, 1),
+        _served_on(3, 7),
+        *[_served_on(4, day) for day in range(4)],
+        *[_served_on(5, day, ns="other") for day in range(3)],
+    )
+
+    async def served(limit: int) -> list[tuple[str, int]]:
+        rows = await store.served_days(ORG, NS, window_days=7, min_days=3, limit=limit, ch=ch)
+        return [(r["id"], int(r["days"])) for r in rows]
+
+    assert await served(10) == [(_id(4), 4), (_id(1), 3)]
+    assert await served(1) == [(_id(4), 4)]
+
+
+@needs_clickhouse
+async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -> None:
+    ch = LocalCH(
+        ddl("memory"),
+        _fact(1, "b", pinned=True),
+        _fact(2, "a", "conflicted", pinned=True),
+        _fact(3, "c", "proposed", pinned=True),
+        _fact(4, "d", pinned=True),
+        _fact(4, "d", pinned=True, version=2, deleted=True),
+        # Pinned once, and unpinned since.
+        _fact(5, "e", pinned=True),
+        _fact(5, "e", version=2),
+        _fact(6, "f"),
+        _fact(7, "g", "proposed"),
+        _fact(8, "h", "rejected"),
+        _fact(1, "b", ns="other", pinned=True),
+        _fact(9, "i", ns="other"),
+    )
+    served = ("active", "conflicted")
+    pins = await store.pinned_rows(ORG, NS, statuses=served, limit=10, ch=ch)
+    # A pin is its id and the length of its value: no text of it is read.
+    assert [(r["id"], int(r["chars"])) for r in pins] == [
+        (_id(2), len(VALUE)),
+        (_id(1), len(VALUE)),
+    ]
+    assert all(set(r) == {"id", "chars"} for r in pins)
+    assert len(await store.pinned_rows(ORG, NS, statuses=served, limit=1, ch=ch)) == 1
+    ids = [_id(n) for n in range(1, 10)]
+    assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {_id(5), _id(6)}
+    assert await store.unpinned_ids(ORG, NS, [], statuses=served, ch=ch) == set()
+
+
+USAGE = (ddl("memory_usage_events"), ddl("memory_usage_totals"), view("memory_usage_totals_mv"))
+
+
+@needs_clickhouse
+async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() -> None:
+    ch = LocalCH(
+        *USAGE,
+        _event(1, "used", 2, 1),
+        _event(1, "used", 1, 29),
+        # Labelled before the window only.
+        _event(2, "used", 4, 31),
+        # Recalled, and never labelled as used.
+        _event(3, "recall", 9, 1),
+        # Labelled and retracted inside the window.
+        _event(4, "used", 1, 2),
+        _event(4, "used", -1, 1),
+        _event(5, "used", 3, 1, ns="other"),
+    )
+    ids = [_id(n) for n in range(1, 6)]
+    assert await store.used_since(ORG, NS, ids, days=30, ch=ch) == {_id(1): 3}
+    assert await store.used_since(ORG, NS, ids[1:], days=30, ch=ch) == {}
+    # Row 2's old label still says that somebody labels usage here.
+    assert await store.usage_labelled(ORG, NS, ch=ch) is True
+    quiet = LocalCH(*USAGE, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other"))
+    assert await store.usage_labelled(ORG, NS, ch=quiet) is False
+
+
+@needs_clickhouse
 async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The handler over the real statements: a harmed fact and a fact a failed run relied
     on are flagged, a conflicted one is not, each write is guarded by the hash `memory.get`
     serves and not by the stored column, a high-sensitivity fact is listed without a
-    write, and the answer holds no text of any value."""
+    write, a fact served on three days is a pin candidate, a pin with no label among
+    labelled ones is an unpin candidate, and the answer holds no text of any value."""
     ch = LocalCH(
         *MEMORY,
         ddl("audit_log"),
-        ddl("memory_usage_totals"),
+        *USAGE,
         ddl("agent_runs"),
+        ddl("memory_served_daily"),
         _fact(1, "harmed"),
         _fact(2, "disputed", "conflicted"),
         _fact(3, "failed"),
         _fact(4, "moved", tags=["source-changed"]),
         _fact(5, "trial", "proposed", age_days=4),
         _fact(6, "secret", sensitivity="high"),
+        _fact(7, "idle-pin", pinned=True),
+        _fact(8, "used-pin", pinned=True),
         _usage(1, 2),
         _usage(2, 4),
         _usage(6, 1),
+        _event(8, "used", 1, 3),
+        *[_served_on(3, day) for day in range(3)],
+        # A proposal and a pin served as often are no candidates.
+        *[_served_on(5, day) for day in range(3)],
+        *[_served_on(8, day) for day in range(3)],
         _run("r1", "fail", ["failed", "disputed", "trial"]),
         _decision("memory.proposal_reject", 1),
     )
     monkeypatch.setattr(store, "_default_client", lambda: ch)
+
+    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return NamespaceGuideGetOutput(found=False)
+
+    monkeypatch.setattr(curator_status, "current_guide", current_guide)
 
     async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return [_link(3, "failed", "src/app.py", "run")]
@@ -680,7 +1117,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         ("source_changed", _id(4), ""),
     ]
     served = served_content_sha256(VALUE)
-    assert served not in {_sha(n) for n in range(1, 7)}
+    assert served not in {_sha(n) for n in range(1, 9)}
     for item in (*out.flagged.items, *out.stale.items):
         assert item.title == codes.FINDING_TITLES[item.code]
         if item.memory_key == "secret":
@@ -692,4 +1129,16 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
             "memory_id": item.memory_id,
             "if_match_sha256": served,
         }
+    assert out.primer is not None and out.pin is not None and out.unpin is not None
+    assert (out.primer.pinned, out.primer.pinned_tokens) == (2, 2 * (len(VALUE) // 4))
+    assert (out.primer.guide_tokens, out.primer.over) == (0, False)
+    row = {"org": ORG, "namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
+    (candidate,) = out.pin.items
+    assert (candidate.code, candidate.memory_id, candidate.count) == ("served_often", _id(3), 3)
+    assert candidate.apply is not None and candidate.apply.op == "memory.pin"
+    assert candidate.apply.args == {**row, "memory_key": "failed", "if_match_sha256": served}
+    (idle,) = out.unpin.items
+    assert (idle.code, idle.memory_id, idle.count) == ("unused_pin", _id(7), 0)
+    assert idle.apply is not None and idle.apply.op == "memory.unpin"
+    assert idle.apply.args == {**row, "memory_key": "idle-pin"}
     assert VALUE not in out.model_dump_json()

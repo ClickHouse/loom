@@ -332,7 +332,7 @@ Fields for every `curator` op: [operations/curator.md](operations/curator.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`curator.status`](operations/curator.md#curatorstatus) | Report a namespace's proposal queue and the facts that need a second look. | admin | idempotent | no |  |
+| [`curator.status`](operations/curator.md#curatorstatus) | Report a namespace's proposal queue, the facts that need a second look, and what its sessions start with. | admin | idempotent | no |  |
 
 ### decision
 

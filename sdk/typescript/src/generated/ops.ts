@@ -2897,7 +2897,7 @@ export interface CostSummaryOutput {
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
-  sections?: Array<"proposals" | "flagged" | "stale">;
+  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin">;
   limit?: number;
 }
 
@@ -2934,10 +2934,23 @@ export interface TuneApply {
   guard: string;
 }
 
+export interface CuratorPrimer {
+  guide_tokens: number;
+  guide_budget_tokens: number;
+  pinned: number;
+  pinned_tokens: number;
+  pinned_budget_tokens: number;
+  over: boolean;
+  unavailable?: string;
+}
+
 export interface CuratorStatusOutput {
   proposals?: CuratorProposals | null;
   flagged?: CuratorFindings | null;
   stale?: CuratorFindings | null;
+  primer?: CuratorPrimer | null;
+  pin?: CuratorFindings | null;
+  unpin?: CuratorFindings | null;
 }
 
 export interface DecisionChainInput {

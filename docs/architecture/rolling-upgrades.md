@@ -1213,6 +1213,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     No gate holds the rollout. `tests/unit/test_mcp_session_runs.py` and
     `tests/unit/test_ledger_invariants.py` check N's side, and the mixed-version gate
     does not check this rule.
+79. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
+    computes them from tables both builds hold and writes nothing. N-1 refuses a
+    `sections` list that names one of them with a validation error, and its answer
+    holds no field for them. A client that wants every section sends the empty list,
+    which both builds accept, and reads a section missing from the answer as not
+    computed; `loom curator status` does both. No gate holds the rollout, and a rollback
+    leaves nothing behind. `tests/unit/test_curator_status.py` and
+    `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
+    check this rule.
 
 ## What checks them
 
