@@ -1165,9 +1165,8 @@ async def drop_deleted_values(
     """The entries an extraction may write, and a `forgotten` refusal for each whose value
     its writer deleted. The write fence refuses a whole batch for one such value, with an
     error a queued capture retries; a deletion is a decision, so the fact is skipped here
-    and the rest are written. One policy read for the batch, then one per entry only when
-    it matches. The fence still checks what is written: a delete that lands after this
-    read raises there, and the next replay skips the fact."""
+    and the rest are written (`refusals.without_forgotten`). A delete that lands after
+    the split refuses the batch once, and the next replay skips the fact."""
     from server.memory.store import refusals
 
     policy = [refusals.content_policy_row(scope, e.value) for e in entries]
