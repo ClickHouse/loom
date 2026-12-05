@@ -63,7 +63,7 @@ _UNBUILDABLE = {
 # Required fields whose name other ops use for another shape: filled only when the
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
-# its host ids, a copy rule's conditions).
+# its host ids, a copy rule's conditions, a review's content hash).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -77,6 +77,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
     # and the gate refuses a result set before any rule on it.
     "content_sha256": {str: "a" * 64},
+    # stewardship.review: the hash of the content that was read, in the same shape. The
+    # gate refuses the review before the hash is compared with any memory.
+    "if_match_sha256": {str: "a" * 64},
     "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
     "config": {dict: {"model": "canary"}},
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
