@@ -265,9 +265,15 @@ async def _replay_import_turn(
         thread_id=input.thread_id,
         msg_id=msg_id,
     )
-    emb_ts = (
-        max(stored_ts, to_naive_utc(emb.version_ts)) if emb.version_ts is not None else stored_ts
-    )
+    if emb.version_ts is not None:
+        ver_ts = to_naive_utc(emb.version_ts)
+        stepped = ver_ts + timedelta(milliseconds=1)
+        next_ver = (
+            stepped if (stepped.year, stepped.month) == (ver_ts.year, ver_ts.month) else ver_ts
+        )
+        emb_ts = max(stored_ts, next_ver)
+    else:
+        emb_ts = stored_ts
     replay_row = conversation_repo.MessageInsert(
         org=input.org,
         namespace=input.namespace,

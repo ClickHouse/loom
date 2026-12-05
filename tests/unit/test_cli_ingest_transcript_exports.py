@@ -841,7 +841,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
 
     stored_msgs: dict[str, dict[str, Any]] = {}
-    stored_embs: dict[str, tuple[str, h.EmbeddedTurn]] = {}
+    stored_embs: dict[str, tuple[str, h.EmbeddedTurn, datetime]] = {}
     cancel_next_embed = True
 
     @asynccontextmanager
@@ -890,7 +890,10 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         msg_id = a[4]
         entry = stored_embs.get(msg_id)
         return StoredEmbedding(
-            current=1 if (entry is not None and entry[1].dim > 0) else 0, unsaved=0, foreign=0
+            current=1 if (entry is not None and entry[1].dim > 0) else 0,
+            unsaved=0,
+            foreign=0,
+            version_ts=entry[2] if entry is not None else None,
         )
 
     async def fake_embed(
@@ -901,7 +904,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         return h.EmbeddedTurn(content[:50], [0.1, 0.2], 2, "fake-model", "")
 
     async def fake_store_emb(msg: Any, embedded: h.EmbeddedTurn) -> None:
-        stored_embs[msg.msg_id] = (msg.user_id, embedded)
+        stored_embs[msg.msg_id] = (msg.user_id, embedded, msg.ts)
 
     async def no_owner(*a: Any, **k: Any) -> None:
         return None
@@ -977,6 +980,26 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         guard_existing_vector=True,
     )
     assert stored_embs["m-cancel"][1].dim == 2
+
+    # Replay repairing a dim=0 failure placeholder strictly advances ts past version_ts.
+    placeholder_ts = recent.replace(tzinfo=None, microsecond=123000)
+    stored_msgs["m-fail"] = {
+        "role": "user",
+        "content": "failed earlier embed",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": placeholder_ts,
+        "tombstoned": False,
+    }
+    stored_embs["m-fail"] = (
+        "alice",
+        h.EmbeddedTurn("failed earlier embed", [], 0, "fake-model", "timeout"),
+        placeholder_ts,
+    )
+    out_fail = await h.handle_conversation_import(req.model_copy(update={"msg_id": "m-fail"}))
+    assert out_fail.stored is True and out_fail.reason == "duplicate"
+    assert stored_embs["m-fail"][1].dim == 2
+    assert stored_embs["m-fail"][2] > placeholder_ts
 
     # Sensitivity check on stored content blocks embedding on replay.
     stored_msgs["m-sens"] = {
