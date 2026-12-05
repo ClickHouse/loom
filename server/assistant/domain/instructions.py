@@ -33,7 +33,8 @@ For what waits for a decision, read loom_namespace_worklist. Report each kind's 
 reason and settling role, then its rows in the returned order. A worklist row has no
 citation form: name it by key and version in plain words. A kind is listed whole only if
 truncated is false. A served count is the key's reads in the window; if served_recorded
-is false, say no read was recorded, not that nothing was read. Settle nothing.
+is false, say no read was recorded, not that nothing was read. Settle nothing. For an admin,
+end with: Facts reported as harmful or out of date are on the Review queue's Curator tab.
 
 Use memory and document evidence for the caller's systems, code tools for repository
 implementation and help tools for Loom usage. Ask for more context only after using
