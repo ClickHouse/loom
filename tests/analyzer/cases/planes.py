@@ -975,6 +975,15 @@ async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads every stewardship op derives from: a namespace's newest assignment
+    and review per target, and one target's newest rows with the namespace row."""
+    from server.memory.store import stewardship
+
+    await stewardship.namespace_state(ORG, NS, 1001, ch=ch)
+    await stewardship.target_events(ORG, NS, "memory", "k1", AGENT, 20, ch=ch)
+
+
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The provider rebuild's read of a session's chunks around one stored without a
     vector."""
@@ -1048,12 +1057,19 @@ async def _namespace_in_use(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `loom.skills`: the acts a listing or a save folds over its
-    namespaces, one skill's acts, and the text of one revision."""
+    namespaces, one skill's acts, and the text of one revision; and what `skill.delete`
+    issues: the check for its unfinished removal and the removal of one revision's rows
+    and of a whole skill's."""
     from server.identity.store import skills as skills_repo
 
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
     await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
     await skills_repo.body(ORG, NS, "deploy-notes", 1, 1, "0" * 64, ch=ch)
+    await skills_repo.removal_unfinished(ORG, NS, "deploy-notes", 4, revision=2, ch=ch)
+    await skills_repo.remove_below(
+        ORG, NS, "deploy-notes", 4, revision=2, acts=("save", "publish", "reject"), ch=ch
+    )
+    await skills_repo.remove_below(ORG, NS, "deploy-notes", 4, ch=ch)
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1461,6 +1477,7 @@ def cases() -> list[Case]:
             _brief_revision,
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
+        Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),

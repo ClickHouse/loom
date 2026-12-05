@@ -724,7 +724,7 @@ drops the server's on a begin sent again, and its truncation marker drops the ke
 gate holds the rollout for this: a run opened through an older replica is read by its
 own id alone.
 
-An older build's `run.reliance` reads the run's own id alone (rule 87). While both
+An older build's `run.reliance` reads the run's own id alone (rule 88). While both
 builds serve, the answer for a run that names a session's run holds the session's reads
 when this build serves the call and lacks them when an older replica does, and a
 reported key the session read then reads `not_recorded`. The dashboard's line under the

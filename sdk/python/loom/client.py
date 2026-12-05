@@ -3320,6 +3320,14 @@ class SkillOps:
         """`skill.check`."""
         return cast("_ops.SkillCheckOutput", await self._agent.call("skill.check", body, **options))
 
+    async def delete(
+        self, body: _ops.SkillDeleteBody | None = None, /, **options: Any
+    ) -> _ops.SkillDeleteOutput:
+        """`skill.delete`."""
+        return cast(
+            "_ops.SkillDeleteOutput", await self._agent.call("skill.delete", body, **options)
+        )
+
     async def get(
         self, body: _ops.SkillGetBody | None = None, /, **options: Any
     ) -> _ops.SkillGetOutput:
@@ -3337,6 +3345,42 @@ class SkillOps:
     ) -> _ops.SkillSaveOutput:
         """`skill.save`."""
         return cast("_ops.SkillSaveOutput", await self._agent.call("skill.save", body, **options))
+
+
+class StewardshipOps:
+    """The `stewardship.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def assign(
+        self, body: _ops.StewardshipAssignBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipAssignOutput:
+        """`stewardship.assign`."""
+        return cast(
+            "_ops.StewardshipAssignOutput",
+            await self._agent.call("stewardship.assign", body, **options),
+        )
+
+    async def get(
+        self, body: _ops.StewardshipGetBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipGetOutput:
+        """`stewardship.get`."""
+        return cast(
+            "_ops.StewardshipGetOutput", await self._agent.call("stewardship.get", body, **options)
+        )
+
+    async def list(
+        self, body: _ops.StewardshipListBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipListOutput:
+        """`stewardship.list`."""
+        return cast(
+            "_ops.StewardshipListOutput",
+            await self._agent.call("stewardship.list", body, **options),
+        )
 
 
 class TaskOps:
@@ -3820,6 +3864,7 @@ class OpsClient:
         self.search = SearchOps(agent)
         self.session = SessionOps(agent)
         self.skill = SkillOps(agent)
+        self.stewardship = StewardshipOps(agent)
         self.task = TaskOps(agent)
         self.tracker = TrackerOps(agent)
         self.ui = UiOps(agent)

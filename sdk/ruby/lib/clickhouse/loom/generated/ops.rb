@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 401
+      OP_COUNT = 405
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -359,9 +359,13 @@ module ClickHouse
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
         "session.brief_save" => OpSpec.new("session.brief_save", "session", "brief_save", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key project repo branch head_sha checkout trigger events sections event_cursor if_revision use_llm].freeze, %w[org namespace agent].freeze),
         "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files].freeze, %w[org namespace files].freeze),
+        "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
         "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[org namespace namespace_scope kind state open_draft_only query limit cursor count_only].freeze, %w[org namespace].freeze),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[org namespace files expected_revision note source source_class].freeze, %w[org namespace files].freeze),
+        "stewardship.assign" => OpSpec.new("stewardship.assign", "stewardship", "assign", true, false, "admin", "experimental", %w[org namespace target_kind target_key agent steward review_every_days].freeze, %w[org namespace target_kind].freeze),
+        "stewardship.get" => OpSpec.new("stewardship.get", "stewardship", "get", true, true, "viewer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind].freeze),
+        "stewardship.list" => OpSpec.new("stewardship.list", "stewardship", "list", true, true, "viewer", "experimental", %w[org namespace state problems_only mine limit fields].freeze, %w[org namespace].freeze),
         "task.accept" => OpSpec.new("task.accept", "task", "accept", false, false, "writer", "experimental", %w[org namespace agent task_id priority constraints note].freeze, %w[org namespace task_id].freeze),
         "task.block" => OpSpec.new("task.block", "task", "block", false, false, "writer", "experimental", %w[org namespace agent task_id fence reason blocked_on].freeze, %w[org namespace task_id fence reason].freeze),
         "task.cancel" => OpSpec.new("task.cancel", "task", "cancel", false, false, "writer", "experimental", %w[org namespace agent task_id reason fence].freeze, %w[org namespace task_id reason].freeze),
@@ -2786,6 +2790,13 @@ module ClickHouse
           call_op("skill.check", body, fields, request_options)
         end
 
+        # `skill.delete` (admin, writes, Idempotency-Key, experimental).
+        # Delete one revision of a namespace's skill, or the whole skill.
+        # Required: org, namespace, name.
+        def delete(body = nil, request_options: nil, **fields)
+          call_op("skill.delete", body, fields, request_options)
+        end
+
         # `skill.get` (viewer, read-only, experimental).
         # Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
         # Required: org, namespace, name.
@@ -2805,6 +2816,30 @@ module ClickHouse
         # Required: org, namespace, files.
         def save(body = nil, request_options: nil, **fields)
           call_op("skill.save", body, fields, request_options)
+        end
+      end
+
+      # The `stewardship.*` operations.
+      class StewardshipOps < OpGroup
+        # `stewardship.assign` (admin, writes, Idempotency-Key, experimental).
+        # Name who answers for a shared memory and how often it is reviewed, or the
+        # Required: org, namespace, target_kind.
+        def assign(body = nil, request_options: nil, **fields)
+          call_op("stewardship.assign", body, fields, request_options)
+        end
+
+        # `stewardship.get` (viewer, read-only, experimental).
+        # One target's assignment, state and newest reviews.
+        # Required: org, namespace, target_kind.
+        def get(body = nil, request_options: nil, **fields)
+          call_op("stewardship.get", body, fields, request_options)
+        end
+
+        # `stewardship.list` (viewer, read-only, experimental).
+        # The namespace's items under stewardship: who maintains what, and what needs
+        # Required: org, namespace.
+        def list(body = nil, request_options: nil, **fields)
+          call_op("stewardship.list", body, fields, request_options)
         end
       end
 
@@ -3204,6 +3239,7 @@ module ClickHouse
         "search" => SearchOps,
         "session" => SessionOps,
         "skill" => SkillOps,
+        "stewardship" => StewardshipOps,
         "task" => TaskOps,
         "tracker" => TrackerOps,
         "ui" => UiOps,
@@ -3371,6 +3407,10 @@ module ClickHouse
 
         def skill
           op_group("skill")
+        end
+
+        def stewardship
+          op_group("stewardship")
         end
 
         def task

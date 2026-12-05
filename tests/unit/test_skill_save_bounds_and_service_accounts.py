@@ -5,7 +5,8 @@ namespace at most 20 open drafts saved by service accounts; a service account ne
 replaces an open draft a person saved. Each refusal names its bound and writes nothing.
 A service-account refusal calls the draft open, never waiting: nothing reviews a draft.
 These tests fail when the 201st skill, the 501st revision, a service account's save
-over a person's open draft, or its 21st open draft is written.
+over a person's open draft, or its 21st open draft is written, and when a deleted
+skill or revision still counts under its bound.
 """
 
 from __future__ import annotations
@@ -66,6 +67,25 @@ async def test_the_501st_saved_revision_of_a_skill_is_refused(store: Skills) -> 
         store.add("deploy-notes", i, "save", i, f"{i:064x}")
     message = await _refused(store, ALICE, "revisions_max", expected=skill_drafts.SAVES_MAX)
     assert "500 saved revisions" in message and "`skill.delete`" in message
+
+
+async def test_a_deleted_revision_frees_room_under_the_revision_bound(store: Skills) -> None:
+    """A void revision does not count, and its `save` row is still in the table: the
+    room is free at the `delete` row, not when the removal finishes."""
+    most = skill_drafts.SAVES_MAX
+    for i in range(1, most + 1):
+        store.add("deploy-notes", i, "save", i, f"{i:064x}")
+    store.add("deploy-notes", most + 1, "delete", 7, f"{7:064x}")
+    with acting_as(ALICE):
+        out = await handle_skill_save(save_input(folder(body="One more."), most))
+    assert (out.written, out.revision) == (True, most + 1)
+    # The skill holds 500 revisions again, in 501 `save` rows.
+    await _refused(store, ALICE, "revisions_max", expected=most + 1)
+    # The whole skill deleted: the name starts again, above every number given.
+    store.add("deploy-notes", most + 3, "delete", most + 1, "")
+    with acting_as(ALICE):
+        out = await handle_skill_save(save_input(folder()))
+    assert (out.written, out.revision) == (True, most + 2)
 
 
 async def test_a_service_account_does_not_replace_a_persons_open_draft(store: Skills) -> None:

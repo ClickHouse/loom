@@ -11,6 +11,7 @@ import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhou
 import {
   ApiError,
   getRun,
+  isPassRun,
   listRunsPage,
   RUN_LIST_MAX_OFFSET,
   type RunGetResponse,
@@ -211,6 +212,13 @@ export function hasNoMemoryActivity(r: RunRow): boolean {
   return (r.memories_used ?? []).length === 0 && (r.memories_written ?? []).length === 0;
 }
 
+/** A run an agent could have threaded memory through and did not. A curator pass is the
+ *  server's record that a scheduled pass ran: it uses and writes no memory by design, so it
+ *  is drawn as a run with its id, and its replay says nothing of memory it did not report. */
+function reportedNoMemory(r: RunRow): boolean {
+  return hasNoMemoryActivity(r) && !isPassRun(r);
+}
+
 /** What each empty field on the replay would have needed. The reader is usually the
  * person who can fix the caller, so every empty says who fills it and how, instead of a
  * dash. */
@@ -405,7 +413,7 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
 
 function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
-  const dim = hasNoMemoryActivity(r);
+  const dim = reportedNoMemory(r);
   return {
     id: r.run_id,
     onClick: () => onOpen(r),
@@ -505,7 +513,7 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                   data-row-open=""
                   onClick={() => onOpen(r)}
                   className={`list-row-open min-w-0 flex-1 truncate text-sm font-medium ${
-                    hasNoMemoryActivity(r) ? "text-text-muted" : "text-text"
+                    reportedNoMemory(r) ? "text-text-muted" : "text-text"
                   }`}
                 >
                   {r.goal || "(no goal)"}
@@ -594,11 +602,14 @@ export function Runs() {
   const [retry, setRetry] = useState(0);
   const [filter, setFilter] = useState<Filter>("");
   // Filter by agent; the options are every agent the pages read so far showed, so the
-  // select does not collapse to its own choice.
-  const [agent, setAgent] = useState("");
+  // select does not collapse to its own choice. The filter starts from the address
+  // (`?agent=`), so a link opens the page on one agent's runs.
+  const [agent, setAgent] = useState(() => urlParam("agent") ?? "");
   const [agents, setAgents] = useState<string[]>([]);
   const [groupBy, setGroupBy] = useState(false);
-  const [hideConn, setHideConn] = useState(true);
+  // A link to one agent's runs asks for all of them: the fold would hide the runs of an
+  // agent that reports no memory, as a curator pass never does.
+  const [hideConn, setHideConn] = useState(() => !urlParam("agent"));
   // The search sent (trimmed, once typing pauses); the box keeps what is typed, so a
   // keystroke does not render the table. A Clear filters bumps `searchBox` to empty it.
   const [q, setQ] = useState("");
@@ -655,10 +666,19 @@ export function Runs() {
     setPage(0);
   };
 
+  // A pick takes the agent out of the address: the address opens an agent's runs with the
+  // fold off, which is not the list a pick shows while the fold is on.
+  const pickAgent = (next: string) => {
+    setAgent(next);
+    setPage(0);
+    setViewParam("agent", null);
+  };
+
   const scope = `${identity.org}\n${identity.namespace}`;
-  // Another namespace is another list: its first page, every agent, nothing on screen,
-  // before its first read or paint. The open run is the address's: a switch dropped it
-  // there, so the run of the namespace left is never asked of this one.
+  // Another namespace is another list: its first page, nothing on screen, before its first
+  // read or paint. The open run and the agent are the address's. A switch dropped both
+  // there, so the run of the namespace left is never asked of this one and its list starts
+  // on every agent; the namespace boot settles on keeps what a link named.
   const [shownFor, setShownFor] = useState(scope);
   if (shownFor !== scope) {
     setShownFor(scope);
@@ -666,7 +686,7 @@ export function Runs() {
     setAgents([]);
     setPage(0);
     setLocal(false); // the next read may reach a build that pages
-    setAgent("");
+    setAgent(urlParam("agent") ?? "");
     setOpened(linkedRun());
     setDetail(null);
   }
@@ -836,8 +856,7 @@ export function Runs() {
     setSearchBox((n) => n + 1);
     setQ("");
     setFilter("");
-    setAgent("");
-    setPage(0);
+    pickAgent("");
   };
 
   const list = (props: Omit<RunListProps, "order" | "onOrder" | "onOpen">) =>
@@ -874,12 +893,13 @@ export function Runs() {
       {(agents.length > 1 || agent) && (
         <Select
           value={agent || ALL_AGENTS}
-          onSelect={(v) => refilter(setAgent)(v === ALL_AGENTS ? "" : v)}
+          onSelect={(v) => pickAgent(v === ALL_AGENTS ? "" : v)}
           triggerProps={{ "aria-label": "Agent" }}
           className={phone ? "min-w-0 flex-1" : "w-44 shrink-0"}
         >
           <Select.Item value={ALL_AGENTS}>{phone ? "Agent" : "Every agent"}</Select.Item>
-          {agents.map((a) => (
+          {/* The agent the address named is an option before a page shows a run of its. */}
+          {(agent && !agents.includes(agent) ? [...agents, agent].sort() : agents).map((a) => (
             <Select.Item key={a} value={a}>
               {displayAgent(a)}
             </Select.Item>
@@ -1175,7 +1195,7 @@ export function Runs() {
               }
             />
           )}
-          {open && hasNoMemoryActivity(open) && !metaBool(open.metadata, "implicit") && (
+          {open && reportedNoMemory(open) && !metaBool(open.metadata, "implicit") && (
             <Alert
               state="neutral"
               size="small"
@@ -1295,7 +1315,8 @@ export function Runs() {
               <div className="text-sm whitespace-pre-wrap">{replayed.final_response}</div>
             </Section>
           )}
-          {fetched && fetched.status !== "active" && (
+          {/* A pass is owed no grade, and the server refuses one. */}
+          {fetched && fetched.status !== "active" && !isPassRun(fetched) && (
             <Section title="Did it hold up?">
               <RunGrade key={fetched.run_id} identity={identity} run={fetched} unavailable={gradeReason} />
             </Section>
