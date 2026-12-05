@@ -13,6 +13,7 @@ import {
 import { toast, toastError } from "../components/Toast";
 import { Alert, Loading, Unavailable } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import { RestoreVersionDialog } from "./RestoreVersionDialog";
 import { relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
@@ -83,6 +84,8 @@ export function GuideDialog({
   const [base, setBase] = useState<NamespaceGuide | null>(null);
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The earlier revision being brought back, read whole and confirmed over this dialog.
+  const [restoring, setRestoring] = useState<NamespaceGuide | null>(null);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -118,10 +121,50 @@ export function GuideDialog({
   // The outline as given, give or take whitespace anywhere, is not a guide yet.
   const untouched = content.replace(/\s+/g, "") === STARTER.replace(/\s+/g, "");
 
-  // A reason that appears while the editor is open closes it, and its save sends nothing.
+  // A reason that appears while the editor or a restore is open closes it, and its save
+  // sends nothing.
   useEffect(() => {
-    if (!canEdit || editReason) setEditing(false);
+    if (!canEdit || editReason) {
+      setEditing(false);
+      setRestoring(null);
+    }
   }, [canEdit, editReason]);
+
+  // The history lists a revision without its text: read it, then confirm it.
+  const startRestore = async (revision: number) => {
+    try {
+      const earlier = await getNamespaceGuide(org, namespace, { revision });
+      if (earlier.found) setRestoring(earlier);
+      else toast(`Revision ${revision} holds no text to restore`, "info");
+    } catch (e) {
+      toastError(`Couldn't read revision ${revision}`, e, { read: true });
+    }
+  };
+
+  // An earlier revision's text is saved as the next revision, on top of the guide this
+  // dialog read; the summary is not sent, so the current one stays. Throws to keep the
+  // confirmation open with the reason.
+  const restore = async (earlier: NamespaceGuide) => {
+    if (!guide || !canEdit || editReason) return;
+    const r = await saveNamespaceGuide(org, namespace, {
+      content: earlier.content,
+      note: `Restored revision ${earlier.revision}`,
+      expected_revision: guide.revision,
+    });
+    if (r.conflict && r.current) {
+      // Someone saved since the guide was read: theirs is shown instead.
+      setGuide(r.current);
+      toast(`${byline(r.current)} was saved while you read the guide. Nothing was restored.`, "info");
+      return;
+    }
+    if (!r.written) {
+      toast(`The guide already reads as revision ${earlier.revision}`, "info");
+      return;
+    }
+    toast(`Restored revision ${earlier.revision} as revision ${r.revision}`, "ok");
+    onSaved();
+    onOpenChange(false);
+  };
 
   const save = async () => {
     if (!base || untouched || !canEdit || editReason) return;
@@ -176,7 +219,15 @@ export function GuideDialog({
               <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded border border-border p-3 font-mono text-xs text-text">
                 {guide.content}
               </pre>
-              {guide.revision > 1 && <GuideHistory org={org} namespace={namespace} current={guide.revision} />}
+              {guide.revision > 1 && (
+                <GuideHistory
+                  org={org}
+                  namespace={namespace}
+                  current={guide.revision}
+                  restore={canEdit || editReason ? startRestore : undefined}
+                  restoreReason={canEdit ? null : editReason}
+                />
+              )}
             </>
           ) : (
             <p className="text-sm text-text-muted">
@@ -250,6 +301,15 @@ export function GuideDialog({
           </ModalFooter>
         </form>
       )}
+      {restoring && (
+        <RestoreVersionDialog
+          title={`Restore revision ${restoring.revision}`}
+          description={`This text becomes the guide of ${namespace}. A new revision is written with it; nothing is deleted.`}
+          text={restoring.content}
+          onSubmit={() => restore(restoring)}
+          onClose={() => setRestoring(null)}
+        />
+      )}
     </Modal>
   );
 }
@@ -261,12 +321,26 @@ function byline(g: { revision: number; updated_by: string; updated_at: string | 
 }
 
 /** The guide's earlier revisions, read when opened: who changed it, when and why. The
- *  newest one is the guide shown above, so the list starts below it. */
-function GuideHistory({ org, namespace, current }: { org: string; namespace: string; current: number }) {
+ *  newest one is the guide shown above, so the list starts below it. `restore` brings one
+ *  back; with a `restoreReason` it stays in view, unavailable. */
+function GuideHistory({
+  org,
+  namespace,
+  current,
+  restore,
+  restoreReason,
+}: {
+  org: string;
+  namespace: string;
+  current: number;
+  restore?: (revision: number) => void;
+  restoreReason?: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const [revisions, setRevisions] = useState<GuideRevision[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
+  // Read again when the guide moves to another revision: the list then holds it.
   useAbortableEffect(
     (signal, live) => {
       if (!open) return;
@@ -275,7 +349,7 @@ function GuideHistory({ org, namespace, current }: { org: string; namespace: str
         .then((r) => live() && setRevisions(r))
         .catch((e) => live() && setError(humanizeError(e, { read: true })));
     },
-    [open, reads, org, namespace],
+    [open, reads, org, namespace, current],
   );
   const earlier = revisions?.filter((r) => r.revision !== current) ?? null;
   return (
@@ -304,9 +378,24 @@ function GuideHistory({ org, namespace, current }: { org: string; namespace: str
           {!error && earlier && (
             <ul className="space-y-1 text-xs">
               {earlier.map((r) => (
-                <li key={r.revision}>
-                  <span className="text-text-muted">{byline(r)}</span>
-                  {r.note && <span className="text-text"> — {r.note}</span>}
+                <li key={r.revision} className="flex flex-wrap items-center gap-x-2">
+                  <span className="min-w-0 flex-1">
+                    <span className="text-text-muted">{byline(r)}</span>
+                    {r.note && <span className="text-text"> — {r.note}</span>}
+                  </span>
+                  {/* A revision that cleared the guide holds no text to bring back. */}
+                  {restore && r.chars > 0 && (
+                    <Unavailable reason={restoreReason}>
+                      <Button
+                        type="empty"
+                        htmlType="button"
+                        aria-label={`Restore revision ${r.revision}`}
+                        onClick={() => restore(r.revision)}
+                      >
+                        Restore
+                      </Button>
+                    </Unavailable>
+                  )}
                 </li>
               ))}
             </ul>

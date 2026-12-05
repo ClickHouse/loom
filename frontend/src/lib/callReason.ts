@@ -25,6 +25,7 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.definitions.list": "admin",
   "curator.status": "admin",
   "memory.set": "writer",
+  "memory.update_by_id": "writer",
   "memory.delete": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",
