@@ -338,9 +338,11 @@ repository's writes, a collection and a mirror or code store keep their own rule
 run before step 8 or exclude it. Every other namespace is in reach, a tracker namespace
 and its sources' administration included, as they are for a `*` claim in its own org.
 A third-party client's session gets none of it: such a session registers no
-platform-admin bot and links no sign-in, and an admin reach over every org would let it grant lasting access
-anywhere. That holds for this step only. Every other check that admits `platform_admin`
-by its role still admits such a session holding it. Examples:
+platform-admin bot and changes no person's sign-in (`sso.adopt`, `sso.link`,
+`sso.unlink`, `sso.password_link`), and an admin reach over every org would let it
+grant lasting access anywhere. That holds for this step and those routes only. Every
+other check that admits `platform_admin` by its role still admits such a session holding
+it. Examples:
 
 - the gate itself, for an op that names no namespace, in any org
   (`authz.may_act_in_org`), including `code.repo.add` and `tracker.source.add`, which

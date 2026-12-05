@@ -423,8 +423,8 @@ loom mint-token --subject sa:legacy --org acme --service-account \
 
 A system that administers Loom itself, such as a control plane that registers
 trusts and grants for its tenants, holds the `platform_admin` role as a bot.
-**Platform admin spans every org**: a token holding it passes every admin route
-and acts in any org, so give it to as few identities as you can, and prefer a
+**Platform admin spans every org**: a token holding it passes the platform-admin
+routes and acts in any org, so give it to as few identities as you can, and prefer a
 trust (no secret to leak) to a key. `--platform-admin` registers such a bot; it
 takes no `--namespace-role` (its tokens claim every namespace of its org and hold
 a signed-in platform admin's reach), no
