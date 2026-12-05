@@ -90,7 +90,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `pacing`                    | Read `X-RateLimit-*`, sleep a refill tick when the budget is at the floor, and wait out a 429 after `Retry-After` (each sleep capped at 5 s) for up to `ratelimit_max_wait_s` (15 s by default) per call. `False` raises `RateLimited` at once.                                                                                           |
 | `retry`                     | A `RetryPolicy` (or a dict of its fields); see [Retries](#retries-and-logging).                                                                                                                                                                                                                                                           |
 | `coalesce_sets`             | From the third `memory.set` inside one 200 ms window, gather sets with the same identity into one `memory.bulk_set`. A coalesced result carries `coalesced: true` and no `memory_id` / `content_sha256`; a set with `if_match_sha256` or an expiry policy is never coalesced. `memory.flush_sets()` sends a batch now; `close()` flushes. |
-| `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, reads are labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                           |
+| `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                         |
 | `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                            |
 
 ### Session protection
@@ -269,8 +269,9 @@ What an agent framework holds between turns:
   prints the block for a prompt on standard input. See
   [code pointers for a task prompt](../guides/issue-code-pointers.md).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
-  its `run_id` on the writes inside and labels the reads with it (the
-  `X-Loom-Run-Id` header, not a filter), and on exit credits the keys a
+  its `run_id` on the writes inside and labels every call inside with it (the
+  `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
+  is recorded under the run too), and on exit credits the keys a
   non-abstained `memory.ask` cited as the run's `memories_used`. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used
   keys among them and the cited ones earn credit. `await bot.run.retract_credit(run_id)`

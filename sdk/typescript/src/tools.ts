@@ -402,17 +402,21 @@ export class AgentTools {
       case "loom_update": {
         const userId = namedCorrectionUserId(this.scope.userId);
         const expected = optText(a, "if_match_sha256");
-        return this.agent.client.call("memory.update", {
-          org: this.agent.org,
-          namespace: this.agent.namespace,
-          agent: "*",
-          user_id: userId,
-          session_id: "-",
-          run_id: this.scope.runId ?? "-",
-          memory_key: text(a, "memory_key"),
-          value: text(a, "value"),
-          ...(expected ? { if_match_sha256: expected } : {}),
-        });
+        return this.agent.client.call(
+          "memory.update",
+          {
+            org: this.agent.org,
+            namespace: this.agent.namespace,
+            agent: "*",
+            user_id: userId,
+            session_id: "-",
+            run_id: this.scope.runId ?? "-",
+            memory_key: text(a, "memory_key"),
+            value: text(a, "value"),
+            ...(expected ? { if_match_sha256: expected } : {}),
+          },
+          { runId: this.scope.runId },
+        );
       }
       case "loom_recall": {
         const topK = optInt(a, "top_k");

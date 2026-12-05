@@ -122,6 +122,74 @@ describe("Agent / Datapack", () => {
   });
 });
 
+describe("run label", () => {
+  const RUN_HEADER = "X-Loom-Run-Id";
+  function bot() {
+    const calls: Array<{ op: string; body: Record<string, unknown>; headers: Record<string, string> }> = [];
+    const fetch = async (url: string, init: RequestInit) => {
+      calls.push({
+        op: url.slice(url.lastIndexOf("/") + 1),
+        body: JSON.parse(init.body as string),
+        headers: init.headers as Record<string, string>,
+      });
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    };
+    return { agent: new Agent("o", "n", "a", { baseUrl: "http://x", fetch }), calls };
+  }
+
+  it("a call that carries a run to an op with no run_id field sends the header", async () => {
+    // memory.promote declares no run_id: the server drops the body's and reads the run from
+    // the header alone, so without it the call's ledger row names no run.
+    const { agent, calls } = bot();
+    await agent.call("memory.promote", { memory_key: "k" }, { runId: "r1" });
+    await agent.remember("k", "v", { runId: "r1" });
+    expect(calls[0].op).toBe("memory.promote");
+    expect(calls[0].headers[RUN_HEADER]).toBe("r1");
+    // A write keeps its body run_id (the row's provenance) and gains the label.
+    expect(calls[1].body.run_id).toBe("r1");
+    expect(calls[1].headers[RUN_HEADER]).toBe("r1");
+    // A session and the model's tools carry their scope's run on every call they make.
+    await agent.session("t", { runId: "r2", flushEvery: 0 }).resume();
+    const tools = agent.tools({ runId: "r2", userId: "u1" }, { only: ["loom_update"] });
+    await tools.execute("loom_update", { memory_key: "k", value: "v" });
+    expect(calls.slice(2).map((call) => call.op)).toContain("memory.update");
+    for (const call of calls.slice(2)) expect(call.headers[RUN_HEADER]).toBe("r2");
+  });
+
+  it("a run id that is not a header value labels nothing and the call still goes out", async () => {
+    // fetch throws on a header value with a control or non-Latin-1 character: without the
+    // check a write that carries such a run in its body would fail for its label.
+    const { agent, calls } = bot();
+    await agent.remember("k", "v", { runId: "rün\n1" });
+    expect(calls[0].body.run_id).toBe("rün\n1");
+    expect(RUN_HEADER in calls[0].headers).toBe(false);
+  });
+
+  it("a call outside a run sends no header", async () => {
+    const { agent, calls } = bot();
+    await agent.call("memory.promote", { memory_key: "k" });
+    await agent.recall("q");
+    await agent.call("memory.promote", { memory_key: "k" }, { runId: "-" });
+    await agent.call("memory.promote", { memory_key: "k" }, {}, { runId: " " });
+    expect(calls).toHaveLength(4);
+    for (const call of calls) expect(RUN_HEADER in call.headers).toBe(false);
+  });
+
+  it("a read labelled through the call option sends the header and no body run_id", async () => {
+    // A body run_id on a read filters it to the run's own rows; the option only labels.
+    const { agent, calls } = bot();
+    await agent.call("memory.search", { query: "q" }, {}, { runId: "r1" });
+    await agent.client.call("memory.search", { org: "o", namespace: "n", query: "q" }, { runId: "r1" });
+    expect(calls[0].body.run_id).toBe(SENTINEL);
+    expect("run_id" in calls[1].body).toBe(false);
+    for (const call of calls) expect(call.headers[RUN_HEADER]).toBe("r1");
+    // A read the caller scopes to a run keeps that filter, and is labelled with it.
+    await agent.recall("q", { runId: "r3" });
+    expect(calls[2].body.run_id).toBe("r3");
+    expect(calls[2].headers[RUN_HEADER]).toBe("r3");
+  });
+});
+
 describe("Agent consumer", () => {
   function agentWith(consumer?: string) {
     const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
