@@ -9,14 +9,14 @@ A skill is a folder: a `SKILL.md` whose YAML frontmatter names and describes it,
 The caller sends the folder as `files: [{path, text}]`. The answer is always a report with HTTP 200: a package that breaks a rule answers `ok=false` with its `refusals`, never an error, so a client reads one shape. An empty `files` answers `ok=false` with `no_skill_md`.
 
 - **A package is refused whole and never repaired.** Loom does not drop the file that broke a rule, strip a character or rewrite a key: the text a person approved is the text that is checked.
-- **Every refusal of the folder is answered in one call.** A rule that one file breaks on several lines is answered once, at the first line. Text past a size limit is the exception: it is refused and not read (below).
+- **Every refusal of the folder is answered in one call.** A rule that one file breaks on several lines is answered once, at the first line. Text past a size limit is the exception: no content rule reads it (below).
 - **A refusal is `{code, path, line, message}`.** The message names the file, the line and the rule. It quotes no value of the package, so a secret in a file does not travel into a log through its own refusal. The one exception is a frontmatter key, which the message names when the key is printable. A file whose path is `path_invalid` is named in every message by its place in the request ("file 2 of the request"), and its path is answered only in `path`.
 - **`ok` means the package rules pass.** It does not mean the text is safe to follow. The rules remove forms that hide text from a reviewer or run on load; whether the instructions are ones to trust is a person's decision.
 - **`findings` have the same shape and refuse nothing.** They point a reviewer at places worth reading.
 
 The request's own bounds (`files` at most 256 entries, `path` at most 512 characters, `text` at most 400,000) only keep it parseable. A package past a package limit is answered with a code, not rejected.
 
-**Text past a size limit is refused and not read.** A request can hold many times a package, and the content rules cost time in proportion to the text, so a check reads at most one package:
+**No content rule reads text past a size limit.** A request can hold many times a package, and the content rules cost time in proportion to the text, so a check reads at most one package:
 
 - The content rules do not run on a file over the file limit. The other files are checked.
 - For a package over its byte limit or its file limit, the content rules run on no file, `operations` is empty and `content_sha256` is empty.
@@ -59,7 +59,7 @@ The text of every file within the size limits is checked.
 
 The three implicit directional marks (U+200E, U+200F, U+061C) are not refused: right-to-left prose needs them, and they reorder nothing on their own. A variation selector directly after a CJK ideograph selects a glyph and is not refused either. Both are reported as findings.
 
-`secret` is the detector the memory write path uses (`server.memory.domain.sensitivity.detect_sensitivity`). `line` is the first line that reads as a secret alone, and 0 when only several lines together do. The detector judges the shape of the text, not what it means. After one of its key words (`password`, `secret`, `api_key`, `access_token` and the like) and a `:` or `=`, a value of eight or more characters that holds no space and no quote is refused, whatever it is written in: `api_key=YOUR_API_KEY` and the placeholder `api_key=<your-api-key>` both are. A key word joined to a prefix by `_` is not read as one (`LOOM_API_KEY=<your-token>`), a value that holds a space is not such a value (`api_key=<your token>`), and a variable is no assignment (`$LOOM_API_KEY`): none of the three is refused.
+`secret` is the detector the memory write path uses (`server.memory.domain.sensitivity.detect_sensitivity`). `line` is the first line that reads as a secret alone, and 0 when only several lines together do. The detector judges the shape of the text, not what it means. After one of its key words (`password`, `secret`, `api_key`, `access_token` and the like) and a `:` or `=`, the detector reads a value up to the first whitespace, quote, comma or semicolon, past one opening quote, and a value of eight or more characters is refused, whatever it spells: `api_key=YOUR_API_KEY` and the placeholder `api_key=<your-api-key>` both are, and so is `api_key=<your-api-key here>`, where thirteen characters precede the space. A key word joined to a prefix by `_` is not read as one (`LOOM_API_KEY=<your-token>`), five characters precede the space in `api_key=<your token>`, and a variable is no assignment (`$LOOM_API_KEY`): none of the three is refused.
 
 ### Frontmatter
 
@@ -130,13 +130,13 @@ A skill's text tells an agent which operations to call. `operations` lists the n
 - a dotted name whose first segment is an op group of the serving build (`kind: "op"`);
 - a name of the form `loom_` followed by lowercase letters and underscores (`kind: "tool"`).
 
-| Field           | Meaning                                                                                                                                                             |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `known`         | The serving build holds the op. For a tool: it is `loom_op`, `loom_activate`, or the tool name of an op whose `mcp` is not `none`                                   |
-| `required_role` | The op's minimum role                                                                                                                                               |
-| `mcp`           | `tool` when a toolset in `toolsets` lists it, `loom_op` when no toolset does and it is called by name through the `loom_op` tool, `none` when MCP does not serve it |
-| `toolsets`      | The toolsets whose listing carries it, as [`ops.capabilities`](../reference/operations/ops.md#opscapabilities) answers them                                         |
-| `path`, `line`  | The first mention: `SKILL.md` first, then the other files by path                                                                                                   |
+| Field           | Meaning                                                                                                                                                                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `known`         | The serving build holds the op. For a tool: it is `loom_op`, `loom_activate`, or the tool name of an op whose `mcp` is not `none`                                                                                                                                |
+| `required_role` | The op's minimum role                                                                                                                                                                                                                                            |
+| `mcp`           | `tool` when a toolset in `toolsets` lists it, `loom_op` when no toolset does and it is called by name through the `loom_op` tool, `none` when MCP does not serve it. The tools `loom_op` and `loom_activate`, which no op owns, are `tool` with `toolsets` empty |
+| `toolsets`      | The toolsets whose listing carries it, as [`ops.capabilities`](../reference/operations/ops.md#opscapabilities) answers them                                                                                                                                      |
+| `path`, `line`  | The first mention: `SKILL.md` first, then the other files by path                                                                                                                                                                                                |
 
 An unknown name has `known=false` and the other fields empty. `mcp` is a fact of the build, not of a session: which tools a connection lists also depends on its toolset. `memory.search` and `knowledge.search` are `tool` with `toolsets: ["assistant"]`: only that toolset lists them, and the other listings carry `loom_search` in their place.
 
@@ -155,7 +155,7 @@ A tool name qualified by a host (a server prefix before `loom_`) is not matched,
 
 `loom skill check <dir>` is a command of the Python SDK. `loom.skills.read_folder` reads the folder: regular files only, each opened without following a link. A path with a segment that starts with `.`, and a `__MACOSX` folder, is left out and listed. A link, a file that is not a regular file, a path that resolves outside the folder and a file that is not UTF-8 stop the command and name the path; nothing is sent in the file's place. The reader parses no YAML: the server holds the rules.
 
-The command prints what was left out, every refusal, the findings, the operations report and the hash. It adds one finding of its own, `folder_name_differs`, when the folder's name is not the frontmatter `name`: the open format requires them equal, and the server never sees the folder's name. An unknown operation is worded "not held by build" with the serving build's commit. `--json` prints the op's answer with the local findings added. A character that is not printable, in a file's name or in a message, is printed as its escape (`\x1b`), so a name cannot send a control sequence to the terminal.
+The command prints what was left out, every refusal, the findings, the operations report and the hash. After a message that names a file by its place in the request, it prints the file's path. It adds one finding of its own, `folder_name_differs`, when the folder's name is not the frontmatter `name`: the open format requires them equal, and the server never sees the folder's name. An unknown operation is worded "not held by build" with the serving build's commit. `--json` prints the op's answer with the local findings added. A character that is not printable, in a file's name or in a message, is printed as its escape (`\x1b`), so a name cannot send a control sequence to the terminal.
 
 | Exit | Meaning                                                                                 |
 | ---- | --------------------------------------------------------------------------------------- |

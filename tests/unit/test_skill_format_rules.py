@@ -190,13 +190,16 @@ def test_a_credential_is_refused_at_its_line_and_a_placeholder_is_not() -> None:
     report = sf.check_package(_body(f"first\naws_access_key_id = {secret}\n"))
     assert [(r.code, r.line) for r in report.refusals] == [("secret", 8)]
     assert secret not in report.refusals[0].message
-    # A key word joined to a prefix by `_`, a value that holds a space, and a variable.
+    # A key word joined to a prefix by `_`, five characters before the value's first
+    # space, and a variable.
     assert _codes(_body("Set `LOOM_API_KEY=<your-token>` before the call.\n")) == set()
     assert _codes(_body("Set `api_key=<your token>` before the call.\n")) == set()
     assert _codes(_body('export LOOM_API_KEY="<token>"\n')) == set()
     assert _codes(_body("curl -H 'Authorization: Bearer $LOOM_API_KEY'\n")) == set()
-    # Angle brackets are not what passes: eight characters with no space after a key word.
+    # Neither angle brackets nor a space is what passes: eight characters after a key
+    # word, before the first space, are refused.
     assert _codes(_body("Set `api_key=<your-api-key>` before the call.\n")) == {"secret"}
+    assert _codes(_body("Set `api_key=<your-api-key here>` before the call.\n")) == {"secret"}
 
 
 def test_the_size_limits_are_refusals_with_a_code() -> None:

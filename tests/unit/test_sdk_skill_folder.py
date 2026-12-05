@@ -244,7 +244,8 @@ def test_a_refused_folder_exits_1_and_prints_every_refusal(
     assert cli.main(["skill", "check", str(root)]) == 1
     out = capsys.readouterr().out
     assert "refused    shell_form" in out and "SKILL.md line 7" in out
-    assert "refused    file_type" in out and "scripts/run.sh" in out
+    # A message that names its file by path is not followed by the path again.
+    assert "refused    file_type" in out and out.count("scripts/run.sh") == 1
     # An unknown name is worded by the build that does not hold it, and refuses nothing.
     assert "memory.gone" in out and out.count("not held by build abc1234") == 2
     assert "refused: 2 rules broken" in out
@@ -271,12 +272,18 @@ def test_a_file_name_cannot_carry_terminal_escapes_into_the_report(
     out = capsys.readouterr().out
     assert "left out   .\\x1b[8m\n" in out and "\x1b" not in out
     assert "ok: the package rules pass" in out
-    # A name that is sent: the server's messages name its place, and the report its path.
-    (root / f"notes{hide}.md").write_text("`memory.gone`\nline two\x00\n")
+    # A name that is sent: the server's messages name its place in the request, and each
+    # line of the report that carries one ends with the path. The file names no operation,
+    # so no other line holds the path.
+    (root / f"notes{hide}.md").write_text("line one\nline two\x00\n")
     assert cli.main(["skill", "check", str(root)]) == 1
     out = capsys.readouterr().out
-    assert "refused    path_invalid" in out and "refused    content_control" in out
-    assert "notes\\x1b[8m.md:1" in out and "\x1b" not in out
+    invalid, control = (line for line in out.splitlines() if line.startswith("refused    "))
+    assert invalid.startswith("refused    path_invalid") and "file 2 of the request:" in invalid
+    assert control.startswith("refused    content_control")
+    assert "file 2 of the request line 2:" in control
+    assert invalid.endswith("  notes\\x1b[8m.md") and control.endswith("  notes\\x1b[8m.md")
+    assert out.count("notes\\x1b[8m.md") == 2 and "\x1b" not in out
     # A folder that cannot be read names the path the same way.
     (root / f"logo{hide}.md").write_bytes(b"\xff\xfe")
     assert cli.main(["skill", "check", str(root)]) == 2
@@ -325,6 +332,9 @@ def test_the_folder_name_finding_needs_a_loaded_name(tmp_path: Path) -> None:
     assert cli_skill.local_findings(tmp_path / "x", files, {"name": "x"}) == []
     (finding,) = cli_skill.local_findings(tmp_path / "x", files, {"name": "y"})
     assert finding["code"] == "folder_name_differs"
+    # Its message names its file as a server message does, so the report prints it once.
+    report = cli_skill.render({"ok": True}, [finding], "abc1234")
+    assert report.count("SKILL.md") == 1 and "SKILL.md: the folder's name" in report
 
 
 def test_the_command_is_listed_and_its_help_sends_nothing(

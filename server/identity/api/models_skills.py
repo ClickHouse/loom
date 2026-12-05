@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 # The bounds below keep a request parseable; the package limits are refusals with a
 # code (`server.identity.domain.skill_format`), so a package over one is answered, not
-# rejected. Text past a size limit is refused and not read, so a check costs what one
+# rejected. No content rule reads text past a size limit, so a check costs what one
 # package costs.
 
 
@@ -24,7 +24,7 @@ class SkillCheckInput(BaseModel):
     safe to follow) and which operations it names.
 
     The answer is always a report: a package that breaks a rule answers `ok=false` with
-    every refusal, never an error. Text past a size limit is refused and not read.
+    every refusal, never an error. No content rule reads text past a size limit.
     Nothing is stored, no file is run and no model is called."""
 
     org: str
@@ -52,11 +52,13 @@ class SkillOperation(BaseModel):
     known: bool
     # The minimum role's name; empty for an unknown name and for a tool no op owns.
     required_role: str = ""
-    # How MCP serves it on this build: `tool` (a toolset in `toolsets` lists it),
-    # `loom_op` (on no listing, called by name through the `loom_op` tool) or `none` (not
-    # served over MCP); empty when unknown.
+    # How MCP serves it on this build: `tool` (a toolset in `toolsets` lists it, or it is
+    # `loom_op` or `loom_activate`, the two tools no op owns), `loom_op` (on no listing,
+    # called by name through the `loom_op` tool) or `none` (not served over MCP); empty
+    # when unknown.
     mcp: Literal["", "tool", "loom_op", "none"] = ""
-    # The MCP toolsets whose listing carries it, as `ops.capabilities` answers them.
+    # The MCP toolsets whose listing carries it, as `ops.capabilities` answers them; empty
+    # for an unknown name and for a tool no op owns.
     toolsets: list[str] = Field(default_factory=list)
     # The first mention: the file and its 1-based line.
     path: str

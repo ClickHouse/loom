@@ -74,8 +74,8 @@ def local_findings(
                 "code": "folder_name_differs",
                 "path": "SKILL.md",
                 "line": 0,
-                "message": "the folder's name is not the frontmatter `name`; the open skill "
-                "format requires them equal",
+                "message": "SKILL.md: the folder's name is not the frontmatter `name`; the "
+                "open skill format requires them equal",
             }
         )
     return found
@@ -100,14 +100,21 @@ def _operation_line(entry: dict[str, Any], build: str) -> str:
     return f"{head} {role:<14} mcp={entry.get('mcp')}  {where}"
 
 
+def _note_line(kind: str, note: dict[str, Any]) -> str:
+    """One refusal or finding. A message opens with its file's path, except that the
+    server names a file whose path is invalid by its place in the request, which the
+    report does not print: the path follows such a message."""
+    message, path = str(note.get("message") or ""), str(note.get("path") or "")
+    where = "" if message.startswith(path) else f"  {path}"
+    return f"{kind:<10} {note.get('code'):<24} {message}{where}"
+
+
 def render(answer: dict[str, Any], local: list[dict[str, Any]], build: str) -> str:
     """The report as text: local findings, refusals, findings, operations, hash, verdict."""
     lines = [f"left out   {f['path']}" for f in local if f["code"] == "left_out"]
-    lines += [
-        f"refused    {r.get('code'):<24} {r.get('message')}" for r in answer.get("refusals") or []
-    ]
+    lines += [_note_line("refused", r) for r in answer.get("refusals") or []]
     findings = [*(answer.get("findings") or []), *(f for f in local if f["code"] != "left_out")]
-    lines += [f"finding    {f.get('code'):<24} {f.get('message')}" for f in findings]
+    lines += [_note_line("finding", f) for f in findings]
     operations = answer.get("operations") or []
     if operations:
         lines.append("operations named in code spans:")
