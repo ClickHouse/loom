@@ -298,14 +298,6 @@ def test_the_timed_sync_seams_exist():
     assert exchange.parameters["content"].kind is inspect.Parameter.KEYWORD_ONLY
     assert list(inspect.signature(source_sync_worker.turn).parameters) == ["src", "state", "run"]
     assert isinstance(source_sync_worker._LISTED, str)
-    # The faults wait for stored copies, which a turn's copy state marks with their digest.
-    assert isinstance(source_sync_worker._COPIES, str)
-    assert "kind_state[_COPIES] = {" in inspect.getsource(source_sync_worker._keep)
-    assert 'copy.entry["sha"] = reading.content_sha256' in inspect.getsource(
-        source_sync_worker._Turn._write
-    )
-    # The sync looks the turn up at call time, so the wrapped one runs.
-    assert "return source_sync_worker.turn" in inspect.getsource(source_sync._turn_of)
     assert list(inspect.signature(source_sync.run_sync).parameters) == [
         "org",
         "namespace",
@@ -805,20 +797,132 @@ def test_the_step_budget_is_the_workflows_measure_step() -> None:
 
 
 def test_the_connected_run_loads_the_signing_keyring_first(monkeypatch) -> None:
-    # Setup mints tokens; outside the server only this loads the keyring they sign with.
+    """Setup mints tokens, which need a loaded keyring; outside the server only `_connected`
+    loads it, and an unreadable one signs as kid `default`."""
+    import jwt
+
     from server.auth import keyring
+    from server.auth.jwt import verify_token
+    from server.core.errors import BackendUnavailableError
 
-    order: list[str] = []
+    monkeypatch.setattr(keyring, "_view", keyring._View())  # never read; restored after
+    with pytest.raises(BackendUnavailableError):
+        swc._bearer("capacity-admin", "org", ["*"], "org_admin")
 
-    async def load(*, ch):
-        order.append(f"keyring:{ch}")
-        return True
+    class _Unreadable:
+        async def query_all(self, *_args, **_kwargs):
+            raise ConnectionError("no keyring table here")
+
+    minted: list[str] = []
 
     async def run(_config):
-        order.append("run")
+        minted.append(swc._bearer("capacity-admin", "org", ["*"], "org_admin"))
         return {}
 
-    monkeypatch.setattr(keyring, "load_for_connected_mint", load)
     monkeypatch.setattr(swc, "_run", run)
-    asyncio.run(swc._connected("ch", None))
-    assert order == ["keyring:ch", "run"]
+    assert asyncio.run(swc._connected(_Unreadable(), None)) == {}
+    [token] = minted
+    assert jwt.get_unverified_header(token)["kid"] == "default"
+    verified = verify_token(token)
+    assert verified.subject == "capacity-admin" and verified.session_id
+
+
+def _worker_source(monkeypatch):
+    """An owner-only snapshot registration the sync copies, with copies switched on."""
+    from uuid import UUID
+
+    from server.knowledge.domain.mcp_identity import ResourceIdentity
+    from server.knowledge.domain.mcp_worker_source import (
+        WorkerSourceConfig,
+        encode_worker_source,
+    )
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+    config = WorkerSourceConfig(
+        version=1,
+        worker_id=UUID(int=3),
+        profile_digest="b" * 64,
+        approval_generation=7,
+        owner_connection_id=UUID(int=4),
+        owner_connection_generation=9,
+        selection_generation=1,
+        mode="snapshot",
+        reader_policy="owner_only",
+    )
+    return encode_worker_source(
+        org="org",
+        namespace="team",
+        name="cap00000",
+        source_id=UUID(int=5),
+        owner="alice",
+        config=config,
+        selection=tuple(ResourceIdentity(type="resource", id=i) for i in ("doc:one", "doc:two")),
+    )
+
+
+def test_the_sync_runs_the_wrapped_turn(monkeypatch):
+    from server.knowledge.app import source_sync, source_sync_worker
+
+    async def sentinel(src, state, run):
+        return None
+
+    monkeypatch.setattr(source_sync_worker, "turn", sentinel)
+    assert source_sync._turn_of(_worker_source(monkeypatch)) is sentinel
+
+
+def test_a_copy_the_turn_writes_is_one_the_recorder_counts_as_stored(monkeypatch):
+    """The fault switch reads stored copies from the turn's copy state: a copy `_write`
+    stores, which `_keep` then records, is what `timed_turn` counts."""
+    import hashlib
+    import time as clock
+    from uuid import uuid4
+
+    from server.knowledge.app import source_sync, source_sync_worker
+    from server.knowledge.app.mcp_worker_read import WorkerDocument, WorkerReading
+    from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest
+
+    src = _worker_source(monkeypatch)
+
+    async def current(_src):
+        return None
+
+    async def written(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(source_sync_worker, "require_current", current)
+    monkeypatch.setattr(source_sync, "write_document", written)
+    result = source_sync.TurnResult()
+    turn = source_sync_worker._Turn(src, None, None, result)
+    stored = source_sync_worker._Copy(
+        ResourceIdentity(type="resource", id="doc:one"), "u1", False, {}
+    )
+    waiting = source_sync_worker._Copy(
+        ResourceIdentity(type="resource", id="doc:two"), "u2", False, {"retry_at": "later"}
+    )
+    text = "synthetic text"
+    reading = WorkerReading(
+        status="ok",
+        request_id=uuid4(),
+        fetched_at=int(clock.time()),
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        document=WorkerDocument(
+            resource_id="doc:one",
+            title="one",
+            text=text,
+            revision=None,
+            source_link=None,
+            mime_type="text/plain",
+        ),
+    )
+    asyncio.run(turn._write(stored, reading))
+    assert stored.stored and result.changed == 1
+    source_sync_worker._keep(result, [stored, waiting])
+
+    async def finished(_src, _state, _run):
+        return result
+
+    recorder = swc._Recorder()
+    timed = recorder.timed_turn(finished, source_sync_worker._LISTED, source_sync_worker._COPIES)
+    asyncio.run(timed(src, {}, None))
+    assert recorder.stored == {src.name: {resource_digest("doc:one")}}

@@ -403,7 +403,8 @@ step's limit keeps what it finished. Each pass carries:
   confirmed ones and a count per outcome: `confirmed`, `denied_upstream`, `denied`,
   `unsupported`, `timeout`, `overloaded`, `unavailable`, `reconnect`, or
   `raised:<ExceptionName>` for a request that raised.
-- `confirmed`: copies written or rechecked and checks that confirmed access.
+- `confirmed`: worker requests answered with content or with a confirmed access check,
+  whether or not the copy was then written; `written` counts those written.
 - `written` and `retired`: copies stored and removed.
 - `turn_seconds`: percentiles of the time each source's turn took. A turn that raised
   counts with the status `raised:<ExceptionName>` in `turn_statuses`.
