@@ -534,9 +534,8 @@ def changed_lines(before: str, after: str) -> int:
 def test_one_inserted_field_changes_only_its_own_lines_in_each_model_sdk(monkeypatch) -> None:
     """One field added mid-model regenerates each SDK that emits output models as a local diff.
 
-    Only Rust names serde defaults, so only Rust embeds helper names in the
-    artifact.  This asserts no other generator grows a name of its own that
-    churns: each of these SDKs gains that field's lines and nothing else.
+    Rust alone names its default helpers; the other model SDKs are held to the
+    same bound so none starts naming by position.
     """
     from pydantic.fields import FieldInfo
 
