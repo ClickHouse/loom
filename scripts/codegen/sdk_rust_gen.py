@@ -96,6 +96,13 @@ KEYWORDS = set(
 )
 
 
+def snake(name: str) -> str:
+    """`ContextPackOutput` -> `context_pack_output`, `r#type` -> `type`."""
+    value = name.removeprefix("r#")
+    value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", value)
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+
+
 def rust_ident(name: str) -> str:
     value = re.sub(r"[^a-zA-Z0-9_]", "_", name)
     if not value or value[0].isdigit():
@@ -267,7 +274,7 @@ class Emitter:
     def __init__(self) -> None:
         self.declarations: dict[str, str] = {}
         self.shapes: dict[str, str] = {}
-        self.defaults: list[str] = []
+        self.defaults: dict[str, str] = {}
         self.defs: dict[str, Any] = {}
         self.request = False
         self.active: set[str] = set()
@@ -434,12 +441,12 @@ class Emitter:
             ]
         elif presence:
             attrs += [
-                self.default_attr(prop, ty),
+                self.default_attr(model, field, prop, ty),
                 'skip_serializing_if = "Option::is_none"',
                 'deserialize_with = "present_nullable"',
             ]
         elif not required:
-            attrs += [self.default_attr(prop, ty)]
+            attrs += [self.default_attr(model, field, prop, ty)]
         if required and nullable:
             attrs += ['deserialize_with = "required_nullable"']
         return WireField(field, raw, ty, nullable, required, attrs)
@@ -458,12 +465,16 @@ class Emitter:
             "} }"
         )
 
-    def default_attr(self, prop: dict[str, Any], ty: str) -> str:
+    def default_attr(self, model: str, field: str, prop: dict[str, Any], ty: str) -> str:
         if "default" not in prop:
             return "default"
-        fn = "default_" + str(len(self.defaults))
         literal = json.dumps(prop["default"], separators=(",", ":"), ensure_ascii=False)
-        self.defaults.append(
+        # The name depends on its owner alone, so no other struct's place in the
+        # emit order can rename it; two owners that flatten alike stop generation.
+        fn = f"default_{snake(model)}_{snake(field)}"
+        if fn in self.defaults:
+            raise ValueError(f"{model}.{field}: default helper {fn} is already named")
+        self.defaults[fn] = (
             f"fn {fn}() -> {ty} {{ serde_json::from_str("
             f'{rust_string(literal)}).expect("schema default") }}'
         )
@@ -815,7 +826,7 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         + "\n];\n"
         + "\n\n".join(em.declarations.values())
         + "\n"
-        + "\n".join(em.defaults)
+        + "\n".join(em.defaults.values())
         + "\n"
     )
     return rustfmt(text)

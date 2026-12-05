@@ -33,6 +33,7 @@ primitive, not a compliance certification.
 | A retirement Loom refused for standing                                | `memory.auto_supersede_refused`                                                                                                                                                                                                               | `reason` (`lower_standing_successor`), `path` (the retirement reason it would have recorded), `count` and `kept`: up to 200 rows left live (id, key, agent, user and session, and the row and key each would have retired behind). Never the value. More rows split across several events                                                                                                                    |
 | `memory.restore` of a superseded row                                  | `memory.unsupersede`                                                                                                                                                                                                                          | key, memory id, `superseded_by`, the restored `content_sha256` and `version`                                                                                                                                                                                                                                                                                                                                 |
 | A `grants.revoke` row taken under another spelling, or one of several | `grants.revoke`                                                                                                                                                                                                                               | `namespace`, the stored `subject`, `named` (the subject the call named), and `landed` (`"unknown"`) when the row's insert raised. Beside the op's own row, which holds the input                                                                                                                                                                                                                             |
+| `skill.delete`                                                        | `skill.delete`                                                                                                                                                                                                                                | `name`, `revision` (0 for the whole skill), `deleted_revisions`, and `published_revision` and `published_content_sha256` when the delete took the served revision away. Never the text. Written before the delete and not fail-open: a delete whose row cannot be written answers 503 and deletes nothing                                                                                                    |
 | The server itself                                                     | `budget.violated`, `ratelimit.exceeded`, `worker.failed`, `audit.tamper_detected`, …                                                                                                                                                          | what the event is about                                                                                                                                                                                                                                                                                                                                                                                      |
 
 The **Audit** column of the generated [operations reference](../../reference/operations.md)
@@ -43,7 +44,9 @@ the table above write their own row and carry no mark there. No read op is decla
 
 The transport writes the row after the handler succeeds (`emit_op_audit` in
 `server/transport/_common.py`, for HTTP and MCP). The write is **fail-open**: a failed
-insert is logged and loses the row; the operation still succeeds.
+insert is logged and loses the row; the operation still succeeds. `skill.delete` is
+declared `audit=False` and writes its row itself, before its first write to the skill
+(`audit.emit_strict`): the delete of reviewed text is never without its record.
 
 For an `audit=True` op the subject is its `audit_subject` when it declares one, else the
 validated input as `audit.input_subject` shapes it. Fields that name what the call acted
@@ -60,8 +63,9 @@ stored as `{"sha256", "chars"}`, its SHA-256 and length (the hash a memory's
 `content_sha256` would carry, so a moved value's matches it), since erasure does not reach
 `loom.audit_log`. Three rows a handler writes itself store text in that shape under the
 field's name: `memory.cross_promote`'s and `memory.copy_to`'s `rationale`,
-`memory.proposal_accept`'s and `memory.proposal_reject`'s `reason` (a decision the owner's
-policy makes records the policy's mode and thresholds instead), and
+`memory.proposal_accept`'s and `memory.proposal_reject`'s `reason` (a
+`memory.proposal_reject` row the owner's policy writes records the policy's mode and
+thresholds instead), and
 `triple.follows_row_supersession`'s `closed`, whose actor is the writing principal or
 `process:loom`. A hash of a short value can be recovered by guessing; the rule keeps long
 text out of the trail, not every word. An op whose input carries a credential (a tracker

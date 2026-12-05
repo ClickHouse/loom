@@ -156,6 +156,12 @@ export async function retireDocumentDuplicate(id: Scope, canonicalUri: string, d
 
 // ===== Proposals (facts on trial) =====
 
+/** One reason for a proposal's advice: the server's code, and the words every client shows. */
+export interface ProposalAdviceReason {
+  code: string;
+  title: string;
+}
+
 /** The fields of `server/memory/api/models_proposals.py::MemoryProposal` the tab reads. */
 export interface MemoryProposal {
   content_sha256: string;
@@ -171,19 +177,46 @@ export interface MemoryProposal {
   created_at: string;
   graded_passes: number;
   graded_fails: number;
-  /** What the namespace's policy would decide now; "" when it would not yet. */
+  /** By the policy thresholds: `accept` = enough passes for a person to review, `reject` = at the fail limit. */
   ready: "" | "accept" | "reject";
+  /** `ready` with `accept` emptied by a blocker: advice, not a decision. Absent from a
+   *  server a release behind. */
+  advice?: "" | "accept" | "reject";
+  /** Why, in the server's order and words; absent from a server a release behind. */
+  advice_reasons?: ProposalAdviceReason[];
+  /** The facts it contradicted while on trial: accepted, it waits in Conflicts. */
+  conflict_with?: string[];
 }
 
-/** How many proposals the Review queue asks for, newest first. */
+/** One key's outcome, the fields of
+ *  `server/memory/api/models_proposals.py::MemoryProposalDecision` the tab reads. */
+export interface ProposalDecision {
+  memory_key: string;
+  decided: boolean;
+  /** The row's status after the call. */
+  status: string;
+  /** Why the key was left as it is, as the server's sentence; "" when decided. */
+  reason: string;
+  /** The same as one word of a closed set; absent from a server a release behind. */
+  code?: string;
+  /** The row decided or judged, which for a key with no pending proposal is the key's
+   *  newest row; "" when the key named none, and absent from a server a release behind. */
+  memory_id?: string;
+}
+
+/** How many proposals the Review queue asks for, from one end of the queue. */
 export const PROPOSAL_LIST_LIMIT = 100;
 
-/** POST /v1/memory.proposals: the newest pending proposals, or with `keys` only those under
- *  these keys. A server a release behind lists every proposal and names `memory_keys` in
+/** The end of the queue a proposal list starts from. */
+export type ProposalOrder = "newest" | "oldest";
+
+/** POST /v1/memory.proposals: the newest pending proposals, with `order: "oldest"` the ones
+ *  that waited longest, or with `keys` only those under these keys. A server a release
+ *  behind lists every proposal newest first and names `memory_keys` and `order` in
  *  `ignored_args`. */
 export async function listProposals(
   id: Scope,
-  opts: RequestOpts & { keys?: string[] } = {},
+  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder } = {},
 ): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[] }> {
   return post(
     "/v1/memory.proposals",
@@ -192,20 +225,23 @@ export async function listProposals(
       namespace: id.namespace,
       limit: PROPOSAL_LIST_LIMIT,
       ...(opts.keys ? { memory_keys: opts.keys } : {}),
+      // The default order is sent as no field, which every server lists the same.
+      ...(opts.order === "oldest" ? { order: opts.order } : {}),
     },
     opts.signal,
   );
 }
 
 /** POST /v1/memory.proposal_decide. `approvedSha256` names, per key, the hash served with
- *  the text the reviewer read, on either decision; `reason` is kept on a rejected fact. */
+ *  the text the reviewer read, on either decision; `reason` is kept on each rejected fact.
+ *  The answer holds one result per key. */
 export async function decideProposals(
   id: Scope,
   keys: string[],
   decision: "accept" | "reject",
   approvedSha256: Record<string, string> = {},
   reason = "",
-): Promise<{ decided: number; results: { memory_key: string; decided: boolean; status: string; reason: string }[] }> {
+): Promise<{ decided: number; results: ProposalDecision[] }> {
   return post("/v1/memory.proposal_decide", {
     org: id.org,
     namespace: id.namespace,

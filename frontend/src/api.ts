@@ -646,6 +646,10 @@ export interface MemoryById {
   content_sha256?: string;
   memory_id: string;
   namespace: string;
+  /** The identity that holds the row under its key; a read by key names all three. */
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
   memory_key: string;
   value: unknown;
   version: number | null;
@@ -789,20 +793,20 @@ export interface VerifyResult {
 
 /** Attest to one memory as the signed-in person, or revoke the attestation.
  *  The server derives the actor from the token (`human:<subject>`), so the
- *  UI never chooses it. Binds to the row's current content. */
+ *  UI never chooses it. `id` may name the row's agent, user and session
+ *  (`rowIdentity`); user and session default to '-'. `ifMatchSha256` is the hash of
+ *  the content the page shows: a row that holds other content answers 409. */
 export async function verifyMemory(
   id: Identity,
   key: string,
-  opts: { revoke?: boolean; userId?: string; sessionId?: string } = {},
+  opts: { revoke?: boolean; ifMatchSha256?: string } = {},
 ): Promise<VerifyResult> {
   return post<VerifyResult>("/v1/memory.verify", {
-    org: id.org,
-    namespace: id.namespace,
-    agent: id.agent,
-    user_id: opts.userId || "-",
-    session_id: opts.sessionId || "-",
+    ...id,
     memory_key: key,
     revoke: !!opts.revoke,
+    // An undefined field is left out of the body: no hash, no precondition.
+    if_match_sha256: opts.ifMatchSha256 || undefined,
   });
 }
 
@@ -1492,6 +1496,8 @@ export interface GuideRevision {
   note: string;
   updated_by: string;
   updated_at: string;
+  /** Length of the revision's text; 0 for one that cleared the guide. */
+  chars: number;
 }
 
 export const GUIDE_HISTORY_LIMIT = 50;
@@ -1530,12 +1536,15 @@ export interface GuideSaveResult {
   current: NamespaceGuide | null;
 }
 
+/** The current guide, or the past `revision` asked for: `found` is false for one that
+ *  cleared the guide or is not recorded. */
 export async function getNamespaceGuide(
   org: string,
   namespace: string,
-  opts: RequestOpts = {},
+  opts: { revision?: number } & RequestOpts = {},
 ): Promise<NamespaceGuide> {
-  return post<NamespaceGuide>("/v1/namespace.guide_get", { org, namespace }, opts.signal);
+  const body = { org, namespace, ...(opts.revision ? { revision: opts.revision } : {}) };
+  return post<NamespaceGuide>("/v1/namespace.guide_get", body, opts.signal);
 }
 
 export async function saveNamespaceGuide(
@@ -1686,3 +1695,4 @@ export * from "./api/runs";
 export * from "./api/facts";
 export * from "./api/tracker";
 export * from "./api/assistant";
+export * from "./api/skills";

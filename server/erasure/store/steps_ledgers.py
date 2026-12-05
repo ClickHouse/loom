@@ -36,6 +36,7 @@ from server.erasure.store.predicates import (
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
+    STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
@@ -522,6 +523,68 @@ async def delete_namespace_guides_by_namespace(
     """Every revision of the namespace's guide: text its writers wrote about it."""
     return await delete_scoped(
         "loom.namespace_guides", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_stewardship_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every assignment and review of the namespace's items, and its fallback steward."""
+    return await delete_scoped(
+        "loom.stewardship_events", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+# The user leaves the rows that name them; the rows stay. A blank steward reads
+# `unassigned` and the item falls to the namespace's fallback steward; `actor` takes the
+# sentinel, so a row whose principal was erased is told from one that had none.
+STEWARDSHIP_SCRUB = (
+    "UPDATE steward = if(has({spellings:Array(String)}, steward), '', steward), "
+    f"actor = if({LABEL_ACTOR}, '{ERASED}', actor)"
+)
+
+
+async def scrub_stewardship_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The stewardship rows that name the user under any of their spellings, as the
+    steward or as the principal that assigned or reviewed (`STEWARD_OR_ACTOR`), in every
+    namespace of the org."""
+    where = f"org = {{org:String}} AND {STEWARD_OR_ACTOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.stewardship_events",
+        count_where=where,
+        mutation=STEWARDSHIP_SCRUB,
+        mutation_where=where,
+        # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+        params={
+            "org": org,
+            "spellings": sorted(set(spellings)),
+            "label_actors": label_actors(spellings),
+        },
+        final=False,
+        ch=ch,
+    )
+
+
+async def delete_skills_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every act on every skill of the namespace: the text of each revision, and the
+    notes and names its writers and reviewers left."""
+    return await delete_scoped(
+        "loom.skills", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_knowledge_suites_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every revision of the namespace's regression suites: their cases hold the expected
+    answers its administrators wrote. A mutation, whose rewrite costs the table's size: a
+    suite is a few rows."""
+    return await delete_scoped(
+        "loom.knowledge_suites", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 

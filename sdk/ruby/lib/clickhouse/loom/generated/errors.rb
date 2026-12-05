@@ -230,6 +230,11 @@ module ClickHouse
       CODE = "CHAR_LIMIT_EXCEEDED"
     end
 
+    # `CLAIM_LOST`: HTTP 409. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not…
+    class ClaimLost < Error
+      CODE = "CLAIM_LOST"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -548,6 +553,11 @@ module ClickHouse
     # `NAMESPACE_HAS_ADMIN`: Server code
     class NamespaceHasAdmin < Error
       CODE = "NAMESPACE_HAS_ADMIN"
+    end
+
+    # `NAMESPACE_HOLDS_ASSIGNED_SOURCE`: HTTP 409. 409 — the namespace holds a document source assigned to its agent's worker subject, so the agent does not lend it to another agent: who reads those copies is not widened in Loom.
+    class NamespaceHoldsAssignedSource < Error
+      CODE = "NAMESPACE_HOLDS_ASSIGNED_SOURCE"
     end
 
     # `NAMESPACE_INACTIVE`: Server code
@@ -870,6 +880,11 @@ module ClickHouse
       CODE = "SOURCE_FROM_CONFIG"
     end
 
+    # `SOURCE_MANAGED_BY_REGISTRANT`: Server code
+    class SourceManagedByRegistrant < Error
+      CODE = "SOURCE_MANAGED_BY_REGISTRANT"
+    end
+
     # `SOURCE_NOT_FOUND`: Server code
     class SourceNotFound < Error
       CODE = "SOURCE_NOT_FOUND"
@@ -890,6 +905,11 @@ module ClickHouse
       CODE = "SOURCE_REPLACED"
     end
 
+    # `SOURCE_RETIRING`: HTTP 409. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet.
+    class SourceRetiring < Error
+      CODE = "SOURCE_RETIRING"
+    end
+
     # `SOURCE_TAGS_LOCKED`: Server code
     class SourceTagsLocked < Error
       CODE = "SOURCE_TAGS_LOCKED"
@@ -900,9 +920,24 @@ module ClickHouse
       CODE = "SOURCE_UNREACHABLE"
     end
 
+    # `SOURCE_WORKER_NAMESPACE`: Server code
+    class SourceWorkerNamespace < Error
+      CODE = "SOURCE_WORKER_NAMESPACE"
+    end
+
+    # `SOURCE_WORKER_NAMESPACE_SHARED`: HTTP 409. 409 — the agent whose namespace it is has lent it to another agent, so no document source is assigned to a worker subject there: the copies would reach readers the assignment never named.
+    class SourceWorkerNamespaceShared < Error
+      CODE = "SOURCE_WORKER_NAMESPACE_SHARED"
+    end
+
     # `SOURCE_WORKER_OWNED`: Server code
     class SourceWorkerOwned < Error
       CODE = "SOURCE_WORKER_OWNED"
+    end
+
+    # `SOURCE_WORKER_SELF_ASSIGNED`: Server code
+    class SourceWorkerSelfAssigned < Error
+      CODE = "SOURCE_WORKER_SELF_ASSIGNED"
     end
 
     # `SUBSTRING_NOT_FOUND`: Server code
@@ -990,7 +1025,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (197 codes); a code not
+    # The Error subclass for each server code (204 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1038,6 +1073,7 @@ module ClickHouse
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
+      "CLAIM_LOST" => ClaimLost,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1102,6 +1138,7 @@ module ClickHouse
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
+      "NAMESPACE_HOLDS_ASSIGNED_SOURCE" => NamespaceHoldsAssignedSource,
       "NAMESPACE_INACTIVE" => NamespaceInactive,
       "NAMESPACE_NOT_ACCESSIBLE" => NamespaceNotAccessible,
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
@@ -1166,13 +1203,18 @@ module ClickHouse
       "SOURCE_DOCUMENTS_KEPT" => SourceDocumentsKept,
       "SOURCE_EXISTS" => SourceExists,
       "SOURCE_FROM_CONFIG" => SourceFromConfig,
+      "SOURCE_MANAGED_BY_REGISTRANT" => SourceManagedByRegistrant,
       "SOURCE_NOT_FOUND" => SourceNotFound,
       "SOURCE_NOT_SERVED" => SourceNotServed,
       "SOURCE_QUOTA" => SourceQuota,
       "SOURCE_REPLACED" => SourceReplaced,
+      "SOURCE_RETIRING" => SourceRetiring,
       "SOURCE_TAGS_LOCKED" => SourceTagsLocked,
       "SOURCE_UNREACHABLE" => SourceUnreachable,
+      "SOURCE_WORKER_NAMESPACE" => SourceWorkerNamespace,
+      "SOURCE_WORKER_NAMESPACE_SHARED" => SourceWorkerNamespaceShared,
       "SOURCE_WORKER_OWNED" => SourceWorkerOwned,
+      "SOURCE_WORKER_SELF_ASSIGNED" => SourceWorkerSelfAssigned,
       "SUBSTRING_NOT_FOUND" => SubstringNotFound,
       "TASK_NOT_BLOCKABLE" => TaskNotBlockable,
       "TASK_NOT_DEFERRABLE" => TaskNotDeferrable,

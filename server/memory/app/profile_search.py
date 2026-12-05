@@ -35,6 +35,7 @@ from collections.abc import Callable
 from typing import Any
 
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.temporal_sql import served_status_sql
 from server.observability import degradations
 from server.settings import settings
 
@@ -54,16 +55,18 @@ LIMIT {lim:UInt32}
 
 # Step 2: the live rows of exactly those keys. The key tuple is the sort key,
 # so PREWHERE is safe under FINAL: every version of a key
-# shares it. memory_type and tombstoned_at are not key columns, so they stay in
-# WHERE, after the merge.
-PROFILE_FETCH_SQL = """
+# shares it. memory_type, tombstoned_at and status are not key columns, so they
+# stay in WHERE, after the merge.
+PROFILE_FETCH_SQL = f"""
 SELECT namespace, agent, user_id, session_id, memory_key, value, created_at,
        cityHash64(concat(memory_key, '\\n', value)) AS text_hash
 FROM loom.memory FINAL
-PREWHERE org = {org:String}
+PREWHERE org = {{org:String}}
   AND (namespace, agent, user_id, session_id, memory_key)
-      IN {keys:Array(Tuple(String, String, String, String, String))}
+      IN {{keys:Array(Tuple(String, String, String, String, String))}}
 WHERE memory_type = 'profile' AND tombstoned_at IS NULL
+  -- a section that is proposed, rejected or retired is no hit and gets no stub
+  AND {served_status_sql()}
   -- a head scrubbed by memory.redact is no section to find
   AND redacted_at IS NULL
   -- a 'high' section is never embedded or ranked: no stub, no vector, no hit

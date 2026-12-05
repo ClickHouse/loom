@@ -70,6 +70,13 @@
           "version": "<version>",
           "sha256": "<sha256>",
           "read": "memory.get before the first promotion"
+        },
+        "copy": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "memory.search: scope shared, the term leg off"
         }
       },
       {
@@ -81,7 +88,13 @@
           "text_equals_approved": true,
           "waited_ms": "<waited_ms>"
         },
-        "revision": "not_read"
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "run.reliance: the newest version the run was served"
+        }
       },
       {
         "stage": "report",
@@ -114,6 +127,13 @@
           "version": "<version>",
           "sha256": "<sha256>",
           "read": "memory.get after the promotion"
+        },
+        "copy": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "memory.search: scope shared, the term leg off"
         }
       },
       {
@@ -125,7 +145,13 @@
           "text_equals_approved": true,
           "waited_ms": "<waited_ms>"
         },
-        "revision": "not_read"
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "run.reliance: the newest version the run was served"
+        }
       },
       {
         "stage": "evidence",
@@ -351,9 +377,8 @@
       },
       "revision_receipts": {
         "kind": "criterion",
-        "exercised": false,
-        "gates_qualified": true,
-        "needs": "read_receipts_op"
+        "exercised": true,
+        "gates_qualified": true
       },
       "repeated_report": {
         "kind": "criterion",
@@ -521,6 +546,20 @@
       },
       {
         "name": "run_1_grader_is_the_reviewer",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_revision_recorded",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_served_the_published_copy",
         "stage": "run_1",
         "passed": true,
         "detail": "",
@@ -787,6 +826,20 @@
       },
       {
         "name": "run_2_grader_is_the_reviewer",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_revision_recorded",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_served_the_published_copy",
         "stage": "run_2",
         "passed": true,
         "detail": "",

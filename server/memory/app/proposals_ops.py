@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from server.core import ch_params
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now as _now
+from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import scope_where
 from server.memory.api.models_proposals import (
     MemoryProposal,
     MemoryProposalDecideInput,
@@ -18,8 +20,12 @@ from server.memory.api.models_proposals import (
     MemoryProposalDecision,
     MemoryProposalsInput,
     MemoryProposalsOutput,
+    ProposalAdviceReason,
 )
 from server.memory.app.conflicts_ops import forget_review_counts
+from server.memory.domain import proposal_advice
+from server.memory.store import proposals as proposals_repo
+from server.memory.store.usage import used_harm_totals
 from server.observability import degradations
 from server.settings import settings
 
@@ -31,42 +37,6 @@ def _asked_keys(input: MemoryProposalsInput) -> list[str]:
     return sorted(set(input.memory_keys))
 
 
-def _pending_filter(input: MemoryProposalsInput) -> tuple[list[str], dict[str, Any]]:
-    """The pending proposals the caller may read, narrowed by prefix, tags and keys."""
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "tombstoned_at IS NULL",
-        "status = 'proposed'",
-    ]
-    params: dict[str, Any] = {"org": input.org, "ns": input.namespace}
-    if input.prefix:
-        where.append("startsWith(memory_key, {p:String})")
-        params["p"] = input.prefix
-    if input.tags:
-        where.append("hasAny(tags, {tags:Array(String)})")
-        params["tags"] = list(input.tags)
-    if input.memory_keys:
-        where.append("memory_key IN {keys:Array(String)}")
-        params["keys"] = _asked_keys(input)
-    where.extend(scope_where(request_scope(), params))
-    return where, params
-
-
-async def _pending_count(ch: Any, input: MemoryProposalsInput) -> int:
-    """Every pending proposal in scope, past the listing's scan cap, with no value read."""
-    where, params = _pending_filter(input)
-    rows = await ch.query_all(
-        f"""
-        SELECT count() AS n
-        FROM loom.memory FINAL
-        WHERE {" AND ".join(where)}
-        """,
-        params=params,
-    )
-    return int((rows[0] if rows else {}).get("n") or 0)
-
-
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
     from server.memory.store import conflicts as conflicts_repo
@@ -75,67 +45,83 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     if input.count_only and input.only:
         raise ValidationError("count_only counts every pending proposal; leave `only` empty")
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
-    if not ch_params.fits(_asked_keys(input)):
+    asked_keys = _asked_keys(input)
+    if not ch_params.fits(asked_keys):
         raise ValidationError("memory_keys is too long for one read; send fewer or shorter keys")
     ch = get_client()
+    scope = request_scope()
     if input.count_only:
         return MemoryProposalsOutput(
-            total=await _pending_count(ch, input),
+            total=await proposals_repo.count_pending(
+                ch,
+                input.org,
+                input.namespace,
+                prefix=input.prefix,
+                tags=input.tags,
+                keys=asked_keys,
+                scope=scope,
+            ),
             policy=await _p.policy_for(input.org, input.namespace, ch=ch),
         )
-    where, params = _pending_filter(input)
-    params["cap"] = settings.memory_proposals_scan_cap
-    rows = await ch.query_all(
-        f"""
-        SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
-               -- a high value is readable by key only
-               if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
-               tags, toString(created_at) AS created,
-               conflict_with
-        FROM loom.memory FINAL
-        WHERE {" AND ".join(where)}
-        ORDER BY created_at DESC
-        LIMIT {{cap:UInt32}}
-        """,
-        params=params,
+    rows = await proposals_repo.locate_pending(
+        ch,
+        input.org,
+        input.namespace,
+        prefix=input.prefix,
+        tags=input.tags,
+        keys=asked_keys,
+        scope=scope,
+        cap=settings.memory_proposals_scan_cap,
+        oldest_first=input.order == "oldest",
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     keys = [str(r["memory_key"]) for r in rows]
-    scope = request_scope()
     counts = await _p.graded_counts(ch, input.org, input.namespace, keys, scope)
     usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
-    out: list[MemoryProposal] = []
+    # Each proposal beside the version its row was located at.
+    out: list[tuple[MemoryProposal, int]] = []
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
         ready = _p.policy_verdict(policy, c) or ""
         if input.only == "ready" and not ready:
             continue
-        used, harm = usage.get(mid, (0, 0))
+        used, harm = (usage or {}).get(mid, (0, 0))
         sensitivity = str(r.get("sensitivity") or "")
-        out.append(
-            MemoryProposal(
-                memory_key=key,
-                memory_id=mid,
-                # A short secret's hash can be guessed, and this read leaves no audit row.
-                content_sha256="" if sensitivity == "high" else hash_text(r.get("content_sha256")),
-                agent=str(r.get("agent") or ""),
-                actor=str(r.get("actor") or ""),
-                memory_type=str(r.get("memory_type") or ""),
-                value_preview=str(r.get("preview") or ""),
-                sensitivity=sensitivity,
-                tags=[str(t) for t in (r.get("tags") or [])],
-                created_at=str(r.get("created") or ""),
-                graded_passes=c.passes,
-                graded_fails=c.fails,
-                last_graded_at=c.last_graded_at,
-                used_count=used,
-                harm_count=harm,
-                ready=ready,
-                conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
-            )
+        proposal = MemoryProposal(
+            memory_key=key,
+            memory_id=mid,
+            # A short secret's hash can be guessed, and this read leaves no audit row.
+            content_sha256="" if sensitivity == "high" else hash_text(r.get("content_sha256")),
+            agent=str(r.get("agent") or ""),
+            actor=str(r.get("actor") or ""),
+            memory_type=str(r.get("memory_type") or ""),
+            sensitivity=sensitivity,
+            tags=[str(t) for t in (r.get("tags") or [])],
+            created_at=str(r.get("created") or ""),
+            graded_passes=c.passes,
+            graded_fails=c.fails,
+            last_graded_at=c.last_graded_at,
+            used_count=used,
+            harm_count=harm,
+            ready=ready,
+            conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
         )
-    page = out[: input.limit]
+        out.append((proposal, int(r["version"])))
+    kept = out[: input.limit]
+    # The text is read for the rows this answer returns; a high value is readable by key
+    # only, so its row is never named.
+    previews = await proposals_repo.fetch_previews(
+        ch,
+        input.org,
+        input.namespace,
+        [(p.memory_id, version) for p, version in kept if p.sensitivity != "high"],
+        scope,
+    )
+    page: list[MemoryProposal] = []
+    for p, version in kept:
+        p.value_preview = previews.get((p.memory_id, version), "")
+        page.append(p)
     if scope.narrowed:
         # A contradicting row outside the scope is not named, not even by its id.
         visible = await conflicts_repo.ids_in_scope(
@@ -143,32 +129,42 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         )
         for p in page:
             p.conflict_with = [i for i in p.conflict_with if i in visible]
+    # Last, from the fields this answer serves: a conflict outside the caller's scope
+    # gives no reason, and a row beyond the page is not advised.
+    now = _now()
+    for p in page:
+        _advise(p, usage_read=usage is not None, now=now)
     return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
+
+
+def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
+    """Sets the advice on `p` and the reasons for it, from the fields `p` serves."""
+    p.advice, reasons = proposal_advice.advise(
+        ready=p.ready,
+        graded_passes=p.graded_passes,
+        graded_fails=p.graded_fails,
+        conflict_with=p.conflict_with,
+        harm_count=p.harm_count,
+        used_count=p.used_count,
+        sensitivity=p.sensitivity,
+        usage_read=usage_read,
+        created_at=parse_iso_dt(p.created_at),
+        now=now,
+    )
+    p.advice_reasons = [ProposalAdviceReason(code=r.code, title=r.title) for r in reasons]
 
 
 async def _usage_counts(
     ch: Any, org: str, namespace: str, memory_ids: list[str]
-) -> dict[str, tuple[int, int]]:
-    """(used, harm) per memory id from the usage totals; {} when unreadable
-    (the listing never fails on a counter)."""
-    if not memory_ids:
-        return {}
+) -> dict[str, tuple[int, int]] | None:
+    """(used, harm) per memory id from the usage totals; None when unreadable (the
+    listing never fails on a counter, and an unread counter is not a zero)."""
     try:
-        rows = await ch.query_all(
-            """
-            SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm
-            FROM loom.memory_usage_totals
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND memory_id IN {ids:Array(UUID)}
-            GROUP BY memory_id
-            """,
-            params={"org": org, "ns": namespace, "ids": memory_ids},
-        )
+        return await used_harm_totals(org, namespace, memory_ids, ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)
-        return {}
-    return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}
+        return None
 
 
 async def handle_memory_proposal_decide(
@@ -192,7 +188,12 @@ async def handle_memory_proposal_decide(
         decided=sum(1 for r in results if r.decided),
         results=[
             MemoryProposalDecision(
-                memory_key=r.memory_key, decided=r.decided, status=r.status, reason=r.reason
+                memory_key=r.memory_key,
+                decided=r.decided,
+                status=r.status,
+                reason=r.reason,
+                code=r.code,
+                memory_id=r.memory_id,
             )
             for r in results
         ],

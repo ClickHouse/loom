@@ -91,6 +91,7 @@ const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Rec
 const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
 const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
 const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
+const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
 const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
 const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
 const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
@@ -106,6 +107,7 @@ const ReviewQueue = lazy(() => import("./views/admin/ReviewQueue").then((m) => (
 const Health = lazy(() => import("./views/admin/Health").then((m) => ({ default: m.Health })));
 const Blacklist = lazy(() => import("./views/admin/Blacklist").then((m) => ({ default: m.Blacklist })));
 const Policies = lazy(() => import("./views/admin/Policies").then((m) => ({ default: m.Policies })));
+const Suites = lazy(() => import("./views/admin/Suites").then((m) => ({ default: m.Suites })));
 const Audit = lazy(() => import("./views/admin/Audit").then((m) => ({ default: m.Audit })));
 const Spending = lazy(() => import("./views/admin/Spending").then((m) => ({ default: m.Spending })));
 const Agents = lazy(() => import("./views/admin/Agents").then((m) => ({ default: m.Agents })));
@@ -720,6 +722,8 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Profile />;
     case "knowledge":
       return <Documents />; // file unchanged, just relabelled
+    case "skills":
+      return <Skills />;
     case "sharing":
       return <Sharing />;
     case "sessions":
@@ -746,6 +750,8 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Blacklist />; // file unchanged, just relabelled
     case "admin:policies":
       return <Policies />; // history-policy rules
+    case "admin:suites":
+      return <Suites />;
     case "admin:activity":
       return <Audit />; // file unchanged, just relabelled
     case "admin:usage":

@@ -181,6 +181,17 @@ class CodeSymbolInput(_CodeIdentity):
         "coverage and changing PRs; default true.",
         json_schema_extra=MCP_HIDDEN,
     )
+    # A commit (4 to 40 hex chars) the `lead` block answers as of, such as the merge commit
+    # of the reviewed PR: the PRs whose merge it contains, and the tests and callers in
+    # files it holds; '' is the indexed head. Read only with `lead`. A commit the mirror
+    # cannot place inside the indexed head is refused (422), and a mirror not ready yet
+    # answers 503.
+    at_commit: str = Field(
+        default="",
+        max_length=40,
+        pattern=r"^([0-9a-fA-F]{4,40})?$",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
     @field_validator("namespaces")
     @classmethod
@@ -266,6 +277,10 @@ class CodeSymbolOutput(BaseModel):
     # level: function | file, fixes, reverts, top: [{pr_number, title, merged_at,
     # touches_symbol, is_fix, is_revert}]} is code.symbol_history. A leg that did not
     # answer is {unread: deadline | busy | failed | policy | ambiguous | unresolved}.
+    # With `at_commit` the entry carries `at_commit: {sha, head}`; below the head each leg
+    # also carries `dropped`; `changed_by` and `tested` carry `truncated` when they could
+    # not check everything, and a kept `top` row of `callers` or `tested` whose file differs
+    # carries `changed_since_at`.
     # Absent when `lead` is false, no definition qualifies, the answer does not serve it,
     # no time is left to start a leg, or the block does not fit what the uses brief and
     # the definitions leave of `token_budget`.

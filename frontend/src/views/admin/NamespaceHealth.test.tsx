@@ -1,21 +1,37 @@
-import { cleanup, render, screen } from "../../test/rtl";
+import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
+import { post } from "../../api";
 import * as api from "../../api/maintenance";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
+import { axeViolations, unlabeledControls } from "../../test/axe";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
+
+const HEALTH_PATH = "/v1/memory.health";
+
+// 18 of 120 live rows are 15%; of the 30 silent rows they would be 60%.
+const report = (days: number) => ({
+  live: 120,
+  recalled_ever: 80,
+  silent: 30,
+  silent_older: 18,
+  silent_share: 0.25,
+  silent_after_days: days,
+  staleness: { expiring_7d: 2 },
+});
+
+// The memory report is read through the real getMemoryHealth, so a test sees the request
+// body; the answer echoes the window as the op does.
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  post: vi.fn(),
+}));
 
 vi.mock("../../api/maintenance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/maintenance")>();
   return {
     ...actual,
-    getMemoryHealth: vi.fn(async () => ({
-      live: 120,
-      recalled_ever: 80,
-      silent_share: 0.25,
-      silent_after_days: 30,
-      staleness: { expiring_7d: 2 },
-    })),
+    getMemoryHealth: vi.fn(actual.getMemoryHealth),
     getCalibration: vi.fn(async () => ({
       source: "namespace",
       embedder_model: "bge-small",
@@ -43,10 +59,34 @@ vi.mock("../../api/maintenance", async (importOriginal) => {
   };
 });
 
-beforeEach(() => useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" } }));
+/** The bodies the page sent to memory.health, oldest first. */
+function healthRequests(): unknown[] {
+  return vi
+    .mocked(post)
+    .mock.calls.filter(([path]) => path === HEALTH_PATH)
+    .map(([, body]) => body);
+}
+
+async function pickWindow(days: number) {
+  await userEvent.click(screen.getByLabelText("Window"));
+  // Click UI's Select items carry no option role.
+  const item = await waitFor(() => {
+    const el = document.querySelector<HTMLElement>(`[cui-select-item][data-value="${days}"]`);
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  await userEvent.click(item);
+}
+
+beforeEach(() => {
+  useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" } });
+  vi.mocked(post).mockImplementation(async (_path, body) =>
+    report((body as { silent_after_days: number }).silent_after_days),
+  );
+});
 afterEach(() => {
   cleanup();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 
 describe("NamespaceHealthPanel", () => {
@@ -74,5 +114,104 @@ describe("NamespaceHealthPanel", () => {
     vi.mocked(api.getExtractionBatches).mockResolvedValueOnce({ pending: 0, failed: 0, batches: [] });
     render(<NamespaceHealthPanel />);
     expect(await screen.findByText("No transcript was queued for extraction.")).toBeInTheDocument();
+  });
+
+  it("asks for 30 days on load and for the chosen window after a change", async () => {
+    render(<NamespaceHealthPanel />);
+    expect(await screen.findByText("not recalled in 30 days")).toBeInTheDocument();
+    expect(healthRequests()).toEqual([{ org: "acme", namespace: "team", silent_after_days: 30 }]);
+    await pickWindow(7);
+    expect(await screen.findByText("not recalled in 7 days")).toBeInTheDocument();
+    expect(healthRequests()).toEqual([
+      { org: "acme", namespace: "team", silent_after_days: 30 },
+      { org: "acme", namespace: "team", silent_after_days: 7 },
+    ]);
+  });
+
+  it("offers 7, 30, 90 and 365 days", async () => {
+    render(<NamespaceHealthPanel />);
+    await screen.findByText("25%");
+    await userEvent.click(screen.getByLabelText("Window"));
+    await waitFor(() =>
+      expect(Array.from(document.querySelectorAll<HTMLElement>("[cui-select-item]"), (el) => el.dataset.value)).toEqual(
+        ["7", "30", "90", "365"],
+      ),
+    );
+  });
+
+  it("re-reads only the memory report when the window changes", async () => {
+    render(<NamespaceHealthPanel />);
+    await screen.findByText("25%");
+    await screen.findByText("bge-small");
+    await screen.findByRole("table", { name: "Recent extractions" });
+    await pickWindow(90);
+    expect(await screen.findByText("not recalled in 90 days")).toBeInTheDocument();
+    expect(healthRequests()).toHaveLength(2);
+    expect(api.getCalibration).toHaveBeenCalledTimes(1);
+    expect(api.getExtractionBatches).toHaveBeenCalledTimes(1);
+    // The sections the change left alone stayed on screen.
+    expect(screen.getByText("bge-small")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Recent extractions" })).toBeInTheDocument();
+  });
+
+  it("shows the rows silent for the whole window with their share of live", async () => {
+    render(<NamespaceHealthPanel />);
+    expect(await screen.findByText("Silent the whole window")).toBeInTheDocument();
+    expect(screen.getByText("18")).toBeInTheDocument();
+    expect(screen.getByText("15% of live · older than 30 days and not recalled in them")).toBeInTheDocument();
+    await pickWindow(365);
+    expect(await screen.findByText("15% of live · older than 365 days and not recalled in them")).toBeInTheDocument();
+  });
+
+  it("shows zero for an empty namespace", async () => {
+    vi.mocked(post).mockResolvedValueOnce({
+      live: 0,
+      recalled_ever: 0,
+      silent: 0,
+      silent_older: 0,
+      silent_share: 0,
+      silent_after_days: 30,
+      staleness: { expiring_7d: 0 },
+    });
+    const { container } = render(<NamespaceHealthPanel />);
+    expect(await screen.findByText("0% of live · older than 30 days and not recalled in them")).toBeInTheDocument();
+    expect(screen.getByText("0%")).toBeInTheDocument();
+    expect(container).not.toHaveTextContent("NaN");
+  });
+
+  it("shows the loading state while a new window is read, with the select still there", async () => {
+    render(<NamespaceHealthPanel />);
+    await screen.findByText("25%");
+    vi.mocked(post).mockReturnValueOnce(new Promise(() => {}));
+    await pickWindow(90);
+    await waitFor(() => expect(screen.queryByText("25%")).toBeNull());
+    expect(screen.queryByText("Silent the whole window")).toBeNull();
+    expect(screen.getByLabelText("Window")).toBeEnabled();
+    expect(screen.getByLabelText("Window")).toHaveTextContent("90 days");
+  });
+
+  it("keeps the select usable beside a failed read, and Retry reads the chosen window", async () => {
+    render(<NamespaceHealthPanel />);
+    await screen.findByText("25%");
+    vi.mocked(post).mockRejectedValueOnce(new Error("down"));
+    await pickWindow(7);
+    expect(await screen.findByText("Couldn't load memory report")).toBeInTheDocument();
+    expect(screen.getByLabelText("Window")).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("not recalled in 7 days")).toBeInTheDocument();
+    await pickWindow(90);
+    expect(await screen.findByText("not recalled in 90 days")).toBeInTheDocument();
+    expect(healthRequests().map((body) => (body as { silent_after_days: number }).silent_after_days)).toEqual([
+      30, 7, 7, 90,
+    ]);
+  });
+
+  it("is axe-clean, and the window select has a name", async () => {
+    const { container } = render(<NamespaceHealthPanel />);
+    await screen.findByText("25%");
+    await screen.findByRole("table", { name: "Recent extractions" });
+    expect(screen.getByLabelText("Window")).toHaveTextContent("30 days");
+    expect(unlabeledControls(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

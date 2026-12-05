@@ -866,7 +866,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             op_name=op.name,
             identity=ledger_identity(raw_body),
             request_id=request_id,
-            run_id=run_id_of(raw_body),
+            run_id=run_id_of(raw_body, op.input_model.model_fields),
             impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
             **sli_columns(op.name, "http"),
         ):

@@ -224,7 +224,7 @@ async def test_proposal_lifecycle_on_graded_runs(control_plane_url: str, mint_te
             )
         by = {r["memory_key"]: r for r in out["results"]}
         assert out["decided"] == 1 and by["lesson_p3"]["status"] == "active"
-        assert not by["fact_a"]["decided"] and by["nope"]["reason"] == "not found"
+        assert not by["fact_a"]["decided"] and by["nope"]["code"] == "not_found"
 
 
 @pytest.mark.asyncio
