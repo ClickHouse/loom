@@ -101,3 +101,31 @@ are on `agent.account` and `agent.deployment`.
 
 The same roles apply as in the dashboard. Approving a join needs admin on
 that namespace. The admin views need an org or platform admin.
+
+## What a namespace needs from a person
+
+`loom curator status` reports, for a namespace you administer, its proposal queue and the
+facts that need a second look. The dashboard has no page for this report.
+
+```console
+$ loom curator status --namespace support
+proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
+flagged: 1
+  Reported harmful (4): refund-window  fix with memory.update_by_id
+stale: 1
+  Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
+`loom curator status --namespace support --json` prints each write's arguments.
+```
+
+It prints one line per section and one per finding: why the fact is listed, its key and
+the operation that fixes it. No fact's value is printed. `--json` prints the
+`curator.status` answer, where each finding's `apply.args` holds the fact's `memory_id`
+and the content hash the report read. Pass them to the operation with the new value:
+
+```console
+$ loom call memory.update_by_id memory_id=<memory_id> if_match_sha256=<hash> value="Refunds are accepted for 14 days."
+```
+
+The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
+report. In Python the report is `await agent.client.curator.status()`.
+[Curator status](../architecture/curator.md) describes what each section reads.

@@ -1127,6 +1127,20 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
 
 
+async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of `server.memory.store.curator`. The status read of the harmed ids,
+    the stale code links and the citation read are statements of other modules."""
+    from server.memory.store import curator as store
+
+    await store.proposal_queue(ORG, NS, ch=ch)
+    await store.proposals_filed(ORG, NS, ch=ch)
+    await store.proposals_decided(ORG, NS, ch=ch)
+    await store.harmed(ORG, NS, limit=20, ch=ch)
+    await store.failed_keys(ORG, NS, limit=20, ch=ch)
+    await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
+    await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
@@ -1227,6 +1241,7 @@ def cases() -> list[Case]:
     out.append(
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
+    out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case(
             "namespace_tune",

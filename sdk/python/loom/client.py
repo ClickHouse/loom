@@ -970,6 +970,24 @@ class CostOps:
         )
 
 
+class CuratorOps:
+    """The `curator.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def status(
+        self, body: _ops.CuratorStatusBody | None = None, /, **options: Any
+    ) -> _ops.CuratorStatusOutput:
+        """`curator.status`."""
+        return cast(
+            "_ops.CuratorStatusOutput", await self._agent.call("curator.status", body, **options)
+        )
+
+
 class DecisionOps:
     """The `decision.*` operations."""
 
@@ -3714,6 +3732,7 @@ class OpsClient:
         self.context = ContextOps(agent)
         self.conversation = ConversationOps(agent)
         self.cost = CostOps(agent)
+        self.curator = CuratorOps(agent)
         self.decision = DecisionOps(agent)
         self.erasure = ErasureOps(agent)
         self.extraction_policy = ExtractionPolicyOps(agent)
