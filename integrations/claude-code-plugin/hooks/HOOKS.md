@@ -895,7 +895,14 @@ in.
   asks for tests module-level code, and a unit of a source file the index
   could not parse, count too: a pytest fixture in `conftest.py` and a CI
   definition written as assignments are module-level code outside any test
-  directory. The hook reads whether a request asks for tests as the search
+  directory. The same units count as the first result of a picked answer
+  (**The listwise pick**, below), as do the lines of a class outside its
+  methods, which the index chunks as it chunks module-level code. The pick
+  model's candidates hold such units, and it read the request against them
+  before it put that one first; a fix can be made outside any definition, in
+  a setting or a class attribute. The results below the first are held to
+  definitions: the reply marks none of them as a pick. The hook reads whether
+  a request asks for tests as the search
   ranking does: from every search term (a word or a part of an identifier) of
   a request of at most 48 terms, and from the first 16 of a longer one, so an
   issue that names a test where the fault showed does not ask for tests.
