@@ -44,6 +44,7 @@ READS = frozenset(
         "memory.lineage",
         "knowledge.get",
         "run.get",
+        "run.reliance",
         "audit.list",
         "memory.search",
         "memory.proposals",
@@ -129,7 +130,8 @@ class ScriptedLoom:
     response, when it returns one, is sent in place of the server's.
     `lag` serves one subject's reads of one op from the state before the last write.
     `wrong` names what this server gets wrong: an op whose role gate is off, or one of
-    the behaviours of `FAULTS`."""
+    the behaviours of `FAULTS`. `served` holds the receipts: for each run that labelled a
+    read, the versions of each key it was served, by content hash."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -139,6 +141,10 @@ class ScriptedLoom:
         self.lacks_fields: set[tuple[str, str]] = set()
         self.trace_log = False
         self.trace_late = 0
+        self.served: dict[str, dict[str, dict[str, set[int]]]] = {}
+        self.receipts_late = 0
+        # The version of the shared copy each promotion wrote, in order.
+        self.copies: list[int] = []
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "erasures")
         self.state: dict[str, Any] = {name: {} for name in tables} | {"audit": []}
@@ -292,10 +298,19 @@ class ScriptedLoom:
         )
         return 200, {name: row[name] for name in ("memory_key", "content_sha256", "status")}
 
+    def receipt(self, call: Any, row: dict[str, Any]) -> None:
+        """Keep the revision of the stored row a read labelled with a run served. A
+        lagging read leaves its receipt too, so receipts are no part of the state a lag
+        replays."""
+        if call["run"]:
+            held = self.served.setdefault(call["run"], {}).setdefault(row["memory_key"], {})
+            held.setdefault(row["content_sha256"], set()).add(row["version"])
+
     def on_memory_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         row = self.row(body)
         if row is None:
             return 200, {"found": False}
+        self.receipt(call, row)
         # As the server answers: the row's fields, and not the key the request named.
         served = {name: value for name, value in row.items() if name != "memory_key"}
         return 200, {"found": True, **served, "version_text": str(row["version"])}
@@ -308,6 +323,11 @@ class ScriptedLoom:
         shared = {name: row[name] for name in ("memory_key", "value", "content_sha256")}
         shared.update(promoted_by=actor(who), rationale=body["rationale"], mechanism="review")
         shared.update(promotion_event=self.new_id(), namespace=body["namespace"])
+        # A promotion writes a new copy, at a version of its own.
+        self.clock += 1001
+        kept = "a promotion keeps the copy's version" in self.wrong and self.copies
+        self.copies.append(self.copies[-1] if kept else self.clock)
+        shared["version"] = self.copies[-1]
         self.state["shared"][body["namespace"] + "|" + body["memory_key"]] = shared
         self.audited("memory.promote", who, call)
         return 200, {"promotion_event": shared["promotion_event"]}
@@ -336,7 +356,9 @@ class ScriptedLoom:
 
     def on_memory_search(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         query = body["query"].lower()
-        hits = []
+        hits: list[dict[str, Any]] = []
+        # The stored row each hit's text came from: a governed hit's is the shared copy.
+        read: list[dict[str, Any]] = []
         for shared in self.state["shared"].values():
             names = [shared["value"]["term"], *shared["value"]["aliases"]]
             named = any(re.search(rf"\b{re.escape(name.lower())}\b", query) for name in names)
@@ -345,6 +367,7 @@ class ScriptedLoom:
                 text = json.dumps(shared["value"])
                 hit = {"memory_key": shared["memory_key"], "governed": True, "agent": "_shared"}
                 hits.append({**hit, "version": 0, "content_excerpt": text})
+                read.append(shared)
         served = {hit["memory_key"] for hit in hits}
         words = set(re.findall(r"[a-z]+", query))
         statuses = {"active", "proposed"} if "search serves proposals" in self.wrong else {"active"}
@@ -357,6 +380,9 @@ class ScriptedLoom:
             if ordinary and words & set(re.findall(r"[a-z]+", text.lower())):
                 hit = {"memory_key": row["memory_key"], "agent": row["agent"]}
                 hits.append({**hit, "version": row["version"], "content_excerpt": text})
+                read.append(row)
+        for stored in read if "a search writes no receipt" not in self.wrong else []:
+            self.receipt(call, stored)
         if call["run"] in self.state["runs"]:
             self.state["runs"][call["run"]]["searched"] += [hit["memory_key"] for hit in hits]
         leg = "timed_out" if "the term leg times out" in self.wrong else "complete"
@@ -438,6 +464,28 @@ class ScriptedLoom:
         keys = list(dict.fromkeys(run["searched"])) if self.trace_log and not late else []
         recalled = len(keys) if self.trace_log else -1
         return 200, {"run": run, "recalled": recalled, "recalled_keys": keys}
+
+    def on_run_reliance(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        run = self.state["runs"].get(body["run_id"])
+        if run is None or run["namespace"] != body["namespace"]:
+            return 200, {"found": False, "items": [], "truncated": False}
+        # A receipt is written after its read answered: the first reads lack it.
+        late = self.receipts_late > 0
+        self.receipts_late -= int(late)
+        served = {} if late else self.served.get(body["run_id"], {})
+        reported = list(dict.fromkeys(run["memories_used"]))
+        items = []
+        # Reported keys first, in the order reported; one content is one revision under
+        # every version it was read at, the highest version first; no hash in the answer.
+        for key in [*reported, *(key for key in served if key not in reported)]:
+            held = [sorted(versions) for versions in served.get(key, {}).values()]
+            revisions = sorted(held, key=max, reverse=True)
+            recorded = "reported" if held else "not_recorded"
+            state = recorded if key in reported else "returned"
+            item = {"kind": "memory", "key": key, "state": state}
+            item["revisions"] = [{"versions": [str(v) for v in found]} for found in revisions]
+            items.append(item)
+        return 200, {"found": True, "items": items, "truncated": False}
 
     def on_run_grade(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         run = self.state["runs"][body["run_id"]]
@@ -587,7 +635,7 @@ async def test_the_result_equals_the_expected_document(
     assert json.loads(printed.out) == result
     first, *_, last = printed.err.splitlines()
     assert "checks Loom's contract" in first and "does not measure an agent" in first
-    assert last == "7 of 16 coverage entries exercised; qualified: false"
+    assert last == "8 of 16 coverage entries exercised; qualified: false"
 
 
 async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
@@ -607,14 +655,11 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
             assert entry["needs"]
     assert "control_unaffected_by_the_correction" in checks(result)
 
-    # Where receipts are written, Loom keeps the revision a run was served as a read
-    # receipt, which `run.reliance` lists. The example does not call that op, so the
-    # entry names it as its need, and a run stage says it read no revision, not that
-    # none is kept.
-    assert kf.COVERAGE["revision_receipts"]["needs"] == "read_receipts_op"
-    revisions = {entry["stage"]: entry.get("revision") for entry in result["stages"]}
-    assert (revisions["run_1"], revisions["run_2"]) == ("not_read", "not_read")
-    assert "not_recorded" not in revisions.values()
+    # The example reads the revision each run was served from `run.reliance` and checks
+    # it, so the entry is exercised and names no need.
+    exercised = {"kind": "criterion", "exercised": True, "gates_qualified": True}
+    assert kf.COVERAGE["revision_receipts"] == exercised
+    assert {"run_1_revision_recorded", "run_2_revision_recorded"} <= set(checks(result))
 
     # `qualified` follows the gating entries and the status, and nothing else.
     for entry in result["coverage"].values():
@@ -742,7 +787,8 @@ async def test_versions_survive_a_reader_that_holds_numbers_as_doubles(
     revisions += [run["control"]["revision"] for run in result["runs"].values()]
     revisions += [link["ref"] for link in result["links"] if "version" in link["ref"]]
     versions = [found["version"] for found in revisions if isinstance(found, dict)]
-    assert len(versions) == 7 and all(isinstance(version, str) for version in versions)
+    # The two a run was served are among them: `run.reliance` answers decimal text.
+    assert len(versions) == 9 and all(isinstance(version, str) for version in versions)
     as_doubles = json.loads(json.dumps(result), parse_int=float)
     assert as_doubles["stages"] == result["stages"] and as_doubles["links"] == result["links"]
     # As a number, the same version would not survive the round trip.
@@ -1123,6 +1169,106 @@ async def test_a_recorded_search_that_never_shows_fails_the_evidence_read(
     assert len(reads) == 2 * kf.VISIBILITY_READS
 
 
+# ---- the revision each run was served ------------------------------------------------------
+
+
+async def test_the_result_names_the_revision_each_run_was_served(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and len(server.copies) == 2
+    first, second = (stage(result, name)["revision"] for name in ("run_1", "run_2"))
+    # Each run names the copy its governed hit was served: the one the last promotion
+    # before it wrote, which no `memory.get` of the source row answers.
+    names = {"kind": "memory", "namespace": TEAM, "key": kf.DEFINITION_KEY, "read": kf.SERVED_READ}
+    assert first == {**names, "version": str(server.copies[0])}
+    assert second == {**names, "version": str(server.copies[1])}
+    assert int(second["version"]) > int(first["version"])
+    rows = [stage(result, name)["revision"] for name in ("setup", "investigation", "publication")]
+    assert not {first["version"], second["version"]} & {row["version"] for row in rows}
+    passed = checks(result)
+    assert passed["run_1_revision_recorded"] and passed["run_2_revision_recorded"]
+    assert passed["run_2_served_a_later_revision_than_run_1"]
+
+    # One read per run, the reporter's, once the run is closed and graded.
+    reads = server.ops("run.reliance")
+    runs = [result["runs"][name]["run_id"] for name in ("run_1", "run_2")]
+    assert [(c["subject"], c["body"]["run_id"]) for c in reads] == [(REPORTER, run) for run in runs]
+    for read in reads:
+        grades = [
+            c for c in server.ops("run.grade") if c["body"]["run_id"] == read["body"]["run_id"]
+        ]
+        assert server.calls.index(grades[0]) < server.calls.index(read)
+    # Each item the report lists is printed with the versions it was served at.
+    said = capsys.readouterr().err
+    for name, found in (("run_1", first), ("run_2", second)):
+        assert f"  {name}: reported memory {kf.DEFINITION_KEY}: {found['version']}\n" in said
+        assert f"  {name}: reported memory {kf.PROCEDURE_KEY}: " in said
+
+
+async def test_the_newest_copy_is_named_when_a_lagging_search_served_the_source_row(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # After the correction's promotion the reporter's replica lags for two searches, which
+    # serve the amended source row as an ordinary hit: one content under two versions.
+    server.script[("memory.promote", 5)] = lambda loom: loom.lag(REPORTER, "memory.search", 2)
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0
+    run_2 = result["runs"]["run_2"]["run_id"]
+    [versions] = server.served[run_2][kf.DEFINITION_KEY].values()
+    published = int(stage(result, "publication")["revision"]["version"])
+    assert versions == {published, server.copies[1]}
+    assert stage(result, "run_2")["revision"]["version"] == str(server.copies[1])
+
+
+async def test_a_missing_receipt_is_reported_not_guessed(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    def listed(*revisions: list[str], kind: str = "memory", key: str = "a") -> dict[str, Any]:
+        held = [{"versions": versions} for versions in revisions]
+        return {"found": True, "items": [{"kind": kind, "key": key, "revisions": held}]}
+
+    def named(got: dict[str, Any]) -> Any:
+        found = kf.served_revision(got, TEAM, "a")
+        return found if isinstance(found, str) else found["version"]
+
+    # The newest version by its number, whatever the order and the length of the text.
+    assert named(listed(["9", "10"], ["8"])) == "10" and named(listed(["8"], ["9", "10"])) == "10"
+    # No run, no item, a report with no receipt, and a revision held by its hash alone.
+    for got in ({"found": False, "items": []}, {"found": True}, listed(), listed([])):
+        assert named(got) == "not_recorded"
+    # Another key's revision and a document's under the same key are not the memory's.
+    assert named(listed(["7"], key="b")) == named(listed(["7"], kind="document")) == "not_recorded"
+
+    # A server that writes a receipt for a keyed read and none for a search: the report
+    # lists the procedure's revision and names none for the definition.
+    server.wrong.add("a search writes no receipt")
+    code, result = await run(kf, tmp_path / "result.json")
+    run_1 = stage(result, "run_1")
+    assert code == 1 and (run_1["status"], run_1["revision"]) == ("failed", "not_recorded")
+    failed = {c["name"]: c["detail"] for c in result["checks"] if not c["passed"]}
+    assert failed == {"run_1_revision_recorded": "not_recorded"}
+    # The read was repeated for the whole wait, and its last answer held a version of the
+    # procedure, which the stage does not print in the definition's place.
+    assert len(server.ops("run.reliance")) == kf.VISIBILITY_READS
+    assert set(server.served[result["runs"]["run_1"]["run_id"]]) == {kf.PROCEDURE_KEY}
+    stored = {str(row["version"]) for row in server.state["rows"].values()}
+    known = stored | {str(version) for version in server.copies}
+    assert server.copies and not known & set(re.findall(r"\d{10,}", json.dumps(run_1)))
+    assert stage(result, "run_2")["status"] == "not_run"
+
+
+async def test_the_reliance_read_waits_for_a_receipt_written_after_the_answer(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The first two reads of run 1's report come before its receipts are written.
+    server.receipts_late = 2
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and stage(result, "run_1")["revision"]["version"] == str(server.copies[0])
+    run_1 = result["runs"]["run_1"]["run_id"]
+    assert len([c for c in server.ops("run.reliance") if c["body"]["run_id"] == run_1]) == 3
+
+
 NUMBER = re.compile(r"(?<![\w.-])\d+(?:\.\d+)?(?![\w-]|\.\d)")
 
 
@@ -1281,7 +1427,9 @@ async def test_the_grade_is_sent_once_after_the_run_closed(
     assert code == 0
     run_1 = result["runs"]["run_1"]["run_id"]
     order = [c["op"] for c in server.calls if c["body"].get("run_id") == run_1]
-    assert order[:6] == ["run.complete", "run.get", "run.get", "run.get", "run.grade", "run.get"]
+    # The reliance read follows the grade, and the evidence stage reads the run last.
+    closed = ["run.complete", "run.get", "run.get", "run.get", "run.grade"]
+    assert order == [*closed, "run.reliance", "run.get"]
     assert len(server.ops("run.grade")) == 2 and checks(result)["run_1_graded_once"] is True
     graded = server.ops("run.grade")[0]["body"]
     assert (graded["grade"], graded["source"]) == ("fail", "fixture-grader")
@@ -1647,6 +1795,11 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         {"run_1_grader_is_the_reviewer"},
     ),
     (
+        "run 1's search leaves no receipt",
+        wrong("a search writes no receipt"),
+        {"run_1_revision_recorded"},
+    ),
+    (
         "the source document holds another text",
         after("knowledge.upsert", 1, edit(document, content="Another text.")),
         {"source_document_supports_the_correction"},
@@ -1816,6 +1969,16 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         "the grade of run 2 is audited to another subject",
         after("run.grade", 2, audited_to_another),
         {"run_2_grader_is_the_reviewer"},
+    ),
+    (
+        "run 2's search leaves no receipt",
+        after("run.begin", 2, wrong("a search writes no receipt")),
+        {"run_2_revision_recorded", "run_2_served_a_later_revision_than_run_1"},
+    ),
+    (
+        "the correction's promotion keeps the copy run 1 was served",
+        wrong("a promotion keeps the copy's version"),
+        {"run_2_served_a_later_revision_than_run_1"},
     ),
     (
         "the procedure changes between the two runs",

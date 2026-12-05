@@ -70,6 +70,8 @@ MARKER = "kf-example-run:"
 # reads from it which namespaces the run made.
 REGISTERED = "{role}_namespace_registered_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
+# The read behind the revision a run stage prints.
+SERVED_READ = "run.reliance: the newest version the run was served"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 # What is wrong with a base URL the SDK refuses, which it does when a client is built.
 ADDRESS = "not an http or https URL with a host"
@@ -125,6 +127,7 @@ NEEDS: dict[str, list[str]] = {
     "memory.search": ["query", *(name for name in SEARCH if name not in ("agent", "session_id"))],
     "run.complete": ["run_id", "status", "outcome", "memories_used", "reflection"],
     "run.get": ["run_id"],
+    "run.reliance": ["run_id"],
     "run.grade": ["run_id", "grade", "source", "reason"],
     "audit.list": ["event_type"],
     "memory.proposals": [],
@@ -165,7 +168,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "evidence": _entry("stage", True),
     "control_question": _entry("criterion", True),
     "curation_pass": _entry("criterion", False, needs="curation_pass"),
-    "revision_receipts": _entry("criterion", False, needs="read_receipts_op"),
+    "revision_receipts": _entry("criterion", True),
     "repeated_report": _entry("criterion", False, needs="knowledge_reports"),
     "interrupted_pass_retry": _entry("criterion", False, needs="curation_pass"),
     "stale_source_refusal": _entry("criterion", False, needs="curation_pass"),
@@ -375,6 +378,22 @@ def revision(row: dict[str, Any], namespace: str, key: str, read: str) -> dict[s
         "sha256": str(row.get("content_sha256") or ""),
         "read": read,
     }
+
+
+def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, Any] | str:
+    """The newest revision of the memory `key` that one `run.reliance` answer lists: the
+    version of the stored row a read under the run held. For a governed hit that row is
+    the namespace's shared copy, which a promotion writes at a version of its own, and
+    not the source row `memory.get` serves. The answer holds no hash. `not_recorded`
+    when it lists no version for the key: nothing is filled in from another read."""
+    for item in got.get("items") or []:
+        if (item.get("kind"), item.get("key")) != ("memory", key):
+            continue
+        listed = [v for found in item.get("revisions") or [] for v in found.get("versions") or []]
+        if listed:
+            names = {"kind": "memory", "namespace": namespace, "key": key}
+            return {**names, "version": str(max(listed, key=int)), "read": SERVED_READ}
+    return "not_recorded"
 
 
 def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
@@ -942,7 +961,8 @@ class Factory:
     async def reporting_run(self, number: int, approved: dict[str, Any]) -> None:
         """One run of the reporter: begin, two reads labelled with the run, one read in
         the reporter's own namespace, the report, and one explicit `run.complete` that
-        reports reliance and no verdict. The grade comes from another token."""
+        reports reliance and no verdict. The grade comes from another token. Once the
+        run is graded the reporter reads the revision Loom recorded it was served."""
         name = f"run_{number}"
         expected = self.fixture["expected.json"]["runs"][name]
         session = f"kf-{self.run_id}-run-{number}"
@@ -972,10 +992,7 @@ class Factory:
         )
         credit = {field: closed.get(field) for field in expected["credit"]}
         self.check(f"{name}_credit_counts", credit == expected["credit"], json.dumps(credit))
-        # The governed hit carries no revision. Where receipts are written, Loom keeps the
-        # one it served as a read receipt. `run.reliance` lists it and this example does
-        # not call that op, so the stage says `not_read`.
-        self.entry().update(served=served, revision="not_read")
+        self.entry()["served"] = served
         self.result["runs"][name] = {
             "run_id": run_id,
             "numbers": expected["numbers"],
@@ -983,6 +1000,7 @@ class Factory:
             "control": self.control(procedure, report, expected["numbers"]),
         }
         await self.grade(name, run_id, report, expected)
+        self.entry()["revision"] = await self.recorded(name, run_id)
 
     async def served(
         self, name: str, run_id: str, approved: dict[str, Any]
@@ -1010,6 +1028,30 @@ class Factory:
         other = absent or ("" if equal else "another text")
         self.check(f"{name}_served_text_equals_approved", equal, other)
         return served, definition
+
+    async def recorded(self, name: str, run_id: str) -> dict[str, Any] | str:
+        """The revision of the definition the closed run was served, as `run.reliance`
+        lists it, with one line printed for each item of the report. The governed hit
+        carries no revision: Loom keeps the one it served as a read receipt, written
+        after the search answered, so the read is repeated until the report lists it.
+        When the wait is spent the stage says `not_recorded` and fails."""
+
+        def named(got: dict[str, Any]) -> dict[str, Any] | str:
+            return served_revision(got, self.team, DEFINITION_KEY)
+
+        got = await self.shown(
+            lambda: self.call(REPORTER, "run.reliance", run_id=run_id),
+            lambda got: named(got) != "not_recorded",
+        )
+        for item in got.get("items") or []:
+            revisions = item.get("revisions") or []
+            listed = [", ".join(found.get("versions") or []) for found in revisions]
+            held = "; ".join(listed) or "no revision"
+            say(f"  {name}: {item['state']} {item['kind']} {item['key']}: {held}")
+        found = named(got)
+        absent = "" if found != "not_recorded" else "not_recorded"
+        self.check(f"{name}_revision_recorded", not absent, absent)
+        return found
 
     def control(self, procedure: dict[str, Any], report: Any, week: str) -> dict[str, Any]:
         """The control case: the part of the report the definition does not decide, and
@@ -1067,6 +1109,13 @@ class Factory:
         )
         unaffected = same and first["grade"] == second["grade"] == "pass"
         self.check("control_unaffected_by_the_correction", unaffected)
+        # A governed hit is served from the shared copy its promotion wrote, at a version
+        # of its own, and the namespace saw two promotions: a version above the one run 1
+        # was served names the copy of the correction.
+        before, after = (self.entry(name)["revision"] for name in ("run_1", "run_2"))
+        both = isinstance(before, dict) and isinstance(after, dict)
+        later = both and int(after["version"]) > int(before["version"])
+        self.check("run_2_served_a_later_revision_than_run_1", later)
 
     # ---- stage 4: investigation --------------------------------------------------------
 

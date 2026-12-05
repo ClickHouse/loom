@@ -235,6 +235,52 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     assert (passed["grade"], passed["memories_used"]) == ("pass", used)
 
 
+async def test_the_fresh_run_is_served_the_published_revision(
+    example: ModuleType, first: Setup, ch_client: Any
+) -> None:
+    """Each run stage names the version `run.reliance` answers for the run's governed
+    hit, and run 2's is the shared copy the correction's promotion wrote. No op answers
+    that copy's version, so the test reads it from the store."""
+    result = first.result
+    assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
+    assert result["coverage"]["revision_receipts"]["exercised"] is True
+    passed = first.checks()
+    assert passed["run_1_revision_recorded"] and passed["run_2_revision_recorded"]
+    assert passed["run_2_served_a_later_revision_than_run_1"]
+
+    stages = {entry["stage"]: entry for entry in result["stages"]}
+    served = {name: stages[name]["revision"] for name in ("run_1", "run_2")}
+    # The source row each run's copy was promoted from, as `memory.get` answered it.
+    source = {"run_1": stages["setup"]["revision"], "run_2": stages["publication"]["revision"]}
+    for name, revision in served.items():
+        run_id = result["runs"][name]["run_id"]
+        report = await first.call("reporter", "run.reliance", run_id=run_id)
+        items = {item["key"]: item for item in report["items"] if item["kind"] == "memory"}
+        definition = items[example.DEFINITION_KEY]
+        assert definition["state"] == "reported", name
+        assert items[example.PROCEDURE_KEY]["state"] == "reported", name
+        # One content. Its newest version is the copy the governed hit was served from.
+        # A search that answered before the term leg served the copy returns the source
+        # row as an ordinary hit: the same content, at the row's older version.
+        [content] = definition["revisions"]
+        assert content["versions"][-1] == revision["version"], name
+        assert set(content["versions"][:-1]) <= {source[name]["version"]}, name
+
+    rows = ch_client.query(
+        "SELECT toString(version), value FROM loom.shared FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+        parameters={"org": first.org, "ns": TEAM, "key": example.DEFINITION_KEY},
+    ).result_rows
+    [(published, value)] = rows
+    assert json.loads(value) == example.load_fixture()[0]["curation.json"]["amended"]
+    assert served["run_2"]["version"] == published
+    assert int(served["run_1"]["version"]) < int(published)
+    # The copy has a version of its own: `memory.get` answers the source row's.
+    written = {revision["version"] for revision in source.values()}
+    assert not written & {served["run_1"]["version"], served["run_2"]["version"]}
+
+
 async def test_two_runs_in_two_orgs_give_the_same_result(first: Setup, second: Setup) -> None:
     assert first.org != second.org
     assert comparable(first.result) == comparable(second.result)

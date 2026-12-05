@@ -81,7 +81,13 @@
           "text_equals_approved": true,
           "waited_ms": "<waited_ms>"
         },
-        "revision": "not_read"
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "run.reliance: the newest version the run was served"
+        }
       },
       {
         "stage": "report",
@@ -125,7 +131,13 @@
           "text_equals_approved": true,
           "waited_ms": "<waited_ms>"
         },
-        "revision": "not_read"
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "run.reliance: the newest version the run was served"
+        }
       },
       {
         "stage": "evidence",
@@ -351,9 +363,8 @@
       },
       "revision_receipts": {
         "kind": "criterion",
-        "exercised": false,
-        "gates_qualified": true,
-        "needs": "read_receipts_op"
+        "exercised": true,
+        "gates_qualified": true
       },
       "repeated_report": {
         "kind": "criterion",
@@ -521,6 +532,13 @@
       },
       {
         "name": "run_1_grader_is_the_reviewer",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_revision_recorded",
         "stage": "run_1",
         "passed": true,
         "detail": "",
@@ -793,7 +811,21 @@
         "request_id": ""
       },
       {
+        "name": "run_2_revision_recorded",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
         "name": "control_unaffected_by_the_correction",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_served_a_later_revision_than_run_1",
         "stage": "run_2",
         "passed": true,
         "detail": "",
