@@ -5,12 +5,16 @@
 // conversation hook appends turns to the conversation plane, which a
 // namespace records only when its owner turned recording on (fail-closed),
 // and the run ledger says the session ended, not what it learned. This hook hands the
-// transcript's real turns to memory.set_from_messages(defer=true) once, at
-// SessionEnd: the server extracts the facts, writes the session summary,
-// judges the outcome and, later, distils the reflections. The turns it sends are
-// kept as the facts' source evidence, whether or not recording is on.
+// transcript's real turns to memory.set_from_messages(defer=true) in windows,
+// each the turns since the one before: before a compaction, at a Stop that
+// `stopHandsOff` takes, and at SessionEnd. The server extracts the facts,
+// writes the session summary, judges the outcome and, later, distils the
+// reflections. The turns it sends are kept as the facts' source evidence,
+// whether or not recording is on.
 
-const MAX_TURNS = 200; // last N real turns of the session
+const MAX_TURNS = 200; // last N real turns of a window
+// Turns before a window that ride as `last_messages`: what the server takes.
+const MAX_CONTEXT_TURNS = 20;
 const MAX_MESSAGE_CHARS = 6000; // per turn
 const MAX_TOTAL_CHARS = 120000; // the whole payload's message text
 const MIN_TURNS = 2; // one prompt and one reply, or nothing to remember
@@ -243,6 +247,13 @@ export async function changeCommit(cwd, since, edited = []) {
   return holds ? head.trim() : "";
 }
 
+/** Whether `objs` hold a row of the shape `transcriptTurns` reads, whatever
+ *  it says: a transcript in a client's own shape holds none, and that
+ *  session's turns are read from the turn journal. */
+export function readsAsTranscript(objs) {
+  return (objs || []).some((o) => o && (o.type === "user" || o.type === "assistant") && o.message);
+}
+
 export function transcriptTurns(objs) {
   const out = [];
   for (const o of objs || []) {
@@ -383,12 +394,24 @@ function textBytes(content) {
   return Buffer.byteLength(lines.filter((l) => !/^\[image: .*\]$/.test(l)).join("\n"));
 }
 
-/** Body for memory.set_from_messages at SessionEnd, or null when the session
- *  holds fewer than MIN_TURNS real turns, no user prompt, or under
- *  MIN_TEXT_BYTES of user and assistant text. The tail of the
- *  session is kept (the latest turns carry the outcome), each turn and the
- *  whole payload bounded. `defer: true` so the hook returns as soon as the
- *  request is queued; the extraction worker does the model work. */
+/** Whether a Stop hands the turns after the cursor to extraction: `everyTurns`
+ *  or more user and assistant turns follow it, or at least MIN_TURNS do and the
+ *  last hand-off (`since`, epoch ms) is `idleMinutes` or more old. A rule set
+ *  to 0 is off, and the time rule is too when `since` is not known. */
+export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date.now() }) {
+  const said = (turns || []).filter((t) => t.role === "user" || t.role === "assistant").length;
+  if (everyTurns > 0 && said >= everyTurns) return true;
+  return idleMinutes > 0 && said >= MIN_TURNS && Number.isFinite(since) && now - since >= idleMinutes * 60000;
+}
+
+/** Body for memory.set_from_messages for one window of a session (`turns`),
+ *  or null when the window holds fewer than MIN_TURNS real turns, no user
+ *  prompt, or under MIN_TEXT_BYTES of user and assistant text. The tail of
+ *  the window is kept (the latest turns carry the outcome), each turn and the
+ *  whole payload bounded. The last MAX_CONTEXT_TURNS turns before the window
+ *  (`opts.before`) ride as `last_messages`: read, not extracted again, so a
+ *  reference to an earlier turn resolves. `defer: true` so the hook returns as
+ *  soon as the request is queued; the extraction worker does the model work. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -403,7 +426,8 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   // Redact each captured turn (transcript or journal) before it is clipped and sent.
   const maxChars = opts.maxMessageChars || MAX_MESSAGE_CHARS;
   const token = resolveToken();
-  const clipped = tail.map((t) => ({ ...t, content: clip(redactHead(t.content, maxChars, token), maxChars) }));
+  const bounded = (t) => ({ ...t, content: clip(redactHead(t.content, maxChars, token), maxChars) });
+  const clipped = tail.map(bounded);
   let total = clipped.reduce((n, t) => n + t.content.length, 0);
   let start = 0;
   while (total > maxTotal && clipped.length - start > MIN_TURNS) {
@@ -412,11 +436,13 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   }
   tail = clipped.slice(start);
   if (!tail.some((t) => t.role === "user")) return null;
-  const messages = tail.map((t) => {
+  const message = (t) => {
     const m = { role: t.role, content: t.content };
     if (t.timestamp) m.timestamp = t.timestamp;
     return m;
-  });
+  };
+  const messages = tail.map(message);
+  const context = (opts.before || []).slice(-MAX_CONTEXT_TURNS).map(bounded).map(message);
   const endedAt = payload.ended_at || opts.now || new Date().toISOString();
   return {
     org: scope.org,
@@ -425,6 +451,7 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     session_id: sessionId,
     run_id: sessionRunId(sessionId),
     messages,
+    ...(context.length ? { last_messages: context } : {}),
     extra_tags: [`source:${hookClient()}`, ...(scope.tags || [])],
     observation_date: String(endedAt).slice(0, 10),
     defer: true,
