@@ -44,6 +44,7 @@ class _Turns:
     def __init__(self, paces: dict[str, int] | None = None) -> None:
         self.paces = paces or {}
         self.errors: dict[str, BaseException] = {}
+        self.spends: set[str] = set()  # turns that spend one place of the document bound
         self.started: list[str] = []
         self.finished: list[str] = []
         self.beside: dict[str, set[str]] = {}  # each turn: the turns in flight as it began
@@ -58,6 +59,9 @@ class _Turns:
         self.most = max(self.most, len(self.running))
         try:
             for _ in range(self.paces.get(src.name, 3)):
+                await asyncio.sleep(0)
+            if src.name in self.spends:
+                run.left -= 1
                 await asyncio.sleep(0)
             if src.name in self.errors:
                 raise self.errors[src.name]
@@ -128,6 +132,26 @@ async def test_a_native_turn_past_the_document_bound_is_skipped(monkeypatch) -> 
     monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 0)
     await _run(["w0", "n1", "w2"])
     assert turns.started == ["w0", "w2"]
+
+
+@pytest.mark.asyncio
+async def test_a_native_turn_is_skipped_when_a_turn_in_flight_spends_the_bound(
+    monkeypatch,
+) -> None:
+    turns = _phase(monkeypatch, 2)
+    monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 1)
+    turns.spends.add("w0")
+    await _run(["w0", "n1"])
+    assert turns.started == ["w0"]
+
+
+@pytest.mark.asyncio
+async def test_a_native_turn_does_not_start_after_a_turn_in_flight_raised(monkeypatch) -> None:
+    turns = _phase(monkeypatch, 2)
+    turns.errors["w0"] = RuntimeError("store read failed")
+    with pytest.raises(RuntimeError, match="store read failed"):
+        await _run(["w0", "n1"])
+    assert turns.started == ["w0"]
 
 
 @pytest.mark.asyncio
