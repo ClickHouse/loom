@@ -449,7 +449,8 @@ class _PausedEmbedder:
         ("memory.update", True, "write"),
         ("bulk_set", False, "write"),
         # the key has a memory row but no vector on the served model (written
-        # before a model change, say): only the sweep's fence covers it
+        # before a model change, say) and the sweep labels it 'high': the older
+        # update is refused over the relabelled head, so it writes no vector
         ("memory.update", False, "sensitivity_sweep"),
     ],
 )
