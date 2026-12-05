@@ -186,7 +186,10 @@ def derive_static_reach(root: Path | None = None) -> dict[str, tuple[str, ...]]:
                     hit(op, "sdk_example")
 
     # plugin_hook: op names or /v1/<op> in the integrations (hooks, gateways, shims).
+    # A plugin's eval cases hold stand-in replies, which name ops nothing there calls.
     for path in _files(root, _PLUGIN_DIR, _PLUGIN_SUFFIXES):
+        if "evals" in path.relative_to(root / _PLUGIN_DIR).parts:
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for m in _V1.finditer(text):
             hit(m.group(1), "plugin_hook")

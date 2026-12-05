@@ -153,6 +153,18 @@ def test_a_test_beside_its_source_is_not_reach(tmp_path):
     assert "memory.unpin" not in derived
 
 
+def test_a_plugin_eval_stand_in_is_not_reach(tmp_path):
+    """An eval case's fixed reply names ops the plugin does not call; only a file
+    the integration runs is reach."""
+    plugin = tmp_path / "integrations" / "plugin"
+    (plugin / "hooks").mkdir(parents=True)
+    (plugin / "hooks" / "start.mjs").write_text('call("memory.pin");\n')
+    fixtures = plugin / "evals" / "mocks" / "loom" / "fixtures"
+    fixtures.mkdir(parents=True)
+    (fixtures / "help.json").write_text('{"ops": [{"op": "memory.unpin"}]}\n')
+    assert derive_static_reach(tmp_path) == {"memory.pin": ("plugin_hook",)}
+
+
 def test_a_dashboard_call_site_is_a_quoted_path(tmp_path):
     """A quoted `/v1/<op>` posts the op; a bare op name (an audit label, a
     comment) and the test helpers do not."""
