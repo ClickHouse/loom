@@ -1,10 +1,13 @@
 """`loom curator status` (the Python SDK's command): one line per section and one per
 finding of the `curator.status` answer, with no fact's value and no write argument on
-the terminal; `--json` prints the answer whole."""
+the terminal; `--json` prints the answer whole. `loom curator mode` prints the
+`namespace.register` row that sets a namespace's curator mode and sends it only with
+`--apply`, with the stored owner and tags."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +99,9 @@ class _Wire:
         return httpx.Response(self.status, json=self.reply)
 
 
-def _wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wire: _Wire) -> _Wire:
+def _wired[Server: Callable[[httpx.Request], httpx.Response]](
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wire: Server
+) -> Server:
     for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
@@ -208,6 +213,112 @@ def test_a_section_the_answer_leaves_out_has_no_line(
     assert _status(capsys) == (0, "\n", "")
 
 
+def _write(op: str, role: str, complete: bool) -> dict[str, Any]:
+    return {
+        "op": op,
+        "via": "op",
+        "args": {"org": "acme", "namespace": "support", "agent": "bot", "memory_key": "k"},
+        "args_complete": complete,
+        "required_role": role,
+        "guard": "",
+    }
+
+
+SERVED_OFTEN = (
+    "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it"
+)
+PRIMER = {
+    "guide_tokens": 240,
+    "guide_budget_tokens": 200,
+    "pinned": 3,
+    "pinned_tokens": 620,
+    "pinned_budget_tokens": 500,
+    "over": True,
+    "unavailable": "",
+}
+PINS: dict[str, Any] = {
+    "primer": PRIMER,
+    "pin": {
+        "items": [
+            _item(
+                "deploy-checklist",
+                "served_often",
+                SERVED_OFTEN,
+                count=5,
+                apply=_write("memory.pin", "writer", False),
+            )
+        ],
+        "unavailable": "",
+    },
+    "unpin": {
+        "items": [
+            _item(
+                "old-banner",
+                "unused_pin",
+                "Pinned, with no use labelled in 30 days",
+                apply=_write("memory.unpin", "admin", True),
+            ),
+            _item(
+                "holiday-hours",
+                "over_budget_pin",
+                "Among the least used pins while the pinned facts are over budget",
+                count=1,
+                apply=_write("memory.unpin", "admin", True),
+            ),
+        ],
+        "unavailable": "",
+    },
+}
+
+
+def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **PINS}))
+    code, out, _ = _status(capsys)
+    # After the first three sections, in the answer's order.
+    assert code == 0 and out.split("\n")[len(REPORT) - 1 :] == [
+        "primer: guide 240 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget",
+        "pin: 1",
+        f"  {SERVED_OFTEN} (5): deploy-checklist  fix with memory.pin",
+        "unpin: 2",
+        "  Pinned, with no use labelled in 30 days: old-banner  fix with memory.unpin",
+        "  Among the least used pins while the pinned facts are over budget (1): "
+        "holiday-hours  fix with memory.unpin",
+        REPORT[-1],
+        "",
+    ]
+    for section in ("pin", "unpin"):
+        for item in PINS[section]["items"]:
+            assert item["value"] not in out and item["memory_id"] not in out
+
+
+def test_a_primer_within_its_budgets_and_pin_sections_not_computed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {
+        "primer": {**PRIMER, "guide_tokens": 120, "pinned_tokens": 380, "over": False},
+        "pin": {"items": [], "unavailable": ""},
+        "unpin": {"items": [], "unavailable": "no_usage_labels"},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys)
+    assert code == 0 and out.split("\n") == [
+        "primer: guide 120 of 200 tokens; 3 pinned, 380 of 500 tokens",
+        "pin: 0",
+        "unpin: not computed (no_usage_labels)",
+        "",
+    ]
+    # More pins than the section reads: the guide's figure is computed, and still printed.
+    uncounted = {**PRIMER, "guide_tokens": 120, "pinned": 0, "pinned_tokens": 0}
+    wire.reply = {"primer": {**uncounted, "unavailable": "too_large"}}
+    assert _status(capsys) == (
+        0,
+        "primer: guide 120 of 200 tokens; pinned facts not computed (too_large); over budget\n",
+        "",
+    )
+
+
 def test_a_key_with_a_line_break_stays_on_its_line_and_a_fact_with_no_write_says_so(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -237,3 +348,106 @@ def test_the_command_needs_a_namespace_and_a_refusal_is_said_without_the_token(
     assert (code, out) == (1, "")
     assert err.startswith("loom curator: ")
     assert "private-admin-bearer" not in err
+
+
+# What `namespace.get` answers for a registered namespace: `loom curator mode` sends the
+# owner and the tags back, and leaves every other setting to the stored row.
+STORED_ROW: dict[str, Any] = {
+    "found": True,
+    "namespace": "support",
+    "owner_email": "owner@example.com",
+    "description": "what support knows",
+    "tags": ["billing", "auto-registered"],
+    "visibility": "public",
+    "daily_cost_cap_usd": 5.0,
+    "curator_mode": "off",
+}
+# Every field the command sends; the rest of a body is the SDK's identity fields.
+SENT = ("org", "namespace", "owner_email", "tags", "curator_mode")
+
+
+class _Registry:
+    """A server that answers `namespace.get` with one row and keeps what each
+    `namespace.register` sent."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.row = row
+        self.calls: list[str] = []
+        self.registered: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        self.calls.append(op)
+        if op == "namespace.get":
+            return httpx.Response(200, json=self.row)
+        assert op == "namespace.register", op
+        self.registered.append(json.loads(request.content))
+        return httpx.Response(200, json={"registered": True, "namespace": "support"})
+
+
+def _mode(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["curator", "mode", "--namespace", "support", "--org", "acme", *args])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _printed_row(out: str) -> tuple[dict[str, Any], str]:
+    """The row the command printed, and the line it ends with."""
+    body, _, last = out.rstrip("\n").rpartition("\n")
+    return json.loads(body), last
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_mode_prints_the_row_and_sends_nothing_without_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: tuple[str, ...],
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _mode(capsys, "findings", *flags)
+    assert (code, err) == (0, "")
+    row, last = _printed_row(out)
+    assert row == {
+        "org": "acme",
+        "namespace": "support",
+        "owner_email": "owner@example.com",
+        "tags": ["billing", "auto-registered"],
+        "curator_mode": "findings",
+    }
+    assert last == "dry run: nothing was sent; re-run with --apply to send it"
+    # The row was read and nothing was written.
+    assert wire.calls == ["namespace.get"]
+
+
+def test_mode_sends_the_stored_owner_and_tags_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _mode(capsys, "findings", "--apply")
+    assert (code, err) == (0, "")
+    row, last = _printed_row(out)
+    assert last == "sent: the curator mode is findings"
+    assert wire.calls == ["namespace.get", "namespace.register"]
+    (sent,) = wire.registered
+    # What was sent is the row that was printed: the stored owner and tags, and the mode.
+    assert {k: sent[k] for k in SENT} == row
+    assert (sent["owner_email"], sent["tags"]) == (STORED_ROW["owner_email"], STORED_ROW["tags"])
+    # No other setting of the stored row is sent, so the server keeps each one.
+    assert not {"description", "visibility", "daily_cost_cap_usd", "kind", "active"} & set(sent)
+
+
+def test_mode_refuses_a_word_outside_the_set_and_a_namespace_with_no_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Registry({"found": False, "namespace": "support"}))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["curator", "mode", "--namespace", "support", "everything", "--apply"])
+    assert refused.value.code == 2
+    with pytest.raises(SystemExit):
+        cli.main(["curator", "mode", "--namespace", "support", "off", "--apply", "--dry-run"])
+    capsys.readouterr()
+    code, out, err = _mode(capsys, "findings", "--apply")
+    assert (code, out) == (1, "")
+    assert err == "loom curator: namespace 'support' is not registered\n"
+    assert wire.calls == ["namespace.get"]

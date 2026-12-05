@@ -176,6 +176,7 @@ reproduction command.
 | [Design decisions from design documents](#design-decisions-from-design-documents)     | Answer why questions, make change requests whose obvious move a design document rejected, answer questions on reversed or unrecorded decisions, and explain how a feature works, given different design knowledge per arm. | Private set: 5 design documents (4 revised once), 10 why, 15 change, 10 supersession or abstention and 13 feature tasks, 3 samples each.                                                                                                                           | Nothing, `knowledge.get`, knowledge hits of `loom_search`, gold rows or extracted rows through `memory.for_file` and `loom_search`, or extracted rows with the knowledge hits.                                                                                                                                 | `gpt-6-luna`-judged argument and feature-fact precision/recall, rejected-option avoidance, constraint satisfaction, stale statements and failed abstentions; paired against arm 0, the gold rows, and, for arm 6, the knowledge hits and the extracted rows alone.                                                                                        |
 | [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                 | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits. | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run. | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files. |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                         | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                             | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; fake 3072-dimension embedder.                               | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                          |
+| [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                   | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds, and 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes).               | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                   | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; concurrency 2 against 1 within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker).                             |
 
 These protocols cover the public measurements, not every runnable harness. The
 [coverage matrix](./coverage.md) marks surfaces that currently have only a harness or no
@@ -1311,6 +1312,101 @@ which a deployment never does. `measure --ops` and `--calls` narrow a run (the b
 read rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the server's
 `LOOM_MEMORY_BULK_PEER_READ`), `pg` without `--dead-fraction` times a vacuum of the rows
 as loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
+
+### Source worker copies
+
+`bench/source_worker_copies.py` sets up owner-only worker sources through the operations a
+person calls, then runs a fixed number of `knowledge_source_sync` passes against one Loom
+process. Each pass copies due resources through the bundled source worker and checks stored
+copies, which must be confirmed every half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` to
+stay served. The worker reads two owned fixture MCP upstreams, one through `resources/read`
+and one through a mapped tool, with 20 ms added to each upstream read and 2 ms to each
+credential lookup. After the first pass at whose end every faulted resource holds a copy,
+six resources start failing on purpose: one upstream denial, one empty document
+(`unsupported`), one read that stalls past the deadline, one 503 and two slow reads, each on
+its own source. No model or provider is called: the server runs the `fake-ngram-1024`
+embedder and the `fake` LLM.
+
+The metric is whether every source's listing stays younger than the stale window
+(`listing.served`, and `lapses` for a source served at one pass and not the next), with
+Loom's latency per copy and per check (authority read to the check after the worker's reply,
+confirmed requests only), each source's turn time, sources a pass never reached, pass-bound
+marks, `overloaded` refusals and the worker's 429s. Percentiles are nearest rank. Each run's
+file, as the workflow wrote it but for the harness path, cut to its basename, is in
+[`bench/results/source_worker_copies.json`](../../bench/results/source_worker_copies.json)
+with its `gh workflow run` command. Each run used one GitHub-hosted `ubuntu-24.04` runner,
+holding Loom, ClickHouse, Postgres with a synchronous standby, the worker and the upstreams.
+The files record the Loom and worker settings and Python 3.12.16, not the runner's CPU or
+memory. No pass timed out, no run stopped early and none recorded a harness error.
+
+**Copy concurrency 1 and 2**, on the workflow defaults: 24 sources of 10 resources over 4
+collections, 8 passes 60 s apart, a 180 s pass bound (45 s for the mirrored phase), a 240 s
+stale window and 40 copies a pass. The worker allows 8 requests at once, 4 per org. Each
+pair ran both settings on one build, pair B on a later build than pair A (the file's
+`builds` names each run's commit); a column names the pair and the copy concurrency:
+
+| Over 8 passes              |        A, 1 |        A, 2 |        B, 1 |        B, 2 |
+| -------------------------- | ----------: | ----------: | ----------: | ----------: |
+| Pass time, all passes (s)  |       196.9 |       133.8 |       151.1 |       132.6 |
+| Turn mean / p90 (s)        | 0.96 / 3.05 | 0.61 / 1.96 | 0.71 / 2.46 | 0.60 / 1.94 |
+| Turn p99 (s)               |        6.21 |        6.18 |        6.14 |        6.18 |
+| Copy p50 / p99 (ms)        |   207 / 262 |   263 / 337 |   164 / 215 |   262 / 342 |
+| Check p50 / p99 (ms)       |   262 / 326 |   334 / 409 |   198 / 273 |   326 / 427 |
+| Worker requests            |         554 |         520 |         515 |         520 |
+| Sources not reached        |           5 |           0 |           0 |           0 |
+| Cut passes / marks         |      6 / 61 |      5 / 60 |      5 / 60 |      5 / 60 |
+| Failed turns / lapses      |       2 / 1 |       2 / 1 |       2 / 1 |       2 / 1 |
+| `overloaded` / worker 429s |       0 / 0 |       0 / 0 |       0 / 0 |       0 / 0 |
+
+Concurrency 2 shortened the total pass time by 32% in pair A and 12% in pair B, and the mean
+turn by 37% and 15%. Per-request latency rose in both pairs (copy p50 by 27% and 60%), since
+two requests in flight share the runner and the worker. In pair A at concurrency 1, the
+seventh pass spent its 45 s mirrored phase before five sources' turns started; every other
+pass reached every source. The two committed concurrency-1 runs, on different builds and
+runners, differ by 30% in pass time and 26% in copy p50 (151.1 to 196.9 s, 164 to 207 ms):
+the same order as the pass-time effect and as pair A's latency rise, below pair B's; the two
+concurrency-2 runs differ by under 1% in pass time. This is one run per arm in each pair,
+and there is no interval. The p99 turn in every run is the stalled read's turn, about 6 s.
+Every run wrote all 240 copies, retired two and lapsed the same source, the one whose
+upstream answers 503. Most marks fall in the first five passes, while the 40-copy bound
+spreads the 240 initial copies over six passes.
+
+**2,000 resources**, at concurrency 2: 100 sources of 20 resources, 5 passes, a 600 s pass
+bound (150 s mirrored phase), a 600 s stale window and 2,000 copies a pass. The first three
+passes each spent their mirrored phase after 44, 43 and 51 turns, writing 880, 846 and 260
+copies, and in the third the injected upstream denial retired one copy. The fourth pass
+wrote the last 14, so all 2,000 resources were copied, one copy then retired. Passes 4 and 5
+reached all 100 sources without a cut: 100, then 99, sources served, the one lapse in the
+last pass being the injected 503 source. The fourth pass confirmed 500 checks and 377 copy
+reads (14 of them first copies), the fifth 19 checks and 382 reads of unchanged copies. Over
+the five passes the process made 3,992 worker requests in 659.5 s of pass time, 6.05 a
+second (5.62 to 6.54 per pass). Copy latency was 224 ms p50 and 298 ms p99, check latency
+283 ms p50 and 388 ms p99, the mean turn 1.86 s, with no `overloaded` refusal or worker 429.
+The faults went on after the second pass; the 3 failed turns are the 503 source's and the 8
+failed requests are the injected faults.
+
+**Document bound**, at concurrency 2: 100 sources of 20 resources, 4 passes, a 600 s pass
+bound, a 1,200 s stale window and 400 copies a pass. Every pass wrote 400 copies and stopped
+at the document bound (80, 60, 40 and 20 marked turns), so 80 sources were served after the
+fourth pass and 20 never were. No check fell due within the 429 s of passes, and the faults
+went on only after the last pass, so no pass ran with them. Copy latency was 304 ms p50 and
+407 ms p99, higher than in the 2,000-resource run, on another runner and build; the cause
+was not isolated.
+
+Exclusions: a run on a build whose capacity driver did not yet wire the composition root; an
+earlier concurrency-1 run on a build that predated the copy concurrency setting and other
+sync-path changes, and the concurrency-2 run first compared with it, on the build that added
+the setting; and a concurrency-1 run on the defaults whose concurrency-2 partner ran on the
+next build, which leaves it without a same-build pair. The same-build pairs above replace
+those comparisons.
+
+Limits: the errors and the lapse in every run come from the injected faults, and a lapse is
+the fail-closed result the [stored copies
+section](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh) describes.
+Each run had one Loom process, one worker and fixture upstreams with fixed added latency,
+all on one hosted runner. There is no multi-replica or real-upstream measurement, and
+nothing here says how many copies a deployment keeps served beyond 2,000 resources under a
+600 s window. See the [workflow and its inputs](./running.md#source-worker-copy-capacity).
 
 ### A cell's org triggers
 

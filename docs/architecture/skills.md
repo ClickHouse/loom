@@ -1,6 +1,6 @@
 # Skill packages
 
-A skill is a folder: a `SKILL.md` whose YAML frontmatter names and describes it, and text files beside it. This page describes the package rules Loom holds such a folder to, the content hash that names a package, and the report of the operations a package names. After it you can read every refusal `skill.check` answers and say why the rule has its number.
+A skill is a folder: a `SKILL.md` whose YAML frontmatter names and describes it, and text files beside it. This page describes the package rules Loom holds such a folder to, the content hash that names a package, the report of the operations a package names, and the catalog of built-in skills that `skill.list` and `skill.get` answer. After it you can read every refusal `skill.check` answers, say why the rule has its number, and say which files a catalog answer is read from.
 
 `skill.check` is the one place the rules run. It stores nothing: no table, no setting, no migration. The [operations reference](../reference/operations/skill.md) lists its fields and the [status page](../reference/status.md) its maturity.
 
@@ -91,12 +91,12 @@ Allowed keys and their values:
 | `description`                                | Required. A string, not empty, at most 1,024 characters | Yes                     |
 | `license`                                    | A string                                                | Yes                     |
 | `compatibility`                              | A string of at most 500 characters                      | Yes                     |
-| `metadata`                                   | A map of string to string                               | Yes                     |
+| `metadata`                                   | A map of string to a string, a number or a boolean      | Yes                     |
 | `when_to_use`, `argument-hint`               | A string                                                | No                      |
 | `arguments`, `paths`                         | A string or a list of strings                           | No                      |
 | `disable-model-invocation`, `user-invocable` | Written `true` or `false`                               | No                      |
 
-A value is judged as YAML types it. `metadata: {internal: true}` holds a boolean and `version: 1.10` a number, and two YAML versions type such values differently, so the refusal says to quote them. The two flag keys are judged as written, because YAML also reads `yes`, `on` and `True` as a boolean and another reader of the same file does not.
+A value is judged as YAML types it: `license: 2` holds a number, and the refusal says to quote it. A `metadata` value is a string, a number or a boolean, accepted as written with no finding. The open format says string to string; the hosts that load a skill read `metadata: {internal: true}` as a boolean and `version: 1.10` as a number, so a rule that took strings only would refuse packages they accept. A null, a list, a map and a date written without quotes are refused under `metadata`. The two flag keys are judged as written, because YAML also reads `yes`, `on` and `True` as a boolean and another reader of the same file does not.
 
 The keys refused by name configure the host that runs the skill: its tools, hooks, shell and model. A package in a shared library carries none of a host's permissions. `allowed-tools` is a key of the open format; refusing it is Loom's rule.
 
@@ -165,6 +165,21 @@ The command prints what was left out, every refusal, the findings, the operation
 
 A job that runs the command needs a token scoped to a namespace at `viewer` or above.
 
+## The catalog of built-in skills
+
+`skill.list` and `skill.get` catalog the skills the server image holds. [Skills](../features/skills.md) describes them from the caller's side. They store nothing and read no row.
+
+- **Three skills, two readers.** The agent guide is the two files of `skills/loom`, read through `AGENT_GUIDE_DIR`. The other two are the skills the MCP transport serves: `server.core.served_skills.shipped` reads their manifest and files, for the transport and for the catalog, so both answer the same entries. Each read happens once per process, and no request changes the files.
+- **A file's size and digest.** For a served skill they are the manifest's `size` and `digest`. For the guide they are computed from the file's bytes.
+- **The frontmatter has one loader.** `frontmatter` is the mapping the package rules' loader builds for `SKILL.md`, so a check and a read never load one text two ways.
+- **One missing body.** A read that finds nothing answers `found=false` with every other field empty and echoes no argument. An unknown built-in name and every `kind="team"` read answer it.
+- **The notice follows the setting.** A built-in's `notice` names the route this server serves it through, read from `mcp_skills_enabled` on every call. It never says what a client loaded.
+- **Fail closed.** A manifest or a file that cannot be read fails the op. The catalog is never answered short or empty in its place.
+- **Tenant isolation.** Built-in text is the same for every tenant and holds no tenant data. Both ops still need `viewer` on the namespace the call names, and a token bounded below its namespace is refused at admission.
+- **Rolling upgrade.** A build without the ops answers an unknown operation. `loom skill list` and `loom skill show` ask `ops.capabilities` first and exit 2.
+
+`query` is a substring match in any case on the name and the description, applied after the rows are assembled, so `total` is exact. The cursor is the key of the last row a page answered (`server/identity/domain/skill_catalog.py`).
+
 ## Invariants
 
 - **Tenant isolation.** The op is addressed by namespace and the transport admits it at `viewer`. The handler reads no stored row, so nothing of another tenant can be answered. A token bounded below its namespace (to one user or session) is refused at admission.
@@ -176,13 +191,16 @@ A job that runs the command needs a token scoped to a namespace at `viewer` or a
 ## Source entry points
 
 - `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, and every limit as a constant.
-- `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`.
-- `server/identity/api/models_skills.py`, `server/identity/api/ops_skills.py`: the wire models and the declaration.
-- `sdk/python/loom/skills.py`: `read_folder`. `sdk/python/loom/cli_skill.py`: the command.
+- `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`; `handle_skill_list`, `handle_skill_get`.
+- `server/identity/domain/skill_catalog.py`: `matches`, `page`. `server/core/served_skills.py`: `shipped`.
+- `server/identity/api/models_skills.py`, `server/identity/api/ops_skills.py`: the wire models and the declarations.
+- `sdk/python/loom/skills.py`: `read_folder`. `sdk/python/loom/cli_skill.py`: the commands.
 - Tests: `tests/unit/test_skill_format_rules.py`, `tests/unit/test_skill_format_frontmatter.py`, `tests/unit/test_skill_format_hash.py`, `tests/unit/test_skill_format_repository_folders.py` (the rules over every skill folder in this repository), `tests/unit/test_skill_check_operations.py`, `tests/unit/test_sdk_skill_folder.py`, `tests/integration/test_skill_check.py`.
+- Tests of the catalog: `tests/unit/test_skill_catalog_lists_builtins.py`, `tests/unit/test_skill_catalog_get_builtin.py`, `tests/unit/test_skill_catalog_missing.py`, `tests/unit/test_skill_catalog_notice.py`, `tests/unit/test_skill_catalog_fails_closed.py`, `tests/unit/test_served_skills_reader_moved.py`, `tests/unit/test_sdk_skill_commands.py`, `tests/integration/test_skill_catalog.py`.
 
 ## Related
 
+- [Skills](../features/skills.md)
 - [Operations reference: `skill`](../reference/operations/skill.md)
 - [CLI reference](../reference/cli.md)
 - [Security](security.md)

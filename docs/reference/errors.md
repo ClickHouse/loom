@@ -326,7 +326,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `BAD_NAME`
 
-Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `BAD_NAMESPACE`
 
@@ -652,6 +652,10 @@ Raised in `server/auth/self_signup.py`.
 
 Raised in `server/insights/app/admin_routes.py`.
 
+#### `NAMESPACE_HOLDS_ASSIGNED_SOURCE`
+
+HTTP 409, raised as `server.core.errors.NamespaceHoldsAssignedSourceError`. 409 — the namespace holds a document source assigned to its agent's worker subject, so the agent does not lend it to another agent: who reads those copies is not widened in Loom. Category `input`, retryable: no.
+
 #### `NAMESPACE_INACTIVE`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -734,7 +738,7 @@ Raised in `server/auth/login.py`.
 
 #### `PERSONAL_NAMESPACE`
 
-Raised in `server/knowledge/app/sources.py`.
+Raised in `server/identity/app/namespace.py`, `server/knowledge/app/sources.py`.
 
 #### `PINNED_CONFLICT`
 
@@ -908,6 +912,10 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 Raised in `server/tracker/app/sources.py`.
 
+#### `SOURCE_MANAGED_BY_REGISTRANT`
+
+Raised in `server/knowledge/app/assigned_sources.py`.
+
 #### `SOURCE_NOT_FOUND`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -932,9 +940,21 @@ Raised in `server/knowledge/app/writes.py`.
 
 Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
+#### `SOURCE_WORKER_NAMESPACE`
+
+Raised in `server/knowledge/app/assigned_sources.py`.
+
+#### `SOURCE_WORKER_NAMESPACE_SHARED`
+
+HTTP 409, raised as `server.core.errors.SourceWorkerNamespaceSharedError`. 409 — the agent whose namespace it is has lent it to another agent, so no document source is assigned to a worker subject there: the copies would reach readers the assignment never named. Category `input`, retryable: no.
+
 #### `SOURCE_WORKER_OWNED`
 
 Raised in `server/knowledge/app/sources.py`.
+
+#### `SOURCE_WORKER_SELF_ASSIGNED`
+
+Raised in `server/knowledge/app/assigned_sources.py`.
 
 #### `SUBSTRING_NOT_FOUND`
 

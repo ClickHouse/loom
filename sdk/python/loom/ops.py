@@ -210,7 +210,9 @@ OpName = Literal[
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
@@ -380,6 +382,8 @@ OpName = Literal[
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.get",
+    "skill.list",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -605,7 +609,9 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
+    "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
@@ -775,6 +781,8 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.get",
+    "skill.list",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -2881,6 +2889,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_accounts": OpSpec(
+        "knowledge.source.worker_accounts",
+        "KnowledgeSourceWorkerAccountsInput",
+        "KnowledgeSourceWorkerAccountsBody",
+        "KnowledgeSourceWorkerAccountsOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
+        False,
+        True,
+    ),
     "knowledge.source.worker_approve": OpSpec(
         "knowledge.source.worker_approve",
         "KnowledgeSourceWorkerApproveInput",
@@ -2890,6 +2910,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         400,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_assign": OpSpec(
+        "knowledge.source.worker_assign",
+        "KnowledgeSourceWorkerAssignInput",
+        "KnowledgeSourceWorkerAssignBody",
+        "KnowledgeSourceWorkerAssignOutput",
+        False,
+        "admin",
+        "experimental",
+        1000,
         True,
         False,
     ),
@@ -4921,6 +4953,30 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "skill.get": OpSpec(
+        "skill.get",
+        "SkillGetInput",
+        "SkillGetBody",
+        "SkillGetOutput",
+        True,
+        "viewer",
+        "experimental",
+        200,
+        False,
+        True,
+    ),
+    "skill.list": OpSpec(
+        "skill.list",
+        "SkillListInput",
+        "SkillListBody",
+        "SkillListOutput",
+        True,
+        "viewer",
+        "experimental",
+        200,
+        False,
+        True,
+    ),
     "task.accept": OpSpec(
         "task.accept",
         "TaskAcceptInput",
@@ -6916,6 +6972,7 @@ class CodeGrepInput(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepBody(TypedDict, total=False):
@@ -6951,6 +7008,7 @@ class CodeGrepBody(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepOutput(TypedDict, total=False):
@@ -8239,6 +8297,7 @@ class CodeSymbolInput(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolBody(TypedDict, total=False):
@@ -8269,6 +8328,7 @@ class CodeSymbolBody(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolHistoryInput(TypedDict, total=False):
@@ -9887,20 +9947,20 @@ class CostSummaryRow(TypedDict, total=False):
 
 
 class CuratorStatusInput(TypedDict, total=False):
-    "Report a namespace's proposal queue and the facts that need a second look."
+    "Report what in a namespace needs a person and what its sessions start with."
 
     org: Required[str]
     namespace: Required[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
     limit: NotRequired[int]
 
 
 class CuratorStatusBody(TypedDict, total=False):
-    "Report a namespace's proposal queue and the facts that need a second look."
+    "Report what in a namespace needs a person and what its sessions start with."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale"]]]
+    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
     limit: NotRequired[int]
 
 
@@ -9910,6 +9970,9 @@ class CuratorStatusOutput(TypedDict, total=False):
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFindings"]]
     stale: NotRequired[Optional["CuratorFindings"]]
+    primer: NotRequired[Optional["CuratorPrimer"]]
+    pin: NotRequired[Optional["CuratorFindings"]]
+    unpin: NotRequired[Optional["CuratorFindings"]]
 
 
 class CuratorProposals(TypedDict, total=False):
@@ -9931,7 +9994,7 @@ class CuratorFindings(TypedDict, total=False):
 
 
 class CuratorFinding(TypedDict, total=False):
-    "One fact that needs a second look, and the write that fixes it."
+    "One fact that needs a second look, and the write that applies the finding."
 
     memory_id: Required[str]
     memory_key: Required[str]
@@ -9951,6 +10014,18 @@ class TuneApply(TypedDict, total=False):
     args_complete: NotRequired[bool]
     required_role: Required[str]
     guard: Required[str]
+
+
+class CuratorPrimer(TypedDict, total=False):
+    "What every session of the namespace starts with, against its startup budgets."
+
+    guide_tokens: Required[int]
+    guide_budget_tokens: Required[int]
+    pinned: Required[int]
+    pinned_tokens: Required[int]
+    pinned_budget_tokens: Required[int]
+    over: Required[bool]
+    unavailable: NotRequired[str]
 
 
 class DecisionChainInput(TypedDict, total=False):
@@ -12458,6 +12533,10 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    worker_subject: NotRequired[str]
+    reader: NotRequired[str]
+    managed_by: NotRequired[str]
+    worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -12486,6 +12565,21 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     title: NotRequired[str]
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
+
+
+class KnowledgeSourceWorker(TypedDict, total=False):
+    "A source worker's registration: how it reads, and for its operators what it runs on."
+
+    mode: Required["WorkerMode"]
+    interval_seconds: NotRequired[Optional[int]]
+    resource_count: NotRequired[int]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[str]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: NotRequired[str]
+
+
+WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -12524,6 +12618,10 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     created_at: NotRequired[str]
     sync: NotRequired["KnowledgeSourceSync"]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    worker_subject: NotRequired[str]
+    reader: NotRequired[str]
+    managed_by: NotRequired[str]
+    worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -12780,6 +12878,48 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     probe: NotRequired["KnowledgeSourceProbe"]
 
 
+class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
+    "List the worker profiles the collection approves, with the caller's own account."
+
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerProfileCursor(TypedDict, total=False):
+    "Position in an organization's ordered profile list."
+
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerAccountsBody(TypedDict, total=False):
+    "List the worker profiles the collection approves, with the caller's own account."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class KnowledgeSourceWorkerAccountsOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "unavailable"]]
+    profiles: NotRequired[list["WorkerAccountChoice"]]
+    next_page: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerAccountChoice(TypedDict, total=False):
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    approved_modes: Required[list["WorkerMode"]]
+    approved_team_access: Required[bool]
+    enrollment_configured: Required[bool]
+    account_linked: Required[bool]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: Required[str]
+
+
 class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):
     "Set or revoke the collection's approval of one provisioned worker profile."
 
@@ -12790,9 +12930,6 @@ class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):
     modes: Required[list["WorkerMode"]]
     team_access: NotRequired[bool]
     expected_generation: Required[str]
-
-
-WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 
 
 class KnowledgeSourceWorkerApproveBody(TypedDict, total=False):
@@ -12810,6 +12947,53 @@ class KnowledgeSourceWorkerApproveBody(TypedDict, total=False):
 class KnowledgeSourceWorkerApproveOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "stale", "unavailable"]]
     approval_generation: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
+    "Assign a document source to a worker subject, or change that assignment: the"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceAssignedItem(TypedDict, total=False):
+    id: Required[str]
+
+
+class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
+    "Assign a document source to a worker subject, or change that assignment: the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
+    name: Required[str]
+    source_id: Required[str]
+    created: NotRequired[bool]
+    changed: NotRequired[bool]
 
 
 class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):
@@ -12896,13 +13080,6 @@ class KnowledgeSourceWorkerProfilesInput(TypedDict, total=False):
     namespace: Required[str]
     limit: NotRequired[int]
     after: NotRequired[Optional["WorkerProfileCursor"]]
-
-
-class WorkerProfileCursor(TypedDict, total=False):
-    "Position in an organization's ordered profile list."
-
-    worker_id: Required[str]
-    profile_digest: Required[str]
 
 
 class KnowledgeSourceWorkerProfilesBody(TypedDict, total=False):
@@ -16046,6 +16223,13 @@ class MemoryProposal(TypedDict, total=False):
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
     conflict_with: NotRequired[list[str]]
+    advice: NotRequired[Literal["", "accept", "reject"]]
+    advice_reasons: NotRequired[list["ProposalAdviceReason"]]
+
+
+class ProposalAdviceReason(TypedDict, total=False):
+    code: Required[str]
+    title: Required[str]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -17916,6 +18100,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     default_conflict_policy: NotRequired[Optional[str]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
+    curator_mode: NotRequired[Optional[str]]
     tag_registry: NotRequired[Optional[list[dict[str, Any]]]]
     classification: NotRequired[Optional[Literal["standard", "restricted"]]]
     guide_revision: NotRequired[Optional[int]]
@@ -18139,6 +18324,7 @@ class NamespaceEntry(TypedDict, total=False):
     retention_days: NotRequired[int]
     warm_days: NotRequired[int]
     visibility: NotRequired[Literal["private", "public"]]
+    curator_mode: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -18274,6 +18460,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -18349,6 +18536,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -20687,6 +20875,96 @@ class SkillOperation(TypedDict, total=False):
     toolsets: NotRequired[list[str]]
     path: Required[str]
     line: Required[int]
+
+
+class SkillGetInput(TypedDict, total=False):
+    "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    kind: NotRequired[Literal["team", "builtin"]]
+    include_files: NotRequired[bool]
+    path: NotRequired[str]
+
+
+class SkillGetBody(TypedDict, total=False):
+    "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    kind: NotRequired[Literal["team", "builtin"]]
+    include_files: NotRequired[bool]
+    path: NotRequired[str]
+
+
+class SkillGetOutput(TypedDict, total=False):
+    found: NotRequired[bool]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    kind: NotRequired[Literal["", "team", "builtin"]]
+    description: NotRequired[str]
+    frontmatter: NotRequired[dict[str, Any]]
+    notice: NotRequired[str]
+    content: NotRequired[str]
+    files: NotRequired[list["SkillFileEntry"]]
+    origin: NotRequired["SkillOrigin"]
+    build_commit: NotRequired[str]
+
+
+class SkillFileEntry(TypedDict, total=False):
+    path: Required[str]
+    bytes: Required[int]
+    sha256: Required[str]
+    text: NotRequired[str]
+
+
+class SkillOrigin(TypedDict, total=False):
+    source: NotRequired["SkillSource"]
+
+
+class SkillSource(TypedDict, total=False):
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    commit: NotRequired[str]
+
+
+class SkillListInput(TypedDict, total=False):
+    "List the skills this server holds: the ones built into its image."
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["team", "builtin", "all"]]
+    query: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    count_only: NotRequired[bool]
+
+
+class SkillListBody(TypedDict, total=False):
+    "List the skills this server holds: the ones built into its image."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: NotRequired[Literal["team", "builtin", "all"]]
+    query: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    count_only: NotRequired[bool]
+
+
+class SkillListOutput(TypedDict, total=False):
+    skills: NotRequired[list["SkillRow"]]
+    total: NotRequired[int]
+    next_cursor: NotRequired[str]
+
+
+class SkillRow(TypedDict, total=False):
+    namespace: NotRequired[str]
+    name: Required[str]
+    kind: Required[Literal["team", "builtin"]]
+    description: NotRequired[str]
 
 
 class TaskAcceptInput(TypedDict, total=False):
