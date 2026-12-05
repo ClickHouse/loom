@@ -35,6 +35,19 @@ def test_cache_read_price_is_provider_specific() -> None:
     assert not cost.is_openai_model("claude-sonnet-5")
 
 
+def test_opus_and_sonnet_5_5_cached_reads_bill_at_a_twentieth_of_the_input_rate() -> None:
+    """The provider's price list puts a cache read on these two models at 0.05x of the
+    input rate ($0.20 and $0.10 per M); their predecessors read at 0.1x."""
+    assert cost.cache_read_price_per_1k("claude-opus-5-5") == pytest.approx(0.0002)
+    assert cost.cache_read_price_per_1k("claude-sonnet-5-5") == pytest.approx(0.0001)
+    assert cost.cache_read_price_per_1k("claude-opus-5") == pytest.approx(0.0005)
+    assert cost.cache_read_price_per_1k("claude-sonnet-5") == pytest.approx(0.0002)
+    acc = cost.begin_op()
+    # 10,000 uncached at $4 per M, 40,000 read at $0.20 per M, 15,000 out at $20 per M
+    cost.report_llm("claude-opus-5-5", 10_000, 15_000, cache_read=40_000)
+    assert acc.cost_usd == pytest.approx(0.04 + 0.008 + 0.30)
+
+
 def test_report_llm_prices_the_split_and_counts_the_whole_prompt() -> None:
     acc = cost.begin_op()
     # an opus synthesis: 6,000 uncached + 1,400 cached read + 0 written, 300 out
