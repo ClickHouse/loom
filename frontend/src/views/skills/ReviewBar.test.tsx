@@ -251,6 +251,8 @@ describe("The decision bar", () => {
     expect(within(decision).getByText(/^Revision 4 was saved after this one/)).toBeVisible();
     await userEvent.click(within(decision).getByRole("button", { name: "Open revision 4" }));
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("revision")).toBe("4"));
+    // The link is gone with the answer it was drawn from: the section's heading has the focus.
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Decision" })).toHaveFocus());
   });
 
   // Fails if the page keeps drawing the revision it had after the server refused a
@@ -332,6 +334,8 @@ describe("The decision bar", () => {
     expect(confirm).toHaveAttribute("aria-disabled", "true");
     await user.click(confirm);
     expect(vi.mocked(decideSkill)).not.toHaveBeenCalled();
+    // The dialog is drawn outside the page's container.
+    expect(await axeViolations(dialog)).toEqual([]);
 
     await user.type(within(dialog).getByLabelText("Why it is sent back"), "Names the wrong tag.");
     await user.click(confirm);
@@ -342,5 +346,146 @@ describe("The decision bar", () => {
       note: "Names the wrong tag.",
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  // Fails if a send back that failed while the skill is as it was drawn closes the dialog
+  // or reads the page again: either drops the note the person typed.
+  it("keeps the note when a send back fails and the skill is as it was", async () => {
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    await user.click(within(decision).getByRole("button", { name: "Send back" }));
+    const dialog = await screen.findByRole("dialog", { name: "Send revision 3 of deploy-notes back?" });
+    const note = within(dialog).getByLabelText("Why it is sent back");
+    await user.type(note, "Names the wrong tag.");
+    const pageReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
+    const before = pageReads();
+
+    // The namespace's lease is held, then the connection drops: neither is about the skill.
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "another skill of this namespace is being written; retry shortly",
+      }),
+    );
+    const confirm = within(dialog).getByRole("button", { name: "Send back" });
+    await user.click(confirm);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /another skill of this namespace is being written/,
+    );
+    vi.mocked(decideSkill).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await user.click(confirm);
+    await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).not.toHaveTextContent(/being written/));
+    expect(note).toHaveValue("Names the wrong tag.");
+    expect(pageReads()).toBe(before);
+
+    // The note typed once is the one sent when the call lands.
+    await user.click(confirm);
+    await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(decideSkill).mock.calls[2][2]).toEqual({
+      decision: "reject",
+      revision: 3,
+      note: "Names the wrong tag.",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  // Fails if a send back the server refuses because the skill changed leaves the dialog
+  // over a revision that no longer waits, or shows no word of the refusal.
+  it("reads again when a send back is refused over the skill's state", async () => {
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    await user.click(within(decision).getByRole("button", { name: "Send back" }));
+    const dialog = await screen.findByRole("dialog", { name: "Send revision 3 of deploy-notes back?" });
+    await user.type(within(dialog).getByLabelText("Why it is sent back"), "Names the wrong tag.");
+
+    reads(() => MOVED);
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "revision 3 is not the draft that waits for review; read the skill again",
+      }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Send back" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText(/revision 3 is not the draft that waits for review/)).toBeVisible();
+    expect(within(await bar()).getByText(/^Revision 4 was saved after this one/)).toBeVisible();
+  });
+
+  // Fails if the focus is left on the page's body once a decision made the page read
+  // again: the button pressed is gone with the answer it was drawn from.
+  it("hands the focus on after a decision", async () => {
+    const user = userEvent.setup();
+    render(
+      <main id="main">
+        <Skills />
+      </main>,
+    );
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+
+    // A refusal: the Decision section is drawn again, and its heading takes the focus.
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "this revision was saved by a newer build" }),
+    );
+    await user.click(publishButton(decision) as HTMLElement);
+    await screen.findByText(/this revision was saved by a newer build/);
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Decision" })).toHaveFocus());
+
+    // A publish that lands leaves no decision on the revision: the page's heading.
+    const again = await bar();
+    await waitFor(() => expect(live(publishButton(again))).toBe(true));
+    reads(() => ({ ...PUBLISHED, revision: 3, history: [...(DRAFT.history ?? [])], open_draft: null }));
+    await user.click(publishButton(again) as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Decision" })).toBeNull());
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "deploy-notes" })).toHaveFocus());
+  });
+
+  // Fails if the review of an archived skill's latest revision, asked for on that
+  // revision's own page, drops the focus: no read follows, and the button pressed gives
+  // way to the decision.
+  it("keeps the focus in the section when a review starts without a read", async () => {
+    reads(() => ({
+      ...DRAFT,
+      state: "archived",
+      revision_state: "rejected",
+      open_draft: null,
+      history: [
+        ...(DRAFT.history ?? []),
+        { act: "reject", revision: 3, actor: "human:erin", at: "2026-01-02 04:00:00", note: "Names the wrong tag." },
+        { act: "archive", revision: 2, actor: "human:erin", at: "2026-01-03 00:00:00" },
+      ],
+    }));
+    render(<Skills />);
+    const decision = await bar();
+    const pageReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
+    const before = pageReads();
+    await userEvent.click(within(decision).getByRole("button", { name: "Review revision 3 to publish" }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Decision" })).toHaveFocus());
+    expect(publishButton(await bar())).not.toBeNull();
+    expect(pageReads()).toBe(before);
+  });
+
+  // Fails if the reach list in the Decision section and the one in the Archive
+  // confirmation carry one id: the second region is then named by the first one's heading.
+  it("names the reach apart in the decision and in the Archive confirmation", async () => {
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    await within(decision).findByRole("list", { name: "Who can read this namespace" });
+    await user.click(screen.getByRole("button", { name: "Archive…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archive deploy-notes?" });
+    await within(dialog).findByRole("list", { name: "Who can read this namespace" });
+
+    // The open dialog hides the page behind it from the accessibility tree.
+    const headings = screen.getAllByRole("heading", { level: 3, name: "Who can read this namespace", hidden: true });
+    expect(headings).toHaveLength(2);
+    expect(new Set(headings.map((h) => h.id)).size).toBe(2);
+    for (const heading of headings) expect(document.querySelectorAll(`[id="${heading.id}"]`)).toHaveLength(1);
+    expect(within(dialog).getByRole("region", { name: "Who can read this namespace" })).toBeVisible();
   });
 });

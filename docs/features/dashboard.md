@@ -251,11 +251,13 @@ revision was saved: a skill's history is its writers'.
 
 The page names each [state](skills.md#a-namespaces-skills) in its own words. A draft is
 **Waiting for review** and a rejected revision is **Sent back**, as the button that rejects
-it reads. A **Superseded** revision was replaced by a newer published one, and a
-**Withdrawn** one was published before the skill was archived. A skill that is **Not
-published** says what it waits for: an administrator other than its author, signed in as a
-person. A revision that declares a source shows the repository, the path and the commit,
-marked as declared by the author: Loom did not fetch it.
+it reads. The notice above a sent-back revision's text is the page's own and says it was
+sent back, where the server's notice says rejected. A **Superseded** revision was replaced
+by a newer published one, and a **Withdrawn** one was published before the skill was
+archived. A skill that is **Not published** says what it waits for: an administrator other
+than its author, signed in as a person. A revision that declares a source shows the
+repository, the path and the commit, marked as declared by the author: Loom did not fetch
+it.
 
 To a writer of the namespace the page is also the review of the revision it shows. It adds
 the last decision on that revision (who decided, when, and the note they left) and three
@@ -267,10 +269,11 @@ tabs beside **Files**:
   were, by the file hashes the server answered. A file's lines are compared when the file
   is picked. A file of more than 1,500 lines in either revision is shown whole on both
   sides with no line marked, beside the [`loom skill diff`](skills.md#review-a-draft)
-  command that compares it. With nothing published, every file is listed as new. A side
-  that cannot be read shows the error, with a retry. The tab is absent for a skill that
-  holds one revision. A reader below `writer` gets the tab on a superseded revision,
-  compared with the published one.
+  command that compares it. With nothing published, every file is listed as new. On an
+  archived skill, which serves no revision, the tab says so and **History** picks the
+  revision to compare. A side that cannot be read shows the error, with a retry. The tab
+  is absent for a skill that holds one revision. A reader below `writer` gets the tab on a
+  superseded revision, compared with the published one.
 - **Checks** lists the operations the revision named when it was saved, and what a check
   of its files finds **Worth a look** when the tab opens.
 - **History** lists every act on the skill, newest first: each save, publish, sending
@@ -284,14 +287,19 @@ Under the tabs, **Decision** holds the review of a draft:
   published. Above the button stands who can read the namespace: the grants in force on
   it, each subject with its role.
 - **Send back** rejects the draft that waits, with a note that says why. The revision
-  stays, and what readers are served does not change.
+  stays, and what readers are served does not change. A send back that fails while the
+  skill is as the page drew it (the namespace is busy with another write, the connection
+  dropped, the server refuses the note) keeps its dialog open with the error and the note,
+  to send again.
 - Where the server would refuse the publish, the page shows the reason in place of a live
   button: the server runs without sign-in, the token is a service account's, you wrote the
   revision or it builds on text you saved, your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
 - The server decides who publishes. When it refuses a decision, the page shows the
-  server's words and reads the skill again.
+  server's words and reads the skill again. After a decision or a refusal the keyboard's
+  focus is on the **Decision** heading, or on the page's heading when the revision has no
+  decision left.
 - A draft that declares a source, over a published revision that declares none, is marked:
   publishing it replaces text that was edited in Loom. A draft that declares none, over a
   published revision that declares one, is marked too: publishing it makes the skill

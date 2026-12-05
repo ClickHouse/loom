@@ -3,7 +3,7 @@
 // namespace's skill (a draft written or imported, and a delete) and its review: what
 // changed, what the checks found, and the decision. Every name, description, count and
 // state shown is the server's: the page keeps no record of its own.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -55,7 +55,7 @@ import { isMemoryNamespace } from "../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
-import { readBackLabel } from "../lib/place";
+import { focusViewHeading, readBackLabel } from "../lib/place";
 import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useOpReason } from "../lib/useOpReason";
@@ -76,12 +76,13 @@ import {
   authorName,
   lastDecision,
   revisionLine,
+  revisionNotice,
   revisionState,
   signInOff,
   sourceLine,
   STAYS_DRAFT,
 } from "./skills/revision";
-import { ReviewBar } from "./skills/ReviewBar";
+import { DECISION_HEADING_ID, ReviewBar } from "./skills/ReviewBar";
 import { SkillEditor } from "./skills/SkillEditor";
 
 const SEARCH_DEBOUNCE_MS = 250;
@@ -543,6 +544,8 @@ function SkillPage({ address }: { address: string }) {
   const [reviewing, setReviewing] = useState(false);
   // The server's refusal of the last decision, shown over the read that followed it.
   const [refused, setRefused] = useState<unknown>(null);
+  // Set by a press in the Decision section, until the focus was moved for it.
+  const [toDecision, setToDecision] = useState(false);
   const saveReason = useOpReason("skill.save", namespace);
 
   const key = `${identity.org}/${namespace}/${asked}/${reads}`;
@@ -564,9 +567,20 @@ function SkillPage({ address }: { address: string }) {
     [identity.org, namespace, skill?.kind, skill?.name, asked, reads],
   );
   const now = read?.key === key ? read : null;
+  // A press in the Decision section redraws it, most often from a new read, and the
+  // control pressed is gone with what it was drawn from. The focus then goes to the
+  // section's heading once it is drawn again, or to the page's when the answer has none.
+  useEffect(() => {
+    if (!toDecision || now === null) return;
+    setToDecision(false);
+    const heading = document.getElementById(DECISION_HEADING_ID);
+    if (heading) heading.focus();
+    else focusViewHeading();
+  }, [toDecision, now]);
   const detail = now?.detail?.found ? now.detail : null;
   const missing = skill === null || (now !== null && now.error === null && detail === null);
   const text = detail ? revisionText(detail) : null;
+  const notice = detail ? revisionNotice(detail) : "";
   const revision = detail?.revision ?? 0;
   // The history is answered to a writer of the namespace alone: with it the page is the
   // review of the revision, and without it the page of what was published.
@@ -676,11 +690,12 @@ function SkillPage({ address }: { address: string }) {
       {detail && text && (
         <div className="space-y-4">
           {/* The server's own words for how it serves the skill, or for whether the revision
-              was reviewed; a name in backticks is code. Text that is not served is marked. */}
-          {(detail.notice || text.unserved) && (
+              was reviewed (the page's for a revision sent back); a name in backticks is
+              code. Text that is not served is marked. */}
+          {(notice || text.unserved) && (
             <Alert
               state={text.unserved ? "warning" : "info"}
-              text={<span>{detail.notice ? inline(detail.notice) : "Not reviewed."}</span>}
+              text={<span>{notice ? inline(notice) : "Not reviewed."}</span>}
             />
           )}
           {team && (
@@ -808,14 +823,17 @@ function SkillPage({ address }: { address: string }) {
               detail={detail}
               reviewing={reviewing}
               onReview={(n) => {
+                setToDecision(true);
                 setReviewing(true);
                 openRevision(n);
               }}
               onDecided={() => {
+                setToDecision(true);
                 setRefused(null);
                 readAgain();
               }}
               onRefused={(e) => {
+                setToDecision(true);
                 setRefused(e);
                 readAgain();
               }}

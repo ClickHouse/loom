@@ -34,7 +34,8 @@ export function ChecksTab({ namespace, detail }: { namespace: string; detail: Sk
 
   return (
     <div className="space-y-3">
-      <Operations operations={detail.operations ?? []} />
+      {/* The tab stands under the page's h2, with no "Checks" heading between. */}
+      <Operations operations={detail.operations ?? []} level={3} />
       {checked === null && <Loading label="Checking the files" layout="inline" />}
       {/* A check that failed is an error, never a list with nothing in it. */}
       {checked &&
@@ -53,7 +54,7 @@ export function ChecksTab({ namespace, detail }: { namespace: string; detail: Sk
           />
         ))}
       {checked && "report" in checked && (
-        <Notes label="Worth a look" notes={checked.report.findings ?? []} none="Nothing to look at." />
+        <Notes label="Worth a look" notes={checked.report.findings ?? []} none="Nothing to look at." level={3} />
       )}
     </div>
   );

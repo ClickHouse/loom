@@ -97,8 +97,18 @@ export function ChangesTab({
   if (!now.to.found || !now.to.revision) return <Alert role="status" state="info" text={gone(to)} />;
   const newer = sideOf(now.to);
   const names = [...newer.texts.keys()].sort((a, b) => (a === SKILL_FILE ? -1 : b === SKILL_FILE ? 1 : 0));
-  // The published side of a skill with nothing published answers the skill and no revision.
-  if (from === 0 && now.from.found && !now.from.revision)
+  // The published side of a skill that serves nothing answers the skill and no revision.
+  const servesNone = from === 0 && now.from.found && !now.from.revision;
+  // An archived skill had a published revision, so its files are not new: the history
+  // names the revision readers last had.
+  if (servesNone && now.from.state === "archived")
+    return (
+      <p className="m-0 text-sm text-text-muted">
+        This skill is archived, so no revision is served now. History picks a revision to compare with revision{" "}
+        {newer.revision}.
+      </p>
+    );
+  if (servesNone)
     return (
       <div className="space-y-2 text-sm">
         <p className="m-0">Nothing is published yet: every file is new.</p>

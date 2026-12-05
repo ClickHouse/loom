@@ -250,12 +250,26 @@ export function CheckLists({ report, refused = "Refused" }: { report: SkillCheck
   );
 }
 
+/** The level of a list's heading: 4 under the "Checks" heading, 3 where the list stands
+ *  under a page's own section. */
+type ListLevel = 3 | 4;
+
 /** One list of the server's notes: each is its sentence, which names the file and the line,
  *  and the rule's code. */
-export function Notes({ label, notes, none }: { label: string; notes: SkillNote[]; none: string }) {
+export function Notes({
+  label,
+  notes,
+  none,
+  level = 4,
+}: {
+  label: string;
+  notes: SkillNote[];
+  none: string;
+  level?: ListLevel;
+}) {
   return (
     <div>
-      <SectionHeading level={4} label={label} count={notes.length} />
+      <SectionHeading level={level} label={label} count={notes.length} />
       {notes.length === 0 ? (
         <p className="m-0 text-sm text-text-muted">{none}</p>
       ) : (
@@ -274,11 +288,11 @@ export function Notes({ label, notes, none }: { label: string; notes: SkillNote[
 /** The operations and tools the folder's text names, each at its first mention; one this
  *  server's build does not hold is marked. A name stored with a saved revision has no
  *  place in the text, and shows without one. */
-export function Operations({ operations }: { operations: SkillOperation[] }) {
+export function Operations({ operations, level = 4 }: { operations: SkillOperation[]; level?: ListLevel }) {
   const label = "Operations it names";
   return (
     <div>
-      <SectionHeading level={4} label={label} count={operations.length} />
+      <SectionHeading level={level} label={label} count={operations.length} />
       {operations.length === 0 ? (
         <p className="m-0 text-sm text-text-muted">Its text names none.</p>
       ) : (

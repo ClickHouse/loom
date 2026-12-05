@@ -178,6 +178,21 @@ describe("The Changes tab", () => {
     expect(screen.queryByTestId("skill-changes-summary")).toBeNull();
   });
 
+  // Fails if an archived skill, which had a published revision, is said to have none yet
+  // and its files are listed as new.
+  it("says an archived skill serves no revision", async () => {
+    sides({ 0: { ...BASE, state: "archived" }, 3: NEWER });
+    render(tab(0, 3));
+    expect(
+      await screen.findByText(
+        "This skill is archived, so no revision is served now. History picks a revision to compare with revision 3.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/Nothing is published yet/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "New files" })).toBeNull();
+    expect(screen.queryByTestId("skill-changes-summary")).toBeNull();
+  });
+
   // Fails if a side that could not be read draws as a diff with nothing in it.
   it("shows the error when a side cannot be read", async () => {
     vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) => {

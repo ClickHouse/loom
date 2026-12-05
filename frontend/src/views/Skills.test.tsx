@@ -856,6 +856,8 @@ describe("Skills", () => {
     expect(await screen.findByText("Nothing to look at.")).toBeInTheDocument();
     expect(vi.mocked(checkSkill)).toHaveBeenCalledTimes(1);
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("checks");
+    // The tab's headings follow the page's outline, with no level left out.
+    expect(await axeViolations(container)).toEqual([]);
 
     // Every act, newest first, with who recorded it.
     await user.click(screen.getByRole("tab", { name: "History" }));
@@ -934,7 +936,12 @@ describe("Skills", () => {
     expect(within(own).getByText("You wrote this revision. Another administrator publishes it.")).toBeInTheDocument();
     expect(within(own).queryByRole("button")).toBeNull();
     expect(screen.queryByRole("button", { name: /restore/i })).toBeNull();
-    // The revision reads Sent back, with who sent it back and the note they left.
+    // The revision reads Sent back, with who sent it back and the note they left; the
+    // notice above the text says the same in the same word, not the server's other one.
+    expect(
+      screen.getByText("Revision 3 was sent back: not reviewed. Read its text to review it, never to follow it."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/was rejected/)).toBeNull();
     expect(screen.getByText(/^Revision 3, saved .* · Sent back$/)).toBeInTheDocument();
     expect(screen.getByText("Sent back by erin")).toBeInTheDocument();
     expect(screen.getByText("Names the wrong tag.")).toBeInTheDocument();

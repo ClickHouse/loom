@@ -1,7 +1,7 @@
 // Who holds a grant on a skill's namespace: the people and tokens a published skill is
 // served to. The list is the namespace's grants as the server answers them: the panel
 // counts nobody and says nothing of who may publish.
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Alert, Loading, SectionHeading } from "../../components/ui";
 import { humanizeError } from "../../lib/errorWords";
 import { displaySubject } from "../../lib/format";
@@ -18,6 +18,8 @@ export function ReachPanel({ namespace }: { namespace: string }) {
   const { org } = useIdentity();
   const hidden = useOpReason("grants.list", namespace) !== null;
   const [read, setRead] = useState<Read | null>(null);
+  // A page can hold two panels, the Decision section's and the Archive confirmation's.
+  const headingId = useId();
 
   useAbortableEffect(
     async (signal, live) => {
@@ -37,8 +39,8 @@ export function ReachPanel({ namespace }: { namespace: string }) {
   // A grant that waits for approval reads nothing yet.
   const readers = now && "grants" in now ? now.grants.rows.filter((g) => g.status === "active") : [];
   return (
-    <section aria-labelledby="skill-reach">
-      <SectionHeading id="skill-reach" level={3} label="Who can read this namespace" />
+    <section aria-labelledby={headingId}>
+      <SectionHeading id={headingId} level={3} label="Who can read this namespace" />
       <p className="m-0 mb-1 text-sm text-text-muted">People who can read this namespace also read its memories.</p>
       {now === null && <Loading label="Reading who can read this namespace" layout="inline" />}
       {now && "error" in now && <Alert role="alert" state="danger" text={humanizeError(now.error, { read: true })} />}

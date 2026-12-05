@@ -83,7 +83,9 @@ describe("Archive a skill", () => {
     ).toEqual(["alice admin", "frank viewer"]);
     expect(vi.mocked(listGrants).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
     expect(within(dialog).getByText("People who can read this namespace also read its memories.")).toBeVisible();
+    // The dialog is drawn outside the control's container: each is checked.
     expect(await axeViolations(container)).toEqual([]);
+    expect(await axeViolations(dialog)).toEqual([]);
     expect(vi.mocked(decideSkill)).not.toHaveBeenCalled();
 
     await user.click(within(dialog).getByRole("button", { name: "Archive" }));

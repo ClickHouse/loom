@@ -23,6 +23,13 @@ import { signInOff, sourceLine, STAYS_DRAFT } from "./revision";
 /** The longest note the server takes with a decision. */
 const NOTE_CHARS_MAX = 500;
 
+/** The id of the section's heading, which the page focuses after a decision. */
+export const DECISION_HEADING_ID = "skill-decision";
+
+/** The refusals that say the skill is no longer as the page drew it: the revision moved
+ *  or is gone, or the caller may not decide on it. */
+const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "AUTH_INSUFFICIENT"]);
+
 /** Why the caller is no person who can publish, or null: a publish is recorded under a
  *  signed-in person's own name. */
 function personReason(whoami: WhoAmI | null): string | null {
@@ -36,7 +43,7 @@ function personReason(whoami: WhoAmI | null): string | null {
 
 /** Why the caller's own part in the revision keeps them from publishing it, or null. The
  *  server also compares the caller's other names in the org's directory. */
-export function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string | null {
+function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string | null {
   const me = whoami?.subject?.toLowerCase();
   if (!me) return null;
   const author = (detail.author ?? "").replace(/^(human|process):/, "").toLowerCase();
@@ -77,7 +84,8 @@ export function ReviewBar({
   const [busy, setBusy] = useState(false);
   const [sendingBack, setSendingBack] = useState(false);
   const [note, setNote] = useState("");
-  const [noteRefused, setNoteRefused] = useState<unknown>(null);
+  // Why the last send back did not land while the skill stayed as drawn: shown in the dialog.
+  const [notSent, setNotSent] = useState<unknown>(null);
   const [served, setServed] = useState<Served | null>(null);
   const mounted = useMounted();
 
@@ -146,17 +154,17 @@ export function ReviewBar({
     const why = note.trim();
     if (busy || !why) return;
     setBusy(true);
-    setNoteRefused(null);
+    setNotSent(null);
     try {
       await decideSkill({ org, namespace }, name, { decision: "reject", revision, note: why });
       toast(`Sent revision ${revision} of ${name} back`, "ok");
       onDecided();
     } catch (e) {
-      // A note the server refuses is fixed in the dialog; any other refusal is about the
-      // skill, which the page reads again.
-      if (e instanceof ApiError && e.code === "VALIDATION_FAILED") {
-        if (mounted.current) setNoteRefused(e);
-      } else onRefused(e);
+      // A refusal about the skill makes the page read it again. Any other failure (a note
+      // the server refuses, a namespace busy with another write, a lost connection) leaves
+      // the skill as drawn: the dialog stays, with the note typed, to send again.
+      if (e instanceof ApiError && ABOUT_THE_SKILL.has(e.code)) onRefused(e);
+      else if (mounted.current) setNotSent(e);
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -166,8 +174,8 @@ export function ReviewBar({
   const published = servedNow && "source" in servedNow ? servedNow.source : "";
   const drafted = sourceLine(detail.origin?.source);
   return (
-    <section aria-labelledby="skill-decision" className="space-y-3 rounded border border-border p-3">
-      <SectionHeading id="skill-decision" level={2} label="Decision" />
+    <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
+      <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
       {archived && (
         <p className="m-0 text-sm">
           This skill is archived: no revision of it is served.
@@ -222,7 +230,15 @@ export function ReviewBar({
             </Unavailable>
             {waiting && (
               <Unavailable reason={sendBackReason}>
-                <Button type="secondary" htmlType="button" disabled={busy} onClick={() => setSendingBack(true)}>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setNotSent(null);
+                    setSendingBack(true);
+                  }}
+                >
                   Send back
                 </Button>
               </Unavailable>
@@ -258,8 +274,8 @@ export function ReviewBar({
                 rows={4}
                 maxLength={NOTE_CHARS_MAX}
               />
-              {noteRefused !== null && (
-                <Alert role="alert" state="danger" text={<span>{inline(humanizeError(noteRefused))}</span>} />
+              {notSent !== null && (
+                <Alert role="alert" state="danger" text={<span>{inline(humanizeError(notSent))}</span>} />
               )}
             </div>
             <ModalFooter>

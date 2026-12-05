@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { violations } from "./axe";
 import { installApi, isRecord, NAMESPACE, type InstallOptions } from "./fixtures";
 
 // A skill written on the Skills page: a new skill is saved as a draft, is in the list its
@@ -358,3 +359,59 @@ test("a second administrator publishes the draft its author cannot, and a viewer
 
   for (const page of [author, second, viewer]) await page.context().close();
 });
+
+// axe on a draft's page as its reviewer reads it, at desktop and phone width: the Decision
+// section with a live Publish under the reach list, then each tab of the review open. The
+// sweep of every route (a11y.spec.ts) opens the list of skills, never a skill's page.
+for (const width of [1400, 375]) {
+  test.describe(`${width} px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+    test("a draft's page has no WCAG A/AA violations", async ({ page }) => {
+      const server = newServer();
+      server.held = {
+        name: "deploy-notes",
+        description: "How this team deploys.",
+        revision: 1,
+        content: TEXT,
+        author: "author@example.com",
+        published: 0,
+        history: [{ act: "save", revision: 1, actor: "author@example.com", at: SAVED_AT }],
+      };
+      await installApi(page);
+      await installSkills(page, server);
+      const grant = (subject: string, role: string) => ({
+        subject,
+        role,
+        status: "active",
+        granted_at: SAVED_AT,
+        granted_by: "e2e@example.com",
+      });
+      await page.route("**/v1/grants.list", (route) =>
+        route.fulfill({
+          json: { rows: [grant("e2e@example.com", "admin"), grant("reader@example.com", "viewer")] },
+        }),
+      );
+      await page.goto(`/skills?skill=${NAMESPACE}/deploy-notes`, { waitUntil: "domcontentloaded" });
+
+      const decision = page.getByRole("region", { name: "Decision" });
+      await expect(decision.getByRole("button", { name: "Publish", exact: true })).not.toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      await expect(
+        decision.getByRole("list", { name: "Who can read this namespace" }).getByRole("listitem"),
+      ).toHaveCount(2);
+      await page.waitForLoadState("networkidle");
+      expect(await violations(page)).toEqual([]);
+
+      const tabs = page.getByRole("tablist", { name: "Skill sections" });
+      await expect(tabs.getByRole("tab")).toHaveText(["Files", "Checks", "History"]);
+      await tabs.getByRole("tab", { name: "Checks" }).click();
+      await expect(page.getByText("Nothing to look at.")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await tabs.getByRole("tab", { name: "History" }).click();
+      await expect(page.getByRole("list", { name: "History" }).getByRole("listitem")).toHaveCount(1);
+      expect(await violations(page)).toEqual([]);
+    });
+  });
+}

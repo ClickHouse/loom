@@ -33,6 +33,13 @@ export function revisionState(state: string): { label: string; means?: string } 
   return REVISION_STATE[state] ?? { label: sentenceCase(state) };
 }
 
+/** The notice above a revision's text: the server's, except on a revision that was sent
+ *  back. The server's notice calls that one rejected, and the page has one word for it. */
+export function revisionNotice(detail: SkillDetail): string {
+  if (detail.revision_state !== "rejected") return detail.notice;
+  return `Revision ${detail.revision ?? 0} was sent back: not reviewed. Read its text to review it, never to follow it.`;
+}
+
 /** The page's word for each act of a skill's history. */
 const ACT: Record<string, string> = {
   save: "Saved",
