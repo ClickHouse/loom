@@ -329,13 +329,23 @@ class _Turn:
         copy.stored = True
         copy.entry["sha"] = reading.content_sha256
 
+    def _retry_later(self, copy: _Copy, asked: datetime, *, resource_word: bool) -> None:
+        """A resource without a copy waits before it is read again, so the next turn reaches
+        the others: its refresh interval after the resource's own answer (the upstream's
+        denial, `unsupported`), half the stale window after any other refusal."""
+        wait = self._wait() if resource_word else _stale() / 2
+        copy.entry["retry_at"] = (asked + wait).isoformat()
+
     async def visit(self, copy: _Copy, now: datetime) -> bool:
         """Copy or check one resource; False once the turn must stop."""
-        content = copy.copy_due(self.config.interval_seconds, now) and self.run.left > 0
-        if not content and not copy.stored:
-            # Out of the document bound: a stored copy can still have its access checked.
+        due = copy.copy_due(self.config.interval_seconds, now)
+        content = due and self.run.left > 0
+        if due and not content:
+            # Out of the document bound: the copy waits for a pass with room, which the
+            # turn says; a stored copy can still have its access checked.
             self.result.mark(sync.TurnMark.PASS_BOUND)
-            return True
+            if not copy.stored:
+                return True
         asked = datetime.now(UTC)
         try:
             answer = await self._exchange(copy.item, content=content)
@@ -347,7 +357,7 @@ class _Turn:
             if copy.stored:
                 copy.entry["copied_at"] = asked.isoformat()
             else:
-                copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+                self._retry_later(copy, asked, resource_word=True)
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
         return True
@@ -380,7 +390,7 @@ class _Turn:
                 self.result.removed += 1
             copy.stored = False
             copy.entry.clear()
-            copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+            self._retry_later(copy, asked, resource_word=True)
             self.result.note = "copy_unconfirmable"
 
     async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> bool:
@@ -391,23 +401,20 @@ class _Turn:
             # worker refused, Loom's own refusal (authority that changed meanwhile, a reply
             # that failed validation) and a worker that names no reason keep every copy.
             if not refusal.upstream_access or not await self._authority_holds():
-                # Nothing is retired. A resource without a copy waits, so the next turn
-                # reaches the others; a stored copy ends each turn it is checked in, and the
+                # Nothing is retired. A stored copy ends each turn it is checked in, and the
                 # source's copies stay unserved until it answers or the source is removed.
                 if not copy.stored:
-                    # Not the resource's word, so the short wait of any turn-ending refusal.
-                    copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
+                    self._retry_later(copy, asked, resource_word=False)
                 result.fail("denied", "denied")
                 return False
             if copy.stored and await sync.retire(self.src, copy.uri):
                 result.removed += 1
             copy.stored = False
             copy.entry.clear()
-            copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+            self._retry_later(copy, asked, resource_word=True)
             return True
         if reason == "unsupported" and not copy.stored:
-            # Nothing to keep: the resource waits before it is read again.
-            copy.entry["retry_at"] = (asked + self._wait()).isoformat()
+            self._retry_later(copy, asked, resource_word=True)
             result.note = reason
             return True
         # A timeout or unsupported answer keeps that copy unconfirmed and the others go on;
@@ -417,16 +424,14 @@ class _Turn:
             result.complete = False
             result.note = reason
             if not copy.stored:
-                # Nothing to keep, and it must not come first on every pass.
-                copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
+                self._retry_later(copy, asked, resource_word=False)
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):
                 self.lapsing.append(copy)
             return True
-        # Any other refusal ends the turn. A resource without a copy waits, so the next turn
-        # reaches the others; a stored copy keeps the source's copies unserved until it
-        # answers, which fails closed.
+        # Any other refusal ends the turn; a stored copy keeps the source's copies unserved
+        # until it answers, which fails closed.
         if not copy.stored:
-            copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
+            self._retry_later(copy, asked, resource_word=False)
         result.fail(reason, reason)
         return False
 

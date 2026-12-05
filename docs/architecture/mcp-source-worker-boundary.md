@@ -24,10 +24,10 @@ This build serves the live read, the collection approval operations described in
 [Account enrollment](#account-enrollment), the registration of an owner-only source
 described in [Source registration](#source-registration) and, while
 `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` is on, the private copy of an owner-only
-snapshot or selected-refresh source. No operation links a team reader; the checks that
-needs ship uncalled, and this page describes what they require. A write to an approval,
-account or team link row locks that row, which the frame fence locks shared, so a
-revocation that commits before a frame's handoff withholds that frame.
+snapshot or selected-refresh source. No operation links a team reader; the checks a team
+reader needs ship uncalled, and this page describes what they require. A write to an
+approval, account or team link row locks that row, which the frame fence locks shared,
+so a revocation that commits before a frame's handoff withholds that frame.
 
 The selection proof asks the worker's `/v1/check-access` for each selected identity
 through the owner's own connection; the worker answers the digest of what it read, never

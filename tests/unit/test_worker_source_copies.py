@@ -408,6 +408,38 @@ async def test_a_turn_out_of_time_before_its_listing_says_so(world, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_lapsing_copy_is_kept_when_time_runs_out_first(world, monkeypatch) -> None:
+    # doc:one lapses and doc:two is confirmed, but the time is gone before the retirement.
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals["doc:one"] = "unsupported"
+    spent = {"now": False}
+    original = world.worker.check_access
+
+    async def check(scope, *, require_current):
+        try:
+            return await original(scope, require_current=require_current)
+        finally:
+            spent["now"] = scope.resource_id == "doc:two"
+
+    world.worker.check_access = check
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: spent["now"])
+    result, _ = await world.turn(_lapsed_detail(4000))
+    assert world.worker.calls == [("check", "doc:one"), ("check", "doc:two")]
+    assert not world.retired and source_sync.TurnMark.PASS_BOUND in result.marks
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_the_document_bound_holds_back_says_so(world) -> None:
+    # A stored selected_refresh copy due for its refresh is only checked, and the turn says why.
+    world.src = _source(mode="selected_refresh", interval_seconds=600)
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    result, _ = await world.turn(_detail(old), left=0)
+    assert world.worker.calls == [("check", "doc:one"), ("check", "doc:two")]
+    assert not world.written and source_sync.TurnMark.PASS_BOUND in result.marks
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost", ["directory", "writer", "routes"])
 async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lost) -> None:
     world.stored = {_uri(i) for i in _IDS}
