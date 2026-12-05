@@ -223,11 +223,11 @@ values are tried in this order:
     `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
     `git_head:unread`, and `detect_lang` for a file read by its text whose language
     rule's parse could not run);
-  - `symbols:unmapped_changes` for a changed source line in no function that is not
-    blank, and `symbols:new_side_unread` for a changed source file whose new side impact
-    did not read to place the lines the diff adds (below), with
-    `symbols:code.impact:new_side_failed` when that read failed and a later read may
-    succeed;
+  - `symbols:unmapped_changes` for a changed source line in no function that is neither
+    blank nor a whole comment (below), and `symbols:new_side_unread` for a changed
+    source file whose new side impact did not read to place the lines the diff adds
+    (below), with `symbols:code.impact:new_side_failed` when that read failed and a
+    later read may succeed;
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -259,10 +259,10 @@ values are tried in this order:
   `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
   changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
   co-change does not show that the test runs the changed code.
-- `nothing_to_check`: the PR's source changes are blank lines in no function
-  (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
-  in a language the call graph is not built for: `symbols:no_indexed_paths`) is
-  `unsettled`.
+- `nothing_to_check`: the PR's source changes are blank lines and whole comments in no
+  function (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a
+  change only in a language the call graph is not built for: `symbols:no_indexed_paths`)
+  is `unsettled`.
 - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
   file-level, every setting is known and the rationale `clear` or `none`; each claim
   rests on a coverage run or a test that names or includes its subject.
@@ -351,12 +351,26 @@ changed line is a line in no function, and so is every line of a source file an 
 deletes.
 
 A changed source line in no function, outside every function or in a class body, is
-`unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A
-comment is not: the compiler reads some (a Go build constraint, a cgo preamble, a
-TypeScript reference), and a prototype or a call in a class body can change what the
-class holds. A registration above a changed signature, or a member below a function's
-closing line, is in no function at the side that holds it. The rule reads one line at a
-time, so a blank line inside a multi-line string or a heredoc reads as one.
+`unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns) or
+a whole comment in C++ or Python. In C++ that is a `//` comment that holds no `*/` and
+does not continue onto the next line, a `/* */` comment alone on its line, a line inside
+a block comment that reads `*` and prose (an operator spelled as a word, or an end with
+`;` or `,`, makes it a continued expression), or a block comment whose opening line,
+body and closing line the diff all changes on one side. In Python it is a `#` comment
+other than an interpreter line or an encoding cookie, and not on the first two lines,
+where Python reads those. A blank line or a comment below a line that ends with `\` ends
+that line's macro or statement, so it is a change, and so is a comment that starts a run
+the hunk shows no line above (a diff with no context), except at the top of the file.
+None of the others opens or closes a comment that unchanged lines belong to, except
+inside an unchanged block comment, where a `/*` is what `-Wcomment` warns of. A brace, a
+namespace line, an access specifier and an `#include` are code: each can move unchanged
+code into another scope or change which overload it calls. A comment in another language
+is a change, since the compiler reads some (a Go build constraint, a cgo preamble, a
+TypeScript reference). A prototype or a call in a class body can change what the class
+holds. A registration above a changed signature, or a member below a function's closing
+line, is in no function at the side that holds it. The rule reads the changed lines and
+the line above each run alone, so a blank or comment-like line inside a multi-line
+string or a heredoc reads as blank or as a comment.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records

@@ -35,6 +35,83 @@ def is_blank(text: str) -> bool:
     return not text.strip(" \t\f\v\r")
 
 
+# A line inside a block comment reads `* ` and prose: two words or more, the first
+# with no comma, no operator spelled as a word, and an end no expression has. A
+# continued expression (`* factor`, `* sizeof(T)`, `* a + b`, `* x, y);`, `* a and b`)
+# is code.
+_COMMENT_BODY = re.compile(r"\* (?:[A-Za-z][\w']*[.:]?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\]\w.*)")
+_OPERATOR_WORDS = frozenset(
+    "and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq sizeof alignof new delete "
+    "const volatile".split()
+)
+# A Python comment the interpreter reads: an interpreter line or an encoding cookie.
+_PY_DIRECTIVE = re.compile(r"#!|#.*coding[:=]")
+
+
+def _comment_line(line: str, lang: str) -> bool:
+    """Whether a stripped line is a comment that opens or closes nothing: in C++ a `//`
+    comment that does not continue onto the next line (`\\`), a `/* */` comment on its
+    own, or a prose line inside one (`_COMMENT_BODY`); in Python a `#` comment other than
+    `_PY_DIRECTIVE`. None holds a comment delimiter but its own, so taking it out or
+    putting it in moves where no other comment starts or ends, unless it sits inside a
+    block comment the diff leaves as it was (a `/*` there is what `-Wcomment` reports)."""
+    if lang == "python":
+        return line.startswith("#") and not _PY_DIRECTIVE.match(line)
+    if line.startswith("//"):
+        return "*/" not in line and not line.endswith("\\")
+    if line.startswith("/*"):
+        return line.find("*/", 2) == len(line) - 2
+    if "*/" in line or "/*" in line or line.endswith((";", ",")):
+        return False
+    if _COMMENT_BODY.fullmatch(line) is None:
+        return False
+    words = {w.strip(".,:;!?") for w in line[2:].split()}
+    return line[2:3] in ("@", "\\") or not words & _OPERATOR_WORDS
+
+
+def inert_lines(
+    lines: dict[int, str],
+    path: str,
+    continued: frozenset[int] = frozenset(),
+    unseen: frozenset[int] = frozenset(),
+) -> set[int]:
+    """The lines of one side of `path` the diff changes (`lines`, by line) that change
+    nothing a program does: blank lines (`is_blank`), and in C++ and Python a comment line
+    (`_comment_line`) or, in C++, a whole block comment whose opening line, body and closing
+    line the diff all changes on this side. Either after a line that ends with `\\` (a
+    changed line above it, or the hunk's line above its run: `continued`) ends that line's
+    macro or statement, so it is a change; so is a comment that starts a run the hunk shows
+    no line above (`unseen`), which may be such a line, and a Python comment on line 1 or 2,
+    which moves the lines an interpreter line and an encoding cookie are read on. A line of
+    another language is inert only when blank. The rule reads the changed lines and the line
+    above each run alone: a comment-like line inside a multi-line string literal reads as a
+    comment, as a blank one does."""
+    lang = lang_for_path(path)
+    blank = {n for n, t in lines.items() if is_blank(t)}
+    quiet = set()
+    if lang in ("cpp", "python"):
+        quiet = {n for n, t in lines.items() if _comment_line(t.strip(), lang)}
+    if lang == "python":
+        quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
+    if lang == "cpp":
+        for n, t in lines.items():
+            opener = t.strip()
+            if not opener.startswith("/*") or "*/" in opener[2:]:
+                continue
+            body = []
+            k = n + 1
+            while k in lines and "*/" not in lines[k] and "/*" not in lines[k]:
+                body.append(k)
+                k += 1
+            closer = lines.get(k, "").strip()
+            if "/*" not in closer and closer.find("*/") == len(closer) - 2 >= 0:
+                quiet |= {n, *body, k}
+    quiet = {n for n in quiet - blank if n not in unseen} | blank
+    return {
+        n for n in quiet if n not in continued and not lines.get(n - 1, "").rstrip().endswith("\\")
+    }
+
+
 class Insertion(NamedTuple):
     """A run of added lines that replaces nothing. The two flags are read from the added
     text, so a hunk sent without its lines leaves both False."""
@@ -57,6 +134,8 @@ class Block(NamedTuple):
     new: int
     removed: tuple[str, ...]
     added: tuple[str, ...]
+    # The context line above the run, None when the hunk did not show one.
+    above: str | None = None
 
 
 class Hunk(NamedTuple):
@@ -201,7 +280,7 @@ def _hunk_body(
     lines that follows removed lines replaces them and is no insertion of its own."""
     removed: list[tuple[int, int]] = []
     runs: list[tuple[int, list[str], str | None]] = []  # (after, added lines, the line above)
-    blocks: list[tuple[int, int, list[str], list[str]]] = []  # Block's fields, in lists
+    blocks: list[tuple[int, int, list[str], list[str], str | None]] = []  # Block's fields
     # A zero-count range names the line the hunk follows, any other its first line.
     old = starts[0] if old_left else starts[0] + 1
     new = starts[1] if new_left else starts[1] + 1
@@ -218,7 +297,7 @@ def _hunk_body(
             break
         if line.startswith("-") and old_left > 0:
             if not in_run:
-                blocks.append((old - 1, new, [], []))
+                blocks.append((old - 1, new, [], [], above))
             if in_run and removed and removed[-1][1] == old - 1:
                 removed[-1] = (removed[-1][0], old)
             else:
@@ -230,7 +309,7 @@ def _hunk_body(
             if not in_run:
                 adding = []
                 runs.append((old - 1, adding, above))
-                blocks.append((old - 1, new, [], []))
+                blocks.append((old - 1, new, [], [], above))
             if adding is not None:
                 adding.append(line[1:])
             blocks[-1][3].append(line[1:])
@@ -243,7 +322,7 @@ def _hunk_body(
             break
         seen = True
         i += 1
-    text = tuple(Block(a, n, tuple(r), tuple(d)) for a, n, r, d in blocks)
+    text = tuple(Block(a, n, tuple(r), tuple(d), up) for a, n, r, d, up in blocks)
     return removed, [_insertion(*r) for r in runs], text, i
 
 
@@ -587,7 +666,7 @@ def unmapped_lines(
     *,
     new_side: NewSide | None = None,
 ) -> dict[str, list[tuple[int, int, Side]]]:
-    """Per source file, the changed lines that are not blank (`is_blank`) and sit in no
+    """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
     function, each placed on its own side: a line the diff removes or replaces against
     the definitions the index holds (`definitions`, the old side), a line it adds against
     the functions of `new_side`, where no definition row says anything. Each is a range
@@ -601,7 +680,7 @@ def unmapped_lines(
     the hunk's header credits it to a definition the index holds no body extent for: no
     line number says the definition holds it. A hunk sent without its lines that replaces
     lines adds the lines of its header's new range, which nothing places. A line the diff
-    carries no text of is never blank. Any of these makes code.impact's
+    carries no text of is never inert. Any of these makes code.impact's
     `unmapped_changes`, and its touched functions a floor; code.test_gate counts its own
     from `_touched_rows_for_diff`, where a line of a class body touches the class. A test
     file's lines are not counted: its functions are leaves of the graph. Lines outside
@@ -625,6 +704,8 @@ def unmapped_lines(
         )
         text = _removed_lines(hunks)
         keys = sorted(text)
+        inert_old = inert_lines(text, p, *_continued(hunks, removed=True))
+        inert_new = inert_lines(dict(_added_lines(hunks)), p, *_continued(hunks, removed=False))
         missed: list[tuple[int, int, Side]] = []
         by_lines: list[Hunk] = []
         for hunk in hunks:
@@ -632,43 +713,61 @@ def unmapped_lines(
             if named is None:
                 by_lines.append(hunk)
                 continue
-            missed += _changed(list(hunk.removed), text, keys)
-            missed += _added(hunk, seeds)
+            missed += _changed(list(hunk.removed), keys, inert_old)
+            missed += _added(hunk, seeds, inert_new)
         removed = cr.merge_ranges(r for h in by_lines for r in h.removed)
         inside = _clip(removed, spans.covered)
-        missed += _changed(_outside(removed, inside), text, keys)
+        missed += _changed(_outside(removed, inside), keys, inert_old)
         lines = [n for a, b in inside for n in range(a, b + 1)]
         owners = spans.owners(lines)
         missed += [
             (n, n, "removed")
             for n in lines
-            if str(owners[n].get("kind")) == "class" and not is_blank(text.get(n, "x"))
+            if str(owners[n].get("kind")) == "class" and n not in inert_old
         ]
         for hunk in by_lines:
-            missed += _added(hunk, seeds)
+            missed += _added(hunk, seeds, inert_new)
         if missed:
             out[p] = missed
     return out
 
 
+def _continued(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], frozenset[int]]:
+    """(continued, unseen): the first line of each run of `hunks` on one side whose line
+    above, as the hunk shows it, ends with `\\`, and of each run, other than one at the
+    top of the file, the hunk shows no line above (a diff with no context)."""
+    continued, unseen = set(), set()
+    for b in (b for h in hunks for b in h.blocks):
+        first = b.after + 1 if removed else b.new
+        if not (b.removed if removed else b.added) or first <= 1:
+            continue
+        if b.above is None:
+            unseen.add(first)
+        elif b.above.rstrip().endswith("\\"):
+            continued.add(first)
+    return frozenset(continued), frozenset(unseen)
+
+
 def _changed(
-    ranges: list[cr.Range], text: dict[int, str], keys: list[int]
+    ranges: list[cr.Range], keys: list[int], inert: set[int]
 ) -> list[tuple[int, int, Side]]:
-    """The old-side lines of `ranges` that are not blank, as `removed` ranges: a range
-    whose every line the diff carries (`text`, its lines `keys` in order) by its lines
-    that are not blank, any other whole."""
+    """The old-side lines of `ranges` that are not `inert`, as `removed` ranges: a range
+    whose every line the diff carries (`keys`, in order) by its lines that are not inert,
+    any other whole."""
     out: list[tuple[int, int, Side]] = []
     for a, b in ranges:
         held = keys[bisect_left(keys, a) : bisect_right(keys, b)]
         if len(held) < b - a + 1:
             out.append((a, b, "removed"))
             continue
-        out += [(n, n, "removed") for n in held if not is_blank(text[n])]
+        out += [(n, n, "removed") for n in held if n not in inert]
     return out
 
 
-def _added(hunk: Hunk, seeds: dict[int, str] | None) -> list[tuple[int, int, Side]]:
-    """The lines `hunk` adds that are not blank and that no definition row of the new side
+def _added(
+    hunk: Hunk, seeds: dict[int, str] | None, inert: set[int]
+) -> list[tuple[int, int, Side]]:
+    """The lines `hunk` adds that are not `inert` and that no definition row of the new side
     holds (`seeds`, the seed of the innermost function that holds each; None when the new
     side was not read). For a hunk sent without its lines, the old line each run it adds
     follows, and the new range of one that replaces lines."""
@@ -681,7 +780,7 @@ def _added(hunk: Hunk, seeds: dict[int, str] | None) -> list[tuple[int, int, Sid
     return [
         (n, n, "added")
         for n, t in _added_lines([hunk])
-        if not is_blank(t) and not (seeds or {}).get(n)
+        if n not in inert and not (seeds or {}).get(n)
     ]
 
 
