@@ -170,6 +170,16 @@ def _one_mailbox(raw: str) -> str:
     return raw
 
 
+def _mail_server(raw: str) -> str:
+    """`raw` when a send can connect to it: `smtps://` or `smtp://`, a host and any port."""
+    if raw:
+        u = urlsplit(raw)
+        _ = u.port  # raises ValueError on one that is not a number up to 65535
+        if u.scheme not in ("smtp", "smtps") or not u.hostname:
+            raise ValueError("name a mail server, as `smtps://user:password@host:465`")
+    return raw
+
+
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
@@ -493,7 +503,7 @@ class AuthSettings(BaseModel):
 
     # The mail server invitations go through: `smtps://user:password@host:465`, or `smtp://`
     # on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on.
-    smtp_url: Annotated[str, Field(pattern=r"^(?:smtps?://.+)?$")] = ""
+    smtp_url: Annotated[str, AfterValidator(_mail_server)] = ""
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII address
     # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""

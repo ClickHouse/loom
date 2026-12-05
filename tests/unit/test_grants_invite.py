@@ -1042,14 +1042,21 @@ async def test_a_send_past_the_timeout_is_reported_not_sent(
         held.set()
 
 
-def test_a_mail_server_url_of_another_scheme_is_refused_at_load() -> None:
+def test_a_mail_server_url_of_another_scheme_or_no_host_is_refused_at_load() -> None:
     from pydantic import ValidationError
 
     from server.settings import Settings
 
     for url in ("", "smtp://mail.example.com", "smtps://u:p@mail.example.com:465"):
         assert Settings(_env_file=None, smtp_url=url).smtp_url == url  # type: ignore[call-arg]
-    for url in ("smtp+starttls://mail.example.com", "mail://x", "smtp://"):
+    for url in (
+        "smtp+starttls://mail.example.com",
+        "mail://x",
+        "smtp://",
+        "smtps://user:pw@",
+        "smtp://mail.example.com:abc",
+        "smtp://mail.example.com:70000",
+    ):
         with pytest.raises(ValidationError, match="smtp_url"):
             Settings(_env_file=None, smtp_url=url)  # type: ignore[call-arg]
 

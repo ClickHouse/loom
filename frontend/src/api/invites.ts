@@ -1,5 +1,6 @@
-// Inviting a person to a namespace: by a login handle or verified email they are granted at
-// once; by any other email they get a single-use link, emailed when the server can send mail.
+// Inviting a person to a namespace: a login handle an account or live grant holds, or a
+// verified email, is granted at once; any other email gets a single-use link, emailed when the
+// server can send mail, or a grant as typed where sign-in is single sign-on only.
 // Wire shapes mirror server/identity/api/models_grants.py.
 import { post } from "../api";
 import type { GrantRole, Identity } from "../api";
