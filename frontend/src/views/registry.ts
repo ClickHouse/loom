@@ -24,6 +24,7 @@ export const VIEW_LOADERS: Record<View, () => Promise<unknown>> = {
   "admin:health": () => import("./admin/Health"),
   "admin:guardrails": () => import("./admin/Blacklist"),
   "admin:policies": () => import("./admin/Policies"),
+  "admin:suites": () => import("./admin/Suites"),
   "admin:activity": () => import("./admin/Audit"),
   "admin:usage": () => import("./admin/Spending"),
   "admin:agents": () => import("./admin/Agents"),

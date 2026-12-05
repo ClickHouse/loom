@@ -35,6 +35,7 @@ const ROUTES: Array<[string, string]> = [
   ["Health", "/admin/health"],
   ["Guardrails", "/admin/guardrails"],
   ["Policies", "/admin/policies"],
+  ["Regression suites", "/admin/suites"],
   ["Audit log", "/admin/activity"],
   ["Usage", "/admin/usage"],
   ["Agents", "/admin/agents"],

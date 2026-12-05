@@ -2054,6 +2054,15 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("skill.save", true, false, &["namespace", "org"], &[]),
     ("skill.delete", true, false, &["namespace", "org"], &[]),
     (
+        "stewardship.assign",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    ("stewardship.list", true, true, &["namespace", "org"], &[]),
+    ("stewardship.get", true, true, &["namespace", "org"], &[]),
+    (
         "knowledge.suites.publish",
         true,
         false,
@@ -59156,6 +59165,527 @@ impl SkillSaveInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum StewardshipItemTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipItemState {
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "never_reviewed")]
+    NeverReviewed,
+    #[serde(rename = "out_of_date")]
+    OutOfDate,
+    #[serde(rename = "correction_requested")]
+    CorrectionRequested,
+    #[serde(rename = "needs_evidence")]
+    NeedsEvidence,
+    #[serde(rename = "overdue")]
+    Overdue,
+    #[serde(rename = "due")]
+    Due,
+    #[serde(rename = "current")]
+    Current,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipItemProblem {
+    #[serde(rename = "unassigned")]
+    Unassigned,
+    #[serde(rename = "steward_revoked")]
+    StewardRevoked,
+    #[serde(rename = "steward_no_grant")]
+    StewardNoGrant,
+    #[serde(rename = "group_inactive")]
+    GroupInactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipReviewResult {
+    #[serde(rename = "confirmed")]
+    Confirmed,
+    #[serde(rename = "correction_requested")]
+    CorrectionRequested,
+    #[serde(rename = "needs_evidence")]
+    NeedsEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipReview {
+    pub reviewed_by: String,
+    pub reviewed_at: String,
+    pub result: StewardshipReviewResult,
+    pub target_version: Integer,
+    pub target_version_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipItem {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub target_kind: Option<StewardshipItemTargetKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub target_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub steward: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub responsible: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub review_every_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub assigned_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub assigned_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub state: Option<Option<StewardshipItemState>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub problem: Option<Option<StewardshipItemProblem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub next_review_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub last_review: Option<Option<StewardshipReview>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipAssignOutput {
+    pub changed: bool,
+    #[serde(default = "default_stewardship_assign_output_item")]
+    pub item: Option<StewardshipItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipAssignInputTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipAssignInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub target_kind: StewardshipAssignInputTargetKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub target_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub steward: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub review_every_days: Option<Option<Integer>>,
+}
+impl StewardshipAssignInput {
+    pub fn new(target_kind: StewardshipAssignInputTargetKind) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            target_kind,
+            target_key: None,
+            agent: None,
+            steward: None,
+            review_every_days: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn target_key(mut self, target_key: impl Into<String>) -> Self {
+        self.target_key = Some(target_key.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn steward(mut self, steward: impl Into<String>) -> Self {
+        self.steward = Some(Some(steward.into()));
+        self
+    }
+    pub fn steward_null(mut self) -> Self {
+        self.steward = Some(None);
+        self
+    }
+    pub fn review_every_days(mut self, review_every_days: impl Into<Integer>) -> Self {
+        self.review_every_days = Some(Some(review_every_days.into()));
+        self
+    }
+    pub fn review_every_days_null(mut self) -> Self {
+        self.review_every_days = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<StewardshipAssignOutput>, crate::CallFailure> {
+        client.call("stewardship.assign", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipReviewRowResult {
+    #[serde(rename = "confirmed")]
+    Confirmed,
+    #[serde(rename = "correction_requested")]
+    CorrectionRequested,
+    #[serde(rename = "needs_evidence")]
+    NeedsEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipReviewRow {
+    pub reviewed_by: String,
+    pub reviewed_at: String,
+    pub result: StewardshipReviewRowResult,
+    pub target_version: Integer,
+    pub target_version_text: String,
+    pub of_current_content: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipGetOutput {
+    pub found: bool,
+    #[serde(default = "default_stewardship_get_output_item")]
+    pub item: Option<StewardshipItem>,
+    #[serde(default = "default_stewardship_get_output_reviews")]
+    pub reviews: Vec<StewardshipReviewRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipGetInputTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipGetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub target_kind: StewardshipGetInputTargetKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub target_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+}
+impl StewardshipGetInput {
+    pub fn new(target_kind: StewardshipGetInputTargetKind) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            target_kind,
+            target_key: None,
+            agent: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn target_key(mut self, target_key: impl Into<String>) -> Self {
+        self.target_key = Some(target_key.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<StewardshipGetOutput>, crate::CallFailure> {
+        client.call("stewardship.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipCounts {
+    #[serde(default = "default_stewardship_counts_total")]
+    pub total: Integer,
+    #[serde(default = "default_stewardship_counts_by_state")]
+    pub by_state: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_stewardship_counts_by_problem")]
+    pub by_problem: std::collections::HashMap<String, Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipListOutputFallbackProblem {
+    #[serde(rename = "unassigned")]
+    Unassigned,
+    #[serde(rename = "steward_revoked")]
+    StewardRevoked,
+    #[serde(rename = "steward_no_grant")]
+    StewardNoGrant,
+    #[serde(rename = "group_inactive")]
+    GroupInactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipListOutput {
+    #[serde(default = "default_stewardship_list_output_items")]
+    pub items: Vec<StewardshipItem>,
+    #[serde(default = "default_stewardship_list_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_stewardship_list_output_counts")]
+    pub counts: StewardshipCounts,
+    #[serde(default = "default_stewardship_list_output_fallback_steward")]
+    pub fallback_steward: String,
+    #[serde(default = "default_stewardship_list_output_fallback_problem")]
+    pub fallback_problem: Option<StewardshipListOutputFallbackProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipListInputStateItem {
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "never_reviewed")]
+    NeverReviewed,
+    #[serde(rename = "out_of_date")]
+    OutOfDate,
+    #[serde(rename = "correction_requested")]
+    CorrectionRequested,
+    #[serde(rename = "needs_evidence")]
+    NeedsEvidence,
+    #[serde(rename = "overdue")]
+    Overdue,
+    #[serde(rename = "due")]
+    Due,
+    #[serde(rename = "current")]
+    Current,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub state: Option<Vec<StewardshipListInputStateItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub problems_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mine: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+}
+impl Default for StewardshipListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl StewardshipListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            state: None,
+            problems_only: None,
+            mine: None,
+            limit: None,
+            fields: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn state(mut self, state: Vec<StewardshipListInputStateItem>) -> Self {
+        self.state = Some(state);
+        self
+    }
+    pub fn problems_only(mut self, problems_only: bool) -> Self {
+        self.problems_only = Some(problems_only);
+        self
+    }
+    pub fn mine(mut self, mine: bool) -> Self {
+        self.mine = Some(mine);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<StewardshipListOutput>, crate::CallFailure> {
+        client.call("stewardship.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum TaskPayloadDisclosure {
     #[serde(rename = "confidential")]
     Confidential,
@@ -72106,6 +72636,40 @@ fn default_skill_save_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_save_output_current() -> Option<SkillCurrent> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_assign_output_item() -> Option<StewardshipItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_get_output_item() -> Option<StewardshipItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_get_output_reviews() -> Vec<StewardshipReviewRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_stewardship_list_output_items() -> Vec<StewardshipItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_stewardship_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_stewardship_counts_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_stewardship_counts_by_state() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_stewardship_counts_by_problem() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_stewardship_list_output_counts() -> StewardshipCounts {
+    serde_json::from_str("{\"total\":0,\"by_state\":{},\"by_problem\":{}}").expect("schema default")
+}
+fn default_stewardship_list_output_fallback_steward() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_stewardship_list_output_fallback_problem() -> Option<StewardshipListOutputFallbackProblem>
+{
     serde_json::from_str("null").expect("schema default")
 }
 fn default_task_payload_reason() -> String {
