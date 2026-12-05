@@ -111,17 +111,6 @@ async def require_current(src: KnowledgeSource) -> None:
             raise sync.SourceGone(sync._cursor_of(src))
 
 
-async def owner_standing(src: KnowledgeSource) -> bool:
-    """The owner's directory standing since the registration, and a writer grant."""
-    created = src.created_at or datetime.fromtimestamp(0, UTC)
-    since = int(created.replace(tzinfo=created.tzinfo or UTC).timestamp())
-    try:
-        await connected_accounts._standing(src.org, src.owner_subject, since)
-    except ValidationError:  # a lost standing, or auth off: no owner to copy for
-        return False
-    return await connected_accounts.owner_writes(src.org, src.namespace, src.owner_subject)
-
-
 type Authority = Literal["current", "gone", "unserved"]
 
 
@@ -270,7 +259,9 @@ class _Turn:
         # The owner's whole standing, read for every request: a SCIM deactivation or a
         # revocation mid-turn stops the next read and write, not only the listing.
         src = self.src
-        return ReaderStanding(src.owner_subject) if await owner_standing(src) else None
+        if not await connected_accounts.worker_owner_standing(src):
+            return None
+        return ReaderStanding(src.owner_subject)
 
     async def _exchange(
         self, item: ResourceIdentity, *, content: bool
@@ -285,6 +276,7 @@ class _Turn:
             directory.connection,
             directory.enrollment,
             directory.worker_approval,
+            directory.owner_standing,
             purpose="stored",
         )
         scope = await current.resolve()
@@ -382,7 +374,9 @@ class _Turn:
         with sequential_reads():
             if await registered(self.src) is None:
                 return False
-        return await owner_standing(self.src) and await account_current(self.src, self.directory)
+        return await connected_accounts.worker_owner_standing(self.src) and await account_current(
+            self.src, self.directory
+        )
 
     async def retire_lapsing(self, copies: list[_Copy]) -> None:
         """Retire the copies whose resource the worker could not serve as their confirmation
@@ -528,7 +522,7 @@ async def _sync_copies(
         # This process's routes file does not provision the profile: an operator's matter.
         result.fail("unavailable", "unavailable")
         return
-    if not await owner_standing(src):
+    if not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     work = _Turn(src, directory, run, result)
@@ -586,7 +580,8 @@ async def _vouch(
     if await documents.publications_owed(src.org, src.mirror, mirror_uri_suffix(src.source_id)):
         return
     await require_current(src)
-    if not await owner_standing(src) or not await account_current(src, directory):
+    standing = await connected_accounts.worker_owner_standing(src)
+    if not standing or not await account_current(src, directory):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     pass_context.check_stop()

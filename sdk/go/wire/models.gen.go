@@ -6390,6 +6390,12 @@ type KnowledgeSourceWorkerItem struct {
 	ID string `json:"id"`
 }
 
+// KnowledgeSourceWorkerLinkInput is the request to knowledge.source.worker_link.
+type KnowledgeSourceWorkerLinkInput = WorkerLinkInput
+
+// KnowledgeSourceWorkerLinkOutput is the response from knowledge.source.worker_link.
+type KnowledgeSourceWorkerLinkOutput = WorkerLinkOutput
+
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation struct {
 	DocumentID string `json:"document_id"`
@@ -6485,6 +6491,12 @@ type KnowledgeSourceWorkerTurn struct {
 	Checkpoint         *string                      `json:"checkpoint,omitempty"`
 	RemainingDocuments *int64                       `json:"remaining_documents,omitempty"`
 }
+
+// KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
+type KnowledgeSourceWorkerUnlinkInput = WorkerUnlinkInput
+
+// KnowledgeSourceWorkerUnlinkOutput is the response from knowledge.source.worker_unlink.
+type KnowledgeSourceWorkerUnlinkOutput = WorkerUnlinkOutput
 
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput struct {
@@ -14409,6 +14421,24 @@ type WorkerEnrollOutput struct {
 	ConnectionGeneration Optional[string]   `json:"connection_generation,omitempty"`
 }
 
+// WorkerLinkInput is a model used by Loom operations.
+type WorkerLinkInput struct {
+	Org          string `json:"org"`
+	Namespace    string `json:"namespace"`
+	Name         string `json:"name"`
+	ConnectionID string `json:"connection_id"`
+}
+
+// WorkerLinkOutput is a model used by Loom operations.
+type WorkerLinkOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Status         string             `json:"status"`
+	LinkGeneration Optional[string]   `json:"link_generation,omitempty"`
+}
+
 // WorkerMode is a model used by Loom operations.
 type WorkerMode = string
 
@@ -14505,6 +14535,23 @@ type WorkerRegisterOutput struct {
 	Status      string             `json:"status"`
 	SourceID    Optional[string]   `json:"source_id,omitempty"`
 	Name        Optional[string]   `json:"name,omitempty"`
+}
+
+// WorkerUnlinkInput is a model used by Loom operations.
+type WorkerUnlinkInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Reader    Optional[string] `json:"reader,omitempty"`
+}
+
+// WorkerUnlinkOutput is a model used by Loom operations.
+type WorkerUnlinkOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Status      string             `json:"status"`
 }
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
