@@ -174,7 +174,7 @@ async def test_a_shared_row_is_served_its_copy_not_the_callers_row_of_its_key(mo
 
     async def fake_shared_values(org, namespace, keys):
         copy_reads.append((namespace, list(keys)))
-        return {"k": json.dumps("the promoted value")} if "k" in keys else {}
+        return {"k": (json.dumps("the promoted value"), 4)} if "k" in keys else {}
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
@@ -209,7 +209,7 @@ async def test_a_shared_row_over_the_budget_keeps_its_clip_and_names_a_larger_bu
         return [SimpleNamespace(memory_key=k, value="another row", sensitivity="") for k in keys]
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps({"steps": "s" * 4000}) for k in keys}
+        return {k: (json.dumps({"steps": "s" * 4000}), 1) for k in keys}
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
@@ -231,7 +231,7 @@ async def test_a_shared_row_over_the_largest_budget_names_no_call(monkeypatch):
     big = "s" * (SEARCH_BODY_BUDGET_MAX * 4 + 2000)
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps(big) for k in keys}
+        return {k: (json.dumps(big), 1) for k in keys}
 
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     copy, governed = _hit("runbook", session_id="-"), _hit("term", session_id="-", excerpt=big)
@@ -260,7 +260,7 @@ async def test_a_shared_row_the_largest_budget_does_not_reach_names_no_call(monk
         return [SimpleNamespace(memory_key=k, value="f" * 40_000, sensitivity="") for k in keys]
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps("s" * 100_000) for k in keys}
+        return {k: (json.dumps("s" * 100_000), 1) for k in keys}
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
@@ -288,7 +288,7 @@ async def test_shared_rows_of_one_key_in_two_namespaces_each_get_their_own_copy(
         return [SimpleNamespace(memory_key=k, value="another row", sensitivity="") for k in keys]
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps(f"the copy in {namespace}") for k in keys}
+        return {k: (json.dumps(f"the copy in {namespace}"), 1) for k in keys}
 
     monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
@@ -309,7 +309,7 @@ async def test_a_structured_copy_is_served_as_json_and_one_that_does_not_decode_
     value = {"term": "café", "steps": [1, 2]}
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps(value) if k == "good" else "{not json" for k in keys}
+        return {k: (json.dumps(value) if k == "good" else "{not json", 1) for k in keys}
 
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     # one namespace: the copy that does not decode costs the other one nothing
@@ -328,7 +328,7 @@ async def test_a_copy_holding_a_high_shape_past_the_clip_is_not_served(monkeypat
     from server.memory.store import shared as shared_repo
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps({"notes": "x" * 1300, "password": "hunter2xyz"}) for k in keys}
+        return {k: (json.dumps({"notes": "x" * 1300, "password": "hunter2xyz"}), 1) for k in keys}
 
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     h = _hit("runbook", session_id="-")
@@ -354,7 +354,7 @@ async def test_a_copy_is_read_both_as_text_and_as_a_stored_value(monkeypatch, co
     from server.memory.store import shared as shared_repo
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: json.dumps(copy) for k in keys}
+        return {k: (json.dumps(copy), 1) for k in keys}
 
     monkeypatch.setattr(shared_repo, "shared_values", fake_shared_values)
     h = _hit("runbook", session_id="-")
@@ -385,7 +385,7 @@ def _scanned_copies(monkeypatch, copies: dict[str, str]) -> list[int]:
         return spy
 
     async def fake_shared_values(org, namespace, keys):
-        return {k: copies[k] for k in keys}
+        return {k: (copies[k], 1) for k in keys}
 
     monkeypatch.setattr(payload, "reads_high", spying("raw", payload.reads_high))
     monkeypatch.setattr(payload, "value_reads_high", spying("decoded", payload.value_reads_high))

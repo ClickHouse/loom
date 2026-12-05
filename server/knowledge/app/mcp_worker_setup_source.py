@@ -45,6 +45,7 @@ from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store import pg_mcp_worker_enrollment as accounts
 from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
+from server.settings import settings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -89,13 +90,21 @@ def destination_id(org: str, namespace: str) -> UUID:
 
 
 def intent_of(setup: WorkerSourceSetup) -> SetupIntent:
-    return SetupIntent(tuple(setup.selection), setup.mode, share_with_team=setup.team_access)
+    return SetupIntent(
+        tuple(setup.selection),
+        setup.mode,
+        interval_seconds=setup.interval_seconds,
+        share_with_team=setup.team_access,
+    )
 
 
 def servable(setup: WorkerSourceSetup) -> bool:
-    """Only a live registration is served. A snapshot or selected refresh needs a stored
-    copy and its refresh, and team access a linked team reader, none of which ships."""
-    return setup.mode == "live" and not setup.team_access
+    """A live registration, or an owner-only snapshot or selected refresh while the
+    deployment keeps worker copies. Team access needs a linked team reader, which no
+    operation makes."""
+    if setup.team_access:
+        return False
+    return setup.mode == "live" or settings.knowledge_source_worker_copies_enabled
 
 
 @dataclass(frozen=True, repr=False)
@@ -145,6 +154,10 @@ class SetupAuthority:
             _FIRST_SELECTION,
             _UNVERSIONED,
             now,
+            # The sync keeps a copy in the mirror, whose retirement queue and erasure
+            # remove it, only while copies are on.
+            store_qualified=settings.knowledge_source_worker_copies_enabled,
+            erasure_qualified=settings.knowledge_source_worker_copies_enabled,
         )
 
 

@@ -1,4 +1,4 @@
-"""Preview a live worker source: prove its selection through the caller's own linked
+"""Preview a worker source: prove its selection through the caller's own linked
 account and say what the source will read and keep, writing nothing.
 
 The caller check comes first, so only a collection writer learns that the deployment,
@@ -30,14 +30,28 @@ from server.knowledge.app.mcp_worker_setup_source import (
     seal_evidence,
     servable,
 )
-from server.knowledge.domain.mcp_worker_setup import WorkerSetupRejected, plan_worker_setup
+from server.knowledge.domain.mcp_worker_setup import (
+    SetupRejection,
+    WorkerSetupRejected,
+    plan_worker_setup,
+)
 from server.knowledge.domain.mcp_worker_source import WorkerFailure
 
-# What each mode reads and keeps, as the preview states it; only `live` is served.
+# What each mode reads and keeps, as the preview states it.
 _DISCLOSURES = {
     "live": (
         "Each read asks the worker for the current resource through the owner's account;"
         " Loom stores no copy and does not index it."
+    ),
+    "snapshot": (
+        "Loom reads each resource once through the owner's account and keeps that copy,"
+        " indexed and shown to the owner alone, while the worker confirms the account still"
+        " reads it."
+    ),
+    "selected_refresh": (
+        "Loom reads each resource through the owner's account and replaces its copy at most"
+        " every interval; the copy is indexed and shown to the owner alone, while the worker"
+        " confirms the account still reads it."
     ),
 }
 _PROOF_STATUS: dict[WorkerFailure, WorkerPreviewStatus] = {
@@ -51,7 +65,7 @@ _PROOF_STATUS: dict[WorkerFailure, WorkerPreviewStatus] = {
 }
 
 
-def _rejected(reason: str) -> WorkerPreviewStatus:
+def _rejected(reason: SetupRejection) -> WorkerPreviewStatus:
     if reason in ("team_unavailable", "unsupported_mode", "storage_unqualified"):
         return "unavailable"
     # The evidence aged out between the proof and the plan.
@@ -100,7 +114,7 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
         except WorkerReadRefused as refusal:
             return WorkerPreviewOutput(status=_PROOF_STATUS[refusal.reason])
         except WorkerSetupRejected as refusal:
-            return WorkerPreviewOutput(status=_rejected(str(refusal)))
+            return WorkerPreviewOutput(status=_rejected(refusal.reason))
     preview = plan.preview
     return WorkerPreviewOutput(
         status="ok",

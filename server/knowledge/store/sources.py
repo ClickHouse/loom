@@ -41,6 +41,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     STATE_KEY_PREFIX,
     SYNC_WORKER_ACTOR,
@@ -450,6 +451,34 @@ async def worker_owner_namespaces(
     return [str(row["namespace"]) for row in rows]
 
 
+async def worker_owner_sources(
+    org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Each distinct registration, by name and id, among the namespace's raw worker rows
+    `worker_owner_rows(before)` matches: what retirement needs to find its copies."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT name, toString(source_id) AS source_id "
+            f"FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)} "
+            "ORDER BY name, source_id",
+            params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        )
+    return [
+        KnowledgeSource(
+            org=org,
+            namespace=namespace,
+            name=str(row["name"]),
+            kind="mcp",
+            source_id=str(row["source_id"]),
+            access=MIRRORED_ACCESS,
+            credential_mode="worker",
+            owner_subject=subject,
+            active=False,
+        )
+        for row in rows
+    ]
+
+
 async def erase_worker_owner(
     org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> None:
@@ -685,6 +714,31 @@ async def source_documents(
     return [dict(r) for r in rows]
 
 
+async def copies_at(
+    org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Which of `uris` hold a live document the sync wrote under `tag`: every one asked
+    for, however many the namespace holds."""
+    if not uris:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)} AND has(tags, {tag:String}) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(set(uris)),
+        },
+    )
+    return {str(r["source_uri"]) for r in rows}
+
+
 # A reference definition whose destination is a picture's bytes, as a native
 # document's raw export holds it (`convert.exported_markdown` removes them).
 _INLINE_PICTURE = r"(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?data:"
@@ -819,6 +873,7 @@ __all__ = [
     "TABLE",
     "active_count",
     "all_active_sources",
+    "copies_at",
     "count_documents",
     "directory_row",
     "every_copy",

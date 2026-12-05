@@ -58,6 +58,10 @@ describe("SourcePushDialog", () => {
     expect(api.configureSourcePush).toHaveBeenCalledWith(source, true);
     expect(await screen.findByText(pending.callback_url)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
+    // The field's description names the events the webhook needs.
+    expect(screen.getByLabelText("Webhook signing secret", { exact: true })).toHaveAccessibleDescription(
+      /subscribed to Documents and Projects.*ignores issue and comment events/,
+    );
     await user.type(screen.getByLabelText("Webhook signing secret", { exact: true }), "signing-secret");
     expect(await axeViolations(document.body)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Enable push" }));
@@ -77,6 +81,9 @@ describe("SourcePushDialog", () => {
     expect(screen.queryByText("verification-secret")).toBeNull();
     await user.click(await screen.findByRole("button", { name: "Reveal verification token" }));
     expect(api.sourcePushStatus).toHaveBeenLastCalledWith(source, true);
+    expect(
+      screen.getByText(/subscribed to the page, database and data source events\. Loom ignores comment events/),
+    ).toBeInTheDocument();
     expect(await screen.findByText("verification-secret")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "I verified in Notion" }));

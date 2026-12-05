@@ -146,13 +146,15 @@ def begin_call() -> None:
     every later row. Each HTTP request runs in its own context."""
     from server.observability.budget_shape import note_budget_shape
     from server.observability.ledger import set_hint_context
-    from server.observability.run_context import set_ledger_run
+    from server.observability.run_context import set_ledger_run, set_session_run
     from server.observability.traffic_class import set_current_traffic_class
 
     begin_request()
     set_hint_context("")
     set_current_traffic_class("")
-    set_ledger_run("")  # bound again once the call is admitted
+    # Both are bound again once the call is admitted.
+    set_ledger_run("")
+    set_session_run("")
     note_budget_shape("")
 
 

@@ -306,6 +306,15 @@ def live_rows() -> list[dict[str, Any]]:
     return _live[1]
 
 
+def every_live_replica_at(migration: int) -> bool:
+    """Whether every live replica of this deployment runs `migration` or later, as of
+    the last read. A table that migration adds is written only then: an older replica's
+    erasure has no step for it, so a row written while one serves could outlive an
+    erasure it runs. Unknown (no recent heartbeat read) counts as no."""
+    live = live_rows()
+    return bool(live) and all(int(r["schema_version"] or 0) >= migration for r in live)
+
+
 def live_hosts() -> int | None:
     """Distinct hosts with a live serving row in this deployment, as of the
     last read: a workers-only process (LOOM_SERVES_TRAFFIC=false) shares no

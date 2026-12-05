@@ -42,18 +42,15 @@ its source lease, clearing their credentials, as `code.repo.remove` does today, 
 source outlives its namespace with a sealed credential or writes back what an erasure
 took. A worker source registration goes inactive with its config and items unchanged,
 its credentials cleared, as are a crawl row's selected addresses, approval and
-registrant, and no queued cleanup. Native mirror retirement finds a source's copies by
-the sync worker's actor and the source's `source-id` tag, which a worker's copies need
-not carry, so it cannot find them. A namespace erasure still purges every mirror the
-namespace has had, worker copies included; after `namespace.delete`, `collection.delete`
-or `code.repo.remove`, which retire sources without erasing, copies a later build wrote
-for a worker source stay until a build with worker cleanup removes them.
+registrant, and its copies queued for retirement like a mirrored source's: they carry
+the sync worker's actor and the source's `source-id` tag, which mirror retirement finds
+them by ([stored copies](mcp-source-worker-boundary.md#stored-copies-and-refresh)). A
+namespace erasure purges every mirror the namespace has had, worker copies included.
 
 `knowledge.source.remove` removes a worker source as namespace retirement does: its
 owner, with the writer role, or the namespace's administrator writes it inactive, its
-credentials cleared, its stored registration kept and nothing queued, and answers
-`documents_pending` 0 even with `delete_documents`: this build writes no worker copy,
-and copies a later build wrote stay until that build's cleanup removes them.
+credentials cleared, its stored registration kept and its copies queued for retirement,
+and answers `documents_pending` 0, as for any mirrored source.
 `knowledge.source.check`, `update`, `rotate`, `sync_now`, `push_configure`,
 `push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
 which does not clear on retry, and `add` refuses the name of a removed one the same way.
@@ -1378,8 +1375,10 @@ statements and census keys against these, and its tests pin each one:
   an owner with no revocation keeps every row. A registration's `created_at` is taken
   before its last caller check, so a cutoff that lands after that check reaches its row.
   A team reader's link to an erased source is the reader's row: it names only the opaque
-  source id and stays until the reader's own deletion or the namespace's erasure. The
-  source has no sync state to erase, since no build syncs a worker source.
+  source id and stays until the reader's own deletion or the namespace's erasure. Before
+  it deletes a namespace's worker rows, owner erasure queues each registration's copies
+  for the mirror retirement worker, as it does for a connected source; a copied source's
+  sync state lives under the mirror, which the namespace's erasure takes.
   `knowledge.source.worker_register` creates active worker rows
   ([source registration](mcp-source-worker-boundary.md#source-registration)), which hold
   no credential; every other writer writes a worker row only inactive, clearing its

@@ -1,4 +1,4 @@
-"""Register the live worker source a preview showed, on the caller's own linked account.
+"""Register the worker source a preview showed, on the caller's own linked account.
 
 The caller check comes first, as for the preview. Under the namespace's source lease,
 which serializes every write of its sources, the registration checks the collection, the
@@ -38,6 +38,7 @@ from server.knowledge.app.mcp_worker_setup_source import (
     servable,
 )
 from server.knowledge.domain.mcp_worker_setup import (
+    SetupRejection,
     WorkerSetupPlan,
     WorkerSetupRejected,
     confirm_worker_setup,
@@ -46,7 +47,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, encod
 from server.knowledge.store import sources as source_store
 
 
-def _rejected(reason: str) -> WorkerRegisterStatus:
+def _rejected(reason: SetupRejection) -> WorkerRegisterStatus:
     if reason in ("team_unavailable", "unsupported_mode", "storage_unqualified"):
         return "unavailable"
     # The preview no longer matches, or its evidence expired or no longer matches the
@@ -92,7 +93,7 @@ async def handle_worker_register(input: WorkerRegisterInput) -> WorkerRegisterOu
         except SetupRefused as refusal:
             return WorkerRegisterOutput(status=refusal.status)
         except WorkerSetupRejected as refusal:
-            return WorkerRegisterOutput(status=_rejected(str(refusal)))
+            return WorkerRegisterOutput(status=_rejected(refusal.reason))
         except WorkerSourceRefused:
             return WorkerRegisterOutput(status="denied")
         except OverloadedError:

@@ -227,6 +227,9 @@ def _fact_rows_to_hits(
 ) -> list[SearchHit]:
     """Phase 9 of `vector_search`: the fact rows as typed hits, with the
     per-hit score decomposition the SQL computed."""
+    from server.memory.app.read_receipts import note_selected
+
+    note_selected(q.namespace, rows)  # the version and hash this leg read, for a receipt
     hits = [
         SearchHit(
             memory_key=r["memory_key"],
