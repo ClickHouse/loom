@@ -12,6 +12,7 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
+from server.core.errors import ValidationError as LoomValidationError
 from server.identity.app import caller_home as home
 from server.operations.base import Role
 
@@ -431,7 +432,7 @@ def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
 @pytest.mark.parametrize("org", ["acme", " acme "])
 @pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
 @pytest.mark.parametrize(
-    ("fanout", "namespace"), [(("team-a", "HOME"), "HOME"), (("team-a",), "team-a"), ((), None)]
+    ("fanout", "namespace"), [(("team-a", "HOME"), "HOME"), (("team-a",), "team-a")]
 )
 def test_a_search_naming_another_org_addresses_that_orgs_fanout(
     monkeypatch: pytest.MonkeyPatch,
@@ -441,8 +442,8 @@ def test_a_search_naming_another_org_addresses_that_orgs_fanout(
     namespace: str | None,
 ) -> None:
     """`loom_search` takes no namespace (the screen drops one), so a search naming another
-    org searches the caller's namespaces there, its home first, and none it does not reach.
-    A padded org is that org, as the gates read it."""
+    org searches the caller's namespaces there, its home first. A padded org is that org,
+    as the gates read it."""
     from types import SimpleNamespace
 
     import server.auth.fanout as fanout_mod
@@ -485,6 +486,39 @@ def test_a_search_naming_another_org_addresses_that_orgs_fanout(
         # The result notes a namespace the search landed on that is not the caller's own.
         away = namespace not in (None, home)
         assert notes[-1] == ({"namespace_defaulted": namespace} if away else {})
+
+
+@pytest.mark.parametrize("scope", [None, "all_mine", "this"])
+def test_a_search_reaching_none_of_its_namespaces_in_another_org_names_the_read_that_can(
+    monkeypatch: pytest.MonkeyPatch, scope: str | None
+) -> None:
+    """The screen drops a namespace from `loom_search`, so asking for one would loop: the
+    refusal says the search reaches nothing there and names the read that takes one, and
+    the ledger row is written as for a fan-out that could not be read."""
+    from types import SimpleNamespace
+
+    import server.auth.fanout as fanout_mod
+    import server.transport.mcp_call as mcp_call
+
+    async def _fanout(org: str, *a: Any, **k: Any) -> Any:
+        return SimpleNamespace(namespaces=())
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, request_id="", **k: rows.append((op, error_code)),
+    )
+    args: dict[str, Any] = {"org": "acme", "query": "q"}
+    if scope is not None:
+        args["namespace_scope"] = scope
+    with pytest.raises(LoomValidationError) as refused:
+        _bind(monkeypatch, "search.query", args, _platform_admin())
+    assert "none of your namespaces in org 'acme'" in refused.value.message
+    assert "loom_memory_search" in refused.value.message
+    assert rows == [("search.query", "VALIDATION_FAILED")]
+    assert "namespace" not in args
 
 
 @pytest.mark.parametrize(
