@@ -111,3 +111,46 @@ CURATOR_MODE_MIGRATION = 123
 def stored_mode(raw: object) -> str:
     """The mode a registry row holds: a row that never set one stores '' and reads off."""
     return str(raw or "") or MODE_OFF
+
+
+# ---- the scheduled pass (`server/memory/workers/curator.py`) --------------------------
+
+# The mode a pass runs in. A stored mode this build does not know runs as this one.
+MODE_FINDINGS = "findings"
+
+# The reads of a `findings` pass, one after the other: each step is the sections it
+# counts together. `primer` and `unpin` share one read of the pinned facts.
+PASS_STEPS: tuple[tuple[Section, ...], ...] = (
+    ("proposals",),
+    ("flagged",),
+    ("stale",),
+    ("pin",),
+    ("primer", "unpin"),
+)
+
+# How a pass ended (`outcome` in its row's metadata).
+OUTCOME_OK = "ok"
+# The pass reached its time bound: the row holds what it counted until then.
+OUTCOME_TIME_BOUND = "time_bound"
+# An erasure reaching the namespace was open during the pass: the row holds no count.
+OUTCOME_ERASURE = "erasure"
+# The namespace's mode was set to `off` during the pass.
+OUTCOME_MODE_CHANGED = "mode_changed"
+# The pass never closed its row; a later tick closed it.
+OUTCOME_ABANDONED = "abandoned"
+# A read of the pass failed.
+OUTCOME_ERROR = "error"
+
+# The bounds of a pass, the same for every namespace.
+# not a setting: the lease, the abandon rule and the tick's bound are derived from it
+PASS_SECONDS = 120
+# not a setting: twice PASS_SECONDS, so a pass that still holds its lease is never closed
+PASS_ABANDONED_SECONDS = 240
+# not a setting: the supervisor cuts a tick at 900 s, which leaves the last pass its 120 s
+TICK_START_SECONDS = 720
+# not a setting: `curator.status` lists this many findings a section by default
+PASS_SECTION_LIMIT = 20
+# The most characters a pass row's metadata holds. The run ledger replaces a metadata
+# over 8,000 characters with a marker, so a pass never writes one near it.
+# not a setting: bounds what a row stores, checked by a test at the largest pass
+PASS_METADATA_MAX = 6000

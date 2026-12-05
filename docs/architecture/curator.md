@@ -1,6 +1,6 @@
 # Curator status
 
-`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with, and [the namespace's mode](#the-namespaces-mode), which records whether a scheduled pass may read a namespace.
+`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with, [the namespace's mode](#the-namespaces-mode), which records whether a scheduled pass may read a namespace, and [the scheduled pass](#the-scheduled-pass), which counts the same findings on a schedule and records that it looked.
 
 The answer is computed on every call from rows Loom already holds. The operation stores nothing, calls no model and changes no fact: each finding names the write that applies it, for a person to run under their own name.
 
@@ -179,7 +179,7 @@ A namespace's registry row holds `curator_mode`: whether a scheduled curator pas
 | `off`      | No pass reads the namespace. A row that never set a mode stores an empty string, which reads as `off`.     |
 | `findings` | A pass may compute what `curator.status` reports for the namespace. It calls no model and changes no fact. |
 
-The mode records the choice and runs nothing. A pass also needs the deployment's own switch, which only the operator sets, and this build has no scheduled pass: a stored mode is read by `namespace.get` and `namespace.list` and by nothing else.
+The mode is the namespace's side of the choice. A pass also needs the deployment's own switch, `LOOM_CURATOR_ENABLED`, which only the operator sets and which is off by default. With both, [the scheduled pass](#the-scheduled-pass) reads the namespace.
 
 | Surface      | How                                                                                                                           |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -200,6 +200,88 @@ The refusal judges the row the call writes, with no further read. A first row th
 
 `namespace.register` writes the whole row, so of two admins who save at the same moment one change is kept. During a rolling upgrade a register served by the previous build returns the mode to `off` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 80).
 
+## The scheduled pass
+
+The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It calls no model, changes no fact and stores no finding: the report is still computed when someone asks for it.
+
+The worker is off until the operator sets `LOOM_CURATOR_ENABLED`. A stored mode this build does not know, which a later build wrote, runs the same pass as `findings`.
+
+### A tick
+
+The worker ticks every 300 s. A tick:
+
+1. Does nothing until every live replica has the migration that adds the mode ([rolling upgrades](rolling-upgrades.md#the-rules), rule 83).
+2. Reads the namespaces that are active, of kind `memory` and hold a mode other than `off`, in one statement. A deployment where none does stops here.
+3. Reads the newest pass of each from the run ledger. A namespace is due when it has no pass, when its newest pass started more than the cadence ago, or when that pass is [abandoned](#an-abandoned-pass).
+4. Runs the due namespaces one after another, the longest without a pass first. A namespace with no pass in the last two cadences sorts with those that never had one.
+
+What is due is read from the ledger, so a restarted worker and a second replica need no state of their own.
+
+### A pass
+
+For each due namespace the tick:
+
+1. Reads the namespace's classification. A namespace whose classification cannot be read is skipped, and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. Neither gets a row.
+2. Takes the lease `curator:<org>:<namespace>` for 120 s, renewed while the pass runs. A lease another replica holds skips the namespace.
+3. Reads the mode and the newest pass again under the lease, as of every write that landed. A namespace whose mode changed, or whose newest pass is no longer the one the tick selected it by, is skipped: another replica ran its pass, or an admin turned it off.
+4. Writes one `namespace.restricted_access` audit row when the namespace is restricted, under the actor `worker:curator`, before it counts a section. A row that cannot be written stops the pass.
+5. Writes the pass row as `active`.
+6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
+7. Reads the erasure ledger. An erasure of the namespace that was open during the pass, or a ledger that cannot be read, closes the pass with no count.
+8. Writes the row again as `completed` or `failed`, with the outcome.
+
+| `outcome`      | `status`    | When                                                                                               |
+| -------------- | ----------- | -------------------------------------------------------------------------------------------------- |
+| `ok`           | `completed` | Every section was counted. A namespace with nothing to find has every count at 0.                  |
+| `time_bound`   | `completed` | The pass reached 120 s. The row holds the sections counted until then.                             |
+| `mode_changed` | `completed` | The mode was set to `off` during the pass, which is read before each step. Later steps do not run. |
+| `erasure`      | `completed` | An erasure reached the namespace during the pass. The row holds no count.                          |
+| `error`        | `failed`    | A read failed. The row holds no count, and the worker notes a failed leg.                          |
+| `abandoned`    | `failed`    | The pass never closed its row, and a later tick closed it.                                         |
+
+A pass that ends `error` is the namespace's pass of that cadence: the next one runs a cadence later.
+
+### The pass row
+
+A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
+
+| Column                              | Value                                                                                                                   |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `run_id`                            | `cur-` and the pass's start as ten digits of epoch seconds, so a namespace's passes sort by time.                       |
+| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`.                                                                                               |
+| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                   |
+| `memories_used`, `memories_written` | Empty.                                                                                                                  |
+| `metadata`                          | `mode`, `outcome`, `counts` by section, `unavailable` by section, `duration_ms`. Under 6,000 characters at the largest. |
+| `version`                           | 4 × 10^18 plus the server's nanosecond clock.                                                                           |
+
+`counts` holds one number a section: the pending proposals, the findings a list section holds (at most 20), and 1 for a `primer` over a startup budget. A section that cannot be computed has its code in `unavailable` and no count. The metadata holds no key, no value, no memory id and no question, because `run.get` and `run.list` serve the row to every viewer of the namespace, while the findings themselves need the admin role.
+
+Every read of pass rows is one statement (`pass_rows` in `server/tasks/store/runs.py`): the rows of the namespace whose `run_id` lies between `cur-<lower bound>` and the end of the `cur-` prefix, at a `version` of 4 × 10^18 or more, newest first. A request path writes the nanosecond clock as its version, which is below that floor. A row a caller opened under a pass-shaped id on a build that did not reserve the shape is therefore never read as a pass, however far ahead its id is dated.
+
+### An abandoned pass
+
+A worker that dies in a pass leaves the row `active`, and its lease lapses 120 s after the last renewal. A tick treats a namespace whose newest pass is `active` and started more than 240 s ago as due. Under the namespace's lease, which a live pass would hold, it closes that row as `failed` with the outcome `abandoned` and runs the pass again in the same turn. An `active` pass younger than 240 s is left alone.
+
+A pass the supervisor stops, or one that loses its lease, writes nothing more. Its row is closed the same way.
+
+### Bounds of the pass
+
+| Bound                         | Value                                                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Namespaces a tick selects     | 5,000. A deployment with more notes a failed leg on every tick, and the namespaces past the bound get no pass.          |
+| Pass rows the dueness reads   | Two cadences back, 200 namespaces a statement, 4 rows a namespace. A read that fills is repeated a namespace at a time. |
+| Time a pass has               | 120 s, checked before each step.                                                                                        |
+| Time a tick starts passes for | 720 s. The supervisor cuts a tick at 900 s, which leaves the last pass its 120 s.                                       |
+| Passes at once                | One a namespace, by the lease, and one after another inside a tick.                                                     |
+
+### Limits of the pass
+
+- A count is cut at 20 for a list section: a pass says that a section has findings, and `curator.status` lists them.
+- The counts include a fact that changed between the section's read and the report's citation read, which `curator.status` leaves out of its list.
+- A pass reads with no caller, so its `stale` count includes a link into any repository of the org, where `curator.status` lists only those its caller may read.
+- Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand.
+- Pass rows follow the run ledger's retention.
+
 ## Source entry points
 
 - `server/memory/api/ops_curator.py` (`curator_status`), `server/memory/api/models_curator.py`: the operation and its wire models.
@@ -215,6 +297,13 @@ The refusal judges the row the call writes, with no further read. A first row th
 - `server/identity/app/namespace.py` (`registry_row`, `refuse_curator_mode`): the mode on the registry row and its refusals.
 - `server/knowledge/app/sources.py` (`is_personal_namespace`): the rule for a person's own namespace.
 - `server/memory/domain/curator.py` (`Mode`, `stored_mode`, `CURATOR_MODE_MIGRATION`): the modes, the read of a stored one, and the number of the migration that adds the column.
+- `server/memory/workers/curator.py` (`run_pass`): the tick and the pass.
+- `server/memory/app/curator_status.py` (`count_sections`): what a pass stores of each section.
+- `server/memory/store/curator.py` (`opted_in`, `pass_mode`): the namespaces a pass may read, and one namespace's mode.
+- `server/tasks/app/run.py` (`open_pass`, `close_pass`, `pass_rows`) and `server/tasks/store/runs.py` (`pass_rows`): the pass row and the one statement that reads it.
+- `server/tasks/domain/session_runs.py` (`PASS_VERSION_BASE`, `pass_run_id`): the version floor and the id.
+- `server/memory/domain/curator.py` (`PASS_STEPS`, the `OUTCOME_` codes, `PASS_SECONDS`, `PASS_ABANDONED_SECONDS`, `TICK_START_SECONDS`): the steps, the outcomes and the bounds.
+- `server/identity/app/restricted_access.py` (`note_worker_access`): the audit row of a pass over a restricted namespace.
 
 ## Invariants
 
@@ -224,6 +313,10 @@ The refusal judges the row the call writes, with no further read. A first row th
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.
 - A pin candidate is a served fact: a proposal that was not accepted is never one.
+- A scheduled pass performs no belief-revision verb: it writes its own run row, an audit row for a restricted namespace, and nothing else.
+- A pass reads one namespace, and its row carries the identity `(org, namespace, loom-curator, -, -)`.
+- A pass does not run when the fleet is not at the mode's migration, the classification cannot be read or the lease is held, and it keeps no count when the erasure ledger cannot be read.
+- What is due and who runs it live in ClickHouse: the run ledger and the lease.
 
 ## Related
 

@@ -4052,6 +4052,17 @@ settings:
   # decides. [restart]
   # memory_code_links_mirror_changed_files: 5000
 
+  # --- curator ---
+
+  # The deployment's switch for the curator's scheduled pass, which records what
+  # curator.status counts in each namespace whose curator mode is not `off`. Off, no
+  # namespace's mode runs a pass. [restart]
+  # curator_enabled: false
+
+  # Seconds between two passes of one namespace (at least 3600). The worker checks every
+  # 300 s which namespaces are due. [live]
+  # curator_cadence_seconds: 86400
+
   # --- memory chunks ---
 
   # Max ~800-char verbatim chunks one set_from_messages call writes (512 ≈ 400K chars;
