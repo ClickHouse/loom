@@ -1378,6 +1378,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     rollout, and a rollback leaves nothing behind. `tests/unit/test_memory_apply.py`
     checks N's side, and the mixed-version gate does not check this rule.
 
+89. **The session's reads in `run.reliance`** (no migration): for a run whose row names
+    a session's run in `metadata.session_run` (rule 76), N also lists the receipts under
+    that run stamped while the run was open, in the namespace the call names. N-1 reads
+    the run's own id alone. So an answer N-1 serves lacks the session's reads, a
+    reported key the session read reads `not_recorded` there, and a client that repeats
+    the call sees the items come and go until every replica runs N. N's dashboard words
+    the session's reads from the run's row, so its line shows whichever build answers.
+    The read writes nothing and both builds read the same rows, so a rollback leaves
+    nothing behind ([read receipts](read-receipts.md#rolling-upgrades)). No gate holds
+    the rollout. `tests/unit/test_run_reliance.py` checks N's side, and the
+    mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

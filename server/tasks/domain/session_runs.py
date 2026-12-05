@@ -66,7 +66,8 @@ def session_run_of(metadata: Mapping[str, Any]) -> str:
     reserve the key stores what a client sends there, lets `run.complete` overwrite it,
     and drops the server's on a begin sent again. An op that serves a run's receipts by
     this value must therefore scope them to what its caller may read itself: the value
-    chooses which receipts, never whose. No op serves receipts by it."""
+    chooses which receipts, never whose. `run.reliance` serves receipts by it, inside
+    the namespace its caller named and the run's own window."""
     value = metadata.get(SESSION_RUN)
     return value if isinstance(value, str) and is_session_run_id(value) else ""
 
