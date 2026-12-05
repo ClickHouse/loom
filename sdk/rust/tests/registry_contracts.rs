@@ -13449,6 +13449,21 @@ fn curator_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:stale"
     );
+    assert_eq!(
+        encoded["primer"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:primer"
+    );
+    assert_eq!(
+        encoded["pin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:pin"
+    );
+    assert_eq!(
+        encoded["unpin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:unpin"
+    );
 }
 #[test]
 fn skill_check() {
