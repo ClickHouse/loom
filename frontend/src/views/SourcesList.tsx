@@ -32,7 +32,7 @@ import {
   type PlaceNoun,
   type SyncTone,
 } from "../lib/knowledgeSources";
-import { isOpAbsent } from "../lib/trackerSources";
+import { isOpAbsent } from "../lib/opAbsent";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";

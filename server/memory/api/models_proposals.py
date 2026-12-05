@@ -129,8 +129,9 @@ class MemoryProposalDecision(BaseModel):
     reason: str = ""
     # The same as a word: "" when decided, else `not_found`, `not_proposed`,
     # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
-    # (several pending rows match), `not_independent` (the reviewer proposed it) or
-    # `proposer_unknown`. A client shows a code it does not know by `reason`.
+    # (several pending rows match), `not_independent` (the reviewer proposed it),
+    # `proposer_unknown` or `value_refused` (an earlier deletion refuses the text, which
+    # no decision writes). A client shows a code it does not know by `reason`.
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""
