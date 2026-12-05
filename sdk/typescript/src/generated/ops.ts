@@ -5409,7 +5409,7 @@ export interface KnowledgeSourceWorkerUnlinkInput {
 }
 
 export interface KnowledgeSourceWorkerUnlinkOutput {
-  /** `ok`: the reader holds no link to the source, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source has the n */
+  /** `ok`: none of the links the caller may end is active, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source h */
   status: "ok" | "denied" | "overloaded" | "unavailable";
 }
 

@@ -236,17 +236,19 @@ async def handle_worker_unlink(input: WorkerUnlinkInput) -> WorkerUnlinkOutput:
 
 
 async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> list[str]:
-    """The spellings whose links the caller removes: their own sign-in subject when they
-    are the reader, else, for a collection administrator, every verified spelling of the
-    named reader. A verified email may tie two accounts, so a member's own call never
-    reaches past the subject their link was written under."""
+    """The spellings whose links the caller ends: for a collection administrator, every
+    verified spelling of the named reader; for a member naming themselves, only their own
+    sign-in subject, since one verified email may tie two accounts."""
     subject = await require_worker_member(auth, input.org, input.namespace)
     if input.reader is None:
         return [subject]
     spellings = await aliases.verified_spellings(input.org, input.reader)
-    if readers.ascii_lower(subject) in {readers.ascii_lower(s) for s in spellings}:
-        return [subject]
-    await require_worker_setup_admin(auth, input.org, input.namespace)
+    try:
+        await require_worker_setup_admin(auth, input.org, input.namespace)
+    except WorkerSetupRefused:
+        if readers.ascii_lower(subject) in {readers.ascii_lower(s) for s in spellings}:
+            return [subject]
+        raise
     return sorted(spellings)
 
 

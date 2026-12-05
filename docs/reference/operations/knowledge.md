@@ -1186,7 +1186,7 @@ Unlink a reader's worker account from a worker source: the caller's own link, or
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: the reader holds no link to the source, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source has the name; `overloaded`: another write to the link landed first, so retry… |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: none of the links the caller may end is active, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source has the name; `overloaded`: another write to the link landed first, so retry… |
 
 ## `knowledge.suites.get`
 

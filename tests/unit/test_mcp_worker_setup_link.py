@@ -195,14 +195,15 @@ class _Team:
         monkeypatch.setattr(m.aliases, "verified_spellings", self._spellings)
 
     async def _spellings(self, org: str, subject: str) -> list[str]:
-        """As `aliases.verified_spellings`: the spelling given first, then the others
-        the directory ties to it, matched whatever the case."""
+        """As `aliases.verified_spellings`: the spelling given first, then the others of
+        every account row holding it, matched whatever the ASCII case, one hop only."""
         assert org == "org"
         self.events.append("spellings")
-        for person in self.people:
-            if ascii_lower(subject) in {ascii_lower(spelling) for spelling in person}:
-                return [subject, *(s for s in person if ascii_lower(s) != ascii_lower(subject))]
-        return [subject]
+        out = [subject]
+        for row in self.people:
+            if ascii_lower(subject) in {ascii_lower(spelling) for spelling in row}:
+                out += [s for s in row if ascii_lower(s) not in {ascii_lower(o) for o in out}]
+        return out
 
     async def _member(self, auth, org, namespace) -> str:
         assert auth is self.auth and (org, namespace) == ("org", "team")
@@ -555,9 +556,8 @@ async def test_an_administrator_unlinks_a_reader_named_by_a_verified_alias(team)
     # A reader naming themselves by an alias needs no administrator.
     team.subject, team.auth, team.admin = "bob", _auth(), False
     assert (await team.link()).status == "ok"
-    team.events.clear()
     assert (await team.unlink(reader="bob@example.test")).status == "ok"
-    assert not team.link_of().active and "admin" not in team.events
+    assert not team.link_of().active
 
 
 def _erin_linked(team: _Team, subject: str = "erin@corp.example") -> None:
@@ -611,7 +611,7 @@ async def test_a_member_naming_another_reader_by_an_unrelated_spelling_needs_an_
 @pytest.mark.parametrize("named", [None, "shared@example.test"], ids=["self", "shared-email"])
 async def test_a_member_never_unlinks_another_account_sharing_a_verified_email(team, named) -> None:
     # Carol and Dave both carry one verified email, so the directory ties them.
-    team.people.append(["carol", "shared@example.test", "dave"])
+    team.people += [["carol", "shared@example.test"], ["dave", "shared@example.test"]]
     for reader in ("Carol", "dave"):
         team.links.rows[("org", "team", _SOURCE, reader)] = (
             readers.Link(1, _BOB_CONNECTION, 5, 41, True),
@@ -622,7 +622,22 @@ async def test_a_member_never_unlinks_another_account_sharing_a_verified_email(t
     # Only the link under Carol's own subject, in any ASCII case, ends.
     assert not team.link_of("Carol").active
     assert team.link_of("dave").active
-    assert "admin" not in team.events and team.links.writes == ["revoke"]
+    assert team.links.writes == ["revoke"]
+
+
+@pytest.mark.asyncio
+async def test_an_administrator_sharing_a_verified_email_unlinks_everyone_it_names(
+    team,
+) -> None:
+    team.people += [["carol", "shared@example.test"], ["dave", "shared@example.test"]]
+    for reader in ("carol", "dave"):
+        team.links.rows[("org", "team", _SOURCE, reader)] = (
+            readers.Link(1, _BOB_CONNECTION, 5, 41, True),
+            None,
+        )
+    team.subject, team.auth, team.admin = "carol", _auth("carol", Role.ADMIN), True
+    assert (await team.unlink(reader="shared@example.test")).status == "ok"
+    assert not team.link_of("carol").active and not team.link_of("dave").active
 
 
 @pytest.mark.asyncio
@@ -729,4 +744,4 @@ async def test_a_reader_naming_themselves_in_another_case_needs_no_administrator
     await team.link()
     team.events.clear()
     assert (await team.unlink(reader="BOB")).status == "ok"
-    assert not team.link_of().active and "admin" not in team.events
+    assert not team.link_of().active

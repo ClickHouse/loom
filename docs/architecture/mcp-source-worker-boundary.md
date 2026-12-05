@@ -443,16 +443,16 @@ ends a link. A member unlinks their own, the link under their sign-in subject; a
 administrator unlinks any reader's by naming any verified spelling of them, ASCII letters in
 any case, which ends that reader's team reads without changing the approval, whose every
 write moves its generation and so ends every registration on the profile. Loom reads every
-spelling the directory verifies for the named reader. A caller among them is that reader and
-ends only the link under their own subject, since one verified email may tie two accounts;
-anyone else needs the administrator role. The caller check runs again after the source read.
-In an authority transaction as above, Loom finds the source's active links whose subject is
-one of the spellings to end, folding ASCII letters only as the directory does, and writes
-each inactive, comparing its generation; a link that changed meanwhile answers `overloaded`,
-which may be retried. It answers `ok` once none of those links is active, whether or not
-this call removed it, even while team reads are off, and `denied` for a caller who may not
-unlink that reader, a name no worker source holds, or an erasure that may still reach the
-collection.
+spelling the directory verifies for the named reader, and an administrator ends the links
+under every one. A member among them is that reader and ends only the link under their own
+subject, since one verified email may tie two accounts; any other member is refused. The
+caller check runs again after the source read. In an authority transaction as above, Loom
+finds the source's active links whose subject is one of the spellings to end, folding ASCII
+letters only as the directory does, and writes each inactive, comparing its generation; a
+link that changed meanwhile answers `overloaded`, which may be retried. It answers `ok` once
+none of those links is active, whether or not this call removed it, even while team reads
+are off, and `denied` for a caller who may not unlink that reader, a name no worker source
+holds, or an erasure that may still reach the collection.
 
 A team reader's reads stop at the next check when any of these happens: the reader unlinks
 or is unlinked, loses the viewer role, is deactivated, or has a token revoked; the operator
