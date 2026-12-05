@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ratelimit
+from server.core import ratelimit, shielded
 from server.core.errors import LoomServerError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -467,6 +467,53 @@ def test_a_claim_that_fails_or_is_cancelled_keeps_no_lease(
     assert _claim().status == "claimed"
 
 
+def test_a_claim_cancelled_while_it_gives_a_lease_back_keeps_no_lease(world: _World) -> None:
+    """Fails when a claim that won the lease of a source no longer due, and was
+    cancelled during the release, leaves the lease row: nobody was told the claim, and
+    no turn would start on the source for the turn's whole bound."""
+    world.assign()
+    _done(_claim().claim)
+    read_states, release_turn = world.read_states, world.release_turn
+    reads: list[list[str]] = []
+
+    async def read_before_the_turn_ended(
+        org: str, namespace: str, names: list[str]
+    ) -> dict[str, Any]:
+        """The claim's first read predates the last commit of the turn before; the read
+        under the lease shows it."""
+        reads.append(names)
+        return {} if len(reads) == 1 else await read_states(org, namespace, names)
+
+    async def cancelled_in_the_release() -> None:
+        started, landed = asyncio.Event(), asyncio.Event()
+
+        async def held_open(lease_name: str, holder: str) -> None:
+            started.set()
+            await landed.wait()
+            await release_turn(lease_name, holder)
+
+        world.release_turn = held_open  # type: ignore[method-assign]
+        with acting_as(_worker()):
+            call = asyncio.ensure_future(
+                turns.handle_knowledge_source_worker_claim(
+                    KnowledgeSourceWorkerClaimInput(
+                        org=ORG, readers=["pages"], profile_digests=[DIGEST]
+                    )
+                )
+            )
+        await started.wait()
+        assert world.leases
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        landed.set()
+        assert await shielded.drain() == []
+
+    world.read_states = read_before_the_turn_ended  # type: ignore[method-assign]
+    asyncio.run(cancelled_in_the_release())
+    assert world.leases == {} and len(reads) == 2
+
+
 def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
     world: _World, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -876,6 +923,20 @@ def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     assert sum(limiter.check(HOME, "knowledge.add").allowed for _ in range(12)) == 10
 
 
+def _tokens(limiter: Limiter) -> dict[tuple[str, ...], float]:
+    """The tokens every bucket of `limiter` holds, by its tier and key."""
+    tiers = {
+        "namespace": limiter._ns_buckets,
+        "org": limiter._org_buckets,
+        "actor": limiter._actor_buckets,
+    }
+    return {
+        (tier, *key): bucket.tokens
+        for tier, buckets in tiers.items()
+        for key, bucket in buckets.items()
+    }
+
+
 def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a worker's polls are served without drawing the `source.worker.poll`
     buckets: a claim names no namespace, so the transport's gate draws none for it."""
@@ -921,9 +982,11 @@ def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.Mon
     # The namespace's bucket is the caller's home, and no other class was drawn.
     assert not limiter.check(HOME, "knowledge.source.worker.claim", org=ORG).allowed
     assert sum(limiter.check(HOME, "knowledge.add", org=ORG).allowed for _ in range(12)) == 10
-    # A caller that is no worker subject reads nothing and draws nothing.
+    # A caller that is no worker subject reads nothing and draws nothing: no bucket is
+    # made for it, and each one holds the tokens it held.
+    held = _tokens(limiter)
     assert _claim(principal("writer", subject="wes", namespaces=(HOME,))).status == "none"
-    assert len(world.reads) == 20
+    assert len(world.reads) == 20 and _tokens(limiter) == held
     # The bucket refills at two polls a second.
     world.tick(1)
     assert [_claim().status, _claim().status] == ["none", "none"]

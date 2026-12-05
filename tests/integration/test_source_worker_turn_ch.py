@@ -28,10 +28,13 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Respons
     )
 
 
-def _assigned(base: str, mint_test_token: Any, ch_client: Any, label: str) -> tuple[str, str]:
+def _assigned(
+    base: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, label: str
+) -> tuple[str, str]:
     """A fresh org whose agent `scout` has its home and one source assigned to it: the
-    org and the worker subject's token."""
-    org = unique_org(label)
+    org and the worker subject's token. The org is named to `worker_source_org`, which
+    removes the assignment's registry row when the test ends."""
+    org = worker_source_org(unique_org(label))
     ch_client.insert(
         "loom.namespaces",
         [[org, HOME, WORKER, ["machine:fleet"]]],
@@ -72,11 +75,13 @@ def _shown(base: str, token: str, org: str) -> dict[str, Any]:
 
 
 def test_claim_commit_and_list_agree(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when the status a commit wrote is not the one `knowledge.source.list` shows
     a viewer, a commit lands without its claim, or a request does not start a turn."""
-    org, worker = _assigned(control_plane_url, mint_test_token, ch_client, "worker-turn")
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-turn"
+    )
     viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     at = {"org": org, "namespace": HOME, "name": "notes"}
     assert _shown(control_plane_url, viewer, org)["status"] == ""
@@ -179,11 +184,13 @@ def test_claim_commit_and_list_agree(
 
 
 def test_two_concurrent_claims_give_one_turn(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when claims of one source that race on the real lease table both answer a
     turn."""
-    org, worker = _assigned(control_plane_url, mint_test_token, ch_client, "worker-race")
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-race"
+    )
 
     def claim(_: int) -> dict[str, Any]:
         answer = _post(
@@ -208,12 +215,14 @@ def test_two_concurrent_claims_give_one_turn(
 
 
 def test_a_claim_by_another_subject_answers_as_missing(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when another subject of the org, the same subject string in another org, or
     a writer of the namespace who is not the worker subject gets another answer than a
     subject with no source does."""
-    org, worker = _assigned(control_plane_url, mint_test_token, ch_client, "worker-stranger")
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-stranger"
+    )
     other_org = unique_org("worker-elsewhere")
     op = "knowledge.source.worker.claim"
     unknown = _post(
@@ -248,7 +257,7 @@ def test_a_claim_by_another_subject_answers_as_missing(
 
 @pytest.mark.asyncio
 async def test_a_claim_reads_only_the_callers_home(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when a claim's read of the registry or of the sync states is not bounded to
     the caller's own `(org, namespace)` key range."""
@@ -260,7 +269,9 @@ async def test_a_claim_reads_only_the_callers_home(
     from server.knowledge.app import source_worker_turns as turns
     from server.operations.base import Role
 
-    org, _worker = _assigned(control_plane_url, mint_test_token, ch_client, "worker-reads")
+    org, _worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-reads"
+    )
     tag = f"worker-claim-{uuid.uuid4().hex}"
     auth = AuthInfo(
         subject=WORKER, org=org, namespaces=(HOME,), roles=(Role.WRITER,), is_service_account=True

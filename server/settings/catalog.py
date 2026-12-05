@@ -6707,7 +6707,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
-    # The caller's rows and states in two reads, then a lease attempt per due source.
+    # The caller's rows and states in two reads; then, for each due source until one
+    # starts a turn, the retirement read, a lease attempt, the state read under the
+    # lease, and a release when that read shows the source is no longer due.
     "knowledge.source.worker.claim": 800,
     # Up to 5 s once for the namespace's lease, three reads, one insert and a release.
     "knowledge.source.worker.commit": 1000,

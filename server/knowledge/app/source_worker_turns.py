@@ -35,7 +35,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import ClaimLostError, ValidationError
 from server.core.ratelimit import admit_route
-from server.core.shielded import finish_cleanup
+from server.core.shielded import finish_cleanup, shielded
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerAttention,
     KnowledgeSourceWorkerClaimInput,
@@ -204,7 +204,11 @@ async def handle_knowledge_source_worker_claim(
         )
         if claimable(fresh):
             return _claimed(fresh, claim, now)
-        await _release(lease_name, _holder(claim))
+        # No longer due, and nobody was told this claim: a request cancelled here still
+        # gives the lease back.
+        await shielded(
+            _release(lease_name, _holder(claim)), name="knowledge.source.worker.claim.release"
+        )
     retry = idle
     if next_due is not None:
         retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
