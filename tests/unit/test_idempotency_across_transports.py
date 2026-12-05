@@ -145,6 +145,53 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 BODY = {"org": "o", "namespace": "n", "agent": "a", "text": "hi"}
 
 
+@pytest.mark.parametrize("first_transport", ["http", "mcp"])
+@pytest.mark.parametrize("retry_transport", ["http", "mcp"])
+def test_replay_feedback_belongs_to_receiving_request(
+    env, monkeypatch, first_transport, retry_transport
+):
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    class Output(BaseModel):
+        calls: int
+        ignored_args: list[str]
+
+    async def handler(inp):
+        env["ran"].append(inp.text)
+        return Output(calls=len(env["ran"]), ignored_args=["handler_field"])
+
+    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], output_model=Output, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    env["http"] = TestClient(app)
+
+    def call(transport, extra):
+        body = {**BODY, **extra, "explain": True}
+        if transport == "http":
+            response = _http(env, body, "feedback")
+            assert response.status_code == 200, response.text
+            assert response.headers["X-Loom-Ignored-Args"] == (
+                "handler_field" + ("," + next(iter(extra)) if extra else "")
+            )
+            return response.json()
+        response = _mcp(env, body, "feedback")
+        assert response["isError"] is False
+        return response["structuredContent"]
+
+    first = call(first_transport, {"zzzz": 1})
+    assert first["ignored_args"] == ["handler_field", "zzzz"]
+    replay = call(retry_transport, {"qqqq": 2})
+    assert replay["ignored_args"] == ["handler_field", "qqqq"]
+    clean = call(retry_transport, {})
+    assert clean["ignored_args"] == ["handler_field"]
+    assert clean["calls"] == replay["calls"] == first["calls"] == 1
+    assert env["ran"] == [BODY["text"]]
+
+
 class _BigOut(BaseModel):
     calls: int
     version: int

@@ -687,7 +687,7 @@ export function MemoryInspector({
     if (!ok) return;
     try {
       // A definition's promotion names the text it approves: the one shown.
-      const approved = detail.memory_type === "definition" ? detail.content_sha256 : undefined;
+      const approved = detail.memory_type === "definition" ? detail.canonical_content_sha256 : undefined;
       const r = await shareMemory(rowIdentity(identity, detail), memoryKey, approved);
       toast(`Shared as ${r.shared_memory_key}`, "ok");
       onChanged();

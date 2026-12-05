@@ -1574,10 +1574,10 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         source_class=getattr(row, "source_class", "") or "",
         **_lock.lock_state(row),
         verified_at=getattr(row, "verified_at", None),
-        # From the stored hash, also when the answer omits it.
+        # Bind the attestation to the whole value, also when the answer omits it.
         verification=_trust.verification_state(
             getattr(row, "verified_by", ""),
             getattr(row, "verified_sha256", ""),
-            _trust.row_content_sha256(row),
+            served_content_sha256(row.value),
         ),
     )

@@ -696,7 +696,17 @@ describe("MemoryInspector lifecycle actions", () => {
 
   it("shares a definition with the hash of the text it shows", async () => {
     const shared = { agent: "-", user_id: "-", session_id: "-" };
-    await open("admin", { ...LIVE, ...shared, memory_type: "definition", content_sha256: "abc123" }, "definition/arr");
+    await open(
+      "admin",
+      {
+        ...LIVE,
+        ...shared,
+        memory_type: "definition",
+        content_sha256: "projected",
+        canonical_content_sha256: "abc123",
+      },
+      "definition/arr",
+    );
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent" }));
     await waitFor(() =>
       expect(lc.shareMemory).toHaveBeenCalledWith(

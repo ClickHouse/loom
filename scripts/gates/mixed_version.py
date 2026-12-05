@@ -463,6 +463,7 @@ class Scenario:
         ids = self.memories_read_across()
         self.absence_precondition_across()
         self.content_precondition_across()
+        self.full_attestation_reads()
         self.definition_read_token()
         self.proposal_review_across()
         self.shared_embedding_repair()
@@ -634,7 +635,23 @@ class Scenario:
                 "clear_expiry": True,
             }
             self.call("N", "memory.set", body)
-            got = self.call(reader, "memory.get", {**self.ident, "agent": "-", "memory_key": key})
+            identity = {**self.ident, "agent": "-", "memory_key": key}
+            got = self.call(reader, "memory.get", identity)
+            # Approval names the complete value reviewed in history, including members
+            # the native JSON projection omits.
+            history = self.call(reader, "memory.history", {**identity, "limit": 1})["rows"][0]
+            self.check(history["value"] == value, f"{reader} reviews the complete definition")
+            if got["content_sha256"] != history["content_sha256"]:
+                refused = httpx.post(
+                    f"{self.new.url}/v1/memory.promote",
+                    json={**identity, "approved_sha256": got["content_sha256"]},
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    timeout=60,
+                )
+                self.check(
+                    refused.status_code == 409,
+                    f"N refuses {reader}'s projected definition approval",
+                )
             self.call(
                 "N",
                 "memory.promote",
@@ -642,7 +659,7 @@ class Scenario:
                     **self.ident,
                     "agent": "-",
                     "memory_key": key,
-                    "approved_sha256": got["content_sha256"],
+                    "approved_sha256": history["content_sha256"],
                 },
             )
             copied = sql(
@@ -654,8 +671,61 @@ class Scenario:
                 {"org": self.org, "ns": self.ident["namespace"], "key": key},
             )
             self.check(
-                json.loads(copied) == value, f"N promotes full JSON with {reader}'s read token"
+                json.loads(copied) == value, f"N promotes the full definition reviewed on {reader}"
             )
+
+    def full_attestation_reads(self) -> None:
+        from server.core.hashing import served_content_sha256
+
+        value = {"keep": 1, "omitted": None, "nested": {}}
+        identity = {**self.ident, "memory_key": "attestation/full"}
+        wrote = self.call(
+            "N", "memory.set", {**identity, "value": value, "memory_type": "semantic"}
+        )
+        old = self.call("N-1", "memory.get", identity)
+        attested = self.call(
+            "N-1",
+            "memory.verify",
+            {**identity, "if_match_sha256": old["content_sha256"]},
+        )
+        # The native-projection build can also rewrite the raw column through its
+        # value alias. Keep the full bytes to exercise the attestation-only state.
+        sql(
+            self.ch_port,
+            "ALTER TABLE loom.memory UPDATE value = {value:String} "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}",
+            {
+                "value": json.dumps(value),
+                "org": self.org,
+                "ns": self.ident["namespace"],
+                "mid": wrote["memory_id"],
+            },
+            {"mutations_sync": 2},
+        )
+        full = served_content_sha256(value)
+        expected = "process" if attested["content_sha256"] == full else "stale"
+        point = self.call("N", "memory.get", identity)
+        by_id = self.call(
+            "N", "memory.get_by_id", {"org": self.org, "memory_id": wrote["memory_id"]}
+        )
+        bulk = self.call(
+            "N", "memory.bulk_get", {**self.ident, "memory_keys": [identity["memory_key"]]}
+        )["results"][identity["memory_key"]]
+        for name, output in (("point", point), ("by-ID", by_id), ("bulk", bulk)):
+            self.check(
+                output["value"] == value
+                and output["canonical_content_sha256"] == full
+                and output["verification"] == expected,
+                f"N's {name} read binds the preceding attestation to the complete value",
+            )
+        verified = self.call("N", "memory.verify", {**identity, "if_match_sha256": full})
+        again = self.call("N", "memory.verify", {**identity, "if_match_sha256": full})
+        self.check(
+            verified["verification"] == "process"
+            and not again["changed"]
+            and self.call("N", "memory.get", identity)["verification"] == "process",
+            "a full attestation remains confirmed after same-actor verification",
+        )
 
     def proposal_review_across(self) -> None:
         for reader in self.builds:

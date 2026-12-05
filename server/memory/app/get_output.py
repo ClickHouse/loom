@@ -65,7 +65,7 @@ def row_output(
         **_lock.lock_state(row),
         verified_at=row.verified_at,
         verification=_trust.verification_state(
-            row.verified_by, row.verified_sha256, _trust.row_content_sha256(row)
+            row.verified_by, row.verified_sha256, served_content_sha256(row.value)
         ),
         **extra,
     )

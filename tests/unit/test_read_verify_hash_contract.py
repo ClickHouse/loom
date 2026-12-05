@@ -95,6 +95,34 @@ async def read_snapshot(reads, source):
     return await reads.sdk.get_by_id(MID)
 
 
+@pytest.mark.parametrize("source", ["get", "get_by_id", "bulk"])
+@pytest.mark.parametrize("attestation", ["full", "projected"])
+@pytest.mark.parametrize("actor", ["human:reader", "process:validator"])
+async def test_read_attestation_binds_full_value_not_stored_projection(
+    reads, source, attestation, actor
+):
+    from server.memory.api.models_bulk import MemoryBulkGetInput
+
+    full = served_content_sha256(reads.row.value)
+    projected = served_content_sha256({"keep": 1})
+    reads.row = reads.row.model_copy(
+        update={
+            "content_sha256": projected,
+            "verified_by": actor,
+            "verified_sha256": full if attestation == "full" else projected,
+        }
+    )
+    if source == "bulk":
+        result = await query.handle_memory_bulk_get(
+            MemoryBulkGetInput(**IDENTITY, memory_keys=["k"])
+        )
+        detail = result.model_dump()["results"]["k"]
+    else:
+        detail = await read_snapshot(reads, source)
+    assert detail["value"] == reads.row.value
+    assert detail["verification"] == (actor.split(":")[0] if attestation == "full" else "stale")
+
+
 @pytest.mark.parametrize("source", ["get", "get_by_id"])
 @pytest.mark.parametrize("omitted", [None, {}])
 @pytest.mark.parametrize("stored", ["0", "projected"])

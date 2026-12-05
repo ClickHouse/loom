@@ -759,7 +759,8 @@ async def _finish_success(
         },
     )
 
-    response_body = arg_response_body(op, raw_body, result)  # + ignored_args
+    cache_body = arg_response_body(op, {}, result)
+    response_body = arg_response_body(op, raw_body, cache_body)
 
     # The budget-violation, audit and replay rows, in one concurrent round.
     await post_handler_rows(
@@ -773,7 +774,7 @@ async def _finish_success(
         input_obj=payload,
         elapsed_ms=elapsed_ms,
         response_body=response_body,
-        cache_body=response_body,
+        cache_body=cache_body,
         idem=idem,
         replay_headers={"X-Schema-Version": SCHEMA_VERSION},
     )
@@ -859,6 +860,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         _stamp_admitted_tenant(op, call)
         replay = await _idempotency_gate(op, request, response, call, target, payload)
         if replay.hit is not None:
+            ignored = arg_header_value(op, raw_body, replay.hit.body)
+            if ignored:
+                response.headers["X-Loom-Ignored-Args"] = ignored
             return arg_response_body(op, raw_body, replay.hit.body)
 
         await _grant_capture_level(op, call)

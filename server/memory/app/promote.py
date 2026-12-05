@@ -38,7 +38,6 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitivity_level import decoded_text, detect_level
-from server.memory.app.write import served_sha256
 from server.memory.domain.definition_check import liveness_lapse, sensitivity_lapse
 from server.memory.domain.definitions import (
     DEFINITION_KEY_PREFIX,
@@ -270,8 +269,8 @@ async def _approved_definition_names(
         raise DefinitionPromotionRefusedError(f"the definition's row is not live ({not_live})")
     if not approved_sha256:
         raise ValidationError("a definition promotion names the hash it approves (approved_sha256)")
-    current = served_sha256(src)
-    if approved_sha256 not in (current, served_content_sha256(src.value)):
+    current = served_content_sha256(src.value)
+    if approved_sha256 != current:
         raise PreconditionFailedError(
             "the definition's text changed since it was approved", current_sha256=current
         )

@@ -42,7 +42,7 @@ class MemoryPromoteInput(BaseModel):
     # `ignored_args`), written to loom.shared.promoted_from_candidate_id so memory.lineage
     # resolves via an FK-style lookup. NULL for a direct caller.
     promoted_from_candidate_id: str | None = None
-    # For a definition, the content hash it approves (the row's `content_sha256` as
+    # For a definition, the full content hash it approves (`canonical_content_sha256` as
     # memory.get serves it), required and checked; for any other row it is ignored and
     # named in `ignored_args`.
     approved_sha256: str | None = None

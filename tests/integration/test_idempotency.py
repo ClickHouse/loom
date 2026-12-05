@@ -89,6 +89,55 @@ async def test_same_key_same_body_replays(control_plane_url: str) -> None:
     assert r2.json()["version"] == v1, "replay must return the same version"
 
 
+@pytest.mark.parametrize("first_transport", ["http", "mcp"])
+@pytest.mark.parametrize("retry_transport", ["http", "mcp"])
+async def test_replay_argument_feedback_uses_current_request(
+    control_plane_url, mint_test_token, first_transport, retry_transport
+):
+    from tests.integration._resources import unique_org
+    from tests.integration.test_mcp_payload_preservation import _tool
+
+    org, ns = unique_org("idem-feedback"), f"feedback-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    key = uuid.uuid4().hex
+    body = {
+        "org": org,
+        "namespace": ns,
+        "agent": "writer",
+        "memory_key": "object",
+        "value": {"keep": 1, "omitted": None},
+        "memory_type": "semantic",
+    }
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, timeout=30, headers={"Authorization": f"Bearer {token}"}
+    ) as client:
+
+        async def call(transport, extra):
+            if transport == "mcp":
+                result = await _tool(
+                    client, "loom_memory_set", {**body, **extra, "_idempotency_key": key}
+                )
+                return result["structuredContent"], result.get("_meta", {}).get("idempotentReplay")
+            response = await client.post(
+                "/v1/memory.set", json={**body, **extra}, headers={"Idempotency-Key": key}
+            )
+            assert response.status_code == 200, response.text
+            if extra:
+                assert response.headers["X-Loom-Ignored-Args"] == next(iter(extra))
+            return response.json(), response.headers.get("X-Idempotent-Replay") == "true"
+
+        first, _ = await call(first_transport, {"zzzz": 1})
+        assert first["ignored_args"] == ["zzzz"]
+        retry, replay = await call(retry_transport, {"qqqq": 2})
+        assert replay
+        assert retry["ignored_args"] == ["qqqq"]
+        assert int(retry["version"]) == int(first["version"])
+        clean, replay = await call(retry_transport, {})
+        assert replay
+        assert not clean.get("ignored_args")
+        assert int(clean["version"]) == int(first["version"])
+
+
 @pytest.mark.asyncio
 async def test_same_key_different_body_returns_409(control_plane_url: str) -> None:
     """Reuse of an idempotency key with different body is a contract violation."""

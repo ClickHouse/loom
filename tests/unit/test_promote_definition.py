@@ -152,19 +152,24 @@ def _input(**over: Any) -> MemoryPromoteInput:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("full_token", [False, True])
-async def test_definition_approval_accepts_the_read_token_and_keeps_full_value(
-    store: dict[str, Any], full_token: bool
-) -> None:
+async def test_definition_approval_binds_full_value(store: dict[str, Any]) -> None:
     value = {**VALUE, "clear": None, "nested": {}}
     store["row"] = _row(value=value, value_json=json.dumps(VALUE))
-    token = served_content_sha256(value if full_token else VALUE)
+    token = served_content_sha256(value)
     await promote.handle_memory_promote(_input(approved_sha256=token))
     assert json.loads(store["written"][0]["value"]) == value
-    projected = {**VALUE, "body": "Changed."}
-    changed = _row(value={**value, "body": "Changed."}, value_json=json.dumps(projected))
+    changed = _row(value={**value, "clear": {}}, value_json=json.dumps(VALUE))
     with pytest.raises(PreconditionFailedError):
         await promote._approved_definition_names(changed, KEY, token)
+
+
+async def test_definition_projection_cannot_approve_omitted_content(store: dict[str, Any]) -> None:
+    value = {**VALUE, "clear": None}
+    store["row"] = _row(value=value, value_json=json.dumps(VALUE))
+    with pytest.raises(PreconditionFailedError) as refused:
+        await promote.handle_memory_promote(_input(approved_sha256=served_content_sha256(VALUE)))
+    assert refused.value.extra["current_sha256"] == served_content_sha256(value)
+    assert store["written"] == []
 
 
 async def _refusal(store: dict[str, Any], **over: Any) -> str:
