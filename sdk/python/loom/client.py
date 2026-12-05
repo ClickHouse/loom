@@ -3296,6 +3296,12 @@ class SkillOps:
         """`skill.list`."""
         return cast("_ops.SkillListOutput", await self._agent.call("skill.list", body, **options))
 
+    async def save(
+        self, body: _ops.SkillSaveBody | None = None, /, **options: Any
+    ) -> _ops.SkillSaveOutput:
+        """`skill.save`."""
+        return cast("_ops.SkillSaveOutput", await self._agent.call("skill.save", body, **options))
+
 
 class TaskOps:
     """The `task.*` operations."""

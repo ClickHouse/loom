@@ -1297,6 +1297,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     retention. `tests/unit/test_curator_worker.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
+84. **A namespace's skills** (`loom.skills`, migration `128_skills.sql`): N-1 serves no
+    `skill.save`, lists and reads no team skill, ignores the `namespace_scope`, `state`,
+    `open_draft_only`, `revision` and `history` fields of `skill.list` and `skill.get`
+    (rule 12), and a namespace erasure it runs has no step for `loom.skills`. So
+    `skill.save` answers 503 `OVERLOADED` with `retry_after_s: 30` until a fresh,
+    nonempty fleet view shows every live replica at migration 128 or later, processes
+    outside the deployment on the same ClickHouse included (`machines.fleet_at`): no
+    skill is written while an N-1 replica could erase its namespace. `loom skill save`
+    asks `ops.capabilities` first and exits 2 on a replica without the op. A rollback to
+    N-1 after skills exist leaves them in place and unread, and a namespace erasure N-1
+    runs then leaves them too; run that erasure again once N serves alone.
+    `tests/unit/test_skill_save_refusals.py` checks the refusal and
+    `tests/unit/test_skills_migration_constant.py` the number; the mixed-version gate
+    does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

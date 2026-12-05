@@ -286,5 +286,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
         "skill.get": "Experimental skills library; the dashboard has no Skills page yet",
         "skill.list": "Experimental skills library; the dashboard has no Skills page yet",
+        "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
     },
 )
