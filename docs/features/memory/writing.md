@@ -545,6 +545,13 @@ a `code` with its `reason` sentence. A client shows a code it does not know by i
 | `ambiguous`        | Several pending rows of the key match        | `several pending proposals of this key match`                                       |
 | `not_independent`  | The reviewer, or a linked alias, proposed it | `the reviewer proposed it; another administrator accepts it`                        |
 | `proposer_unknown` | The stored proposer is not a valid actor     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again` |
+| `value_refused`    | An earlier deletion refuses the row's text   | `the value is refused by an earlier deletion; delete the proposal`                  |
+
+A decision never writes text an earlier deletion refuses: neither an acceptance nor a
+rejection. The key of such a proposal answers `value_refused` and stays pending, the
+other keys of the call are decided, and the proposal leaves the list once it is deleted
+(`memory.delete`). When the deletion ledger changes while the call names those rows, the
+call answers 422 with `reason: "forgotten"` and writes no row of the batch.
 
 The same batch sent again answers `not_proposed` for each key it decided and writes
 nothing. When a row of the batch changes between the call's read and its write, the call
