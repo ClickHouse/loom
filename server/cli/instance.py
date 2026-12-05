@@ -81,6 +81,10 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     from server.cli.instance_plan import proposal_yaml
 
     content = carried(bundle)
+    owners = {
+        (r["org"], r["namespace"]): r.get("owner_email") for r in bundle.records("namespaces")
+    }
+    subjects = p.subject_map()
     for d in p.namespaces:
         land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
         account = f" (account, {d.account})" if d.account else ""
@@ -93,6 +97,9 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
             rows = " (its row only: a bundle that selects it brings its content)"
         else:
             rows = ""
+        owner = owners.get((d.source_org, d.source))
+        if d.action == "create" and not d.account and not subjects.get((d.source_org, owner)):
+            rows += " (owned by the import: no owner lands)"
         print(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}{rows}")
     for s in p.subjects:
         to = f" → {s.target}" if s.action in ("map", "claim") else ""

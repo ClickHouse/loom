@@ -150,20 +150,20 @@ def build_plan(
     signs_in: Mapping[str, list[str]],
 ) -> Plan:
     rows = list(bundle.records("namespaces"))
-    subjects: dict[str, dict[str, set[str]]] = {}
+    named: dict[str, dict[str, dict[str, set[str]]]] = {}
 
-    def add(row: Any, subject: Any) -> None:
-        by_ns = subjects.setdefault(str(row["org"]), {})
-        by_ns.setdefault(str(row["namespace"]), set()).add(str(subject))
+    def add(row: Any, kind: str, subject: Any) -> None:
+        by_ns = named.setdefault(str(row["org"]), {}).setdefault(str(row["namespace"]), {})
+        by_ns.setdefault(kind, set()).add(str(subject))
 
     for g in bundle.records("grants"):
-        add(g, g["subject"])
+        add(g, "grant", g["subject"])
     for r in rows:
         if not is_account(r) and r.get("owner_email"):
-            add(r, r["owner_email"])
+            add(r, "owner", r["owner_email"])
     for m in bundle.records("memories"):  # an end user's rows follow their decision
-        if m.get("user_id") not in (None, "", "-"):
-            add(m, f"{USER}{m['user_id']}")
+        if not is_anonymous_user(str(m.get("user_id") or "")):
+            add(m, "user", f"{USER}{m['user_id']}")
     links: dict[str, dict[str, list[str]]] = {}
     for link in bundle.records("sso_links"):
         links.setdefault(str(link["org"]), {}).setdefault(str(link["namespace"]), []).append(
@@ -175,7 +175,7 @@ def build_plan(
         rules=rules,
         namespace_rows=rows,
         selected=bundle.manifest["namespaces"],
-        grant_subjects=subjects,
+        named=named,
         links=links,
         revoked=_revoked(bundle),
         targets=targets,
@@ -288,11 +288,22 @@ def _built(d: NsDecision, row: Any, now: datetime) -> None:
     from server.core.errors import ValidationError
     from server.memory.api.models_bulk import _BulkSetEntry
     from server.memory.app import snapshot_rows as snap
+    from server.memory.domain.sensitive_retention import sensitive_retention
+    from server.settings import settings
 
     if d.action == "merge":
         if not _live(row, now):
             return  # left out
         _BulkSetEntry.model_validate(entry := _bulk_entry(row))
+        # memory.bulk_set takes no expiry action: the target sets its sensitivity's.
+        _, theirs, _ = sensitive_retention(
+            sensitivity=row.sensitivity, expires_at=None, on_expire="", now=now, settings=settings
+        )
+        if (row.on_expire or "tombstone") != (theirs or "tombstone"):
+            raise ValidationError(
+                f"a merge expires it by {theirs or 'tombstone'!r}, not its {row.on_expire!r}: "
+                "land its namespace as a created one"
+            )
         # As memory.bulk_set measures it, which refuses the whole call.
         if (
             entry["char_limit"] is not None
@@ -685,9 +696,9 @@ async def _links(run: _Run) -> None:
 
 
 async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[str]:
-    """Every document source_uri the namespace has held, deleted ones too. Under the
-    Postgres authority, those of `uris` it holds as well: a head committed since its last
-    publication to ClickHouse is there only."""
+    """Which of `uris` the namespace holds or has held, deleted ones too, under the
+    Postgres authority its heads as well: one committed since its last publication to
+    ClickHouse is there only."""
     from server.core import pg
     from server.knowledge.store import pg_documents
 
@@ -695,9 +706,9 @@ async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[
         str(r["v"])
         async for r in stream_rows(
             ch,
-            "SELECT DISTINCT source_uri AS v FROM loom.documents "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            {"org": org, "ns": namespace},
+            "SELECT DISTINCT source_uri AS v FROM loom.documents WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+            {"org": org, "ns": namespace, "uris": uris},
         )
     }
     if pg.enabled():
@@ -759,13 +770,21 @@ async def _memories(run: _Run) -> None:
 
 
 def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
-    """Source head `m` under its target user, parsed; None when the plan dropped its user."""
+    """Source head `m` under its target user, parsed; None when the plan dropped its user.
+    Its verifier and locker name a subject as the plan maps it: one it drops or never
+    planned names no one, so no source subject's act lands as a target subject's."""
     from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 
     user = run.user_id(d.source_org, str(m.get("user_id") or "-"))
     if user is None:
         return None
     m["user_id"] = user
+    for col in ("verified_by", "locked_by"):  # under the subject the plan maps, else no one
+        kind, sep, who = str(m.get(col) or "").partition(":")
+        if sep and f"{kind}:" in (HUMAN_PREFIX, PROCESS_PREFIX):
+            to = run.subject(d.source_org, who)
+            m[col] = f"{kind}:{to}" if to else ""
     return _SnapshotMemoryRow.model_validate(
         {k: v for k, v in m.items() if k not in ("org", "namespace")}
     )
@@ -793,11 +812,8 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     if t not in run.held:  # once per target namespace
         run.held[t] = await _held_keys(run.ch, *t)
         if await namespace_conflict_policy(*t, ch=run.ch) == "newest_wins":
-            run.reach[t] = {r for _, u, _, k in run.held[t] for r in ((u, k), (None, k))}
-    writer = None if is_anonymous_user(row.user_id) else row.user_id
-    if key_in_namespace(m) in run.held[t] or (
-        d.action == "merge" and (writer, row.memory_key) in run.reach.get(t, ())
-    ):
+            run.reach[t] = _reach(run.held[t])
+    if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
         run.count(d, "memories_the_target_holds")
         return None
     if await blacklist_guard.find_match(
@@ -806,6 +822,19 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
         run.count(d, "memories_refused")
         return None
     return d, row
+
+
+def _reach(held: set[tuple[str, str, str, str]]) -> set[tuple[str | None, str]]:
+    """How far a namespace's keys reach under `newest_wins`: a named write of a key
+    retires that user's rows of it, a write with no user every row of it."""
+    return {r for _, u, _, k in held for r in ((u, k), (None, k))}
+
+
+def _holds(held: set[Any], reach: set[tuple[str | None, str]], row: Any) -> bool:
+    """Whether a namespace holding `held` (and `reach`, from `_reach` under `newest_wins`)
+    holds the key of `row`."""
+    writer = None if is_anonymous_user(row.user_id) else row.user_id
+    return key_in_namespace(row) in held or (writer, row.memory_key) in reach
 
 
 async def _batched(
@@ -843,25 +872,30 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         run.count(d, "memories", len(rows))
 
 
-async def _held_keys(ch: Any, org: str, namespace: str) -> set[tuple[str, str, str, str]]:
-    """Every (agent, user, session, key) the namespace holds or has held, a deleted one
-    included: the import only adds keys, so it never revises a fact written there, nor
-    brings back one its owners deleted. Under the Postgres authority its heads count too:
-    one committed since its last publication to ClickHouse is there only."""
+async def _held_keys(
+    ch: Any, org: str, namespace: str, keys: list[str] | None = None
+) -> set[tuple[str, str, str, str]]:
+    """Every (agent, user, session, key) the namespace holds or has held, of `keys` when
+    given, a deleted one included: the import only adds keys, so it never revises a fact
+    written there, nor brings back one its owners deleted. Under the Postgres authority
+    its heads count too: one committed since its last publication to ClickHouse is there
+    only."""
     from server.core import pg
     from server.memory.store import pg_memory
 
-    held = {
-        key_in_namespace(r)
-        async for r in stream_rows(
-            ch,
-            "SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            {"org": org, "ns": namespace},
-        )
-    }
+    sql = (
+        "SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory "
+        "WHERE org = {org:String} AND namespace = {ns:String}"
+    )
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if keys is not None:
+        sql += " AND memory_key IN {keys:Array(String)}"
+        params["keys"] = keys
+    held = {key_in_namespace(r) async for r in stream_rows(ch, sql, params)}
     after = None
-    while pg.enabled() and (page := await pg_memory.held_in(org, namespace, after=after)):
+    while pg.enabled() and (
+        page := await pg_memory.held_in(org, namespace, after=after, keys=keys)
+    ):
         held.update(page)
         after = page[-1]
     return held
@@ -919,9 +953,17 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     from server.memory.api.models_bulk import MAX_BULK_ENTRIES, MemoryBulkSetInput
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
+    t = (d.target_org, d.target)
+    # Read again at the write: a key the target's owners wrote since `_kept` read the
+    # namespace stays theirs.
+    held = await _held_keys(run.ch, *t, keys=sorted({m.memory_key for m in memories}))
+    reach = _reach(held) if t in run.reach else set()
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for m in memories:  # each live at the run's start (`_kept`)
-        groups.setdefault((m.agent, m.user_id, m.session_id), []).append(_bulk_entry(m))
+        if _holds(held, reach, m):
+            run.count(d, "memories_the_target_holds")
+        else:
+            groups.setdefault((m.agent, m.user_id, m.session_id), []).append(_bulk_entry(m))
     for (agent, user_id, session_id), entries in groups.items():
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
         for start in range(0, len(entries), MAX_BULK_ENTRIES):
@@ -950,24 +992,22 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
 async def _documents(run: _Run) -> None:
     """Each document through `knowledge.upsert`, with its original: chunked and embedded
     by the target's embedder. A source_uri the target namespace serves or has served is
-    left as it is, whether an earlier run wrote it or the target's owners did."""
+    left as it is, whether an earlier run wrote it or the target's owners did, before the
+    run or during it: each is read just before its write."""
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
 
-    uris: dict[tuple[str, str], list[str]] = {}
-    for doc in run.bundle.records("documents"):
-        if (d := run.by_source.get((doc["org"], doc["namespace"]))) is not None:
-            uris.setdefault((d.target_org, d.target), []).append(str(doc["source_uri"]))
-    seen = {k: await _held_uris(run.ch, *k, v) for k, v in uris.items()}
+    written: dict[tuple[str, str], set[str]] = {}
     for doc in run.bundle.records("documents"):
         d = run.by_source.get((doc["org"], doc["namespace"]))
         if d is None:
             continue
-        if doc["source_uri"] in seen[(d.target_org, d.target)]:
+        t, uri = (d.target_org, d.target), str(doc["source_uri"])
+        # Two source namespaces may merge into one: the first copy of an address stays.
+        if uri in written.setdefault(t, set()) or uri in await _held_uris(run.ch, *t, [uri]):
             run.count(d, "documents_present")
             continue
-        # Two source namespaces may merge into one: the first copy of an address stays.
-        seen[(d.target_org, d.target)].add(doc["source_uri"])
+        written[t].add(uri)
         original = None
         if doc.get("blob_path") and not doc.get("blob_erased_at"):
             original = base64.b64encode(run.bundle.original(doc["blob_path"])).decode()

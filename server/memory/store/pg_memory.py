@@ -2095,10 +2095,11 @@ async def held_in(
     *,
     after: KeyInNamespace | None = None,
     limit: int = 5000,
+    keys: Sequence[str] | None = None,
 ) -> list[KeyInNamespace]:
-    """A page of the keys of every head of a namespace, deleted ones included, in key order
-    after `after`: what the namespace holds or has held, its publication to ClickHouse owed
-    or not."""
+    """A page of the keys of every head of a namespace, of `keys` when given, deleted ones
+    included, in key order after `after`: what the namespace holds or has held, its
+    publication to ClickHouse owed or not."""
     if pg.unstorable((org, namespace)):
         return []
     args: list[Any] = [org, namespace, limit]
@@ -2106,6 +2107,9 @@ async def held_in(
     if after is not None:
         args += list(after)
         where += " AND (agent, user_id, session_id, memory_key) > ($4, $5, $6, $7)"
+    if keys is not None:
+        args.append([k for k in keys if not pg.unstorable(k)])
+        where += f" AND memory_key = ANY(${len(args)}::text[])"
     rows = await pg.fetch(
         "SELECT agent, user_id, session_id, memory_key "
         f"FROM loom.memory_current WHERE {where} "

@@ -35,7 +35,8 @@ search once the embedding worker's next full pass embeds them
    the Postgres memory authority it also refuses while a selected namespace has
    documents waiting for publication.
 2. Stop writes to the source. The bundle holds the rows at the moment each section is
-   read.
+   read. An erasure the source runs after the export does not reach the bundle: export
+   again, or run the same erasure on the target once the import finishes.
 3. Export, on the source:
 
    ```bash
@@ -97,40 +98,48 @@ subjects: # "<org>/<subject>": rule
 ```
 
 - **Namespaces.** A namespace is created under its own name, or the name the map gives
-  it. The plan refuses a name the target already holds (a namespace or a released alias)
-  and a name of the form single sign-on gives a person; the apply also refuses a name
-  that holds data with no namespace row. Two source orgs landing in one target org may
-  not bring the same name. In a target org that serves others, a namespace anyone in the
-  source org could join at once lands with `join_policy: approval`, so a namespace admin
-  approves each member of the target org who asks. `merge` writes into an existing
-  namespace through `memory.bulk_set`, so the blacklist, conflict surfacing, pinned
-  peers and the skip of an unchanged restatement hold there, with every entry checked,
-  oldest first, and none reinforcing a row. It only adds: a key the target namespace
-  holds or has held under the same agent, user and session is left as the target has it.
-  Under the `newest_wins` policy, where a same-key write retires the older rows in other
-  sessions too, a key is also left alone where the target holds or has held it for the
-  same user in any agent or session, or, for a row with no user, for anyone. Of the rows
-  the bundle brings that a write of one would retire (one key under one agent, user and
-  session, across two merged namespaces too, and under `newest_wins` one user's rows of
-  a key, or the rows of a key with no user), the newest by `valid_at` (its `created_at`
-  where it has none), then the first in the bundle, lands, and the receipt counts the
-  others as `memories_superseded`. Under `newest_wins` the rows with no user are written
-  first, so a named row of the same key, which a later write with no user would retire,
-  lands beside them, as the source served both. Admission may still mark a target row a
-  merged one contradicts as conflicted, and retire one: under `newest_wins`, a row that
-  states the same attribute of the same subject with another value, unless the merged
-  row is the older statement by `valid_at`, and, with the conflict resolver on, one it
-  judges the merged row updates. The source's refusals that reach the source namespace
-  refuse the rows it brings, and none is stored on the target's namespace. It writes
-  live facts only: a row in another state, redacted, or past its expiry when the run
-  starts, is left out (one that expires before its write lands with a one-second
-  expiry), and pins and locks are not carried. A merged row's `created_at` is the
-  import's; its validity, expiry, sensitivity and evidence are the source's. A document
-  whose `source_uri` the target namespace holds or has held is left as it is, and of two
-  namespaces merged into one, the first in the bundle brings an address both hold.
-  Admission may decline a memory (a pinned peer, or a restatement it folds into a row):
-  the receipt counts it as `memories_not_admitted`. Per-type settings, policies and the
-  guide land with a created namespace only.
+  it, owned by the source's owner under the mapped subject; where the map drops that
+  subject, or there is none, the import owns it, as the dry run says. The plan refuses a
+  name the target already holds (a namespace or a released alias) and a name of the form
+  single sign-on gives a person; the apply also refuses a name that holds data with no
+  namespace row. Two source orgs landing in one target org may not bring the same name.
+  In a target org that serves others, a namespace anyone in the source org could join at
+  once lands with `join_policy: approval`, so a namespace admin approves each member of
+  the target org who asks. `merge` writes into an existing namespace through
+  `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
+  an unchanged restatement hold there, with every entry checked, oldest first, and none
+  reinforcing a row. It only adds: a key the target namespace holds or has held under
+  the same agent, user and session is left as the target has it. Under the `newest_wins`
+  policy, where a same-key write retires the older rows in other sessions too, a key is
+  also left alone where the target holds or has held it for the same user in any agent
+  or session, or, for a row with no user, for anyone. Each write reads that again just
+  before it, so a key the target's owners write while the run goes on stays theirs too.
+  Of the rows the bundle brings that a write of one would retire (one key under one
+  agent, user and session, across two merged namespaces too, and under `newest_wins` one
+  user's rows of a key, or the rows of a key with no user), the newest by `valid_at`
+  (its `created_at` where it has none), then the first in the bundle, lands, and the
+  receipt counts the others as `memories_superseded`. Under `newest_wins` the rows with
+  no user are written first, so a named row of the same key, which a later write with no
+  user would retire, lands beside them, as the source served both. Admission may still
+  mark a target row a merged one contradicts as conflicted, and retire one: under
+  `newest_wins`, a row that states the same attribute of the same subject with another
+  value, unless the merged row is the older statement by `valid_at`, and, with the
+  conflict resolver on, one it judges the merged row updates. The source's refusals that
+  reach the source namespace refuse the rows it brings, and none is stored on the
+  target's namespace. It writes live facts only: a row in another state, redacted, or
+  past its expiry when the run starts, is left out (one that expires before its write
+  lands with a one-second expiry), and pins and locks are not carried. A merged row's
+  `created_at` is the import's; its validity, expiry, sensitivity and evidence are the
+  source's. `memory.bulk_set` sets the expiry action the target gives a row's
+  sensitivity, so the dry run names a merged row whose own action differs: land its
+  namespace as a created one, which keeps it. The reason recorded for an expiry is not
+  carried. A created namespace's rows name their verifier and locker under the mapped
+  subject, and no one where the map drops or never planned it. A document whose
+  `source_uri` the target namespace holds or has held is left as it is, read just before
+  its write, and of two namespaces merged into one, the first in the bundle brings an
+  address both hold. Admission may decline a memory (a pinned peer, or a restatement it
+  folds into a row): the receipt counts it as `memories_not_admitted`. Per-type
+  settings, policies and the guide land with a created namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
@@ -154,17 +163,19 @@ subjects: # "<org>/<subject>": rule
   account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
   token it already holds keeps its grants until it expires. For a landing an earlier run
   did not finish, the plan then proposes another handle.
-- **Subjects.** The plan decides the subjects of every namespace it does not skip: their
-  grants, owners and end users. A grant to an email admits whoever proves the address at
-  sign-in on the target, as on the source; it lands under the account that verified the
-  address there, if one did (see Grants). A `user:` subject is kept in a target org only
-  the import lands in. In one that serves others, or that two source orgs land in, it
-  may name another person, so it needs `keep`, a mapping to another `user:` subject, or
-  `drop`. Its decision moves that end user's memories too; two end users of one source
-  org may not land as one. `group:`, `agent:` and `everyone` hold grants on collections
-  only, so the plan refuses one on a moved namespace until the map drops it or maps it
-  to a person's subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any
-  other subject needs a mapping or `drop`.
+- **Subjects.** The plan decides the subjects a landing needs: a created namespace's
+  grants, owner and end users; a merged one's end users, and its grant subjects when it
+  carries its grants; none of a skipped one's. A grant to an email admits whoever proves
+  the address at sign-in on the target, as on the source; it lands under the account
+  that verified the address there, if one did (see Grants). A `user:` subject is kept in
+  a target org only the import lands in. In one that serves others, or that two source
+  orgs land in, it may name another person, so it needs `keep`, a mapping to another
+  `user:` subject (an id: `user:-` and `user:` name no user), or `drop`. Its decision
+  moves that end user's memories too; two end users of one source org may not land as
+  one. `group:`, `agent:` and `everyone` hold grants on collections only, so the plan
+  refuses one on a moved namespace until the map drops it or maps it to a person's
+  subject, and refuses a mapping onto one. `sa:` subjects are dropped. Any other subject
+  needs a mapping or `drop`.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there

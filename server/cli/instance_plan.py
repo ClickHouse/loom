@@ -538,7 +538,10 @@ def _plan_subject(o: _Org, subject: str) -> None:
         # An id, so two end users never land as one through the rows with no user.
         to_user = rule.target.startswith(USER) and not is_anonymous_user(rule.target[len(USER) :])
         if user != to_user:
-            o.problem(f"subjects.{key}: an end user maps to an end user (user:<id>)")
+            o.problem(
+                f"subjects.{key}: an end user maps to an end user's id (user:<id>, "
+                "not '-' or empty, which name no user)"
+            )
         elif _collection_only(rule.target):
             o.problem(f"subjects.{key}: {rule.target!r} holds grants on collections only")
         elif not user and rule.target not in o.target.subjects:
@@ -611,6 +614,16 @@ def _check_users(o: _Org) -> None:
         seen[s.target] = s.subject
 
 
+def _needs(d: NsDecision | None, kind: str) -> bool:
+    """Whether a namespace's subjects of `kind` need deciding: all of a created one's;
+    of a merged one its end users, and its grant subjects when it carries its grants (the
+    target keeps its own owner); none of a skipped one's. With no decision, a problem
+    above, all, so its proposals stay whole."""
+    if d is None or d.action == "create":
+        return True
+    return d.action == "merge" and (kind == "user" or (kind == "grant" and d.grants))
+
+
 def plan(
     *,
     bundle: str,
@@ -618,16 +631,16 @@ def plan(
     rules: MapFile,
     namespace_rows: Iterable[Mapping[str, Any]],
     selected: Mapping[str, list[str]],
-    grant_subjects: Mapping[str, Mapping[str, set[str]]],
+    named: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
     links: Mapping[str, Mapping[str, list[str]]],
     revoked: set[str],
     targets: Mapping[str, TargetOrg],
     signs_in: Mapping[str, list[str]],
 ) -> Plan:
     """The decisions for every source org in `selected` (org → exported namespaces) of
-    deployment `source`. `grant_subjects` is, per source org and namespace, its grant
-    subjects, owner and memory users (`user:<id>`), which only a namespace the plan does
-    not skip needs decided; `links` its accounts' single sign-on link
+    deployment `source`. `named` is, per source org and namespace, the subjects it names
+    by kind: `grant` subjects, its `owner`, its memories' end users (`user:<id>`), each
+    decided where the namespace needs it (`_needs`); `links` its accounts' single sign-on link
     emails; `targets` the target state of each target org; `signs_in` every target
     account by email; `revoked` the source subjects revoked outright, lower-cased."""
     p = Plan(
@@ -688,9 +701,14 @@ def plan(
             _plan_namespace(o, name)
         # An account is planned above, a problem there included.
         decided = accounts | {s.subject for s in p.subjects if s.source_org == org}
-        skipped = {d.source for d in p.namespaces if d.source_org == org and d.action == "skip"}
-        lands = grant_subjects.get(org, {}).items()
-        needed = {s for ns, subs in lands if ns not in skipped for s in subs}
+        lands = {d.source: d for d in p.namespaces if d.source_org == org}
+        needed = {
+            s
+            for ns, kinds in named.get(org, {}).items()
+            for kind, subs in kinds.items()
+            if _needs(lands.get(ns), kind)
+            for s in subs
+        }
         for subject in sorted(needed - decided):
             _plan_subject(o, subject)
         _check_users(o)
@@ -709,7 +727,13 @@ def plan(
         "orgs": set(selected),
         "namespaces": names,
         "subjects": handles
-        | {f"{o}/{s}" for o, by_ns in grant_subjects.items() for ss in by_ns.values() for s in ss},
+        | {
+            f"{o}/{s}"
+            for o, by_ns in named.items()
+            for kinds in by_ns.values()
+            for subs in kinds.values()
+            for s in subs
+        },
     }
     for section, keys in (
         ("orgs", rules.orgs),

@@ -52,19 +52,30 @@ def _plan(
     revoked: set[str] | None = None,
     links: dict[str, dict[str, list[str]]] | None = None,
     bundle: str = "b1",
-    by_namespace: dict[str, dict[str, set[str]]] | None = None,
+    by_namespace: dict[str, dict[str, dict[str, set[str]]]] | None = None,
 ) -> Any:
-    """`subjects` holds on every namespace of its org; `by_namespace` per namespace."""
+    """`subjects` are grant subjects and end users of every namespace of their org;
+    `by_namespace` names them per namespace and kind."""
     orgs = sorted({r["org"] for r in rows})
     by_org = subjects if isinstance(subjects, dict) else {"acme": subjects or set()}
-    every = {o: {r["namespace"]: s for r in rows if r["org"] == o} for o, s in by_org.items()}
+    every = {
+        o: {
+            r["namespace"]: {
+                "grant": {s for s in subs if not s.startswith("user:")},
+                "user": {s for s in subs if s.startswith("user:")},
+            }
+            for r in rows
+            if r["org"] == o
+        }
+        for o, subs in by_org.items()
+    }
     return plan(
         bundle=bundle,
         source=SOURCE,
         rules=parse_map(rules),
         namespace_rows=rows,
         selected={o: sorted(r["namespace"] for r in rows if r["org"] == o) for o in orgs},
-        grant_subjects=every if by_namespace is None else by_namespace,
+        named=every if by_namespace is None else by_namespace,
         links=links or {},
         revoked=revoked or set(),
         targets=targets or {"acme": target or EMPTY},
@@ -172,12 +183,54 @@ def test_a_skipped_namespace_needs_no_subject_decided() -> None:
     """Its grants, owner and users move nowhere, so the map need not name them."""
     rows = [_ns("acme", "team", "x"), _ns("acme", "scratch", "x")]
     shared = TargetOrg({"theirs": {"kind": "memory"}}, frozenset())
-    by_namespace = {"acme": {"team": {"x"}, "scratch": {"group:eng", "user:42"}}}
+    by_namespace = {
+        "acme": {
+            "team": {"grant": {"x"}},
+            "scratch": {"grant": {"group:eng"}, "owner": {"sa:ci"}, "user": {"user:42"}},
+        }
+    }
     rules: dict[str, Any] = {"subjects": {"acme/x": "drop"}}
     p = _plan(rows, target=shared, rules=rules, by_namespace=by_namespace)
     assert p.proposals["subjects"] == {"acme/group:eng": "drop", "acme/user:42": "drop"}
     rules["namespaces"] = {"acme/scratch": "skip"}
     assert _plan(rows, target=shared, rules=rules, by_namespace=by_namespace).problems == []
+
+
+def test_a_merge_needs_its_end_users_decided_and_its_grant_subjects_when_it_carries_them() -> None:
+    """The target keeps its own owner, and a merge without its grants writes none."""
+    rows = [_ns("acme", "team", "carol@x")]
+    target = TargetOrg({"t": {"kind": "memory"}}, frozenset())
+    by_namespace = {
+        "acme": {"team": {"grant": {"group:eng"}, "owner": {"carol@x"}, "user": {"user:42"}}}
+    }
+    rules: dict[str, Any] = {"namespaces": {"acme/team": {"merge": "t"}}}
+    p = _plan(rows, target=target, rules=rules, by_namespace=by_namespace)
+    assert p.proposals == {"subjects": {"acme/user:42": "drop"}}, p.problems
+    rules["namespaces"]["acme/team"]["grants"] = True
+    p = _plan(rows, target=target, rules=rules, by_namespace=by_namespace)
+    assert p.proposals == {"subjects": {"acme/group:eng": "drop", "acme/user:42": "drop"}}
+
+
+def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from types import SimpleNamespace
+
+    from server.cli import instance
+
+    rows = [_ns("acme", "team", "sa:ci"), _ns("acme", "notes", "bob@x")]
+    p = _plan(rows, subjects={"sa:ci", "bob@x"})
+    bundle = SimpleNamespace(
+        manifest={"content": {"acme": ["team", "notes"]}, "source": {"deployment_id": SOURCE}},
+        records=lambda name: rows if name == "namespaces" else [],
+        rows=lambda name: 0,
+    )
+    instance._print_plan(bundle, p, {"acme": EMPTY})
+    lines = {
+        ln.split()[1]: ln for ln in capsys.readouterr().out.splitlines() if " namespace " in ln
+    }
+    assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
+    assert "owned by the import" not in lines["acme/notes"]
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -487,9 +540,11 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
 
     heads = [("a", "-", "-", f"k{i}") for i in range(3)]
 
-    async def held_in(org: str, ns: str, *, after: Any = None, limit: int = 5000) -> Any:
+    async def held_in(
+        org: str, ns: str, *, after: Any = None, limit: int = 5000, keys: Any = None
+    ) -> Any:
         # pages of two
-        return [h for h in heads if after is None or h > after][:2]
+        return [h for h in heads if (after is None or h > after) and keys in (None, [h[3]])][:2]
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
         yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch", "v": "ch.md"}
@@ -502,6 +557,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
+    assert {k[3] for k in await imp._held_keys(None, "o", "n", keys=["k1"])} == {"k-ch", "k1"}
     assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"ch.md", "held.md"}
 
 
@@ -687,7 +743,8 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two source namespaces merged into one target both hold an address: the first copy
-    lands and the second is counted as present, as a key both hold would be."""
+    lands and the second is counted as present, as a key both hold would be. An address
+    the target's owners write while the run goes on is read just before its write."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -696,19 +753,24 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
 
     w = BundleWriter(tmp_path / "b")
     with w.section("documents") as sink:
-        for ns in ("notes", "scratch"):
-            sink.write({"org": "acme", "namespace": ns, "source_uri": "runbook.md", "content": ns})
+        for ns, uri in (
+            ("notes", "runbook.md"),
+            ("scratch", "runbook.md"),
+            ("notes", "own.md"),
+            ("notes", "new.md"),
+        ):
+            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns})
     w.finish({"source": {"deployment_id": SOURCE}})
     landed: list[str] = []
     counted: list[str] = []
 
-    async def nothing(*_: Any) -> set[str]:
-        return set()
+    async def held(ch: Any, org: str, ns: str, uris: list[str]) -> set[str]:
+        return {"own.md"} if landed else set()  # the owners wrote it since; not one asked
 
     async def upsert(body: Any) -> None:
         landed.append(body.content)
 
-    monkeypatch.setattr(imp, "_held_uris", nothing)
+    monkeypatch.setattr(imp, "_held_uris", held)
     monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     run: Any = SimpleNamespace(
@@ -721,7 +783,8 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         count=lambda d, what, n=1: counted.append(what),
     )
     await imp._documents(run)
-    assert landed == ["notes"] and counted == ["documents", "documents_present"]
+    assert landed == ["notes", "notes"]
+    assert counted == ["documents", "documents_present", "documents_present", "documents"]
 
 
 def _head(namespace: str, key: str, **row: Any) -> dict[str, Any]:
@@ -866,7 +929,13 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     def count(d: Any, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n
 
+    async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
+        asked.append(keys)
+        return {("b", "alice", "s9", "k-undated")}  # written since, in another session
+
+    asked: list[Any] = []
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
+    monkeypatch.setattr(imp, "_held_keys", held_keys)
     monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 2, 1, tzinfo=UTC))
     rows = [
         _SnapshotMemoryRow.model_validate(
@@ -878,14 +947,19 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00"),
         )
     ]
-    run: Any = SimpleNamespace(now=datetime(2026, 1, 1), count=count)  # k-new live then
+    # k-new live at the run's start; the target uses newest_wins, where a write with no
+    # user reaches the key in every session.
+    run: Any = SimpleNamespace(
+        now=datetime(2026, 1, 1), ch=None, reach={("acme", "team"): set()}, count=count
+    )
     await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
+    assert asked == [["k-new", "k-old", "k-undated"]]  # once, just before the write
     [(body, kw)] = calls
-    assert [e.memory_key for e in body.entries] == ["k-old", "k-new", "k-undated"]
-    assert kw == {"conflict_check_cap": 3, "reinforce": False}
+    assert [e.memory_key for e in body.entries] == ["k-old", "k-new"]
+    assert kw == {"conflict_check_cap": 2, "reinforce": False}
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
-    assert [e.ttl_seconds for e in body.entries] == [3600, 1, None]  # from the write
-    assert counts == {"memories": 2, "memories_not_admitted": 1}
+    assert [e.ttl_seconds for e in body.entries] == [3600, 1]  # from the write
+    assert counts == {"memories": 1, "memories_not_admitted": 1, "memories_the_target_holds": 1}
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> None:
@@ -902,7 +976,9 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> 
         sink.write(_head("team", "odd", valid_at=late))
         # memory.bulk_set measures json.dumps of the value, which escapes the é
         sink.write(_head("team", "long", value='"héllo"', char_limit=7))
+        sink.write(_head("team", "demoted", on_expire="demote", expires_at="2099-01-01T00:00:00"))
         sink.write(_head("team", "gone", valid_at=late, status="tombstoned"))  # left out
+        sink.write(_head("team", "scrubbed", valid_at=late, redacted_at="2025-01-01T00:00:00"))
         sink.write(_head("team", "theirs", valid_at=late, user_id="alice"))  # a dropped user
         sink.write(_head("old", "skipped", valid_at=late))
     w.finish({"source": {"deployment_id": SOURCE}})
@@ -923,4 +999,23 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> 
         "acme/notes memory 'late'",
         "acme/team memory 'odd'",
         "acme/team memory 'long'",
+        "acme/team memory 'demoted'",
     ], p.problems
+    assert "a merge expires it by 'tombstone', not its 'demote'" in p.problems[-1]
+
+
+def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> None:
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    subjects = {("acme", "alice"): "alice-legacy", ("acme", "sa:ci"): None}
+    run: Any = SimpleNamespace(user_id=lambda o, u: u, subject=lambda o, s: subjects.get((o, s)))
+    d = NsDecision("acme", "notes", "acme", "notes-legacy", "create")
+    for verified, locked, want in (
+        ("human:alice", "process:sa:ci", ("human:alice-legacy", "")),
+        ("human:bob", "", ("", "")),  # never planned
+        ("a note", "human:alice", ("a note", "human:alice-legacy")),  # no subject named
+    ):
+        row = imp._row(run, d, _head("notes", "k", verified_by=verified, locked_by=locked))
+        assert (row.verified_by, row.locked_by) == want, verified
