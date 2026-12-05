@@ -1795,6 +1795,14 @@
             "check": [
               "body",
               "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
             ]
           }
         },

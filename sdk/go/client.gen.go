@@ -2966,11 +2966,35 @@ type SkillCheckOutput = wire.SkillCheckOutput
 // SkillFile is a model used by Loom operations.
 type SkillFile = wire.SkillFile
 
+// SkillFileEntry is a model used by Loom operations.
+type SkillFileEntry = wire.SkillFileEntry
+
+// SkillGetInput is the request to skill.get.
+type SkillGetInput = wire.SkillGetInput
+
+// SkillGetOutput is the response from skill.get.
+type SkillGetOutput = wire.SkillGetOutput
+
+// SkillListInput is the request to skill.list.
+type SkillListInput = wire.SkillListInput
+
+// SkillListOutput is the response from skill.list.
+type SkillListOutput = wire.SkillListOutput
+
 // SkillNote is a model used by Loom operations.
 type SkillNote = wire.SkillNote
 
 // SkillOperation is a model used by Loom operations.
 type SkillOperation = wire.SkillOperation
+
+// SkillOrigin is a model used by Loom operations.
+type SkillOrigin = wire.SkillOrigin
+
+// SkillRow is a model used by Loom operations.
+type SkillRow = wire.SkillRow
+
+// SkillSource is a model used by Loom operations.
+type SkillSource = wire.SkillSource
 
 // SnapshotAuditRow is a model used by Loom operations.
 type SnapshotAuditRow = wire.SnapshotAuditRow
@@ -8402,6 +8426,33 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
+}
+
+// Get calls skill.get.
+// Use WithInput to supply additional request fields.
+func (s SkillService) Get(ctx context.Context, name string, opts ...Option[SkillGetInput]) (*SkillGetOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillGetOutput](s.client, ctx, "skill.get", in)
+}
+
+// List calls skill.list.
+// Use WithInput to supply additional request fields.
+func (s SkillService) List(ctx context.Context, opts ...Option[SkillListInput]) (*SkillListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillListOutput](s.client, ctx, "skill.list", in)
 }
 
 // Accept calls task.accept.

@@ -18,7 +18,7 @@ SDK_COMMANDS = {
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
     "pointers": "Print the code pointer block for the task prompt on standard input.",
     "curator": "Report what in a namespace needs a person (`loom curator --help`).",
-    "skill": "Check a skill folder against the server's package rules (`loom skill check --help`).",
+    "skill": "List and read the server's skills, and check a skill folder (`loom skill --help`).",
 }
 
 

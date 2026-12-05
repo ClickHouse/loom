@@ -18757,7 +18757,7 @@
     },
     {
      "dest": "skill",
-     "help": "Check a skill folder against the server's package rules (`loom skill check --help`).",
+     "help": "List and read the server's skills, and check a skill folder (`loom skill --help`).",
      "metavar": "skill"
     }
    ]
