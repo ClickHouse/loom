@@ -74,26 +74,27 @@ class FullIndexFailed(ToolOutputError):
 async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig) -> None:
     """Fetch `target` from the bare clone, force-check it out, then the submodules
     exactly at their pins. Never recurse submodules on the fetch: one pin rewritten
-    away upstream fatals the whole fetch. Each step gets a real budget and one retry
-    (the delta's 600 s is sized for a few merges); the fetch reads the bare clone,
-    the submodule pins come from the network."""
-    await compiler_tier.git(
+    away upstream fatals the whole fetch. Every step runs under
+    `code_git_fetch_timeout_s` with one retry (`compiler_tier.CHECKOUT_MOVE_RETRIES`):
+    the fetch reads the bare clone, the submodule pins come from the network.
+    `compiler_tier.checkout_move_attempts` counts the steps of both halves, and the
+    registry gives a tier's pass deadline that many budgets, so the deadline covers
+    the whole move rather than a hand-counted part of it. The timeout is the one
+    the pass was admitted with (`pass_context.git_fetch_timeout_s`), read once for
+    every step: a runtime update during the move cannot outlast the pass deadline."""
+    timeout_s = compiler_tier.fetch_timeout_s()
+    await compiler_tier.run_checkout_steps(
         checkout,
-        *compiler_tier.checkout_fetch_args(bare, target),
-        local_remote=bare,
-        timeout_s=settings.code_git_fetch_timeout_s,
-        retries=1,
-    )
-    await compiler_tier.git(
-        checkout,
-        "checkout",
-        "--force",
-        target,
-        timeout_s=settings.code_git_fetch_timeout_s,
-        retries=1,
+        compiler_tier.checkout_lead_steps(bare, target),
+        cfg,
+        timeout_s=timeout_s,
+        retries=compiler_tier.CHECKOUT_MOVE_RETRIES,
     )
     await compiler_tier.update_submodules(
-        checkout, cfg, timeout_s=settings.code_git_fetch_timeout_s, retries=1
+        checkout,
+        cfg,
+        timeout_s=timeout_s,
+        retries=compiler_tier.CHECKOUT_MOVE_RETRIES,
     )
 
 

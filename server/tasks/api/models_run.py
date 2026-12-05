@@ -320,9 +320,11 @@ class RunGradeInput(BaseModel):
     result held up. Address one run by `run_id`, or every closed run of a
     session by `session_id` (e.g. `pr_<number>`). A regrade replaces the
     run's verdict. Every memory in the run's `memories_used` is counted
-    against the grade — the counts `memory.proposals` shows — and, under an
-    owner-set `proposal_policy` of mode `auto`, proposals among them are
-    accepted or rejected on those counts."""
+    against the grade — the counts `memory.proposals` shows. Under an
+    owner-set `proposal_policy` of mode `auto`, the grade rejects a proposal
+    among them once its failed graded runs reach `reject_after_fails`
+    (0 = never). No policy accepts a proposal; a human administrator who is
+    not its proposer accepts it with `memory.proposal_decide`."""
 
     org: str
     namespace: str
@@ -351,6 +353,7 @@ class RunGradeInput(BaseModel):
 
 class RunGradeProposal(BaseModel):
     memory_key: str
+    # Always `reject`: no policy accepts a proposal.
     decision: Literal["accept", "reject"]
     passes: int
     fails: int
@@ -367,7 +370,8 @@ class RunGradeOutput(BaseModel):
     unchanged: int = 0
     # Distinct memories the graded runs relied on (memories_used).
     memories_counted: int = 0
-    # Proposals the owner-set policy decided on this grade (auto mode only).
+    # Proposals the owner-set `auto` policy rejected on this grade, each at
+    # `reject_after_fails` failed graded runs; no policy accepts a proposal.
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 

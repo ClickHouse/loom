@@ -1129,7 +1129,11 @@ def main(argv: list[str] | None = None) -> int:
         metrics = build_metrics(config=config, environment={}, setup={}, passes=[], errors=[failed])
         return finish(config, metrics)
     from server.cli._ch import run_connected
+    from server.wiring import wire
 
+    # The composition root the server and the CLI run: without it no namespace directory
+    # is wired, and every sync turn refuses its source (`DirectoryNotWired`).
+    wire()
     # An earlier run's document at `--out` is never taken for this run's.
     write_metrics(
         config.out,
