@@ -1363,13 +1363,13 @@ turn by 37% and 15%. Per-request latency rose in both pairs (copy p50 by 27% and
 two requests in flight share the runner and the worker. In pair A at concurrency 1, the
 seventh pass spent its 45 s mirrored phase before five sources' turns started; every other
 pass reached every source. The two committed concurrency-1 runs, on different builds and
-runners, differ by 23% in pass time and by 26% in copy p50 (164 to 207 ms): the same order
-as the pass-time effect and as pair A's latency rise, below pair B's; the two concurrency-2
-runs differ by under 1% in pass time. This is one run per arm in each pair, and there is no
-interval. The p99 turn in every run is the stalled read's turn, about 6 s. Every run wrote
-all 240 copies, retired two and lapsed the same source, the one whose upstream answers 503.
-Most marks fall in the first five passes, while the 40-copy bound spreads the 240 initial
-copies over six passes.
+runners, differ by 30% in pass time and 26% in copy p50 (151.1 to 196.9 s, 164 to 207 ms):
+the same order as the pass-time effect and as pair A's latency rise, below pair B's; the two
+concurrency-2 runs differ by under 1% in pass time. This is one run per arm in each pair,
+and there is no interval. The p99 turn in every run is the stalled read's turn, about 6 s.
+Every run wrote all 240 copies, retired two and lapsed the same source, the one whose
+upstream answers 503. Most marks fall in the first five passes, while the 40-copy bound
+spreads the 240 initial copies over six passes.
 
 **2,000 resources**, at concurrency 2: 100 sources of 20 resources, 5 passes, a 600 s pass
 bound (150 s mirrored phase), a 600 s stale window and 2,000 copies a pass. The first three
