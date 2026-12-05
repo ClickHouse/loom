@@ -323,6 +323,7 @@ stateDiagram-v2
     proposed --> active: memory.proposal_decide (accept)
     proposed --> conflicted: memory.proposal_decide (accept, contradicted on trial)
     proposed --> rejected: memory.proposal_decide (reject)
+    proposed --> rejected: run.grade (auto policy, at reject_after_fails)
     active --> rejected: memory.reject
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore

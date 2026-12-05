@@ -194,6 +194,15 @@ type ChunkingPreview = wire.ChunkingPreview
 // ChunkingSample is a model used by Loom operations.
 type ChunkingSample = wire.ChunkingSample
 
+// Citation is a model used by Loom operations.
+type Citation = wire.Citation
+
+// CitationAnswer is a model used by Loom operations.
+type CitationAnswer = wire.CitationAnswer
+
+// CitationRef is a model used by Loom operations.
+type CitationRef = wire.CitationRef
+
 // CitedChunk is a model used by Loom operations.
 type CitedChunk = wire.CitedChunk
 
@@ -1228,6 +1237,12 @@ type KnowledgeBulkEntryResult = wire.KnowledgeBulkEntryResult
 
 // KnowledgeChunkCluster is a model used by Loom operations.
 type KnowledgeChunkCluster = wire.KnowledgeChunkCluster
+
+// KnowledgeCitationsCheckInput is the request to knowledge.citations.check.
+type KnowledgeCitationsCheckInput = wire.KnowledgeCitationsCheckInput
+
+// KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
+type KnowledgeCitationsCheckOutput = wire.KnowledgeCitationsCheckOutput
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.
 type KnowledgeDatasetApproveInput = wire.KnowledgeDatasetApproveInput
@@ -5491,6 +5506,17 @@ func (s KnowledgeService) BulkDelete(ctx context.Context, in KnowledgeBulkDelete
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeBulkDeleteOutput](s.client, ctx, "knowledge.bulk_delete", in)
+}
+
+// CitationsCheck calls knowledge.citations.check.
+func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCitationsCheckOutput](s.client, ctx, "knowledge.citations.check", in)
 }
 
 // DatasetApprove calls knowledge.dataset_approve.
