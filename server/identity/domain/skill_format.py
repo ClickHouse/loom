@@ -4,8 +4,9 @@ A skill package is a folder sent as `(path, text)` pairs: a root `SKILL.md` whos
 frontmatter names and describes the skill, plus text files beside it. `check_package`
 answers every rule the package breaks in one pass and repairs nothing: a refusal means
 the package is not accepted, a finding is reported and changes nothing. A rule a file
-breaks on several lines is answered once, at the first. `ok` says the rules pass, never
-that the content is safe to follow.
+breaks on several lines is answered once, at the first, except `literal_namespace`,
+which names each of its first lines. `ok` says the rules pass, never that the content is
+safe to follow.
 
 Text past a size limit is refused and not read: no content rule runs on a file over the
 file limit, and a package over a package limit has no content rule run, no hash and no
@@ -48,6 +49,14 @@ COMPATIBILITY_CHARS_MAX = 500  # not a setting: the open skill format's bound
 ENCODED_RUN_CHARS_MIN = 200  # not a setting: a finding's definition, not a bound on work
 
 SKILL_FILE = "SKILL.md"
+# The one reserved token of a skill's text: the namespace that holds the skill. No build
+# replaces it, so the stored and the served bytes are the bytes that were reviewed, and
+# the content hash covers the token as written.
+NAMESPACE_TOKEN = "{{loom.skill_namespace}}"
+# not a setting: a finding's definition; a shorter namespace name is often a word of the text
+LITERAL_NAMESPACE_CHARS_MIN = 4
+# not a setting: a finding's definition, not a bound on work
+LITERAL_NAMESPACE_PLACES_MAX = 5
 # The keys of the open skill format that Loom accepts; a strict reader of the format
 # accepts no other.
 FORMAT_KEYS = ("name", "description", "license", "compatibility", "metadata")
@@ -323,6 +332,38 @@ def _check_content(path: str, text: str, notes: _Notes) -> None:
             notes.find(code, path, _line_of(text, m.start()), rule)
 
 
+def _check_literal_namespace(
+    files: Sequence[tuple[str, str]], namespace: str, notes: _Notes
+) -> None:
+    """Report the lines that hold `namespace` as a whole word, `SKILL.md` first and the
+    rest by the path's UTF-8 bytes, up to `LITERAL_NAMESPACE_PLACES_MAX`. A namespace
+    name is letters, digits and hyphens, so the name inside a longer run of those, or
+    beside an underscore, is another word."""
+    if len(namespace) < LITERAL_NAMESPACE_CHARS_MIN:
+        return
+    word = re.compile(rf"(?<![\w-]){re.escape(namespace)}(?![\w-])")
+    places = 0
+    for path, text in sorted(files, key=lambda f: (f[0] != SKILL_FILE, _utf8(f[0]))):
+        if namespace not in text:
+            continue
+        # A line at a time: the cost stays in proportion to the text, however often a
+        # line holds the name.
+        for number, line in enumerate(text.split("\n"), start=1):
+            if not word.search(line):
+                continue
+            notes.find(
+                "literal_namespace",
+                path,
+                number,
+                f"the checked namespace's own name; `{NAMESPACE_TOKEN}` in its place names "
+                "the namespace that holds the skill, in a copy saved elsewhere too",
+                subject=str(number),
+            )
+            places += 1
+            if places == LITERAL_NAMESPACE_PLACES_MAX:
+                return
+
+
 def label_fault(text: str) -> str:
     """The content rule a short text saved beside a package (a note, a source) breaks:
     `hidden_text` or `secret`, as a file's text is refused; empty when neither."""
@@ -582,8 +623,10 @@ def content_sha256(files: Sequence[tuple[str, str]]) -> str:
     return hashlib.sha256(manifest).hexdigest()
 
 
-def check_package(files: Sequence[tuple[str, str]]) -> PackageReport:
-    """Every rule the package of `(path, text)` breaks. `ok` is "no refusal"."""
+def check_package(files: Sequence[tuple[str, str]], namespace: str = "") -> PackageReport:
+    """Every rule the package of `(path, text)` breaks. `ok` is "no refusal". With
+    `namespace`, the namespace the package is checked for, its own name written out in
+    the text is the finding `literal_namespace`."""
     notes = _Notes()
     _check_paths([path for path, _ in files], notes)
     sizes = _check_sizes(files, notes)
@@ -592,9 +635,12 @@ def check_package(files: Sequence[tuple[str, str]]) -> PackageReport:
     # has its own limit, so its rules always answer.
     within = _within_package_limits(len(files), sizes)
     name = description = ""
-    for (path, text), size in zip(files, sizes, strict=True):
-        if within and size <= FILE_BYTES_MAX:
-            _check_content(path, text, notes)
+    read = [
+        file for file, size in zip(files, sizes, strict=True) if within and size <= FILE_BYTES_MAX
+    ]
+    for path, text in read:
+        _check_content(path, text, notes)
+    _check_literal_namespace(read, namespace, notes)
     skill = next((text for path, text in files if path == SKILL_FILE), None)
     if skill is not None:
         name, description = _check_frontmatter(skill, notes)

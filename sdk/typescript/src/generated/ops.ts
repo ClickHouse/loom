@@ -10855,6 +10855,11 @@ export interface SkillGetInput {
   history?: boolean;
 }
 
+export interface SkillBinding {
+  namespace?: string;
+  writable?: boolean;
+}
+
 export interface SkillFileEntry {
   path: string;
   bytes: number;
@@ -10897,6 +10902,7 @@ export interface SkillGetOutput {
   description?: string;
   frontmatter?: Record<string, unknown>;
   notice?: string;
+  binding?: SkillBinding;
   content?: string;
   files?: SkillFileEntry[];
   origin?: SkillOrigin;

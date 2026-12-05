@@ -9,7 +9,7 @@ The rules have one implementation. `skill.check` runs them and stores nothing. `
 The caller sends the folder as `files: [{path, text}]`. The answer is always a report with HTTP 200: a package that breaks a rule answers `ok=false` with its `refusals`, never an error, so a client reads one shape. An empty `files` answers `ok=false` with `no_skill_md`.
 
 - **A package is refused whole and never repaired.** Loom does not drop the file that broke a rule, strip a character or rewrite a key: the text a person approved is the text that is checked.
-- **Every refusal of the folder is answered in one call.** A rule that one file breaks on several lines is answered once, at the first line. Text past a size limit is the exception: no content rule reads it (below).
+- **Every refusal of the folder is answered in one call.** A rule that one file breaks on several lines is answered once, at the first line; the finding `literal_namespace` names up to five lines. Text past a size limit is the exception: no content rule reads it (below).
 - **A refusal is `{code, path, line, message}`.** The message names the file, the line and the rule. It quotes no value of the package, so a secret in a file does not travel into a log through its own refusal. The one exception is a frontmatter key, which the message names when the key is printable. A file whose path is `path_invalid` is named in every message by its place in the request ("file 2 of the request"), and its path is answered only in `path`.
 - **`ok` means the package rules pass.** It does not mean the text is safe to follow. The rules remove forms that hide text from a reviewer or run on load; whether the instructions are ones to trust is a person's decision.
 - **`findings` have the same shape and refuse nothing.** They point a reviewer at places worth reading.
@@ -111,6 +111,7 @@ The keys refused by name configure the host that runs the skill: its tools, hook
 | `format_character`       | Any other character of category Cf, the implicit directional marks among them, and the variation selectors `hidden_text` does not refuse |
 | `bom_before_frontmatter` | A byte-order mark before the first `---`: a host that reads `---` only as the file's first bytes loads no name and no description        |
 | `key_not_in_format`      | An allowed key outside the open format's own: accepted here, refused by a strict reader of the format                                    |
+| `literal_namespace`      | The checked namespace's own name written out as a whole word ([the namespace token](#the-namespace-token))                               |
 
 ## The content hash
 
@@ -317,6 +318,17 @@ A repeat of a publish that landed writes nothing and skips the rule when `approv
 - **A fetch leaves a receipt.** A `skill.get` that answered the served text notes a [read receipt](read-receipts.md) of kind `skill`: the namespace, the name as the item, the revision and the content hash. A read of unserved text leaves none. Neither does an inspector's fetch: the dashboard's, the assistant's, and the `loom skill` commands', which name the consumer `loom-cli-inspect`. A token minted with a `consumer` claim keeps that name, so its fetches count.
 - **The operations report is rebuilt.** `operations` is the stored `op_names` judged against the serving build, so `known` follows the build that answers and not the one that saved.
 
+### The namespace token
+
+A team's skill tells an agent where to write, and that place is the team's namespace. Written out, the name is wrong in every copy of the skill another namespace saves. The text names it with one reserved token instead, `{{loom.skill_namespace}}` (`NAMESPACE_TOKEN`), which always means the namespace that holds the skill. There is one token and no other parameter.
+
+- **The server never replaces the token.** A save stores it as written, `content_sha256` covers it as written, and `skill.get` answers it as written. The served bytes are the bytes an administrator approved by hash. A server that filled the token in would serve text nobody reviewed, under a hash that no longer names it.
+- **A read says what the token means for the caller.** `skill.get` of a namespace's skill answers `binding: {namespace, writable}`: the namespace that holds the skill, and whether the caller holds `writer` there. `writable` is the role the read already checked to choose the caller's audience, so it costs no statement. A built-in and the missing body answer an empty `binding`, whose `writable` says nothing.
+- **The notice says it in words when the text holds the token.** When `SKILL.md` or a file of the answered revision holds the token, `notice` gains one sentence: the token names that namespace. For a caller who may not write there it adds that a step of the skill that writes there is refused, and that a copy saved in a namespace the caller may write to names that namespace. A revision without the token keeps the shorter notice. `notice` and `binding` are declared before `content`, so a reader meets them before the text.
+- **A check reports the name written out.** `skill.check` and `skill.save` report the finding `literal_namespace` for each of the first five lines, `SKILL.md` first and then the files by path, that hold the checked namespace's own name as a whole word. A namespace name is letters, digits and hyphens, so the name inside a longer run of those, or beside an underscore, is another word. A name under four characters is not searched for, because it is too often a word of the text. The message names the file, the line and the token, never the namespace. The finding refuses nothing.
+- **Tenant isolation.** `writable` is the caller's own role on a namespace the caller already reads. Nothing about another principal is answered.
+- **Rolling upgrade.** The token adds no table, column or stored value. A replica one release behind answers no `binding` and no sentence about the token, and reports no `literal_namespace`. A client reads a missing `binding` as the empty one and takes nothing from its `writable`.
+
 ### Erasure and retention
 
 `loom.skills` holds memory content. A namespace erasure deletes the namespace's rows in the step `skills.delete`, and its census counts what is left (`server/erasure/store/census.py`). A user erasure has no step for the table: every row's `user_id` is `-`, and a skill names no end user. The table has no TTL, so a revision is kept until an administrator deletes it or its namespace is erased.
@@ -358,7 +370,7 @@ These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-sa
 
 ## Source entry points
 
-- `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, and every limit as a constant.
+- `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, `NAMESPACE_TOKEN`, and every limit as a constant.
 - `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`; `handle_skill_list`, `handle_skill_get`.
 - `server/identity/app/skill_save.py`: `handle_skill_save`, `lease_name`, `save_audit_subject`. `server/identity/domain/skill_state.py`: `fold`. `server/identity/domain/skill_drafts.py`: `bound_refusal`, `contributors`, and every bound as a constant. `server/identity/store/skills.py`: every statement on `loom.skills`.
 - `server/identity/app/skill_delete.py`: `handle_skill_delete`. `server/identity/domain/skill_delete.py`: `planned`, `recorded_seq`, `left`.
@@ -370,6 +382,7 @@ These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-sa
 - Tests of the catalog: `tests/unit/test_skill_catalog_lists_builtins.py`, `tests/unit/test_skill_catalog_get_builtin.py`, `tests/unit/test_skill_catalog_missing.py`, `tests/unit/test_skill_catalog_notice.py`, `tests/unit/test_skill_catalog_fails_closed.py`, `tests/unit/test_served_skills_reader_moved.py`, `tests/unit/test_sdk_skill_commands.py`, `tests/integration/test_skill_catalog.py`.
 - Tests of a save and the draft reads: `tests/unit/test_skill_state_fold.py`, `tests/unit/test_skill_save_compare_and_set.py`, `tests/unit/test_skill_save_contributors.py`, `tests/unit/test_skill_save_bounds_and_service_accounts.py`, `tests/unit/test_skill_save_refusals.py`, `tests/unit/test_skill_reads_hide_drafts.py`, `tests/unit/test_skill_team_reads.py`, `tests/unit/test_sdk_skill_save_command.py`, `tests/integration/test_skill_drafts.py`, and the draft case of `tests/integration/test_cross_principal_leakage.py`.
 - Tests of a decision and the published reads: `tests/unit/test_skill_decide.py`, `tests/unit/test_skill_reads_published.py`, `tests/unit/test_inspector_consumers.py`, `tests/unit/test_sdk_skill_review_commands.py`, `tests/integration/test_skill_independent_review.py`, `tests/integration/test_skill_decide.py`, and the published case of `tests/integration/test_cross_principal_leakage.py`.
+- Tests of the namespace token: `tests/unit/test_skill_binding.py`, `tests/unit/test_skill_literal_namespace_finding.py`, `tests/integration/test_skill_binding.py`, and the token cases of `tests/unit/test_sdk_skill_commands.py` and `frontend/src/views/Skills.test.tsx`.
 - Tests of a delete: `tests/unit/test_skill_delete.py`, `tests/unit/test_skill_delete_statement.py`, `tests/unit/test_hidden_op_says_why.py`, and the delete cases of `tests/unit/test_sdk_skill_save_command.py`, `tests/integration/test_skill_drafts.py` and `tests/integration/test_cross_principal_leakage.py`.
 
 ## Related
