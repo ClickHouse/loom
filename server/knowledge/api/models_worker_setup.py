@@ -131,7 +131,10 @@ class WorkerAccountChoice(BaseModel):
     )
     connection_id: UUID | None = Field(
         default=None,
-        description="The caller's account on this profile, a linked one first; none if never.",
+        description=(
+            "The caller's account on this profile: the linked one written last, else the one"
+            " written last; none without one."
+        ),
     )
     connection_generation: _Generation = Field(
         description="Exact decimal generation of that account; 0 when there is none."

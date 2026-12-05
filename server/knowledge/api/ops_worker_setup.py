@@ -49,7 +49,9 @@ knowledge_source_worker_approve = Operation(
 )
 
 # A viewer, as for `worker_enroll`: it reads only the collection's active approvals
-# within the provision and the caller's own account rows.
+# within the provision and the caller's own account rows. Though it writes nothing, it
+# refuses a token whose write scope leaves the namespace out, as the link it serves does:
+# a caller who cannot link an account there has no use for the list.
 knowledge_source_worker_accounts = Operation(
     name="knowledge.source.worker_accounts",
     input_model=WorkerAccountsInput,

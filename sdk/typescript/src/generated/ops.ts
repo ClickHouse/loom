@@ -5005,7 +5005,7 @@ export interface WorkerAccountChoice {
   enrollment_configured: boolean;
   /** Whether the caller has a linked account on this profile here. */
   account_linked: boolean;
-  /** The caller's account on this profile, a linked one first; none if never. */
+  /** The caller's account on this profile: the linked one written last, else the one written last; none without one. */
   connection_id?: string | null;
   /** Exact decimal generation of that account; 0 when there is none. */
   connection_generation: string;

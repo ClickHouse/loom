@@ -67,8 +67,8 @@ ORDER BY worker_id, profile_digest
 LIMIT $7
 """
 # The active approvals of the given keys that keep a mode the provision still allows,
-# each with the caller's own account on its profile: a linked one first, then the latest
-# written. No other subject's account row is read.
+# each with the caller's own account on its profile: the linked account written last,
+# else the account written last. No other subject's account row is read.
 _MEMBER_PAGE = """
 SELECT a.worker_id, a.profile_digest, a.modes, a.team_access,
        account.connection_id, account.generation AS connection_generation,

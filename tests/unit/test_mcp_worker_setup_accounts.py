@@ -72,7 +72,7 @@ class _Store:
             if row is None or not row.active or not row.modes & bits:
                 continue
             own = [a for a in self.accounts if a[:3] == (subject, worker, digest)]
-            own.sort(key=lambda a: a[5])  # stable: a linked one first, then the latest
+            own.sort(key=lambda a: a[5])  # stable: the linked one written last, else the last
             account = approvals.MemberAccount(*own[-1][3:]) if own else None
             found[(worker, digest)] = approvals.MemberApproval(row.modes, row.team_access, account)
         return dict(list(found.items())[:limit])

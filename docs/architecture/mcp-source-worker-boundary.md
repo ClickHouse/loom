@@ -271,12 +271,13 @@ mode the provision still allows. Each entry gives the approved modes and team ac
 within that provision, whether the worker has an enrollment key, and the caller's own
 account on the profile: whether it is linked, its connection ID and its generation as
 exact decimal text, `0` when the caller has none. When the caller holds several accounts
-on one profile, a linked one is shown first, then the one written last. A member never
-sees a profile the collection does not approve, an approval generation, or another
-subject's account. The caller check is the one `knowledge.source.worker_enroll` runs,
-and it runs again after the reads; `denied` and `unavailable` mean what they mean there
-and for the administrator's list. The cursor is the last entry shown, and a next page is
-returned exactly when another approved profile sorts after it.
+on one profile, the entry shows the linked account written last, else the account
+written last. A member never sees a profile the collection does not approve, an approval
+generation, or another subject's account. The caller check is the one
+`knowledge.source.worker_enroll` runs, and it runs again after the reads; `denied` and
+`unavailable` mean what they mean there and for the administrator's list. The cursor is
+the last entry shown, and a next page is returned exactly when another approved profile
+sorts after it.
 
 ## Source registration
 
