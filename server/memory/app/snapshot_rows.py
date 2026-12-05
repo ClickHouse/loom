@@ -59,6 +59,7 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
         "version",
         "tombstoned_at",
         "content_sha256",
+        "capture_origin",
     }
 )
 
@@ -124,6 +125,33 @@ def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any
             v = v.decode("utf-8", errors="replace")
         data[c] = v
     return data
+
+
+def authenticated_capture_origins(memories: Sequence[Any], origins: Mapping[str, Any]) -> list[Any]:
+    """Apply only server-recorded capture provenance; restore payload values are untrusted."""
+    from server.core.hashing import sha256_value
+
+    def authenticated(memory: Any) -> str:
+        record = origins.get(str(memory.memory_id))
+        if not isinstance(record, Mapping):
+            return ""
+        origin = record.get("origin")
+        digest = sha256_value(
+            {
+                "content_sha256": str(memory.content_sha256 or ""),
+                "value": str(memory.value or ""),
+                "value_json": str(memory.value_json or "{}"),
+            }
+        )
+        return (
+            str(origin)
+            if origin in {"claude-code", "codex"} and digest == record.get("row_hash")
+            else ""
+        )
+
+    return [
+        memory.model_copy(update={"capture_origin": authenticated(memory)}) for memory in memories
+    ]
 
 
 def restore_rows(

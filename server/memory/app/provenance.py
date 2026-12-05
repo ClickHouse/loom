@@ -5,8 +5,12 @@ are server.memory.domain.provenance."""
 
 from __future__ import annotations
 
+import logging
+
 from server.memory.domain import trust
 from server.memory.domain.provenance import pipeline_actor_var
+
+log = logging.getLogger(__name__)
 
 
 def writer_actor(fallback: str = "") -> str:
@@ -34,10 +38,33 @@ def capture_origin() -> str:
     return origin if origin in {"claude-code", "codex"} else ""
 
 
-def revision_capture_origin(existing_sha256: str, new_sha256: str) -> str | None:
+async def capture_origin_for_write() -> str:
+    """Enable captured-row provenance only after a fresh read sees no N-1 replica."""
+    from server.core import instances
+    from server.core.ch import get_client
+    from server.settings import settings
+
+    if settings.deployment:
+        try:
+            live = await instances.read_live(get_client())
+        except Exception as e:  # noqa: BLE001 — unknown replica versions disable capture provenance
+            log.warning("captured memory provenance disabled: replica versions unavailable: %s", e)
+            return ""
+        if not live or any(int(row.get("schema_version") or 0) < 125 for row in live):
+            return ""
+    return capture_origin()
+
+
+def revision_capture_origin(
+    existing_sha256: str, new_sha256: str, *, origin: str | None = None
+) -> str | None:
     """Use the verified writer origin for changed content; maintenance-only copies keep
     the row's stored origin through the version builder."""
-    return capture_origin() if existing_sha256 != new_sha256 else None
+    return (
+        (origin if origin is not None else capture_origin())
+        if existing_sha256 != new_sha256
+        else None
+    )
 
 
 def label_actor() -> str:

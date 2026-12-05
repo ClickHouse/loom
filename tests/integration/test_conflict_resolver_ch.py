@@ -715,11 +715,18 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(ch: Any
     assert int(audit_rows[0]["n"]) == 1
 
 
-async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any) -> None:
+@pytest.mark.parametrize(("schema_version", "expected_origin"), [(124, ""), (125, "claude-code")])
+async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
+    ch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    schema_version: int,
+    expected_origin: str,
+) -> None:
     import server.memory.store as memory_repo
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.auth.jwt import mint_token, verify_token
+    from server.core import instances
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.insights.store.mentor import ProfileReads
     from server.memory.api.models_conflicts import ConflictsListInput
@@ -727,6 +734,12 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
     from server.memory.app.conflicts_ops import handle_conflicts_list
     from server.memory.store.conflicts import count_conflict_backlog
     from server.settings import settings
+
+    async def current_replicas(_ch: Any) -> list[dict[str, int]]:
+        return [{"schema_version": schema_version}]
+
+    monkeypatch.setattr(instances, "read_live", current_replicas)
+    monkeypatch.setattr(settings, "deployment", "resolver-rollout-test")
 
     org = unique_org("resolver-capture-origin")
     token = mint_token(
@@ -761,9 +774,10 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
             peer_sha256={old["id"]: str(old_row.content_sha256)},
         )
         listed = await handle_conflicts_list(ConflictsListInput(org=org, namespace=NS))
-        assert listed.rows and all(row.capture_origin == "claude-code" for row in listed.rows)
+        assert listed.rows and all(row.capture_origin == expected_origin for row in listed.rows)
         backlog = await count_conflict_backlog(org, NS, scope=WHOLE_NAMESPACE, ch=ch)
-        assert sum(group["plugin_captured"] for group in backlog.values()) == 2
+        expected_captured = 2 if expected_origin else 0
+        assert sum(group["plugin_captured"] for group in backlog.values()) == expected_captured
         mentor_backlog = await ProfileReads(
             org,
             NS,
@@ -780,9 +794,117 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
             },
             ch=ch,
         ).conflict_backlog()
-        assert sum(group["plugin_captured"] for group in mentor_backlog.values()) == 2
+        assert (
+            sum(group["plugin_captured"] for group in mentor_backlog.values()) == expected_captured
+        )
     finally:
         set_current_auth(None)
+
+
+async def test_captured_conflict_confidence_round_trips_at_threshold(ch: Any) -> None:
+    org = unique_org("resolver-confidence-roundtrip")
+    await ch.insert(
+        "loom.namespaces",
+        [{"org": org, "namespace": NS, "captured_conflict_confidence": 0.98}],
+    )
+    row = await ch.query_one(
+        "SELECT captured_conflict_confidence FROM loom.namespaces "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY updated_at DESC LIMIT 1",
+        params={"org": org, "ns": NS},
+    )
+    assert row is not None
+    assert float(row["captured_conflict_confidence"]) == 0.98
+    assert 0.98 >= float(row["captured_conflict_confidence"])
+
+
+@pytest.mark.parametrize("lock_mode", ["no_delete", "read_only"])
+async def test_bulk_accept_respects_loser_delete_lock_at_write_fence(
+    ch: Any, lock_mode: str
+) -> None:
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.api.models_conflicts import (
+        ConflictsBulkAcceptInput,
+        ConflictsResolverAcceptItem,
+    )
+    from server.memory.app.conflicts import mark_peers_conflicted
+    from server.memory.app.conflicts_ops import handle_conflicts_bulk_accept
+    from server.observability import audit
+
+    org = unique_org("resolver-bulk-lock")
+    await _pair(ch, org, "locked_old", "locked_new", 157, gap=False)
+    rows = await _rows(ch, org)
+    old, new = rows["locked_old"], rows["locked_new"]
+    old_row, new_row = await asyncio.gather(
+        memory_repo.get_by_id(
+            old["id"], org=org, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        ),
+        memory_repo.get_by_id(
+            new["id"], org=org, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        ),
+    )
+    assert old_row is not None and new_row is not None
+    await mark_peers_conflicted(
+        org=org,
+        namespace=NS,
+        new_memory_id=new["id"],
+        peer_ids=[old["id"]],
+        expected_sha256=str(new_row.content_sha256),
+        peer_sha256={old["id"]: str(old_row.content_sha256)},
+    )
+    suggestion_hash = await audit.emit(
+        "memory.conflict_resolver",
+        org=org,
+        namespace=NS,
+        actor="process:loom",
+        subject={
+            "memory_id": new["id"],
+            "content_sha256": str(new_row.content_sha256),
+            "model": "scripted",
+            "prompt_version": PROMPT_VERSION,
+            "pairs": [
+                {
+                    "peer_id": old["id"],
+                    "action": "flag",
+                    "verdict": "update",
+                    "confidence": 0.99,
+                    "same_entity": True,
+                    "same_attribute": True,
+                    "memory_sha256": str(new_row.content_sha256),
+                    "peer_sha256": str(old_row.content_sha256),
+                }
+            ],
+        },
+    )
+    await memory_repo.write_versions_by_ids(
+        org,
+        [old["id"]],
+        lambda _row: {"lock_mode": lock_mode, "lock_reason": "review guard"},
+        namespace=NS,
+        strong=True,
+    )
+    accepted = await handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(
+            org=org,
+            namespace=NS,
+            items=[
+                ConflictsResolverAcceptItem(
+                    memory_id=new["id"],
+                    peer_id=old["id"],
+                    memory_sha256=str(new_row.content_sha256),
+                    peer_sha256=str(old_row.content_sha256),
+                    suggestion_hash=suggestion_hash,
+                )
+            ],
+        )
+    )
+    loser = await memory_repo.get_by_id(
+        old["id"], org=org, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+    )
+    assert accepted.results[0].status == "stale"
+    assert loser is not None and loser.tombstoned_at is None
+    assert loser.lock_mode == lock_mode
 
 
 @pytest.mark.parametrize("replace_winner", [False, True])

@@ -6,7 +6,9 @@ ALTER TABLE loom.memory_versions
 ALTER TABLE loom.namespaces
     ADD COLUMN IF NOT EXISTS captured_conflict_policy LowCardinality(String) DEFAULT 'manual_review';
 ALTER TABLE loom.namespaces
-    ADD COLUMN IF NOT EXISTS captured_conflict_confidence Float32 DEFAULT 0.98;
+    ADD COLUMN IF NOT EXISTS captured_conflict_confidence Float64 DEFAULT 0.98;
+ALTER TABLE loom.namespace_snapshots
+    ADD COLUMN IF NOT EXISTS captured_origin_map String DEFAULT '{}';
 
 -- Modify the insert trigger in place while adding provenance to its query.
 ALTER TABLE loom.memory_versions_mv MODIFY QUERY

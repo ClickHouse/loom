@@ -86,6 +86,27 @@ def test_bulk_accept_is_admin_only_and_hidden_from_mcp() -> None:
     assert not mcp_reach("conflicts.bulk_accept")
 
 
+@pytest.mark.parametrize("stale_first", [False, True])
+def test_bulk_duplicate_pair_selects_current_direction_in_either_order(stale_first: bool) -> None:
+    from server.memory.app.conflicts_ops import _bulk_item_selected
+
+    current, stale = object(), object()
+    selected = {("a", "z"): current}
+    seen: set[tuple[str, str]] = set()
+    ordered = [stale, current] if stale_first else [current, stale]
+    assert [_bulk_item_selected(("a", "z"), item, selected, seen) for item in ordered] == (
+        [False, True] if stale_first else [True, False]
+    )
+
+
+@pytest.mark.parametrize("mode", ["no_delete", "read_only"])
+def test_bulk_accept_rechecks_loser_deletion_lock_at_write_fence(mode: str) -> None:
+    from server.memory.app.conflicts_ops import _bulk_loser_is_locked
+
+    loser = SimpleNamespace(memory_id="loser", lock_mode=mode, lock_until=None)
+    assert _bulk_loser_is_locked(loser, "winner")
+
+
 @pytest.mark.asyncio
 async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_suggestion(
     monkeypatch: pytest.MonkeyPatch,

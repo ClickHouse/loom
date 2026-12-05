@@ -6,6 +6,7 @@ import asyncio
 import itertools
 import logging
 import time
+from collections.abc import Mapping
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
 from typing import Any, Literal
@@ -353,6 +354,13 @@ async def handle_conflicts_resolve(
             now,
             namespace=ns,
             expected_sha256=expected_sha256,
+            skip=(
+                lambda row: (
+                    _bulk_loser_is_locked(row, input.memory_id)
+                    if expected_sha256 is not None
+                    else None
+                )
+            ),
         )
         expected_peers = set(expected_sha256 or {}) & set(peers)
         if expected_sha256 is not None and len(tombstoned) != len(expected_peers):
@@ -438,11 +446,7 @@ async def handle_conflicts_bulk_accept(
             if item.memory_id < item.peer_id
             else (item.peer_id, item.memory_id)
         )
-        if pair in seen:
-            results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
-            continue
-        seen.add(pair)
-        if selected[pair] is not item:
+        if not _bulk_item_selected(pair, item, selected, seen):
             results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
             continue
         try:
@@ -628,6 +632,28 @@ def _bulk_pair_is_current(winner: Any, loser: Any, item: Any) -> bool:
 
 def _bulk_pair_is_protected(winner: Any, loser: Any) -> bool:
     return any(row.pinned or str(row.sensitivity or "") == "high" for row in (winner, loser))
+
+
+def _bulk_item_selected(
+    pair: tuple[str, str],
+    item: Any,
+    selected: Mapping[tuple[str, str], Any],
+    seen: set[tuple[str, str]],
+) -> bool:
+    """Consume a pair only when its latest resolver direction is selected."""
+    if pair in seen or selected[pair] is not item:
+        return False
+    seen.add(pair)
+    return True
+
+
+def _bulk_loser_is_locked(row: Any, winner_id: str) -> bool:
+    """Recheck the losing head's deletion lock at the tombstone write fence."""
+    if str(row.memory_id) == winner_id:
+        return False
+    from server.memory.domain.lock import refuses_retirement
+
+    return refuses_retirement(row)
 
 
 async def _allow_pairs(

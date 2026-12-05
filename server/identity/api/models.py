@@ -605,6 +605,7 @@ class _SnapshotMemoryRow(BaseModel):
     locked_at: datetime | None = None
     on_expire: str = ""
     expire_reason: str = ""
+    capture_origin: str = ""
     files: list[str] = Field(default_factory=list)
     concepts: list[str] = Field(default_factory=list)
 

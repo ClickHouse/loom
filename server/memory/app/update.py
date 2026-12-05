@@ -1072,7 +1072,9 @@ async def _write_revision(
         **(
             {
                 "capture_origin": app_provenance.revision_capture_origin(
-                    str(existing.content_sha256 or ""), new_sha
+                    str(existing.content_sha256 or ""),
+                    new_sha,
+                    origin=await app_provenance.capture_origin_for_write(),
                 )
             }
             if existing.content_sha256 != new_sha

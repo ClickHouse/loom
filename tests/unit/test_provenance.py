@@ -22,10 +22,14 @@ def test_writer_actor_kind_comes_from_the_token() -> None:
     assert writer_actor(fallback="process:consolidation") == "process:consolidation"
 
 
-def test_capture_origin_is_signed_and_first_write_ignores_body_value() -> None:
+def test_capture_origin_is_signed_and_first_write_ignores_body_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from datetime import UTC, datetime
 
     from server.auth.jwt import TokenError, mint_token, verify_token
+    from server.core import instances
+    from server.memory.app.provenance import capture_origin
     from server.memory.store.rows import build_first_version_row
 
     token = mint_token(
@@ -47,6 +51,8 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value() -> None:
         )
 
     set_current_auth(auth)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
+    assert capture_origin() == "claude-code"
     at = datetime(2026, 1, 1, tzinfo=UTC)
     row = build_first_version_row(
         {
@@ -68,6 +74,26 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value() -> None:
         capture_origin="claude-code",
     )
     assert row["capture_origin"] == "claude-code"
+    set_current_auth(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("schema_version", "expected"), [(124, ""), (125, "claude-code")])
+async def test_capture_origin_waits_until_every_live_replica_understands_it(
+    monkeypatch: pytest.MonkeyPatch, schema_version: int, expected: str
+) -> None:
+    from server.core import instances
+    from server.memory.app.provenance import capture_origin_for_write
+    from server.settings import settings
+
+    set_current_auth(SimpleNamespace(subject="test", org="o", capture_origin="claude-code"))
+    monkeypatch.setattr(settings, "deployment", "rolling-test")
+
+    async def live_rows(_ch):
+        return [{"schema_version": schema_version}]
+
+    monkeypatch.setattr(instances, "read_live", live_rows)
+    assert await capture_origin_for_write() == expected
     set_current_auth(None)
 
 

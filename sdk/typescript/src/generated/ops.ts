@@ -9061,6 +9061,7 @@ export interface SnapshotMemoryRow {
   locked_at?: string | null;
   on_expire?: string;
   expire_reason?: string;
+  capture_origin?: string;
   files?: string[];
   concepts?: string[];
 }
@@ -12790,4 +12791,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 397;
+export const GENERATED_OP_COUNT = 398;

@@ -334,6 +334,7 @@ async def tombstone_ids(
     *,
     namespace: str,
     expected_sha256: dict[str, str] | None = None,
+    skip: Any = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Tombstone N rows of `namespace` by memory_id. `audit_note` is appended to
@@ -361,7 +362,13 @@ async def tombstone_ids(
         memory_ids,
         when=when,
         update=_note,
-        skip=_unchanged if expected_sha256 is not None else None,
+        skip=(
+            (lambda row: _unchanged(row) or skip(row))
+            if expected_sha256 is not None and skip is not None
+            else _unchanged
+            if expected_sha256 is not None
+            else skip
+        ),
         strong=expected_sha256 is not None,
         exact=expected_sha256 is not None,
         guard_sha256=expected_sha256,

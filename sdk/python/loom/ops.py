@@ -18786,6 +18786,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     locked_at: NotRequired[Optional[str]]
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
+    capture_origin: NotRequired[str]
     files: NotRequired[list[str]]
     concepts: NotRequired[list[str]]
 

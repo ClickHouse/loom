@@ -3450,7 +3450,8 @@ CREATE TABLE IF NOT EXISTS loom.namespace_snapshots
     `memory_count` UInt32 DEFAULT 0,
     `type_count` UInt32 DEFAULT 0,
     `grant_count` UInt32 DEFAULT 0,
-    `audit_tail_count` UInt32 DEFAULT 0
+    `audit_tail_count` UInt32 DEFAULT 0,
+    `captured_origin_map` String DEFAULT '{}'
 )
 ENGINE = MergeTree
 PARTITION BY org
@@ -3556,7 +3557,7 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `budget_alert_inbox` String DEFAULT '',
     `curator_mode` LowCardinality(String) DEFAULT '',
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
-    `captured_conflict_confidence` Float32 DEFAULT 0.98
+    `captured_conflict_confidence` Float64 DEFAULT 0.98
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -4727,7 +4728,7 @@ FROM
         CAST(if(raw.mirror_marked != 0, CAST(0, 'UInt32'), raw.input_tokens), 'UInt32') AS input_tokens,
         CAST(if(raw.mirror_marked != 0, CAST(0, 'UInt32'), raw.output_tokens), 'UInt32') AS output_tokens,
         CAST(if(raw.mirror_marked != 0, CAST(0, 'UInt32'), raw.embedding_tokens), 'UInt32') AS embedding_tokens,
-        CAST(if(raw.mirror_marked != 0, CAST(0, 'Decimal(18, 6)'), raw.upstream_cost_usd), 'Decimal(18, 6)') AS upstream_cost_usd,
+        CAST(if(raw.mirror_marked != 0, CAST('0', 'Decimal(18, 6)'), raw.upstream_cost_usd), 'Decimal(18, 6)') AS upstream_cost_usd,
         CAST(if(raw.mirror_marked != 0, CAST(0, 'UInt64'), raw.bytes_written), 'UInt64') AS bytes_written,
         CAST(if(raw.mirror_marked != 0, CAST(false, 'Bool'), raw.success), 'Bool') AS success,
         CAST(if(raw.mirror_marked != 0, CAST('', 'LowCardinality(String)'), raw.error_code), 'LowCardinality(String)') AS error_code,
