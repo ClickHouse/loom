@@ -195,7 +195,8 @@ async def _caller_default_context(auth: Any, defaults: dict[str, Any] | None = N
     return (
         f"\n\n**Default Loom workspace:** "
         f"namespace=`{defaults['namespace']}`, agent=`{defaults['agent']}`. "
-        f"The server fills these in automatically when you omit them — "
+        f"The server fills these in automatically when you omit them in your "
+        f"own org (a call naming another org gets no default namespace) — "
         f"call this tool with ONLY the action-specific args (e.g. query, "
         f"memory_key, value) and the defaults will be applied. Don't ask "
         f"the user which namespace; the server knows."

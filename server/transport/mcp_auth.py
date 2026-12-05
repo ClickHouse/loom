@@ -113,8 +113,6 @@ def _not_accessible_result(
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
-    # A call naming another org gets no default namespace there, so the refusal does not
-    # suggest omitting it.
     if assistant:
         if collection:
             msg += (
@@ -525,7 +523,7 @@ async def _screen_namespace(
     req_ns: str,
     consumer: str,
     *,
-    away: bool = False,
+    away: bool,
 ) -> dict[str, Any] | None:
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
