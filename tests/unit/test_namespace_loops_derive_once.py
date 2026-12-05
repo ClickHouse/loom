@@ -39,7 +39,7 @@ from server.code.workers import backport_gaps, graph_stats
 from server.core import grant_cache
 from server.identity.api.models import NamespaceListMineInput
 from server.identity.app import me_service_accounts as tokens
-from server.identity.app import namespace_membership
+from server.identity.app import namespace_kinds, namespace_membership
 from server.identity.store import grants as grants_store
 from server.insights.app import admin_routes
 from server.insights.app.admin_models import TokenMintInput
@@ -72,6 +72,8 @@ _memory, _tag = listings._memory, listings._tag
 OWNER = "alice"
 # what a token is minted for: a memory namespace, two repositories and a restricted one
 NAMED = ["notes", "code-widgets", "code-gears-25-8", "code-safe"]
+# a token for every namespace of its creator, which saves to the one named before `*`
+HOME_THEN_ALL = ["notes", "*"]
 
 
 class _TokenStore:
@@ -94,8 +96,8 @@ class _TokenStore:
 
 @pytest.fixture
 def owner(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
-    """`OWNER` signed in as an admin of org `o`, a writer of every namespace of `NAMED`;
-    the grant rows a mint writes."""
+    """`OWNER` signed in to the dashboard as an admin of org `o`, a writer of every
+    namespace of `NAMED`, with no namespace kind read yet; the grant rows a mint writes."""
     granted: list[list[dict[str, Any]]] = []
 
     async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
@@ -118,8 +120,11 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
         roles=(Role.ORG_ADMIN,),
         is_service_account=False,
         token_id="login-1",
+        session_id="s1",
+        first_party=True,
         issued_at=int(time.time()),
     )
+    namespace_kinds.reset_cache()
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
     monkeypatch.setattr(grant_cache, "_read", grant_rows)
     monkeypatch.setattr("server.auth.delegation.creator_account_active", account_active)
@@ -142,9 +147,10 @@ def _request(body: dict[str, Any]) -> Any:
     )
 
 
-async def _own_token() -> dict[str, Any]:
+async def _own_token(create: Any = tokens.me_service_accounts_create) -> dict[str, Any]:
     body = {"name": "ci", "namespaces": NAMED, "role": "viewer"}
-    return await tokens.me_service_accounts_create(_request(body), body)
+    result: dict[str, Any] = await create(_request(body), body)
+    return result
 
 
 async def test_a_token_reads_the_namespaces_it_names_and_is_granted_the_restricted_one(
@@ -159,17 +165,20 @@ async def test_a_token_reads_the_namespaces_it_names_and_is_granted_the_restrict
     ]
 
 
+@pytest.mark.parametrize(
+    "create", [tokens.me_service_accounts_create, tokens.me_personal_tokens_create]
+)
 async def test_a_token_mint_derives_the_configured_entries_once(
-    derivations: list[int], owner: list[list[dict[str, Any]]]
+    create: Any, derivations: list[int], owner: list[list[dict[str, Any]]]
 ) -> None:
     """Each namespace the token names is asked whether it is restricted, for the
     tracker bound to it, for its role and whether it is a repository."""
-    await _own_token()
+    await _own_token(create)
     assert derivations == [1], f"one mint derived the operator's entries {derivations[0]} times"
 
 
-async def _admin_token() -> Any:
-    body = {"name": "ci", "org": "o", "namespaces": NAMED, "roles": ["viewer"]}
+async def _admin_token(namespaces: list[str] = NAMED, role: str = "viewer") -> Any:
+    body = {"name": "ci", "org": "o", "namespaces": namespaces, "roles": [role]}
     return await admin_routes.admin_token_mint(_request(body), TokenMintInput(**body))
 
 
@@ -183,24 +192,33 @@ async def test_an_admins_token_reads_the_namespaces_it_names(
     ]
 
 
-async def test_an_admins_token_mint_derives_the_configured_entries_once(
+async def test_an_admins_token_for_every_namespace_saves_to_the_one_named_before_the_star(
     derivations: list[int], owner: list[list[dict[str, Any]]]
 ) -> None:
+    out = await _admin_token(HOME_THEN_ALL, "writer")
+    assert out.namespaces == HOME_THEN_ALL and out.saves_to == "notes"
+    assert [r for rows in owner for r in rows] == []  # no restricted namespace is named
+
+
+@pytest.mark.parametrize(("namespaces", "role"), [(NAMED, "viewer"), (HOME_THEN_ALL, "writer")])
+async def test_an_admins_token_mint_derives_the_configured_entries_once(
+    namespaces: list[str], role: str, derivations: list[int], owner: list[list[dict[str, Any]]]
+) -> None:
     """Each namespace the token names is asked whether it is restricted and whether it
-    is a repository."""
-    await _admin_token()
+    is a repository, and the one named before `*` for its kind."""
+    await _admin_token(namespaces, role)
     assert derivations == [1], f"one mint derived the operator's entries {derivations[0]} times"
 
 
-# namespace -> kind, of the grants the creator of a token holds
-HELD = {
-    "notes": "memory",
-    "code-widgets": "code",
-    "code-widgets-26-1": "code",
-    "code-gears-25-8": "code",
-    "code-safe": "code",  # restricted by its entry
-    "code-vault": "code",  # restricted by its entry and closed
-}
+# the namespaces the creator of a token holds a grant on
+HELD = (
+    "notes",
+    "code-widgets",
+    "code-widgets-26-1",
+    "code-gears-25-8",
+    "code-safe",  # restricted by its entry
+    "code-vault",  # restricted by its entry and closed
+)
 
 
 async def _listed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, bool]]:
