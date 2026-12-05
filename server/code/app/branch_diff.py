@@ -210,7 +210,7 @@ async def _published_heads(
 
 
 async def _head_tree(org: str, ns: str, head: str, paths: list[str]) -> dict[str, str] | None:
-    """Blob ids at `head` of exactly `paths` — the paths the read's manifest named — from
+    """Blob ids at `head` of exactly `paths` — the manifest's paths and the deleted ones — from
     the mirror this process holds, None when it holds none or git cannot read it (a head the
     mirror lacks): the fence then keeps the evidence it has. One listing scoped to the
     directory those paths share, holding one entry per path asked, bounded by the divergence
@@ -232,7 +232,10 @@ async def _head_tree(org: str, ns: str, head: str, paths: list[str]) -> dict[str
 
 
 def _holds_tree(
-    manifest: dict[str, tuple[str, str]], tree: dict[str, str], paths: set[str] | None
+    manifest: dict[str, tuple[str, str]],
+    tree: dict[str, str],
+    paths: set[str] | None,
+    deleted: dict[str, tuple[str, str]] | None = None,
 ) -> bool:
     """Whether every live row in scope is a file of `tree`: the tree holds the row's path,
     and the blob it holds there is the row's. One direction only. A tree path with no live
@@ -243,7 +246,16 @@ def _holds_tree(
     is a commit the head does not name yet. A row older than `blob_sha` ('') cannot be told
     from a tree id at all, and is left to the version count and the definition fence,
     unless its path is not in the tree, which is evidence whatever the row holds. `paths`
-    limits the comparison (an overlap's wanted set); None is every path of the manifest."""
+    limits the comparison (an overlap's wanted set); None is every path of the manifest.
+
+    `deleted` is the other half: the paths whose newest row is a tombstone, with the blob of
+    the row each retired. A deleted file has no live row, so the manifest cannot say whose
+    deletion it is, and the tree does: a tombstone at a path the tree holds with the blob it
+    retired deleted the head's own file, which only a commit the head does not name yet does.
+    A path the tree does not hold is a deletion the head names, whenever it was written. A
+    tombstone whose blob is not the tree's retired a file the head no longer holds (it was
+    rewritten, or the index came to decline it), and one older than `blob_sha` cannot be told
+    from a tree id: both are left alone, as a live row of that kind is."""
     for path, (blob, _hash) in manifest.items():
         if paths is not None and path not in paths:
             continue
@@ -251,6 +263,9 @@ def _holds_tree(
         if held is None:
             return False
         if blob and held != blob:
+            return False
+    for path, (blob, _hash) in (deleted or {}).items():
+        if (paths is None or path in paths) and blob and tree.get(path) == blob:
             return False
     return True
 
@@ -321,8 +336,11 @@ async def _settled(
     the files by, compared with the blobs `head`'s tree holds at exactly those paths: a row
     whose path the tree does not hold, or whose blob differs, is a file of another commit,
     and a tree path with no row is one the index declines to hold (see `_holds_tree`). A
-    mirror this process does not hold, or a head git cannot read, leaves the tree leg out,
-    as before; the capture leg does not depend on git."""
+    deleted file has no row to compare, so the paths whose newest row is a tombstone are
+    asked of the same tree: one it still holds as the file the tombstone retired was deleted
+    by a commit the head does not name yet, whichever clock stamped the tombstone. A mirror
+    this process does not hold, or a head git cannot read, leaves the tree leg out, as
+    before; the capture leg does not depend on git."""
     after, publishing = await _published_heads(repo, org, list(heads))
     if publishing or after != tuple(heads.values()):
         return False
@@ -350,17 +368,46 @@ async def _settled(
         if any(outside):
             return False
     if manifests:
-        asked = [(n, head, manifests[n]) for n, head in heads.items() if n in manifests]
-        trees = await asyncio.gather(
+        held = await asyncio.gather(
             *(
-                _head_tree(org, n, head, sorted(p for p in manifest if paths is None or p in paths))
-                for n, head, manifest in asked
+                _tree_holds(repo, org, n, head, manifests[n], prefix, paths)
+                for n, head in heads.items()
+                if n in manifests
             )
         )
-        for (_n, _head, manifest), tree in zip(asked, trees, strict=True):
-            if tree is not None and not _holds_tree(manifest, tree, paths):
-                return False
+        return all(held)
     return True
+
+
+async def _tree_holds(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    head: str,
+    manifest: Manifest,
+    prefix: str,
+    paths: set[str] | None,
+) -> bool:
+    """Whether the head's tree agrees with the index about the files the read judged by: the
+    live rows of `manifest` and the deleted paths under `prefix` (or in `paths`), both asked of
+    one listing of the tree (see `_holds_tree`). True when this process holds no mirror or git
+    cannot read the head. The deleted paths are read to the same cap as the manifest; past it
+    they cannot all be asked of the tree, which is unstable and not a pass."""
+    cap = settings.code_branch_diff_max_manifest_files
+    deleted = await repo.file_manifest(
+        org,
+        ns,
+        prefix=prefix,
+        paths=sorted(paths) if paths is not None else None,
+        limit=cap + 1,
+        deleted=True,
+    )
+    over = len(deleted) > cap
+    asked = {p for p in (*manifest, *({} if over else deleted)) if paths is None or p in paths}
+    tree = await _head_tree(org, ns, head, sorted(asked))
+    if tree is None:
+        return True
+    return not over and _holds_tree(manifest, tree, paths, deleted)
 
 
 async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, Any]:

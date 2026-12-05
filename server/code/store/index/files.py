@@ -5,7 +5,6 @@ the read path assembles.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
@@ -410,21 +409,26 @@ class FilesMixin(CodeRepoBase):
         prefix: str = "",
         paths: list[str] | None = None,
         limit: int = 0,
+        deleted: bool = False,
     ) -> dict[str, tuple[str, str]]:
         """path -> (blob_sha, content_hash) of the live files under `prefix` (a range
         of the (org, namespace, path) key), or of exactly `paths` when given. The
         manifest a branch comparison judges by blob; either hash is '' on a row older
-        than its column. At most `limit` rows when it is positive."""
+        than its column. At most `limit` rows when it is positive. With `deleted`, the
+        paths whose newest row is a tombstone instead, each with the blob of the row it
+        retired: a path the index held and no longer holds, which `code.branch.diff` asks
+        the head's tree about."""
         out: dict[str, tuple[str, str]] = {}
         batches = _batched(sorted(set(paths)), 500) if paths is not None else [None]
         limit_sql = "LIMIT {limit:UInt64}" if limit > 0 else ""
+        live_sql = "IS NOT NULL" if deleted else "IS NULL"
         for batch in batches:
             paths_sql = "AND path IN {paths:Array(String)}" if batch is not None else ""
             rows = await self._ch.query_all(
                 f"""
                 SELECT path, blob_sha, content_hash FROM loom.code_files FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND startsWith(path, {{prefix:String}}) AND tombstoned_at IS NULL
+                  AND startsWith(path, {{prefix:String}}) AND tombstoned_at {live_sql}
                   {paths_sql}
                 ORDER BY path
                 {limit_sql}
@@ -452,26 +456,24 @@ class FilesMixin(CodeRepoBase):
         itself (a heal) is not counted. A tombstone keeps the `indexed_commit` of the row it
         retires, which can be `head`, so every tombstone after the head counts; that
         includes the ones a reconcile writes at the head, which read as unstable until the
-        next commit (a lower bound). A tombstone stamped after the second the head's row was
-        written counts whatever version its writer gave it: a previous build's clock trails the
-        head's, and a deleted file has no live row for the head's tree to be compared with.
-        One written in the head's own second is not seen. A chunk an embedding pass rewrites
-        after the head keeps the commit it was written at, which can be an older one, so it
-        reads the same way.
+        next commit (a lower bound). A chunk an embedding pass rewrites after the head keeps
+        the commit it was written at, which can be an older one, so it reads the same way.
         Row versions are the writers' clocks and the head's is past its key's newest row
         (`set_state`), so this build's commits are fenced by their slice cursor, not by
         this check. A previous-build row on a clock that trails the head's by more than
-        the gap since that head was written reads as older and is not counted, so this is a
-        cheap first exclusion and not the fence: `code.branch.diff` fences the same window
-        by reading again the rows it founded the answer on (`definition_capture`,
-        `_holds_tree`), which no clock can fake. Two reads: the head's version, then one
-        count over the three tables. `code_files` and `code_chunks` are ranges of their
-        keys. `code_symbols` is ordered (org, namespace, tier, qualified_name, symbol_id),
-        so the prefix does not narrow it: the count scans the namespace's tree-sitter rows
-        (three columns), once per call and side, and not measured at scale."""
+        the gap since that head was written reads as older and is not counted, a deletion
+        among them, so this is a cheap first exclusion and not the fence: `code.branch.diff`
+        fences the same window by reading again the rows it founded the answer on
+        (`definition_capture`) and by asking the head's tree about the live files and the
+        deleted ones (`_holds_tree`), which no clock can fake. Two reads: the head's
+        version, then one count over the three tables. `code_files` and `code_chunks` are
+        ranges of their keys. `code_symbols` is ordered (org, namespace, tier, qualified_name,
+        symbol_id), so the prefix does not narrow it: the count scans the namespace's
+        tree-sitter rows (three columns), once per call and side, and not measured at
+        scale."""
         published = await self._ch.query_one(
             """
-            SELECT max(version) AS v, argMax(updated_at, version) AS t
+            SELECT max(version) AS v
             FROM loom.code_index_state
             WHERE org = {org:String} AND namespace = {ns:String}
               AND state_key = 'git_head' AND state_value = {head:String}
@@ -484,22 +486,19 @@ class FilesMixin(CodeRepoBase):
               (SELECT count() FROM loom.code_files
                WHERE org = {org:String} AND namespace = {ns:String}
                  AND startsWith(path, {prefix:String})
-                 AND ((version > {v:UInt64}
-                       AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
-                      OR tombstoned_at > {t:DateTime}))
+                 AND version > {v:UInt64}
+                 AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
               + (SELECT count() FROM loom.code_symbols
                  WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
                    AND startsWith(path, {prefix:String})
-                   AND ((version > {v:UInt64}
-                         AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
-                        OR tombstoned_at > {t:DateTime}))
+                   AND version > {v:UInt64}
+                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
               + (SELECT count() FROM loom.code_chunks
                  WHERE org = {org:String} AND namespace = {ns:String}
                    AND embedding_model = {model:String}
                    AND startsWith(path, {prefix:String})
-                   AND ((version > {v:UInt64}
-                         AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
-                        OR tombstoned_at > {t:DateTime})) AS n
+                   AND version > {v:UInt64}
+                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL)) AS n
             """,
             {
                 "org": org,
@@ -508,7 +507,6 @@ class FilesMixin(CodeRepoBase):
                 "model": embedding_model,
                 "head": head,
                 "v": int((published or {}).get("v") or 0),
-                "t": (published or {}).get("t") or datetime(1970, 1, 1),
             },
         )
         return bool(row and int(row["n"] or 0))
