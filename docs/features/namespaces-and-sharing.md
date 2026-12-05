@@ -69,7 +69,8 @@ touch the data. To remove the data, run an erasure first
 A grant gives a subject (a person's login handle, the verified email of an SSO or linked
 account, or a service account `sa:<name>`) a role on one namespace: `viewer` reads,
 `writer` writes, `admin` manages grants and settings. The token carries the org and the
-namespaces it may reach; the grant table decides the role.
+namespaces it may reach; the grant table decides the role. A platform admin reaches
+every standard namespace without either ([the gate](../architecture/security.md#the-gate)).
 
 | Operation                                                            | Role      | Does                                                                                                                                                   |
 | -------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -336,7 +336,10 @@ run before step 8 or exclude it. Every other namespace is in reach, a tracker na
 and its sources' administration included, as they are for a `*` claim in its own org.
 A third-party client's session gets none of it: Loom gives such a session nothing that
 outlives it (it registers no bot and links no sign-in), and an admin reach over every
-org would let it grant lasting access anywhere.
+org would let it grant lasting access anywhere. The collection gate (`sharing.check`)
+and the org-wide rollups (`reads_every_namespace`) are the exception: they test the role
+alone, so such a session holding `platform_admin` still administers every collection,
+grants included, and reads every org's rollups.
 
 `code.repo.add` names no namespace, so no grant is read for it (a grant is per
 namespace, and step 8 has none to read) and the token's own role decides. It asks for

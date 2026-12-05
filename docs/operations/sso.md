@@ -140,7 +140,8 @@ For a person with no account:
 
 - `LOOM_OIDC_JIT_PROVISION=true` creates one on their first sign-in: a
   personal namespace in `LOOM_OIDC_JIT_ORG`, which the person is admin of;
-  their sessions carry role `writer`.
+  their sessions carry role `writer`, or `platform_admin` for a
+  [platform admin](#platform-admins).
 - `LOOM_OIDC_JIT_EMAIL_DOMAINS=example.com,example.org` limits that to
   those domains. Anyone else is shown "sign-in denied", and `loom login`
   stops with an error.
@@ -162,10 +163,11 @@ LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 ```
 
 A platform admin's session reaches every namespace of every org but a
-restricted namespace, a repository, a mirror and a code store, whatever its
-token names and with no grant there; those keep their own rules
-([namespace access](../guides/tokens-and-grants.md#namespace-access)). A
-third-party MCP client the person signs in to Loom holds no such reach.
+restricted one, a mirror and a code store, and reads every repository without
+writing one, whatever its token names and with no grant there
+([the gate](../architecture/security.md#the-gate)). A third-party MCP client
+the person signs in to Loom holds no such reach on namespaces; holding the
+role, it still administers every collection and reads every org's rollups.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a
@@ -248,7 +250,8 @@ asks for another lifetime up to that maximum (below), and its writes are stamped
   `<trust>-<agent>` in the trust's org, made on its first exchange. The
   `--namespace-role`s are what every agent shares besides its own. The trust
   never reaches a namespace it did not make, and a claim never picks the org.
-  People reach an agent's memory as any namespace's: an admin grants it.
+  People reach an agent's memory as any namespace's: an admin grants it (a
+  platform admin reaches it without one).
 
   ```bash
   loom bot create --name fleet --org acme --issuer https://issuer.example \

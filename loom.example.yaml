@@ -742,8 +742,8 @@ settings:
   # email. [restart]
   # oidc_jit_email_domains: ""
 
-  # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
-  # verified ID token); a refresh keeps the role while listed, never adds it. Empty =
+  # IdP group whose members sign in as platform_admin, the reach `platform_admins` names
+  # (an exact `groups` entry in the verified ID token; a refresh only keeps it). Empty =
   # none. [restart]
   # oidc_platform_admin_group: ""
 
