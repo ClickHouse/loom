@@ -577,9 +577,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker_preview": ("sdk_method",),
     "knowledge.source.worker_profiles": ("sdk_method",),
     "knowledge.source.worker_register": ("sdk_method",),
-    "knowledge.suites.get": ("sdk_method",),
-    "knowledge.suites.list": ("sdk_method",),
-    "knowledge.suites.publish": ("sdk_method",),
+    "knowledge.suites.get": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.suites.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.suites.publish": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.suites.results": ("sdk_method",),
     "knowledge.suites.submit_results": ("sdk_method",),
     "knowledge.synthesize": ("sdk_method",),
@@ -1135,6 +1144,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "skill.save": ("sdk_method",),
+    "stewardship.assign": ("sdk_method",),
+    "stewardship.get": ("sdk_method",),
+    "stewardship.list": ("sdk_method",),
     "task.accept": (
         "sdk_method",
         "dashboard",

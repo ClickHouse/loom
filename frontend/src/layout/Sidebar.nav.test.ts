@@ -6,6 +6,7 @@ import {
   MAIN,
   RAIL_GROUPS,
   SETTINGS_ITEM,
+  adminItems,
   groupAdminItems,
   isDrawerView,
   operatorItems,
@@ -102,7 +103,7 @@ describe("the rail reads as groups", () => {
 describe("the admin drawer reads as workflows", () => {
   it("is Review / Observe, with Guardrails now in the drawer", () => {
     expect(ADMIN_GROUPS.map((g) => g.label)).toEqual(["Review", "Observe"]);
-    expect(ADMIN_GROUPS[0].items.map((i) => i.id)).toEqual(["admin:guardrails", "admin:policies"]);
+    expect(ADMIN_GROUPS[0].items.map((i) => i.id)).toEqual(["admin:guardrails", "admin:policies", "admin:suites"]);
     expect(ADMIN_GROUPS[1].items.map((i) => i.id)).toEqual([
       "admin:health",
       "admin:activity",
@@ -120,11 +121,45 @@ describe("the admin drawer reads as workflows", () => {
     ];
     const groups = groupAdminItems(visible);
     expect(groups.map((g) => g.label)).toEqual(["Review", "Observe"]);
-    expect(groups[0].items.map((i) => i.id)).toEqual(["admin:review_queue", "admin:guardrails", "admin:policies"]);
+    expect(groups[0].items.map((i) => i.id)).toEqual([
+      "admin:review_queue",
+      "admin:guardrails",
+      "admin:policies",
+      "admin:suites",
+    ]);
     const withUsers = groupAdminItems([...ADMIN_BASE, { id: "admin:users", label: "Users", icon: ADMIN_BASE[0].icon }]);
     expect(withUsers.map((g) => g.label)).toEqual(["Review", "Observe", "Access"]);
     expect(withUsers[2].items.map((i) => i.id)).toEqual(["admin:users"]);
     expect(groupAdminItems([])).toEqual([]);
+  });
+});
+
+// Fails if Regression suites leaves the Review group, is listed on a namespace that holds
+// no memory (its suites cover memory keys), or is shown to a role below admin.
+describe("Regression suites in the admin drawer", () => {
+  const review = (mine: MyNamespaceEntry[]) =>
+    groupAdminItems(adminItems(writer, mine, NS, null))
+      .find((g) => g.label === "Review")
+      ?.items.map((i) => i.id);
+
+  it("closes the Review group for an admin of a memory namespace", () => {
+    expect(review([row("admin")])).toEqual([
+      "admin:review_queue",
+      "admin:guardrails",
+      "admin:policies",
+      "admin:suites",
+    ]);
+    expect(ADMIN_BASE.find((i) => i.id === "admin:suites")).toMatchObject({
+      label: "Regression suites",
+      scope: "namespace",
+    });
+    expect(isDrawerView("admin:suites")).toBe(true);
+  });
+
+  it("is not listed on a code index or a tracker namespace, nor below admin", () => {
+    for (const kind of ["code", "qa"] as const)
+      expect(review([{ ...row("admin"), kind }])).toEqual(["admin:guardrails", "admin:policies"]);
+    expect(adminItems(writer, [row("writer")], NS, null)).toEqual([]);
   });
 });
 

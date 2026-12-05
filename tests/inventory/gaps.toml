@@ -231,7 +231,6 @@
 "setting:memory_summary_entity_ttl_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_usage_fold_max_memories_per_pass" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_usage_fold_pass_time_budget_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
-"setting:namespace_autoregister_skip_prefixes" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:namespace_gc_sagas_per_pass" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:namespace_ontology_cardinality_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:namespace_taxonomy_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }

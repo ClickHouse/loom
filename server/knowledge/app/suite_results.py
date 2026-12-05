@@ -41,9 +41,9 @@ from server.knowledge.store import suite_results as repo
 from server.knowledge.store import suites as suites_repo
 from server.memory.app.provenance import writer_actor
 
-# 132_knowledge_suite_results.sql made the table: a build below it serves neither op
+# 133_knowledge_suite_results.sql made the table: a build below it serves neither op
 # and its namespace erasure leaves the rows.
-RESULTS_MIGRATION = 132  # tests/unit/test_suite_results.py ties it to the file
+RESULTS_MIGRATION = 133  # tests/unit/test_suite_results.py ties it to the file
 
 
 async def handle_knowledge_suites_submit_results(

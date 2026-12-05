@@ -973,6 +973,15 @@ async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads every stewardship op derives from: a namespace's newest assignment
+    and review per target, and one target's newest rows with the namespace row."""
+    from server.memory.store import stewardship
+
+    await stewardship.namespace_state(ORG, NS, 1001, ch=ch)
+    await stewardship.target_events(ORG, NS, "memory", "k1", AGENT, 20, ch=ch)
+
+
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The provider rebuild's read of a session's chunks around one stored without a
     vector."""
@@ -1476,6 +1485,7 @@ def cases() -> list[Case]:
             _brief_revision,
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
+        Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),

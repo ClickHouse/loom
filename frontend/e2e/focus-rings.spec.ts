@@ -323,6 +323,7 @@ const ROUTE_TARGETS: Record<string, string[]> = {
   "/runs": [ROW],
   "/tasks": [".tq-row", '[data-nav^="group:"]'],
   "/admin/health": [TAB],
+  "/admin/suites": [ROW],
   "/admin/activity": [TAB],
 };
 

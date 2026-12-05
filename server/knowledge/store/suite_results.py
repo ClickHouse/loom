@@ -1,6 +1,6 @@
 """Repository for loom.knowledge_suite_results: one row per result set a runner
 recorded for one content of a memory key under one suite revision
-(schemas/migrations/132_knowledge_suite_results.sql).
+(schemas/migrations/133_knowledge_suite_results.sql).
 
 A row is only inserted, and a read names one memory key and one suite, the head of the
 sort key. The sets of a key are read as one aggregate per content hash and revision:

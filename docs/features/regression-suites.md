@@ -141,6 +141,20 @@ who holds `viewer` on the entry's namespace, and only while the run still exists
 leaves the others out without a marker. Publishing a file as `get` served it therefore
 loses no stored entry and, with nothing else changed, writes nothing.
 
+## Review suites in the dashboard
+
+An administrator of the namespace finds its suites on the dashboard's
+[Regression suites](dashboard.md#regression-suites) page (`/admin/suites`, in the admin
+drawer's Review group on a memory namespace). The page lists each suite with what it
+covers, its cases by kind and its revision, and marks a suite that covers nothing. A
+suite's own page shows its keys, its prefixes and its cases; a case opens to its expected
+behaviour or rubric, its withdrawn statement and the origin runs the reader was served.
+
+**Retire…** in a suite's menu publishes the suite's current cases with nothing covered,
+as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. A suite
+published after the list was read is not retired, and the page reads the list again. The
+page does not create or edit a suite: publish it from a file.
+
 ## Record results from a runner
 
 A runner is the evaluation job: a program outside Loom that runs a suite's cases for a
@@ -210,7 +224,7 @@ submit that is refused stores nothing:
 | 404    | The suite has no revision.                                                                                                                                                                                                    |
 | 409    | `revision` is not the suite's current revision. The message names both; fetch the suite and run again.                                                                                                                        |
 | 422    | The suite does not cover the key; `outcomes` leaves out a case of the revision, names one it does not hold, or names one twice; `config` has no `model` or a pair out of shape; the hash is not 64 lower-case hex characters. |
-| 503    | A rolling upgrade is not finished ([rule 87](../architecture/rolling-upgrades.md#the-rules)). Retry after `retry_after_s`.                                                                                                    |
+| 503    | A rolling upgrade is not finished ([rule 88](../architecture/rolling-upgrades.md#the-rules)). Retry after `retry_after_s`.                                                                                                    |
 
 ## Read the results of a proposal
 

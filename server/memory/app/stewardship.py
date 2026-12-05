@@ -1,0 +1,496 @@
+"""stewardship.assign / list / get.
+
+A namespace admin names who answers for a shared memory and how often it is reviewed;
+every viewer of the namespace reads who maintains what. Each assignment is one appended
+row of `loom.stewardship_events`. `state` and `problem` are derived on every read
+(`server.memory.domain.stewardship`) from the newest assignment and review, the target's
+live head, the steward's direct grant, the revocation list and the org's groups, so
+nothing here is updated in place and a revoked or ungranted steward reads as a problem
+on the next call.
+
+Every statement on the table runs under `own_write_reads()`: a list or an assign that
+lands on another replica than the last write still reads it.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from server.auth import aliases, context, revocation, sharing
+from server.core.ch import get_client, own_write_reads
+from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
+from server.core.errors import LoomServerError, NotFoundError, OverloadedError, ValidationError
+from server.core.principals import GROUP
+from server.identity.app import scim_groups
+from server.identity.app.direct_roles import direct_roles
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_stewardship import (
+    StewardshipAssignInput,
+    StewardshipAssignOutput,
+    StewardshipCounts,
+    StewardshipGetInput,
+    StewardshipGetOutput,
+    StewardshipItem,
+    StewardshipListInput,
+    StewardshipListOutput,
+    StewardshipReview,
+    StewardshipReviewRow,
+)
+from server.memory.app.provenance import label_actor
+from server.memory.app.search import pg_validation
+from server.memory.domain import stewardship as rules
+from server.memory.store import stewardship as store
+from server.memory.store.reads import live_revisions
+from server.operations.base import Role
+from server.operations.read_projection import project_rows
+
+# The first build whose erasure has a step for loom.stewardship_events: the number of
+# the migration that makes the table (tests/unit/test_stewardship_assign.py ties it to
+# the file).
+STEWARDSHIP_MIGRATION = 132
+# The list statement's bound: a concurrent overshoot of the soft ceiling is listed, and
+# a result that reaches the bound fails the call instead of serving a cut list as whole.
+_STATE_CAP = 2 * rules.MAX_ITEMS + 1
+# A target as the table keys it: (target_kind, target_key, agent).
+_Target = tuple[rules.TargetKind, str, str]
+_NAMESPACE_ROW: _Target = ("namespace", "", "-")
+_ALWAYS = frozenset({"target_kind", "target_key", "agent"})
+
+# The memory row a memory target names, as its head is read: (agent, memory_key). Its
+# user and session are always '-'.
+HeadKey = tuple[str, str]
+
+
+def _head_key(target: _Target) -> HeadKey:
+    _, key, agent = target
+    return (agent, key)
+
+
+async def require_fleet() -> None:
+    """Refuse a write while a live replica predates the table: its erasure has no step
+    for the rows, and an unread fleet refuses."""
+    from server.auth.machines import fleet_at
+
+    if not await fleet_at(get_client(), STEWARDSHIP_MIGRATION):
+        raise OverloadedError(
+            "not every replica records stewardship; retry after the rollout", retry_after_s=30
+        )
+
+
+async def stewardship_heads(
+    org: str, namespace: str, targets: Sequence[HeadKey]
+) -> dict[HeadKey, rules.Head]:
+    """The live head of each memory target, as every stewardship op reads it, so the
+    refusal of an assign and the `missing` of a list cannot disagree. Only a row the
+    namespace shares is a target. Under the Postgres authority the read waits for
+    ClickHouse to hold what was committed and fails with that 503 past the wait, never
+    with a wrong state. A row revised between the two reads of `live_revisions` is read
+    once more; still without a hash, the call asks for a retry."""
+    if not targets:
+        return {}
+    async with pg_validation.published_reads(org, [namespace]):
+        heads = await _heads_once(org, namespace, targets)
+        unsettled = [t for t, head in heads.items() if head is None]
+        if unsettled:
+            heads.update(await _heads_once(org, namespace, unsettled))
+    settled = {t: head for t, head in heads.items() if head is not None}
+    if len(settled) < len(heads):
+        raise OverloadedError("a memory changed while its state was read; retry", retry_after_s=1)
+    return settled
+
+
+async def _heads_once(
+    org: str, namespace: str, targets: Sequence[HeadKey]
+) -> dict[HeadKey, rules.Head | None]:
+    rows = await live_revisions(
+        org,
+        namespace,
+        scope=WHOLE_NAMESPACE,
+        memory_ids=[],
+        identities=[(agent, "-", "-", key) for agent, key in targets],
+        hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
+    )
+    by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
+    return {t: rules.head_of(by_target.get(t)) for t in targets}
+
+
+@dataclass(frozen=True)
+class _Standing:
+    """Whether each named steward can still act: its direct grant on the namespace, the
+    revocation list, and the org's groups that have a member."""
+
+    roles: dict[str, Role | None]
+    live_groups: frozenset[str]
+
+    def problem(self, steward: str) -> rules.Problem | None:
+        role = self.roles.get(steward)
+        return rules.steward_problem(
+            steward,
+            revoked=revocation.revoked_outright_any_case(steward),
+            granted=role is not None and role >= Role.WRITER,
+            live_groups=self.live_groups,
+        )
+
+
+async def _standing(org: str, namespace: str, stewards: Iterable[str]) -> _Standing:
+    """One grant read for every person named; the groups only when one is named."""
+    named = {s for s in stewards if s}
+    people = sorted(s for s in named if not rules.is_group(s))
+    roles = await direct_roles(org, namespace, people)
+    groups = await sharing.groups_with_members(org) if len(people) < len(named) else frozenset()
+    return _Standing(roles, groups)
+
+
+def _assignment(row: dict[str, Any]) -> rules.Assignment:
+    """The newest assignment of a `namespace_state` row."""
+    return rules.Assignment(
+        steward=str(row["steward"]),
+        review_every_days=int(row["review_every_days"]),
+        actor=str(row["assigned_by"]),
+        at=to_naive_utc(row["assigned_at"]),
+    )
+
+
+def _newest_review(row: dict[str, Any]) -> rules.Review | None:
+    """The newest review of a `namespace_state` row; None when it has none."""
+    if not row["result"]:
+        return None
+    return rules.Review(
+        result=str(row["result"]),
+        sha256=str(row["sha256"]),
+        target_version=int(row["target_version"]),
+        actor=str(row["reviewed_by"]),
+        at=to_naive_utc(row["reviewed_at"]),
+    )
+
+
+def _event_assignment(row: dict[str, Any]) -> rules.Assignment:
+    return rules.Assignment(
+        steward=str(row["steward"]),
+        review_every_days=int(row["review_every_days"]),
+        actor=str(row["actor"]),
+        at=to_naive_utc(row["at"]),
+    )
+
+
+def _event_review(row: dict[str, Any]) -> rules.Review:
+    return rules.Review(
+        result=str(row["result"]),
+        sha256=str(row["sha256"]),
+        target_version=int(row["target_version"]),
+        actor=str(row["actor"]),
+        at=to_naive_utc(row["at"]),
+    )
+
+
+def _wire_review(review: rules.Review) -> dict[str, Any]:
+    return {
+        "reviewed_by": review.actor,
+        "reviewed_at": as_aware_utc(review.at),
+        "result": review.result,
+        "target_version": review.target_version,
+        "target_version_text": str(review.target_version),
+    }
+
+
+def _item(
+    target: _Target,
+    assignment: rules.Assignment,
+    review: rules.Review | None,
+    head: rules.Head | None,
+    standing: _Standing,
+    fallback: str,
+    now: datetime,
+) -> StewardshipItem:
+    """The target as every op serves it. An item not under stewardship and the
+    namespace row have no state. The namespace row's steward is the fallback itself; an
+    item not under stewardship names nobody responsible, because its steward's standing
+    is not read."""
+    kind, key, agent = target
+    steward, days = assignment.steward, assignment.review_every_days
+    under = head is not None and days > 0
+    problem = standing.problem(steward) if under or (kind == "namespace" and steward) else None
+    due = rules.next_review_at(head, review, days) if head is not None and under else None
+    if under:
+        fallback_problem = standing.problem(fallback) if fallback else None
+        responsible = rules.responsible(steward, problem, fallback, fallback_problem)
+    elif kind == "namespace":
+        responsible = rules.responsible(steward, problem, "", None)
+    else:
+        responsible = ""
+    return StewardshipItem(
+        target_kind=kind,
+        target_key=key,
+        agent=agent,
+        steward=steward,
+        responsible=responsible,
+        review_every_days=days,
+        assigned_by=assignment.actor,
+        assigned_at=as_aware_utc(assignment.at),
+        state=rules.state_of(head, review, days, now) if head is not None and under else None,
+        problem=problem,
+        next_review_at=as_aware_utc(due),
+        last_review=StewardshipReview(**_wire_review(review)) if review is not None else None,
+    )
+
+
+async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipListOutput:
+    """Every item of the namespace is derived, whatever the filters: the counts are
+    over all of them, and the filters, the order and the cut apply afterwards."""
+    org, ns = input.org, input.namespace
+    with own_write_reads():
+        rows = await store.namespace_state(org, ns, _STATE_CAP)
+    if len(rows) >= _STATE_CAP:
+        raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
+    fallback = next((str(r["steward"]) for r in rows if r["target_kind"] == "namespace"), "")
+    listed = [r for r in rows if r["target_kind"] == "memory"]
+    targets: list[_Target] = [("memory", str(r["target_key"]), str(r["agent"])) for r in listed]
+    heads = await stewardship_heads(org, ns, [_head_key(t) for t in targets])
+    standing = await _standing(org, ns, [fallback, *(str(r["steward"]) for r in listed)])
+    now = naive_utc_now()
+    items = [
+        _item(
+            target,
+            _assignment(r),
+            _newest_review(r),
+            heads[_head_key(target)],
+            standing,
+            fallback,
+            now,
+        )
+        for r, target in zip(listed, targets, strict=True)
+    ]
+    mine = await _caller_spellings(org) if input.mine else frozenset()
+    matched = sorted(
+        (i for i in items if _matches(i, input, mine)),
+        key=lambda i: rules.listing_order(
+            i.state or "current",
+            i.problem,
+            to_naive_utc(i.next_review_at),
+            i.target_key,
+            i.agent,
+        ),
+    )
+    return StewardshipListOutput(
+        items=project_rows(matched[: input.limit], StewardshipItem, input.fields, always=_ALWAYS),
+        truncated=len(matched) > input.limit,
+        counts=StewardshipCounts(
+            total=len(items),
+            by_state=dict(Counter(i.state for i in items if i.state)),
+            by_problem=dict(Counter(i.problem for i in items if i.problem)),
+        ),
+        fallback_steward=fallback,
+        fallback_problem=standing.problem(fallback) if fallback else None,
+    )
+
+
+def _matches(item: StewardshipItem, input: StewardshipListInput, mine: frozenset[str]) -> bool:
+    if input.state and item.state not in input.state:
+        return False
+    if input.problems_only and item.problem is None:
+        return False
+    return not input.mine or item.responsible in mine
+
+
+async def _caller_spellings(org: str) -> frozenset[str]:
+    """The caller's subject and its other spellings, lower-cased; empty with no token."""
+    auth = context.current_auth()
+    if auth is None or not auth.subject:
+        return frozenset()
+    return frozenset(aliases.lowered(await aliases.subject_aliases(org, auth.subject)))
+
+
+async def handle_stewardship_get(input: StewardshipGetInput) -> StewardshipGetOutput:
+    return await _read_target(input.org, input.namespace, _target(input))
+
+
+async def _read_target(org: str, namespace: str, target: _Target) -> StewardshipGetOutput:
+    """One target's item and newest reviews, from the target's own rows and the
+    namespace row, read by their key prefixes."""
+    with own_write_reads():
+        rows = await store.target_events(org, namespace, *target, rules.REVIEWS_SHOWN)
+    own = [r for r in rows if r["target_kind"] == target[0]]
+    assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
+    if assigned is None:
+        return StewardshipGetOutput(found=False)
+    fallback = next(
+        (
+            str(r["steward"])
+            for r in rows
+            if r["target_kind"] == "namespace" and r["event"] == "assign"
+        ),
+        "",
+    )
+    reviews = [_event_review(r) for r in own if r["event"] == "review"]
+    head = None
+    if target[0] == "memory":
+        head_key = _head_key(target)
+        head = (await stewardship_heads(org, namespace, [head_key]))[head_key]
+    standing = await _standing(org, namespace, [assigned.steward, fallback])
+    item = _item(
+        target, assigned, reviews[0] if reviews else None, head, standing, fallback, naive_utc_now()
+    )
+    live = head.content_sha256 if head is not None and head.unavailable is None else ""
+    return StewardshipGetOutput(
+        found=True,
+        item=item,
+        reviews=[
+            StewardshipReviewRow(
+                **_wire_review(r), of_current_content=bool(live) and r.sha256 == live
+            )
+            for r in reviews
+        ],
+    )
+
+
+def _target(input: StewardshipGetInput | StewardshipAssignInput) -> _Target:
+    """The target a call addresses. The namespace is one row with no key, whatever
+    `agent` the call carries: the SDK, the CLI and MCP put the caller's agent on a call
+    that leaves it out."""
+    if input.target_kind == "namespace":
+        if input.target_key:
+            raise ValidationError("target_key: leave it out for the namespace")
+        return _NAMESPACE_ROW
+    if not input.target_key:
+        raise ValidationError("target_key: a memory target names its key")
+    return ("memory", input.target_key, input.agent)
+
+
+async def handle_stewardship_assign(input: StewardshipAssignInput) -> StewardshipAssignOutput:
+    """Append the assignment when it differs from the stored one. Only a steward that
+    differs from the stored one is checked, so an admin can change the interval of an
+    item whose steward has a problem; only an item put under stewardship needs a live
+    target, so an item whose memory is gone can be ended."""
+    target = _target(input)
+    _refuse_malformed(input)
+    await require_fleet()
+    org, ns = input.org, input.namespace
+    with own_write_reads():
+        rows = await store.target_events(org, ns, *target, 1)
+    stored = next(
+        (
+            _event_assignment(r)
+            for r in rows
+            if r["target_kind"] == target[0] and r["event"] == "assign"
+        ),
+        None,
+    )
+    was = stored or rules.Assignment(steward="", review_every_days=0, actor="", at=datetime.min)
+    steward = was.steward if input.steward is None else await _checked_steward(input, was.steward)
+    days = was.review_every_days if input.review_every_days is None else input.review_every_days
+    if (steward, days) == (was.steward, was.review_every_days):
+        return _assigned(await _read_target(org, ns, target), changed=False)
+    if target[0] == "memory" and days > 0 and was.review_every_days == 0:
+        await _admit_item(org, ns, target)
+    elif target[0] == "memory" and days == 0 and was.review_every_days == 0:
+        raise ValidationError(
+            "review_every_days: an item not under stewardship needs an interval of "
+            f"{rules.MIN_INTERVAL_DAYS} days or more"
+        )
+    await store.insert_event(
+        store.assign_row(
+            org,
+            ns,
+            target,
+            at=rules.next_at(_now_ms(), stored.at if stored else None),
+            steward=steward,
+            review_every_days=days,
+            actor=label_actor(),
+        )
+    )
+    return _assigned(await _read_target(org, ns, target), changed=True)
+
+
+def _assigned(read: StewardshipGetOutput, *, changed: bool) -> StewardshipAssignOutput:
+    return StewardshipAssignOutput(changed=changed, item=read.item)
+
+
+def _now_ms() -> datetime:
+    """The clock at the precision the table stores, so a comparison with a stored `at`
+    is the comparison ClickHouse makes."""
+    now = naive_utc_now()
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
+def _refuse_malformed(input: StewardshipAssignInput) -> None:
+    """The rules a request breaks whatever is stored. In the handler, not a model
+    validator: the transport validates a body before it authorizes the caller."""
+    days = input.review_every_days
+    if input.steward is None and days is None:
+        raise ValidationError("steward, review_every_days: send at least one of them")
+    if input.target_kind == "namespace" and days is not None:
+        raise ValidationError(
+            "review_every_days: the namespace takes a fallback steward and no interval"
+        )
+    if days is not None and 0 < days < rules.MIN_INTERVAL_DAYS:
+        raise ValidationError(
+            f"review_every_days: {rules.MIN_INTERVAL_DAYS} to {rules.MAX_INTERVAL_DAYS} days, "
+            "or 0 to end stewardship"
+        )
+    if days == 0 and input.steward:
+        raise ValidationError("steward: an item whose stewardship ends takes no steward")
+
+
+async def _checked_steward(input: StewardshipAssignInput, stored: str) -> str:
+    """The steward a call names, as it is stored: an account's canonical subject in
+    lower case, `group:<id>`, or '' for nobody. A steward that differs from the stored
+    one must be able to act: a person holds a live direct grant of writer or above and
+    can sign in; a group is live and has a member."""
+    named = (input.steward or "").strip().lower()
+    if not named:
+        return ""
+    if rules.is_group(named):
+        return await _checked_group(input, named, stored)
+    if not rules.names_an_account(named):
+        raise ValidationError(f"a steward is a Loom account or a group; {named} is neither")
+    subject = (await aliases.canonical_subject(input.org, named)).lower()
+    if subject == stored:
+        return subject
+    if revocation.revoked_outright_any_case(subject):
+        raise ValidationError(f"{subject} cannot sign in; name another steward")
+    role = (await direct_roles(input.org, input.namespace, [subject])).get(subject)
+    if role is None or role < Role.WRITER:
+        raise ValidationError(
+            f"{subject} holds no writer or admin grant on {input.namespace}; "
+            "grant one with grants.create, or name a group"
+        )
+    return subject
+
+
+async def _checked_group(input: StewardshipAssignInput, named: str, stored: str) -> str:
+    if input.target_kind == "namespace":
+        raise ValidationError("steward: the fallback steward is a person, not a group")
+    if named == stored:
+        return named
+    group_id = named.removeprefix(GROUP)
+    group = await scim_groups.fetch_group(input.org, group_id)
+    if group is None or not group["members"]:
+        raise ValidationError(f"group {group_id} is not a live group with a member")
+    return named
+
+
+async def _admit_item(org: str, namespace: str, target: _Target) -> None:
+    """An item put under stewardship fits under the ceiling and has a reviewable head.
+    The ceiling is read and then written with no claim, so concurrent calls can pass it
+    by a few: it bounds what one list derives, and the list reads past it."""
+    with own_write_reads():
+        rows = await store.namespace_state(org, namespace, _STATE_CAP)
+    if sum(r["target_kind"] == "memory" for r in rows) >= rules.MAX_ITEMS:
+        raise ValidationError(
+            f"{namespace} has {rules.MAX_ITEMS} items under stewardship; end one first"
+        )
+    head_key = _head_key(target)
+    head = (await stewardship_heads(org, namespace, [head_key]))[head_key]
+    if head.unavailable == "absent":
+        raise NotFoundError(f"no live memory {target[1]} in {namespace}")
+    if head.unavailable == "high":
+        raise ValidationError("a sensitive memory takes no steward")
+    if head.unavailable == "size":
+        raise ValidationError(
+            f"a memory over {rules.REVIEWED_VALUE_MAX_BYTES} bytes takes no steward; "
+            "store it as a document"
+        )

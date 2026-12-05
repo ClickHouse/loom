@@ -1341,13 +1341,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
     mixed-version gate does not.
 
-87. **Results of a regression suite's cases** (`loom.knowledge_suite_results`, migration
-    `132_knowledge_suite_results.sql`): N-1 serves neither
+87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
+    N-1's erasure saga has no step for the table. So while any live replica's schema
+    version is below 132, or no heartbeat has been read, N refuses `stewardship.assign`
+    with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are
+    served, and N-1 serves none of the three. No row exists before the fleet is on N,
+    so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
+    erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
+    them; request it again once N serves alone
+    ([stewardship](stewardship.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)).
+    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
+    not.
+
+88. **Results of a regression suite's cases** (`loom.knowledge_suite_results`, migration
+    `133_knowledge_suite_results.sql`): N-1 serves neither
     `knowledge.suites.submit_results` nor `knowledge.suites.results`, and the
     `knowledge_suites.delete` step of a namespace erasure it runs deletes the suites and
     leaves the result sets. So `knowledge.suites.submit_results` answers 503 `OVERLOADED`
     with `retry_after_s: 30` while any live replica of any deployment on the store is
-    below schema version 132, or no heartbeat has been read (`machines.fleet_at`): no
+    below schema version 133, or no heartbeat has been read (`machines.fleet_at`): no
     result set is written until every replica can erase one. `knowledge.suites.results`
     is not held. A rollback after result sets exist leaves the rows in place, unserved,
     and a namespace erasure N-1 runs then leaves them too; run that erasure again once N
