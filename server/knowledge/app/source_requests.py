@@ -32,7 +32,6 @@ from dataclasses import dataclass, field
 from server.code.app.index import repo_registry
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases
-from server.core.ch import set_query_tag
 from server.knowledge.app import source_sync
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as markers
@@ -80,7 +79,6 @@ def _after() -> tuple[str, str, str]:
 
 async def run_once() -> source_sync.PassResult:
     """One pass: a scan of the pending markers past the cursor, then each in key order."""
-    set_query_tag(f"worker.{WORKER}")
     process = _PROCESS
     now = time.monotonic()
     allowed = process.allowance(now)

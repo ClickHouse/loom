@@ -209,7 +209,7 @@ def test_a_held_turn_lease_leaves_the_marker_and_the_request(
 
 
 def test_a_held_lease_is_checked_before_any_state_read(setup: _Setup) -> None:
-    # A pass every 15 s must not read the state of each source another copy is syncing.
+    # A pass every 60 s must not read the state of each source another copy is syncing.
     setup.ask()
     setup.held.add(_lease())
     _pass()
@@ -289,7 +289,7 @@ def test_a_marker_inside_the_gap_is_not_read_again_until_it_can_run(
 def test_prompt_turns_share_one_document_allowance_per_sync_interval(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # An allowance counted per pass would let 60 passes an interval each spend it.
+    # An allowance counted per pass would let 15 passes an interval each spend it.
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 3)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
     setup.world.sources = []
