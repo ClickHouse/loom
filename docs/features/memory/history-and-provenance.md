@@ -184,6 +184,11 @@ and the row's current one:
 | `stale`        | Someone attested, and the content has changed since.              |
 | `none`         | Never attested, or revoked.                                       |
 
+`namespace.worklist` lists the active and conflicted rows of a namespace whose
+verification went stale, under its `stale_verification` kind, the most read key first,
+with who verified each and when
+([the worklist](../namespaces-and-sharing.md#the-worklist)).
+
 - An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
 - `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
   (`changed=false`).

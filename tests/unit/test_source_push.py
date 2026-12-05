@@ -9,6 +9,7 @@ import json
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -189,6 +190,9 @@ async def test_active_notion_only_records_one_hint_and_preserves_full_request(
             "org", "docs", "source-id", env.reg.generation, raw, {"x-notion-signature": signature}
         )
     assert len(env.requests) == 1
+    # To the microsecond: a hint stamped to the second equals another made in it.
+    stamp = str(env.requests[0][1]["requested_at"])
+    assert datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp
     env.sync = {"detail": json.dumps({"requested_at": "earlier", "full": True, "cursor": "keep"})}
     await app.receive(
         "org", "docs", "source-id", env.reg.generation, raw, {"x-notion-signature": signature}
