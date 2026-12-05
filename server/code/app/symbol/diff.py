@@ -39,10 +39,11 @@ def is_blank(text: str) -> bool:
 
 
 # A line inside a block comment reads `* ` and a doxygen command, or `* ` and prose: two
-# words or more, the first with no comma or dot, no operator or qualifier spelled as a
-# word, and an end no expression has. A continued expression (`* factor`, `* sizeof(T)`,
-# `* a + b`, `* x, y);`, `* a and b`, `* co_await x`, `* limits. rows`, `* \u03C0`, an
-# identifier spelled by its character name) is code.
+# words or more, the first with no comma, dot or macro's spelling, no operator or
+# qualifier spelled as a word, and an end no expression has. A continued expression or
+# declarator (`* factor`, `* sizeof(T)`, `* a + b`, `* x, y);`, `* a and b`,
+# `* co_await x`, `* limits. rows`, `* NONNULL p`, `* \u03C0`, an identifier spelled by
+# its character name) is code.
 _COMMENT_BODY = re.compile(
     r"\* (?:[A-Za-z][\w']*(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|u\{|N\{)\w.*)"
 )
@@ -50,7 +51,7 @@ _COMMENT_BODY = re.compile(
 _CONTINUES = ("\\", "??/")
 _OPERATOR_WORDS = frozenset(
     "and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq sizeof alignof new delete "
-    "co_await const volatile".split()
+    "co_await const volatile restrict".split()
 )
 
 
@@ -68,8 +69,12 @@ def _comment_line(line: str) -> bool:
         return False
     if _COMMENT_BODY.fullmatch(line) is None:
         return False
-    words = {w.strip(".,:;!?") for w in line[2:].split()}
-    return line[2:3] in ("@", "\\") or not words & _OPERATOR_WORDS
+    if line[2:3] in ("@", "\\"):
+        return True
+    first, *rest = line[2:].split()
+    if "_" in first or (len(first) > 1 and first.isupper()):
+        return False  # a macro, as in `* NONNULL ptr` of a declarator split over lines
+    return not {w.strip(".,:;!?") for w in (first, *rest)} & _OPERATOR_WORDS
 
 
 def inert_lines(

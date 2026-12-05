@@ -356,25 +356,27 @@ A changed source line in no function, outside every function or in a class body,
 carriage returns) or a C++ comment line that holds no `/*` or `*/`: that is a line
 comment that does not continue onto the next line (`\` or `??/`), or a line inside a
 block comment that reads `* ` (one space) and a doxygen command, or `* ` and two words
-or more of prose (an operator or qualifier spelled as a word, or an end with `;` or
-`,`, makes it a continued expression). A line holding `/*` or `*/` is a change, a whole
-`/* */` comment included: inside a block comment the diff leaves as it was, a `*/` ends
-that comment and turns the code below it on or off, and the hunk need not show where the
-comment opened. A Python `#` line is a change, since it may sit inside a module's
-string, and so is a blank Python line on the first two lines, where it moves the lines
-Python reads an interpreter line and an encoding cookie on. A blank line or a comment
-below a line that ends with `\` (or `??/`) ends that line's macro or statement, so it
-is a change, and so is a comment that starts a run the hunk shows no line above (a diff
-with no context), except at the top of the file, since it may sit below such a line. A
-blank line there is exempt. A brace, a namespace line, an access specifier and an
-`#include` are code: each can move unchanged code into another scope or change which
-overload it calls. A comment in another language is a change, since the compiler reads
-some (a Go build constraint, a cgo preamble, a TypeScript reference). A prototype or a
-call in a class body can change what the class holds. A registration above a changed
-signature, or a member below a function's closing line, is in no function at the side
-that holds it. The rule reads the changed lines and the line above each run alone, so a
-blank line inside a multi-line string or a heredoc, or a comment-like line inside a C++
-raw string, reads as blank or as a comment.
+or more of prose (a first word holding a comma or a dot or spelled as a macro, an
+operator or qualifier spelled as a word, or an end with `;` or `,`, makes it a
+continued expression or declarator; so does a `\u` or `\N{` escape where a doxygen
+command would be). A line holding `/*` or `*/` is a change, a whole `/* */` comment
+included: inside a block comment the diff leaves as it was, a `*/` ends that comment and
+turns the code below it on or off, and the hunk need not show where the comment opened.
+A Python `#` line is a change, since it may sit inside a module's string, and so is a
+blank Python line on the first two lines, where it moves the lines Python reads an
+interpreter line and an encoding cookie on. A blank line or a comment below a line that
+ends with `\` (or `??/`) ends that line's macro or statement, so it is a change, and so
+is a comment that starts a run the hunk shows no line above (a diff with no context),
+except at the top of the file, since it may sit below such a line. A blank line there is
+exempt. A brace, a namespace line, an access specifier and an `#include` are code: each
+can move unchanged code into another scope or change which overload it calls. A comment
+in another language is a change, since the compiler reads some (a Go build constraint, a
+cgo preamble, a TypeScript reference). A prototype or a call in a class body can change
+what the class holds. A registration above a changed signature, or a member below a
+function's closing line, is in no function at the side that holds it. The rule reads the
+changed lines and the line above each run alone, so a blank line inside a multi-line
+string or a heredoc, or a comment-like line inside a C++ raw string, reads as blank or
+as a comment.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records
