@@ -130,6 +130,32 @@ export async function getRun(id: { org: string; namespace: string }, runId: stri
   return post<RunGetResponse>("/v1/run.get", { org: id.org, namespace: id.namespace, run_id: runId });
 }
 
+/** One item a run was served or its agent reported. `state` is a string the server derives:
+ *  the section's label map is the only place the dashboard spells one. */
+export interface RunRelianceItem {
+  kind: string; // "memory" or "document"
+  key: string;
+  state: string;
+  // Highest version first; a revision held by its hash alone has no version. Versions are
+  // decimal text: a memory's is above 2^53.
+  revisions: { versions: string[] }[];
+  last_served_at: string; // "" for a report with no record
+}
+
+export interface RunRelianceResponse {
+  found: boolean;
+  items: RunRelianceItem[];
+  truncated: boolean;
+}
+
+/** What a run was served, at which revisions, and what its agent reported relying on. */
+export async function getRunReliance(
+  id: { org: string; namespace: string },
+  runId: string,
+): Promise<RunRelianceResponse> {
+  return post<RunRelianceResponse>("/v1/run.reliance", { org: id.org, namespace: id.namespace, run_id: runId });
+}
+
 /** A proposal an owner's auto policy accepted or rejected on a grade. */
 export interface RunGradeProposal {
   memory_key: string;

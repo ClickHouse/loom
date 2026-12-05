@@ -48,6 +48,7 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { RunGrade } from "../flows/RunGrade";
+import { RunReliance } from "../flows/RunReliance";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
@@ -186,9 +187,10 @@ export function hasNoMemoryActivity(r: RunRow): boolean {
 export const EMPTY_WHY = {
   used: "none reported — only the agent can say which memories it relied on; it lists them when it completes the run",
   written: "none — a memory write counts here when the agent tags it with the run",
-  recalledOff: "n/a — this deployment does not record searches; an operator can turn that on",
+  recalledOff:
+    "n/a — this figure counts the searches in the recall history, which this deployment does not keep (an operator can turn that on), and the keys the agent lists when it completes the run. What this run read is recorded separately and can differ.",
   recalledZero:
-    "no search was recorded under this run: a search counts here when the agent tags it with the run, as the coding-agent plugins and the SDK's run scope do, or lists what it recalled when it completes the run",
+    "no search is in the recall history under this run: a search counts here when the agent tags it with the run, as the coding-agent plugins and the SDK's run scope do, or lists what it recalled when it completes the run. What this run read is recorded separately and can differ.",
   observations: "observations tagged with this run (the coding-agent plugins tag what they capture)",
   noSession:
     "the run was started without a session (a session given only in the run's metadata is not read), so model turns and cost cannot be matched to it",
@@ -1066,7 +1068,7 @@ export function Runs() {
               state="neutral"
               size="small"
               text={
-                'This run was inferred from a connection that did no memory work — it recalled and wrote nothing, and closed on idle rather than being completed by the agent. Its "completed" status is not a reported outcome.'
+                'This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and it closed on idle rather than being completed by the agent. Its "completed" status is not a reported outcome.'
               }
             />
           )}
@@ -1079,6 +1081,7 @@ export function Runs() {
               }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
+          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} />}
           {replayed?.user_request && (
             <Section title="User request">
               <div className="text-sm whitespace-pre-wrap">{replayed.user_request}</div>
