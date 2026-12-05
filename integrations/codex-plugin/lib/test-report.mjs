@@ -33,11 +33,24 @@ const MESSAGE_HEAD = 4000;
 // them are looked up in the checkout.
 const TEXT_TAIL = 64 * 1024;
 const MAX_FRAMES = 24;
+// The time the session's last shell call returned, as its hook saw it:
+// `{ at }`. A file of its own, written whole after every shell call: the
+// agents of one session run their hooks side by side, and a hook that kept
+// the time in state another hook reads and writes back would undo that
+// hook's write.
+const RETURNED = "shell-return";
 
 /** Whether the session gets the test report: LOOM_TEST_REPORT, else the
  *  `test_report` option, else on. */
 export function testReportOn(env = process.env) {
   return envSwitch("LOOM_TEST_REPORT", envSwitch("CLAUDE_PLUGIN_OPTION_TEST_REPORT", true, env), env);
+}
+
+/** Whether a session that runs the memory plane notes what its pytest runs
+ *  cost (lib/test-cost.mjs): session memory is not switched off, so the
+ *  session's end may store it. */
+export function testCostOn(env = process.env) {
+  return envSwitch("LOOM_SESSION_MEMORY", true, env);
 }
 
 /** The result file pytest writes for the session. */
@@ -143,13 +156,25 @@ export function newReport(sessionId, seen) {
   }
 }
 
+/** Note that a shell call of the session returned now, and give the time
+ *  the call before it did, 0 for none: a report is a command's own only when
+ *  its run began after that (`noteCommand` in lib/test-cost.mjs). The time
+ *  is the session's, whichever of its agents made the call. A read that
+ *  lands inside another hook's write finds none. */
+export function noteReturn(sessionId) {
+  const before = readSessionState(RETURNED, sessionId).at;
+  writeSessionState(RETURNED, sessionId, { at: Date.now() });
+  return typeof before === "number" ? before : 0;
+}
+
 /** End the session's report: the line adds the option only where the result
  *  file can be written, so with the file gone no later command gets it. The
- *  note of a refusal stays for a resume of the session, until the stale
- *  sweep. */
+ *  time of the session's last shell call goes with it. The note of a refusal
+ *  stays for a resume of the session, until the stale sweep. */
 export function endReport(sessionId) {
   if (!sessionId) return;
   removeFile(reportPath(sessionId));
+  removeFile(sessionStatePath(RETURNED, sessionId));
   if (!readSessionState("test-report", sessionId).refused) removeFile(sessionStatePath("test-report", sessionId));
 }
 

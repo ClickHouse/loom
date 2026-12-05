@@ -58,7 +58,7 @@
 // (WAITED) only to leave one unloaded. What the launcher does itself is the
 // ledger's, keeping the run's begin, and memory's: reading the test report
 // at SessionEnd for the cost of a run that outlived its command, and noting
-// the time of a shell call the test report is not read for.
+// the time of a shell call the test report's script is not loaded for.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -82,7 +82,16 @@ import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
-import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
+import {
+  endReport,
+  noteReturn,
+  reportPath,
+  seenReport,
+  showsRefusal,
+  testCostOn,
+  testReportOn,
+  visibleOutput,
+} from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
@@ -119,23 +128,6 @@ const TEST_REPORT = {
     startsRunner(commandText(payload.tool_input)) ||
     showsRefusal(visibleOutput(payload), reportPath(payload.session_id)),
 };
-
-/** Note the time a shell call of `payload` returned for which the test
- *  report's script is not loaded, where that script would note what a run
- *  cost (its tool, its planes and switches, and memory's). The script counts
- *  a report for a command only when the report's run began after the
- *  session's last shell call returned (lib/test-cost.mjs), and a command that
- *  names no test runner may start pytest too: a recipe, a script. */
-async function noteShellCall(payload) {
-  const { tools, planes, on } = TEST_REPORT;
-  if (!matchesTool(tools, payload.tool_name || "") || !planes.every((plane) => planeEnabled(plane)) || !on()) return;
-  if (!planeEnabled("memory") || !envSwitch("LOOM_SESSION_MEMORY", true)) return;
-  try {
-    (await import("../lib/test-cost.mjs")).noteCall(payload.session_id);
-  } catch {
-    /* not noted: the hook still records and answers */
-  }
-}
 
 /** The scripts whose answer the host waits for, in the order their answers
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
@@ -185,20 +177,25 @@ export function matchesTool(tools, toolName) {
   return new RegExp(tools).test(toolName);
 }
 
-/** The rows of `event` the host waits for on `payload`, in this mode and
- *  with these switches. A payload that names no tool starts no script wired
- *  for one. */
-function waitedRows(event, payload, env = process.env) {
+/** The rows of `event` wired for the tool of `payload`, in this mode and
+ *  with these switches. A payload that names no tool has no row wired for
+ *  one. */
+function wiredRows(event, payload, env = process.env) {
   return (WAITED[event] || [])
     .filter((row) => row.planes.every((plane) => planeEnabled(plane, env)))
     .filter((row) => !row.on || row.on(env))
-    .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""))
-    .filter((row) => !row.when || row.when(payload));
+    .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""));
 }
 
-/** The scripts of those rows. */
+/** Of the rows `wired`, the ones the host waits for on `payload`: a row
+ *  with nothing to say about the call starts no script. */
+function waitedRows(wired, payload) {
+  return wired.filter((row) => !row.when || row.when(payload));
+}
+
+/** The scripts the host waits for at `event` on `payload`. */
 export function waitedScripts(event, payload, env = process.env) {
-  return waitedRows(event, payload, env).map((row) => row.script);
+  return waitedRows(wiredRows(event, payload, env), payload).map((row) => row.script);
 }
 
 function run(raw, names, payload, waits) {
@@ -267,7 +264,8 @@ async function hook(script, event, client) {
   // and the scripts it runs read it too.
   const payload = parsePayload(raw);
   // Started first: they share what the hook looks up about the checkout below.
-  const rows = waitedRows(event, payload);
+  const wired = wiredRows(event, payload);
+  const rows = waitedRows(wired, payload);
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(raw, names, payload, waits) : null;
@@ -277,7 +275,15 @@ async function hook(script, event, client) {
     if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   }
-  if (WAITED[event]?.includes(TEST_REPORT) && !rows.includes(TEST_REPORT)) await noteShellCall(payload);
+  // A shell call the test report's script is wired for and not loaded on
+  // returned: that script counts a report for a command only when the
+  // report's run began after the session's last shell call returned
+  // (lib/test-cost.mjs), and a command that names no test runner may start
+  // pytest too: a recipe, a script. Noted where the script would note what a
+  // run cost, in a session that has the report.
+  if (wired.includes(TEST_REPORT) && !rows.includes(TEST_REPORT) && planeEnabled("memory") && testCostOn()) {
+    if (payload.session_id && seenReport(payload.session_id)) noteReturn(payload.session_id);
+  }
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));

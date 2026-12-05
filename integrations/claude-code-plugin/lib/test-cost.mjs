@@ -13,14 +13,16 @@
 // a run that ended earlier: a report is the command's only when its run began
 // after the session's previous shell call returned. A command that names no
 // test runner may start pytest too, and the report is not read for it: the
-// launcher notes the time of such a call (`noteCall`). A run that outlives
-// its shell call writes the file after that call's hook ran: a report read
-// later is its when pytest began the run that wrote it before that call
-// returned, and the launcher reads the file once more before it removes it at
-// the session's end (`settleRun`). The file is one a session: a pytest run
-// that ends before a hook read it replaces it, and the session's start after
-// a compaction empties it (`startReport`). The run that outlived its call is
-// then not counted.
+// launcher notes the time of such a call (`noteReturn`, lib/test-report.mjs).
+// The time is one for the session: a run is not counted as its command's
+// where a shell call of another agent of the session returned while the run
+// was in its call. A run that outlives its shell call writes the file after
+// that call's hook ran: a report read later is its when pytest began the run
+// that wrote it before that call returned, and the launcher reads the file
+// once more before it removes it at the session's end (`settleRun`). The file
+// is one a session: a pytest run that ends before a hook read it replaces it,
+// and the session's start after a compaction empties it (`startReport`). The
+// run that outlived its call is then not counted.
 //
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
@@ -40,7 +42,7 @@
 import path from "node:path";
 import { git, gitToplevel, hookClient, isDirectory, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
 import { fileRun, isFile } from "./test-gate.mjs";
-import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
+import { newReport, noteReturn, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
 // A whole run shorter than this is not worth a line in a prompt.
@@ -58,10 +60,9 @@ const MAX_PATH = 160;
 const MAX_FILES = 8;
 const MAX_SAMPLES = 15;
 
-// The session's runs: `{ pending, dropped, returned, files }`, by each file's
-// absolute path. `dropped` is the time by which a run that lost its place as
-// the pending one had begun, and `returned` the time the session's last shell
-// call returned, as its hook saw it.
+// The session's runs: `{ pending, dropped, files }`, by each file's absolute
+// path. `dropped` is the time by which a run that lost its place as the
+// pending one had begun.
 const RUNS = "test-cost";
 // The repository's row as the session read it last, in the checkout at
 // `root`: `{ read, root, repo, asked, row }`, with the repository's id and
@@ -181,15 +182,16 @@ function settle(state, report) {
  * run saved (`tail -5 out.txt; pytest <file>`) shows that run's last line,
  * and where its own run outlives the call, the report read is that run's
  * too. So the report's run began after the session's previous shell call
- * returned (`returned`), as the command did: a run that began before that
+ * returned (`noteReturn`), as the command did: a run that began before that
  * was started by an earlier command. Every shell call notes its time: one
  * the report is read for here, a command with no file run too, and any
- * other in the launcher (`noteCall`). A run put in the background at once
- * begins after its own call returned, and is not told apart from a later
- * command's. Any other report is the pending run's when it is of that run's
- * file and its run began by the time the run's command returned (`settle`),
- * and no run's otherwise. So a run that was put in the background before
- * pytest began is not counted.
+ * other in the launcher. The call may be another agent's of the session:
+ * one that returned while this command's run was in its call leaves the run
+ * uncounted. A run put in the background at once begins after its own call
+ * returned, and is not told apart from a later command's. Any other report
+ * is the pending run's when it is of that run's file and its run began by
+ * the time the run's command returned (`settle`), and no run's otherwise. So
+ * a run that was put in the background before pytest began is not counted.
  *
  * A run whose output shows no summary may not have ended: it is kept as the
  * session's pending run, with the time its command returned. It is taken
@@ -208,8 +210,10 @@ function settle(state, report) {
  */
 export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
+    const returned = noteReturn(sessionId);
     const run = located(fileRun(command, output), cwd);
     const state = readSessionState(RUNS, sessionId);
+    if (!run && !state.pending) return;
     const cost = report ? runCost(report.head) : null;
     const open = Boolean(run && run.seconds === null);
     // The summary's seconds and the report's are two clocks on one run.
@@ -217,7 +221,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       run &&
       !open &&
       cost &&
-      beganAt(report, cost) > (state.returned ?? 0) &&
+      beganAt(report, cost) > returned &&
       run.cases === cost.tests &&
       run.failed === cost.failed &&
       Math.abs(run.seconds - cost.time) <= Math.max(1, run.seconds / 20);
@@ -233,21 +237,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       else if (pending && pending.file !== run.file) state.dropped = pending.at;
       state.pending = other ? undefined : { file: run.file, whole: run.whole, at: Date.now() };
     }
-    state.returned = Date.now();
     writeSessionState(RUNS, sessionId, state);
-  } catch {
-    /* nothing noted */
-  }
-}
-
-/** Note the time a shell call of the session returned whose report is not
- *  read: `noteCommand` notes it for the others, and counts a report for a
- *  command only when its run began after that. A session with no test
- *  report has no run to tell from another, and keeps no state. */
-export function noteCall(sessionId) {
-  try {
-    if (!sessionId || !seenReport(sessionId)) return;
-    writeSessionState(RUNS, sessionId, { ...readSessionState(RUNS, sessionId), returned: Date.now() });
   } catch {
     /* nothing noted */
   }

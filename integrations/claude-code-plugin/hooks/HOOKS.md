@@ -159,7 +159,7 @@ receives on stdout.
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript        | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_BLAST_RADIUS=off`            |
 | PostToolUse Bash\|PowerShell, in loom-record                  | loom-test-gate        | tool_input, cwd, transcript        | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_TEST_GATE=off` or `block`    |
 | PostToolUse, PostToolUseFailure Bash, in loom-record          | loom-test-report      | tool_input, tool_response, error   | JSON additionalContext                              | none: reads the result file a pytest run of the command wrote for the session, at most 2 MB, and notes in the session's state what a run of one test file cost; not loaded for a command that starts no test runner                                                                                                                                                                                                                                                                      | `LOOM_TEST_REPORT=off`             |
-| PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call, and runs the event's `in loom-record` rows itself; before a compaction, it runs all of them itself; at SessionEnd it reads the session's test report once more, for the cost of a run that outlived its command, and removes it; after a shell command that loads no test report, it notes the call's time in the session's cost state             | each script's own                  |
+| PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call, and runs the event's `in loom-record` rows itself; before a compaction, it runs all of them itself; at SessionEnd it reads the session's test report once more, for the cost of a run that outlived its command, and removes it; after a shell command that loads no test report, it notes the call's time in a state file of its own              | each script's own                  |
 | PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash; started only for a call it records something of                                                                                                                                                                                                                                                                                                                                                                                   | no token                           |
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | no token                           |
 | PreCompact, in loom-record                                    | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_WORKING_MEMORY=off`          |
@@ -1534,12 +1534,16 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     wrote `out.txt`, and where its own run outlives the call, the report
     read with it is that earlier run's too. That run began before the
     previous shell call returned, and the command's own run after it.
-    The state keeps that time for every shell call of a session that has
-    the report: the hook notes it for a command it runs after, and
-    `loom-record` for any other (`noteCall`), since a command that names
-    no test runner may start pytest too (a recipe, a script). A run put
-    in the background at once begins after its own call returned, and is
-    not told apart that way. The first case is in the file where its `file`
+    A state file of its own keeps that time for every shell call of a
+    session that has the report (`noteReturn` in lib/test-report.mjs): the
+    hook notes it for a command it runs after, and `loom-record` for any
+    other, since a command that names no test runner may start pytest too
+    (a recipe, a script). The launcher removes the file with the result
+    file at SessionEnd. The time is the session's, whichever of its
+    agents made the call: a run is not counted where a shell call of
+    another agent of the session, such as a subagent's, returns while the
+    run is in its call. A run put in the background at once begins after
+    its own call returned, and is not told apart that way. The first case is in the file where its `file`
     attribute names it from pytest's root. A case that a data-driven suite
     reads from a data file names that file, which is no Python file: it is
     in the file where its `classname` is under the file's module (`ofFile`
@@ -1637,7 +1641,7 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     files, at any session's start a day after their last write. The row
     is written when a bug report reads it and not again: once it is gone,
     the session stores nothing unless a later bug report reads the row
-    again. The runs go a day after the session's last shell command. A session
+    again. The runs go a day after the last one was noted. A session
     whose report state went that way (**The file's end**, above) reads no
     row, prints no line and notes no run.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops

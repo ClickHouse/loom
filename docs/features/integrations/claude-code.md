@@ -1798,7 +1798,8 @@ does the summary line where a command before the run printed it:
 earlier run's. That run began before the previous shell call returned, and the
 command's own run after it. The time is noted after every shell call of a session that
 has the test report, one that names no test runner too: a recipe or a script may start
-pytest.
+pytest. It is kept in a state file of its own, which goes with the result file when the
+session ends.
 
 A case that a data-driven suite reads from a data file names that file in the result
 file, not the test file that collected it. Such a case is in the command's test file
@@ -1895,11 +1896,14 @@ What it does not do:
   session's start removes the state files untouched for a day. The row is written when a
   bug report reads it and not again: once it is removed, the session stores nothing
   unless a later bug report reads the row again. What the session noted of its runs goes
-  a day after its last shell command. A session that runs no
-  pytest for a day has no test report after that: its bug reports read no row and print
-  no line, and its runs are not noted;
+  a day after the last run it noted. A session that runs no pytest for a day has no test
+  report after that: its bug reports read no row and print no line, and its runs are not
+  noted;
 - a run that outlives its shell call is noted when it began before that call returned: a
   run put in the background at once, before pytest began, is not;
+- the time of the previous shell call is the session's, whichever of its agents made the
+  call: a run is not counted where a shell call of another agent of the session, such as
+  a subagent's, returns while the run is in its call;
 - a command before the run that starts pytest under no runner's name, such as a script
   of the repository, is not told apart from an edit: where the run after it outlives its
   call, the script's result file and summary line are counted as the run's. Nor is the
