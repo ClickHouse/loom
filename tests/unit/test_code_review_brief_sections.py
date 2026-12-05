@@ -282,7 +282,7 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         ],
     )
     assert rb.brief_verdict(secs(rationale="unknown")) == ("unsettled", ["rationale:unknown"])
-    assert rb.brief_verdict(secs(rationale="")) == ("unsettled", ["rationale:unread"])
+    assert rb.brief_verdict(secs(rationale="")) == ("unsettled", ["rationale:not_requested"])
     assert rb.brief_verdict(secs(tests="partly_covered", history="unknown")) == (
         "unsettled",
         ["tests:partly_covered", "history:unknown"],
@@ -893,7 +893,7 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
             "tests:coverage_claim:error",
             "history:symbol_history:error",
             "settings:setting_facts:error",
-            "rationale:unread",
+            "rationale:not_requested",
         ],
     )
 
@@ -918,7 +918,12 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
     ]
     assert rb.brief_verdict(secs) == (
         "unsettled",
-        ["tests:not_claimed:5", "history:not_read:2", "settings:not_read:3", "rationale:unread"],
+        [
+            "tests:not_claimed:5",
+            "history:not_read:2",
+            "settings:not_read:3",
+            "rationale:not_requested",
+        ],
     )
 
 

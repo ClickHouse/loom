@@ -254,7 +254,7 @@ values are tried in this order:
   (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
   (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
   `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
-  `rationale:unread`, or a section verdict such as `tests:partly_covered`.
+  `rationale:not_requested`, or a section verdict such as `tests:partly_covered`.
 - `nothing_to_check`: the PR's source changes are blank lines in no function
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
@@ -272,18 +272,19 @@ field's 300 characters, since every build refuses it the same way. The paths sec
 stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
 every changed path. The `rationale` section is never stored, so a read that does not
 serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
-`rationale:unread`, or `no_source_change`. A brief one of whose reads raised is served
-and not stored, and the next read builds it again (the test home is advice: a read of it
-that raised or was refused decides no verdict, though one that raised still keeps the
-brief unstored); so is an open PR's brief built without its diff, or from an overlay
-that was off (`overlay:error` when git could not read its diff), left a changed file
-unreached when its parse time was spent or its parse could not run here, or parsed
-another head. A parse of a file that raised or ran past its limits does the same on
-every build of that file, at an open PR's head and at a merged PR's parent alike, so
-that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the file,
-and an open PR's `overlay_note` counts it. A stored brief is served as it was built: one
-of an older payload version (`v` in the payload) records no cap or failed read, so its
-verdict is `gaps` or `unsettled`.
+`rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
+reads raised is served and not stored, and the next read builds it again (the test home
+is advice: a read of it that raised or was refused decides no verdict, though one that
+raised still keeps the brief unstored); so is an open PR's brief built without its diff,
+or from an overlay that was off (`overlay:error` when git could not read its diff), left
+a changed file unreached when its parse time was spent or its parse could not run here,
+or parsed another head. A parse of a file that raised or ran past its limits does the
+same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
+the file, and an open PR's `overlay_note` counts it. A stored brief is served as it was
+built: one of an older payload version (`v` in the payload) records no cap or failed
+read, so its verdict is `gaps` or `unsettled`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves the
