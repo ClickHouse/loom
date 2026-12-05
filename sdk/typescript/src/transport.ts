@@ -128,9 +128,21 @@ export interface CallOptions {
   /** Sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`, `_` or `-` (the form the
    *  server keeps); otherwise a random id is sent, so the logs and the server name one id. */
   requestId?: string;
+  /** The run this call belongs to, sent as `X-Loom-Run-Id`: the server names it on the call's
+   *  ledger row, which is the only way to name a run on an op whose input has no `run_id`.
+   *  A label, never a filter. Not sent for `""`, `"-"`, or an id that is not a header value
+   *  (a character outside printable ASCII). */
+  runId?: string;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
+}
+
+/** `runId` as an `X-Loom-Run-Id` value, or `undefined` when it names no run or cannot be a
+ *  header value: a label never fails the call it is on. */
+function runLabel(runId: string | undefined): string | undefined {
+  const id = (runId ?? "").trim();
+  return id && id !== "-" && /^[\x20-\x7e]+$/.test(id) ? id : undefined;
 }
 
 export interface RateState {
@@ -422,6 +434,8 @@ export class Transport {
       );
     }
     headers["X-Request-Id"] = requestId;
+    const run = runLabel(opts.runId);
+    if (run) headers["X-Loom-Run-Id"] = run;
     const isGet = method === "GET";
     if (isGet) delete headers["Content-Type"];
     const spec = isGet ? undefined : OP_BY_NAME[op as OpName];

@@ -53,7 +53,10 @@ refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisi
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.
-`memory.consolidate` never takes it and the conflict resolver never judges one. Its
+`memory.consolidate` never takes it and the conflict resolver never judges one. Two
+definitions under different keys that hold one name with different text are listed by
+`memory.definitions.disputes`, which prefers neither and marks no row
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)). Its
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
@@ -375,6 +378,23 @@ the other facts.
 | `reason`       | Stored on the pattern and returned with every refusal.                             |
 | `sweep`        | Also tombstone the live rows the pattern already matches.                          |
 
+On `memory.set`, `memory.update` and the bulk and extraction paths, a pattern is matched
+against the value as stored, which is its JSON text, not the text the writer sent. A
+string value sits inside double quotes there. A character outside ASCII is
+stored as its `\uXXXX` escape in lowercase hex (`é` is `\u00e9`), a double quote as
+`\"`, a backslash as `\\` and a line break as `\n`. The substring `café` therefore
+does not match there, and `caf\u00e9` does; a JSON request body escapes that backslash once more
+(`"pattern": "caf\\u00e9"`). A regex is matched against the same text: it escapes the
+backslash (a lone `\u` is refused as an invalid pattern; write `caf\\u00e9`),
+and it anchors the start of a string value on the quote (`^"secret`, not `^secret`). A
+substring pattern is case-sensitive; a regex takes `(?i)`.
+
+`observe.record` and `decision.record` check other text. An observation's narrative holds
+a string tool input, output or error as sent and any other value as its JSON text, and a
+decision's fields are checked as plain text. In plain text `café` matches and `caf\u00e9`
+does not, so a pattern for a non-ASCII word, a quote or a line break is added in both
+spellings.
+
 `blacklist.add` is a writer op and an MCP tool (`loom_blacklist_add`), so an agent can
 honour "never remember my home address" inside the conversation. A token bounded to one
 user (`read_scope` `own_user` / `own_session`) gets `AUTH_INSUFFICIENT` on every
@@ -462,4 +482,8 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
   the embedder.
 - **`conflicts.resolve` is admin.** A writer settles its own contradiction with
   `memory.update` on the peer the `next` hint names.
-- **A pattern matches values, not keys**, and a substring pattern is case-sensitive.
+- **A pattern matches values, not keys**, and a substring pattern is case-sensitive. On
+  `memory.set`, `memory.update` and the bulk and extraction paths it reads the value's
+  stored JSON text, so a non-ASCII character, a quote or a line break in the value is
+  matched by its escape there. An observation's string tool fields and a decision's
+  fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).

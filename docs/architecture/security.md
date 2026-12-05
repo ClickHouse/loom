@@ -246,10 +246,19 @@ Each op declares `required_role`.
   password account; an email matches only an OIDC-verified sign-in. Self-signup emails are
   unverified and never confer a role, and self-signup refuses a listed handle as a name, so
   a handle promotes only an account that existed before it was listed. An OAuth refresh
-  re-derives the role and never promotes. A bot registered `--platform-admin` gets it in
-  every machine token, as a flat token over every namespace (`_machine_tokens` in
-  `server/auth/oauth.py`); such a bot names no namespace, tells no agents apart and, as a
-  trust, matches every claim exactly.
+  re-derives the role and never promotes.
+  An OIDC sign-in whose verified ID token lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its
+  `groups` claim gets the role too (`oidc.in_platform_admin_group`): whoever manages that
+  group at the provider decides who administers the platform. A refresh keeps a role so
+  conferred only while the ID token the provider issues with it verifies, names the same
+  email and still lists the group (`_still_in_admin_group` in `server/auth/oauth.py`); that
+  ID token is checked without a nonce, since it answers Loom's own back-channel token request.
+  While discovery or the provider's keys cannot be fetched the refresh answers 503 and puts
+  its token back, so an outage ends no role; a key the cache lacks is fetched at once
+  (`oidc.signing_key`), so a key rotation ends none either.
+  A bot registered `--platform-admin` gets it in every machine token, as a flat token over
+  every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
+  namespace, tells no agents apart and, as a trust, matches every claim exactly.
   Only a person signed in as a platform admin, or an operator on the host, registers one:
   `/v1/admin/bots.create` refuses the flag to every service account's token and to a
   third-party client's session, so a token holding the role cannot mint itself a lasting
@@ -303,9 +312,10 @@ namespace, and step 8 has none to read) and the token's own role decides. It ask
 `writer`: the op makes a namespace, its caller's admin grant there and an indexing job
 that clones, stores and embeds a repository and can run its build code. A sign-in
 (password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
-`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS`, so any member adds
-a repository. A token whose own role is `viewer` does not, and neither does a token
-scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
+`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS` or a member of
+`LOOM_OIDC_PLATFORM_ADMIN_GROUP`, so any signed-in member adds a repository. A token
+whose own role is `viewer` does not, and neither does a token scoped to namespaces
+(step 1). The ops on an existing index (`code.repo.add_branch`,
 `code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
 its namespace. The server cannot tell a coding agent that runs on a member's token from
 the member, so the role keeps an agent from adding a repository only where the agent
@@ -583,7 +593,8 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
-emails and nonce-bound id_tokens, sends PKCE to the provider, and refuses a callback whose
+emails and nonce-bound id_tokens (a refresh's ID token, from Loom's own token request,
+is checked without one), sends PKCE to the provider, and refuses a callback whose
 `iss` names another issuer (RFC 9207). With `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider
 is the only way in: password sign-in and self-signup are refused, since a local password
 would bypass the provider's MFA and outlive a deactivation there.
@@ -653,7 +664,8 @@ common bearer helper. Health remains public but omits denied or unavailable admi
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 
 Loom stays the authorization server for every client (the dashboard, `loom login`, MCP
-clients); the provider only authenticates the person. The OAuth server:
+clients); the provider authenticates the person, and confers nothing but `platform_admin`
+through `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. The OAuth server:
 
 - accepts only https, loopback-http or app-scheme redirect URIs;
 - binds codes to client, redirect and PKCE S256;
@@ -1026,19 +1038,21 @@ downloads everything else, PDF and SVG included.
 class), plus an optional per-actor tier (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket
 refuses, none is decremented.
 
-| Op class (`op_class_for`) | Covers                                                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `memory`                  | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                 |
-| `memory.read`             | Exact-key reads such as `memory.get`                                                                          |
-| `memory.import`           | `memory.import`                                                                                               |
-| `knowledge.search`        | `knowledge.search`                                                                                            |
-| `knowledge.query`         | `knowledge.query`                                                                                             |
-| `knowledge.read`          | The other `read_only` `knowledge.*` ops, `knowledge.inspect` aside: `knowledge.get`, `knowledge.list`, …      |
-| `knowledge.add`           | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included |
-| `code`                    | `code.*` (except `code.outcome`, which draws from `memory`)                                                   |
-| `insights.query`          | `insights.query`                                                                                              |
-| `assistant.ask`           | `assistant.ask` and the assistant's chat route                                                                |
-| `default`                 | Everything else                                                                                               |
+| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                            |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                     |
+| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                              |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                   |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                 |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), and the admin reads `knowledge.suites.get` and `knowledge.suites.list` |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                       |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                     |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                       |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                  |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                    |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                    |
+| `default`                   | Everything else                                                                                                                                                                                                   |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. The limiter fails open: a
@@ -1245,8 +1259,10 @@ no search leg returns it. The other reads that could serve its value follow thre
   digest copies from its sources and `namespace.taxonomy` counts, and a session digest's key
   facts that read as `high` (left out when the digest is written, listed by
   `memory.digests` and sent to the outcome judge, so a digest an earlier build wrote is
-  covered too). A period row an earlier build wrote keeps its `high` sources' entities until
-  it is written again: `loom period-digest --org <org> --namespace <ns> --rewrite --apply`
+  covered too) and a run's goal and final response (left out of the outcome judge's prompt
+  when one reads as `high`). A period row an earlier build wrote keeps its `high` sources'
+  entities until it is written again:
+  `loom period-digest --org <org> --namespace <ns> --rewrite --apply`
   does that (one model call per period, at most `--max-identities` identities and
   `--max-periods` periods each per run). A row the sensitivity sweep labels `high` after the
   extractor ran (one written unlabelled, or arriving that way through `memory.copy_to` or an
@@ -1421,8 +1437,9 @@ since each reading sees a shape the other misses; a copy that reads as high keep
 which no check reads), the observations `observe_extract` sends its model, the entity
 extractor's input, the existing memories an extraction prompt shows, the rows
 `memory.consolidate`, the profile fold and the structured profile send their models, and a
-session digest's key facts when written, listed by `memory.digests` or read by the outcome judge, and
-the chunks, digests and turns above when written and when served. The
+session digest's key facts when written, listed by `memory.digests` or read by the outcome
+judge, a run's goal and final response when the outcome judge reads them, and the chunks,
+digests and turns above when written and when served. The
 `sensitivity_sweep` worker (on, daily) labels the rows from paths that skip the detector:
 a new version per row and, for `high`, tombstoned embedding rows and entity vectors. Until
 the sweep labels it, an unlabelled row that holds a high shape (a credential, card

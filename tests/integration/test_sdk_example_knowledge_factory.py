@@ -235,6 +235,64 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     assert (passed["grade"], passed["memories_used"]) == ("pass", used)
 
 
+async def test_the_fresh_run_is_served_the_published_revision(
+    example: ModuleType, first: Setup, ch_client: Any
+) -> None:
+    """Each run stage names the version `run.reliance` answers for the run's governed
+    hit, and it is the version of the shared copy the last promotion before the run
+    wrote, which the reviewer's search of the shared scope answered. The store's row is
+    the independent check that run 2's is the copy of the correction."""
+    result = first.result
+    assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
+    assert result["coverage"]["revision_receipts"]["exercised"] is True
+    passed = first.checks()
+    assert passed["run_1_revision_recorded"] and passed["run_2_revision_recorded"]
+    assert passed["run_1_served_the_published_copy"] and passed["run_2_served_the_published_copy"]
+
+    stages = {entry["stage"]: entry for entry in result["stages"]}
+    served = {name: stages[name]["revision"] for name in ("run_1", "run_2")}
+    # The copy each promotion wrote, as the search with the term leg off answered it.
+    copies = {"run_1": stages["setup"]["copy"], "run_2": stages["publication"]["copy"]}
+    for name, promoted in copies.items():
+        assert promoted["read"] == example.COPY_READ
+        assert promoted["version"] == served[name]["version"], name
+    # The source row each run's copy was promoted from, as `memory.get` answered it.
+    source = {"run_1": stages["setup"]["revision"], "run_2": stages["publication"]["revision"]}
+    for name, revision in served.items():
+        run_id = result["runs"][name]["run_id"]
+        report = await first.call("reporter", "run.reliance", run_id=run_id)
+        items = {item["key"]: item for item in report["items"] if item["kind"] == "memory"}
+        definition = items[example.DEFINITION_KEY]
+        assert definition["state"] == "reported", name
+        assert items[example.PROCEDURE_KEY]["state"] == "reported", name
+        # One content. Its newest version is the copy the governed hit was served from.
+        # A search that answered before the term leg served the copy returns the source
+        # row as an ordinary hit: the same content, at the row's older version.
+        [content] = definition["revisions"]
+        assert content["versions"][-1] == revision["version"], name
+        assert set(content["versions"][:-1]) <= {source[name]["version"]}, name
+
+    rows = ch_client.query(
+        "SELECT toString(version), value FROM loom.shared FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+        parameters={"org": first.org, "ns": TEAM, "key": example.DEFINITION_KEY},
+    ).result_rows
+    [(published, value)] = rows
+    assert json.loads(value) == example.load_fixture()[0]["curation.json"]["amended"]
+    assert served["run_2"]["version"] == copies["run_2"]["version"] == published
+    assert int(served["run_1"]["version"]) < int(published)
+    # The same search, sent again, answers the copy's text at its search document's
+    # version, which the promotion wrote at the copy's.
+    search = {**example.COPY, "query": example.QUESTION}
+    found = await first.call("reviewer", "memory.search", **search)
+    assert found["term_leg"] == "off"
+    assert example.copy_version(found, json.loads(value)) == published
+    # The copy has a version of its own: `memory.get` answers the source row's.
+    written = {revision["version"] for revision in source.values()}
+    assert not written & {served["run_1"]["version"], served["run_2"]["version"]}
+
+
 async def test_two_runs_in_two_orgs_give_the_same_result(first: Setup, second: Setup) -> None:
     assert first.org != second.org
     assert comparable(first.result) == comparable(second.result)
@@ -340,9 +398,10 @@ async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Set
     key = "note/a-proposal-to-reject"
     note = {"note": "A note nobody accepts."}
     wrote = await first.call("curator", "memory.set", memory_key=key, value=note, proposed=True)
+    read = {key: wrote["content_sha256"]}
     reject = {"memory_keys": [key], "decision": "reject", "reason": "Not needed."}
-    accept = {"memory_keys": [key], "decision": "accept"}
-    accept["approved_sha256"] = {key: wrote["content_sha256"]}
+    reject["approved_sha256"] = read
+    accept = {"memory_keys": [key], "decision": "accept", "approved_sha256": read}
     first.keys["admin"] = token(first.org, "sa:kf-admin", [TEAM], "admin")
 
     for who, decision in (("curator", reject), ("admin", accept)):

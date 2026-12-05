@@ -2,7 +2,7 @@
 
 Several files in the repository are derived from the code: the SDKs' operation tables
 and wire types, the reference pages, the Codex plugin's copies, the standalone skill
-bundles, the op reach manifest,
+bundles, the op reach manifest, the plugin eval's tool definitions,
 the schema dump. Each is committed, so a reader sees it without running anything, and
 the generators marked below have a `--check` mode that exits 1 when the committed file
 differs from what it would write. `make lint` runs each of those checks, and CI runs them
@@ -38,6 +38,7 @@ ruff formatting, an atomic write, and the write-or-check protocol).
 | `settings_example.py`       | `loom.example.yaml`, the settings-file template: every setting but the secrets, commented out at its default under its description, by area                                                                            | the settings catalog's fields, defaults, comments and live marks                                                                                                                                      | yes                        |
 | `docs_reference.py`         | the generated regions of `docs/reference/`: `operations`, `workers`, `cli`, `errors`, `schema`, `status_ops`, `status_switches`, `admin_routes` (the [operator-route table](../reference/http-api.md#operator-routes)) | the registry, `server/workers/registry.py` (`_WORKERS`), `tests/unit/snapshots/cli_tree.json`, `server/core/errors.py`, `schemas/schema.sql`, `server/settings/catalog.py`, the `/v1/admin/*` routers | yes                        |
 | `op_reach_census.py`        | `server/operations/reach_manifest.py` (`--write-manifest`); a census table otherwise                                                                                                                                   | the registry and the MCP toolsets                                                                                                                                                                     | yes                        |
+| `plugin_eval_tools.py`      | `integrations/claude-code-plugin/evals/mocks/loom/_tools.json`: the name, description and input schema of each tool the plugin eval mocks                                                                              | the MCP transport's `tools/list` for the plugin's endpoint and the `tools:` of `_server.md` beside the output                                                                                         | yes                        |
 | `wire_changelog.py`         | nothing; prints what changed for clients between two revisions                                                                                                                                                         | the capability catalogue built at each revision                                                                                                                                                       | no                         |
 | `gen_py_library_methods.py` | `server/code/domain/extract/py_library_methods.py`                                                                                                                                                                     | the running interpreter's standard library                                                                                                                                                            | no (interpreter-dependent) |
 | `push_langfuse_prompts.py`  | `server/observability/langfuse_prompts.lock.json` (`--write`)                                                                                                                                                          | the prompt constants in the server; pushes them to Langfuse                                                                                                                                           | no                         |
@@ -95,9 +96,9 @@ defaults. Top-level responses include the HTTP fields `ignored_args`,
 `did_you_mean`, `degraded` and `mirrored` when the server sends them. Go skips other
 unknown keys when decoding into a struct.
 
-The schema hash tracks literal defaults and static factory defaults. Factories
-that compute defaults from other request fields run on the server; the
-generator does not hash their behavior.
+The files change only with the Go code they hold: a change to a bound, a
+default or an enum value that leaves the Go types as they are leaves both
+files unchanged.
 
 ### sdk_rust_gen
 

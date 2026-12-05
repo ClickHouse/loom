@@ -249,6 +249,20 @@ export interface ConsolidationRunRow {
 
 // ===== Namespace flags =====
 
+/** A namespace's rule for proposals. In either mode the two thresholds mark a proposal
+ *  ready to accept and `reject_after_fails` failed graded runs mark it ready to reject,
+ *  which is checked first (0 never marks one). Under `auto` that count also rejects the
+ *  proposal. No mode accepts one. */
+export interface ProposalPolicy {
+  mode: "manual" | "auto";
+  min_passes: number;
+  max_fails: number;
+  reject_after_fails: number;
+}
+
+/** The curator modes `namespace.register` takes. */
+export type CuratorMode = "off" | "findings";
+
 export interface NamespaceInfo {
   namespace: string;
   owner_email: string;
@@ -259,6 +273,14 @@ export interface NamespaceInfo {
   /** null/undefined = inherit the server default; false = this namespace declined
    *  to have its prompt/completion text captured. */
   capture_generation_io?: boolean | null;
+  /** true and false force the extraction coverage sweep on and off; null/undefined leaves
+   *  it to each ingest's density. */
+  coverage_sweep?: boolean | null;
+  /** The defaults (manual, 2 passed, 0 failed, never rejects) when none is stored. */
+  proposal_policy?: ProposalPolicy;
+  /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
+   *  the stored word, which can be a mode a newer server stored. */
+  curator_mode?: string | null;
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
@@ -317,6 +339,12 @@ export interface NamespaceRegisterFields {
   /** Omit to keep the stored value. */
   join_policy?: "inherit" | "open" | "approval" | "closed";
   capture_generation_io?: boolean | null;
+  /** Omit to keep the stored choice; null returns it to each ingest's density. */
+  coverage_sweep?: boolean | null;
+  /** Omit to keep the stored policy; it is written whole. */
+  proposal_policy?: ProposalPolicy;
+  /** Omit to keep the stored mode. */
+  curator_mode?: CuratorMode;
 }
 
 type RegisterResult = { registered: boolean; namespace: string; updated_at: string; visibility?: string };
@@ -352,6 +380,16 @@ export async function registerNamespace(
   // an unrelated settings save cannot silently reset a privacy choice.
   if (opts.capture_generation_io !== undefined) {
     body["capture_generation_io"] = opts.capture_generation_io;
+  }
+  // The same rule: omitted keeps the stored value, and a null sweep is sent as null.
+  if (opts.coverage_sweep !== undefined) {
+    body["coverage_sweep"] = opts.coverage_sweep;
+  }
+  if (opts.proposal_policy !== undefined) {
+    body["proposal_policy"] = opts.proposal_policy;
+  }
+  if (opts.curator_mode !== undefined) {
+    body["curator_mode"] = opts.curator_mode;
   }
   return post("/v1/namespace.register", body);
 }

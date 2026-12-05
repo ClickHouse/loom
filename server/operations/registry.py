@@ -21,6 +21,7 @@ from server.identity.api import ops_grants as grants
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_policy as policy
+from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
 from server.insights.api import ops_analysis as analysis
 from server.insights.api import ops_audit as audit
@@ -28,6 +29,7 @@ from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
 from server.insights.api import ops_ui as ui
+from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_gaps as knowledge_gaps
@@ -36,6 +38,7 @@ from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_sources as knowledge_sources
+from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -43,6 +46,7 @@ from server.memory.api import ops_calibration as calibration
 from server.memory.api import ops_conflicts as conflicts
 from server.memory.api import ops_context as context
 from server.memory.api import ops_context_offload as context_offload
+from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
 from server.memory.api import ops_demonstrate as demonstrate
 from server.memory.api import ops_extraction_policy as extraction_policy
@@ -74,6 +78,7 @@ _OPERATION_MODULES = (
     connections,
     knowledge_source_push,
     knowledge_gaps,
+    knowledge_citations,
     query_history,
     help_docs,
     conversations,
@@ -114,6 +119,9 @@ _OPERATION_MODULES = (
     tracker,
     task,
     ui,
+    curator,
+    skills,
+    knowledge_suites,
 )
 
 

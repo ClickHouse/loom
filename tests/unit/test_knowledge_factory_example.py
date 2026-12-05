@@ -22,7 +22,7 @@ RESULT: dict[str, Any] = {
         {
             "stage": "run_1",
             "served": {"waited_ms": 0, "governed": True},
-            "revision": "not_read",
+            "revision": "not_recorded",
         },
     ],
     "checks": [
@@ -45,7 +45,7 @@ def test_comparable_names_each_volatile_value_and_keeps_the_rest() -> None:
             {
                 "stage": "run_1",
                 "served": {"waited_ms": "<waited_ms>", "governed": True},
-                "revision": "not_read",
+                "revision": "not_recorded",
             },
         ],
         "checks": [

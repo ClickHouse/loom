@@ -26,9 +26,14 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
+from server.core.errors import ValidationError
+from server.core.repo_base import query_all_sliced
+from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.app import webhooks
+from server.memory.domain import proposal_triage as triage
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
+from server.memory.domain.trust import hash_is_set
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -37,34 +42,19 @@ PROPOSED = "proposed"
 Decision = Literal["accept", "reject"]
 
 
-async def _reviewer_subjects(org: str, namespace: str, actor: str) -> set[str]:
-    """Acceptance needs an authenticated human admin, including internal callers."""
-    from server.auth.aliases import read_aliases
-    from server.auth.authz import CachedGate
-    from server.auth.context import current_auth
-    from server.memory.app.provenance import writer_actor
-    from server.operations.base import Role
-
-    auth = current_auth()
-    if (
-        auth is None
-        or not auth.subject
-        or auth.is_service_account
-        or actor != writer_actor()
-        or not await CachedGate(auth, org).admits(namespace, Role.ADMIN)
-    ):
+async def _accepting_reviewer(org: str, namespace: str, actor: str) -> set[str]:
+    """The subjects of the caller accepting a proposal (`reviewer_subjects`), internal
+    callers included. Every refusal is one answer: it does not say which test failed."""
+    try:
+        return await reviewer_subjects(org, namespace, actor)
+    except NotAReviewer as e:
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": "A human administrator must review the proposal.",
             },
-        )
-    from server.core.ch import sequential_reads
-
-    with sequential_reads():
-        aliases = await read_aliases(org, auth.subject, None)
-    return {s.casefold() for s in [auth.subject, *aliases]}
+        ) from e
 
 
 _POLICY_CACHE: dict[tuple[str, str], tuple[float, ProposalPolicy]] = {}
@@ -128,14 +118,15 @@ async def graded_counts(
     ch: Any, org: str, namespace: str, keys: list[str], scope: ReadFilters
 ) -> dict[str, GradedCounts]:
     """Graded runs inside `scope` that relied on each key: `memories_used` of every
-    such run with a pass / fail grade. One statement; a run counts once per key."""
+    such run with a pass / fail grade. A run counts once per key. The keys are bound a
+    slice at a time, so a full listing of long keys stays under the field limit; a key
+    is in one slice, which answers its whole count."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return {}
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": wanted}
-    rows = await ch.query_all(
-        f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key", params=params
-    )
+    sql = f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key"
+    rows = await query_all_sliced(ch, sql, params, "keys")
     return {
         str(r["key"]): GradedCounts(
             passes=int(r.get("passes") or 0),
@@ -163,6 +154,14 @@ class DecideResult:
     decided: bool
     status: str  # the row's status after the call ('' when not found)
     reason: str = ""  # why nothing changed
+    code: str = ""  # the name of `reason` (`proposal_triage`), '' when decided
+    memory_id: str = ""  # the row decided or judged ('' when none)
+
+
+def _undecided(key: str, code: str, row: Any = None) -> DecideResult:
+    """`key` left pending under `code`; `row` is the row that was judged, when one was."""
+    memory_id = "" if row is None else str(row.memory_id)
+    return DecideResult(key, False, PROPOSED, triage.REASONS[code], code, memory_id)
 
 
 async def decide(
@@ -177,76 +176,55 @@ async def decide(
     approved_sha256: dict[str, str] | None = None,
     ch: Any = None,
 ) -> list[DecideResult]:
-    """Accept (→ `active`) or reject (→ `rejected`) the proposals under `keys`.
+    """Accept (→ `active`) or reject (→ `rejected`) one pending proposal under each of
+    `keys`: the one whose content hash `approved_sha256` names (`_picked`).
 
     Only rows still `proposed` change; anything else is reported as it is.
     Each decided row is a new version carrying every column
     (`build_memory_version_row` over a whole-row read),
-    mirrored onto `memory_embeddings` in the same call, with one audit row
-    per decision (`policy`: the owner policy that decided, which the row records).
+    mirrored onto `memory_embeddings` in the same call, with one audit insert for the
+    batch (`policy`: the owner policy that decided, which each row records and which
+    names no hash: it judges a key's graded record, not a text).
+    A row whose value an earlier deletion refuses stays pending (`_write_unrefused`).
     An accepted proposal that recorded a contradiction while on trial enters the
     ordinary conflict flow now (`mark_peers_conflicted`)."""
     import server.memory.store as memory_repo
-    from server.memory.domain.proposal_review import reviewed_changes
 
-    reviewers = await _reviewer_subjects(org, namespace, actor) if decision == "accept" else set()
+    reviewers = await _accepting_reviewer(org, namespace, actor) if decision == "accept" else set()
 
     if ch is None:
         from server.core.ch import get_client
 
         ch = get_client()
     wanted = list(dict.fromkeys(k for k in keys if k))
-    ident = memory_repo.Identity(
-        org=org, namespace=namespace, agent="*", user_id="-", session_id="-"
+    # Only a rejection by the owner policy names no text; an acceptance always does. An
+    # unset hash names none: it would equal the stored hash of a row that has none.
+    sent = (
+        {k: sha for k, sha in (approved_sha256 or {}).items() if hash_is_set(sha)}
+        if policy is None or decision == "accept"
+        else None
     )
-    rows = await memory_repo.get_many_by_keys(
-        ident, wanted, ch=ch, strong=True, scope=WHOLE_NAMESPACE
-    )
-    by_key = {r.memory_key: r for r in rows}
+    picked = await _picked(org, namespace, wanted, sent, ch=ch)
     to_write: list[dict[str, Any]] = []
     decided: list[Any] = []
     out: list[DecideResult] = []
     for key in wanted:
-        row = by_key.get(key)
-        if row is None:
-            out.append(DecideResult(key, False, "", "not found"))
+        row = picked[key]
+        if isinstance(row, DecideResult):
+            out.append(row)
             continue
-        status = str(getattr(row, "status", "") or "")
-        if status != PROPOSED:
-            out.append(DecideResult(key, False, status, f"not a proposal (status {status})"))
+        code = _refusal(row, decision, reviewers, None if sent is None else sent.get(key, ""))
+        if code:
+            out.append(_undecided(key, code, row))
             continue
-        refusal = _approval_refusal(row, decision, reviewers, (approved_sha256 or {}).get(key, ""))
-        if refusal:
-            out.append(DecideResult(key, False, PROPOSED, refusal))
-            continue
-        # An accepted proposal that met a contradiction on trial lands as a
-        # conflicted fact in the same version (no re-read that a lagging
-        # replica could answer with the proposal); its peers are flagged below.
-        contradicted = bool(getattr(row, "conflict_with", None))
-        accepted_status = "conflicted" if contradicted else "active"
-        overrides: dict[str, Any] = {
-            "version": memory_repo.version_over(row),
-            "status": accepted_status if decision == "accept" else "rejected",
-        }
-        if decision == "accept":
-            overrides["requires_review"] = 0
-            from server.core.datetimes import naive_utc_now
-            from server.memory.domain.trust import row_content_sha256
-
-            overrides.update(
-                verified_by=actor,
-                verified_at=naive_utc_now(),
-                verified_sha256=row_content_sha256(row),
-            )
-        if decision == "reject":
-            overrides["rejection_reason"] = (reason or "proposal rejected")[:512]
-        to_write.append(memory_repo.build_memory_version_row(row, **overrides))
+        to_write.append(_decided_version(row, decision, actor, reason))
         decided.append(row)
-        out.append(DecideResult(key, True, str(overrides["status"])))
+        out.append(
+            DecideResult(key, True, str(to_write[-1]["status"]), memory_id=str(row.memory_id))
+        )
+    to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
     if not to_write:
         return out
-    with reviewed_changes(decided, to_write) if decision == "accept" else nullcontext():
-        await memory_repo.insert_versions_over_heads(to_write, decided, ch=ch, exact=True)
     if decision == "accept":
         # The accepted row is the key's first served one: a proposal may not land on a
         # key that holds a fact. A rejected proposal was never served or announced.
@@ -262,18 +240,169 @@ async def decide(
     return out
 
 
-def _approval_refusal(row: Any, decision: Decision, reviewers: set[str], approved: str) -> str:
-    from server.core.hashing import sha256_value
+async def _write_unrefused(
+    to_write: list[dict[str, Any]],
+    decided: list[Any],
+    decision: Decision,
+    out: list[DecideResult],
+    *,
+    ch: Any,
+) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Insert the decided versions and answer the ones written, beside their rows.
+
+    The deletion fence refuses a whole insert and names no row. On that refusal the
+    ledger names the rows whose value an earlier deletion refuses
+    (`refusals.refused_rows`): each stays pending as `value_refused` in `out`, and the
+    rest are inserted once. A refusal of that second insert means the ledger changed
+    under the call, and fails it; so does a refusal the ledger attributes to no row."""
+    import server.memory.store as memory_repo
+    from server.memory.domain.proposal_review import reviewed_changes
+    from server.memory.store import refusals
+
+    async def insert(rows: list[dict[str, Any]], heads: list[Any]) -> None:
+        if not rows:
+            return
+        with reviewed_changes(heads, rows) if decision == "accept" else nullcontext():
+            await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+
+    try:
+        await insert(to_write, decided)
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        refused = set(await refusals.refused_rows(ch, to_write))
+        if not refused:
+            raise
+        at = {result.memory_key: n for n, result in enumerate(out)}
+        for n in refused:
+            key = str(decided[n].memory_key)
+            out[at[key]] = _undecided(key, triage.VALUE_REFUSED, decided[n])
+        to_write = [row for n, row in enumerate(to_write) if n not in refused]
+        decided = [row for n, row in enumerate(decided) if n not in refused]
+        await insert(to_write, decided)
+    return to_write, decided
+
+
+async def _picked(
+    org: str, namespace: str, keys: list[str], sent: dict[str, str] | None, *, ch: Any
+) -> dict[str, Any]:
+    """For each key the whole pending row a decision is made on, or the `DecideResult`
+    that leaves the key as it is. `sent` maps a key to the hash its reviewer read; None
+    for a decision that names no text (`proposal_triage.pick`).
+
+    One strong read locates every pending head of the keys under every identity with no
+    value; only the picked rows are read whole. A key with no pending row is answered
+    from its newest row: `not_found`, or `not_proposed` with the status that row holds."""
+    import server.memory.store as memory_repo
+
+    cap = settings.memory_proposals_scan_cap
+    heads = await memory_repo.pending_heads_by_keys(org, namespace, keys, cap=cap, ch=ch)
+    if len(heads) > cap:
+        raise ValidationError(
+            f"memory_keys hold more than {cap} pending proposals; send fewer keys"
+        )
+    pending: dict[str, list[Any]] = {}
+    for head in heads:
+        pending.setdefault(str(head["memory_key"]), []).append(head)
+    out: dict[str, Any] = {}
+    chosen: dict[str, Any] = {}
+    for key, of_key in pending.items():
+        named, code = triage.pick(of_key, (sent or {}).get(key, ""), sent is not None)
+        if named is None:
+            out[key] = _undecided(key, code)
+        else:
+            chosen[key] = named
+    whole = await memory_repo.whole_rows(org, namespace, list(chosen.values()), ch=ch)
+    for key, named in chosen.items():
+        row = whole.get(str(named["memory_id"]))
+        # A row gone between the two reads was rewritten: the reviewer reads it again.
+        out[key] = row if row is not None else _undecided(key, triage.CHANGED)
+    missing = [k for k in keys if k not in out]
+    if missing:
+        out.update(await _not_pending(org, namespace, missing, ch=ch))
+    return out
+
+
+async def _not_pending(org: str, namespace: str, keys: list[str], *, ch: Any) -> dict[str, Any]:
+    """The result for each key that holds no pending row, from the key's newest row."""
+    import server.memory.store as memory_repo
+
+    ident = memory_repo.Identity(
+        org=org, namespace=namespace, agent="*", user_id="-", session_id="-"
+    )
+    rows = await memory_repo.get_many_by_keys(
+        ident, keys, ch=ch, strong=True, scope=WHOLE_NAMESPACE
+    )
+    newest = {r.memory_key: r for r in rows}
+    out: dict[str, Any] = {}
+    for key in keys:
+        row = newest.get(key)
+        status = "" if row is None else str(getattr(row, "status", "") or "")
+        if row is None:
+            out[key] = DecideResult(
+                key, False, "", triage.REASONS[triage.NOT_FOUND], triage.NOT_FOUND
+            )
+        elif status == PROPOSED:
+            # Proposed after the pending heads were located: nobody read this text.
+            out[key] = _undecided(key, triage.CHANGED, row)
+        else:
+            out[key] = DecideResult(
+                key,
+                False,
+                status,
+                f"not a proposal (status {status})",
+                triage.NOT_PROPOSED,
+                str(row.memory_id),
+            )
+    return out
+
+
+def _refusal(row: Any, decision: Decision, reviewers: set[str], sent: str | None) -> str:
+    """The code that leaves the picked `row` pending, '' when the decision stands. `sent`
+    is the hash the reviewer read; None for a decision that names no text.
+
+    An acceptance binds the whole value. A rejection is bound by the stored hash, which
+    the listing serves, or by the hash of the served value, which a full read serves:
+    the two differ for an object with a null field, which the JSON column drops."""
+    from server.core.hashing import hash_text, served_content_sha256, sha256_value
     from server.memory.domain.trust import is_valid_actor, subject_of
 
-    if decision != "accept":
+    if decision == "accept":
+        proposer = str(row.actor or "")
+        if not is_valid_actor(proposer):
+            return triage.PROPOSER_UNKNOWN
+        if not independent(reviewers, {subject_of(proposer)}):
+            return triage.NOT_INDEPENDENT
+        bound = not row.value_truncated and sent == sha256_value(row.value)
+        return "" if bound else triage.CHANGED
+    if sent is None or sent == hash_text(row.content_sha256):
         return ""
-    proposer = str(row.actor or "")
-    if not is_valid_actor(proposer) or subject_of(proposer).casefold() in reviewers:
-        return "an independent reviewer is required"
-    if row.value_truncated or approved != sha256_value(row.value):
-        return "proposal content must match approved_sha256"
-    return ""
+    bound = not row.value_truncated and sent == served_content_sha256(row.value)
+    return "" if bound else triage.CHANGED
+
+
+def _decided_version(row: Any, decision: Decision, actor: str, reason: str) -> dict[str, Any]:
+    """The version that records `decision` on the pending `row`."""
+    import server.memory.store as memory_repo
+
+    overrides: dict[str, Any] = {"version": memory_repo.version_over(row)}
+    if decision == "reject":
+        overrides.update(status="rejected", rejection_reason=(reason or "proposal rejected")[:512])
+        return memory_repo.build_memory_version_row(row, **overrides)
+    from server.core.datetimes import naive_utc_now
+    from server.memory.domain.trust import row_content_sha256
+
+    # An accepted proposal that met a contradiction on trial lands as a conflicted fact
+    # in the same version (no re-read that a lagging replica could answer with the
+    # proposal); `_surface_conflicts` flags its peers.
+    overrides.update(
+        status="conflicted" if getattr(row, "conflict_with", None) else "active",
+        requires_review=0,
+        verified_by=actor,
+        verified_at=naive_utc_now(),
+        verified_sha256=row_content_sha256(row),
+    )
+    return memory_repo.build_memory_version_row(row, **overrides)
 
 
 async def _audit_decisions(
@@ -296,19 +425,22 @@ async def _audit_decisions(
         if policy is not None
         else {"reason": _audit.digest(reason) if reason else ""}
     )
-    for row in rows:
-        await _audit.emit(
-            event_type=f"memory.proposal_{decision}",
-            org=org,
-            namespace=namespace,
-            actor=actor,
-            subject={
+    # One insert for the batch: its rows are audited together or not at all.
+    await _audit.emit_many(
+        f"memory.proposal_{decision}",
+        org=org,
+        namespace=namespace,
+        actor=actor,
+        subjects=[
+            {
                 "memory_key": row.memory_key,
                 "memory_id": str(row.memory_id),
                 "content_sha256": str(getattr(row, "content_sha256", "") or ""),
                 **why,
-            },
-        )
+            }
+            for row in rows
+        ],
+    )
 
 
 async def _surface_conflicts(org: str, rows: list[Any]) -> None:
@@ -344,9 +476,12 @@ async def _surface_conflicts(org: str, rows: list[Any]) -> None:
 async def apply_policy(
     org: str, namespace: str, keys: list[str], *, ch: Any = None
 ) -> list[tuple[str, Decision, GradedCounts]]:
-    """After a grade: under an owner-set `auto` mode, decide the proposals
-    among `keys` whose graded counts cross the owner's thresholds. Returns
-    what was decided; nothing under `manual`."""
+    """After a grade: under an owner-set `auto` mode, reject the proposals
+    among `keys` whose failed graded runs reach `reject_after_fails`
+    (0 = never). It accepts nothing: `decide` takes an acceptance only from
+    a human administrator who is not the proposer. The policy names no text,
+    so a key that several pending proposals hold is left to a person. Returns
+    what was rejected; nothing under `manual`."""
     if ch is None:
         from server.core.ch import get_client
 

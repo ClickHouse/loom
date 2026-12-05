@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
+import pytest
+
 from server.memory.app import run_retention as rr
+from tests.unit.memory_rows import memory_head
 
 T0 = datetime(2026, 9, 12, 18, 0, 0)
 
@@ -17,14 +21,9 @@ def _row(**over: Any) -> dict[str, Any]:
         "memory_id": "m1",
         "memory_key": "k1",
         "memory_type": "semantic",
-        "agent": "a",
-        "user_id": "-",
-        "session_id": "s1",
         "pinned": 0,
         "verified_at": None,
         "status": "active",
-        "confidence": 0.8,
-        "expires_at": None,
         "locked": 0,
     }
     row.update(over)
@@ -218,6 +217,158 @@ def test_apply_is_fail_open() -> None:
         )
     )
     assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 0}
+
+
+# ---------------------------------------------------------------- the embeddings mirror
+
+
+def _head(n: int, **cols: Any) -> Any:
+    """The live head `write_versions_by_ids` reads for memory id `n`, under key `k<n>`."""
+    return memory_head(
+        org="o",
+        namespace="n",
+        agent="a",
+        session_id="s1",
+        memory_id=f"00000000-0000-0000-0000-{n:012d}",
+        memory_key=f"k{n}",
+        **cols,
+    )
+
+
+class _Store:
+    """The store under `apply` and the real `_mirror`: the heads by id, the columns
+    written to each key's memory row, and each key's embeddings re-emit (refused for
+    the keys in `refuses`)."""
+
+    def __init__(self, heads: list[Any], refuses: frozenset[str] = frozenset()) -> None:
+        self.heads = {str(h.memory_id): h for h in heads}
+        self.refuses = refuses
+        self.written: dict[str, dict[str, Any]] = {}
+        self.reemitted: dict[tuple[str, ...], dict[str, Any]] = {}
+
+    def run_rows(self) -> list[dict[str, Any]]:
+        """What the retention read returns for these heads."""
+        return [_row(memory_id=mid, memory_key=h.memory_key) for mid, h in self.heads.items()]
+
+    async def write_versions_by_ids(
+        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+    ) -> int:
+        for mid in ids:
+            self.written[self.heads[mid].memory_key] = _overrides(update(self.heads[mid]))
+        return len(ids)
+
+    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
+        if identity[-1] in self.refuses:
+            raise RuntimeError("the insert was refused")
+        self.reemitted[identity] = overrides
+        return 1
+
+
+def _retain(monkeypatch: pytest.MonkeyPatch, store: _Store, mode: str) -> rr.Counts:
+    """`apply` in `mode` over the store's heads, at T0, with the real `_mirror`."""
+    from server.memory import store as memory_repo
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", store.write_versions_by_ids)
+    monkeypatch.setattr(
+        memory_repo, "reemit_embedding_rows_for_key", store.reemit_embedding_rows_for_key
+    )
+    counts: rr.Counts = _run(
+        rr.apply(
+            org="o",
+            namespace="n",
+            run_id="r1",
+            mode=mode,
+            ch=_FakeCH(store.run_rows(), shared=[]),
+            now=T0,
+            demote_factor=0.5,
+            demote_floor=0.05,
+            expire_days=7,
+        )
+    )
+    return counts
+
+
+def _identity(key: str) -> tuple[str, ...]:
+    return ("o", "n", "a", "-", "s1", key)
+
+
+def test_demote_reemits_each_revised_keys_embeddings_at_the_demoted_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mirror is handed a row without what it reads: nothing is
+    re-emitted, so search keeps ranking the run's rows at the confidence they had."""
+    store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.3)])
+    counts = _retain(monkeypatch, store, "demote")
+    assert store.written == {"k1": {"confidence": 0.4}, "k2": {"confidence": 0.15}}
+    assert store.reemitted == {
+        _identity("k1"): {"confidence": 0.4},
+        _identity("k2"): {"confidence": 0.15},
+    }
+    assert counts.as_dict() == {"retained": 0, "demoted": 2, "expiring": 0}
+
+
+def test_expire_reemits_each_revised_keys_embeddings_with_the_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mirror does not run: the embeddings rows keep no expiry, so
+    search serves the run's rows past it, until the sweep's pass."""
+    store = _Store([_head(1), _head(2)])
+    counts = _retain(monkeypatch, store, "expire")
+    expiry = T0 + timedelta(days=7)
+    assert {k: w["expires_at"] for k, w in store.written.items()} == {"k1": expiry, "k2": expiry}
+    assert store.reemitted == {
+        _identity("k1"): {"expires_at": expiry},
+        _identity("k2"): {"expires_at": expiry},
+    }
+    assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 2}
+
+
+def test_a_high_row_is_revised_and_counted_and_nothing_is_reemitted_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 'high' head keeps no vector. Fails when its mirror runs (a copy of a vector it
+    must not have) or when the row is left out of the write or the count."""
+    store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.8, sensitivity="high")])
+    counts = _retain(monkeypatch, store, "demote")
+    assert store.written == {"k1": {"confidence": 0.4}, "k2": {"confidence": 0.4}}
+    assert store.reemitted == {_identity("k1"): {"confidence": 0.4}}
+    assert counts.demoted == 2
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("demote", "demoted"), ("expire", "expiring")])
+def test_one_keys_refused_reemit_keeps_the_count_and_the_other_keys_mirrors(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str, counted: str
+) -> None:
+    """Fails when one key's mirror failure stops the loop (the later keys keep their
+    old embeddings rows) or zeroes the count of memory rows already revised."""
+    store = _Store([_head(1), _head(2), _head(3)], refuses=frozenset({"k2"}))
+    mirror_log = "server.memory.app.apply"
+    with caplog.at_level(logging.WARNING, logger=mirror_log):
+        counts = _retain(monkeypatch, store, mode)
+    assert sorted(store.written) == ["k1", "k2", "k3"]
+    assert sorted(store.reemitted) == [_identity("k1"), _identity("k3")]
+    assert getattr(counts, counted) == 3
+    # The failed key is named in the log, once.
+    (warning,) = [r.getMessage() for r in caplog.records if r.name == mirror_log]
+    assert "embeddings mirror failed for k2" in warning
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("demote", "demoted"), ("expire", "expiring")])
+def test_the_count_is_the_rows_written_whatever_the_mirror_does(
+    monkeypatch: pytest.MonkeyPatch, mode: str, counted: str
+) -> None:
+    """The count is set when the memory write returns. Fails when an error the mirror
+    does not catch itself leaves the answer at 0 for rows that were revised."""
+    from server.memory.app import apply as memory_apply
+
+    async def broken_mirror(row: Any, **overrides: Any) -> None:
+        raise AttributeError("the mirror read a field its row lacks")
+
+    monkeypatch.setattr(memory_apply, "_mirror", broken_mirror)
+    store = _Store([_head(1), _head(2)])
+    counts = _retain(monkeypatch, store, mode)
+    assert sorted(store.written) == ["k1", "k2"]
+    assert getattr(counts, counted) == 2
 
 
 def test_run_complete_threads_retain_and_the_server_default(monkeypatch) -> None:

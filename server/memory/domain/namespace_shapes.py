@@ -4,7 +4,8 @@ The audit (identity/app/namespace_audit.py) grades a
 namespace's rows by shape — a short hot value is coordination state, a huge
 episodic value is a blob, a procedural value is structured by design — and
 the mentor (insights/app/mentor.py) names the same shapes in its hints. Both
-read the bounds from here so a hint and an audit finding never disagree.
+read the bounds from here so a hint and an audit finding never disagree. The
+key both know a plugin hook's read by (`HOOK_READ_KEYS`) is here for the same reason.
 """
 
 from __future__ import annotations
@@ -33,3 +34,10 @@ EPISODIC_BLOB_CHARS = 50_000
 # be a document" is wrong about them, and would tell a namespace owner to
 # knowledge.upsert the procedures the plugin's own hooks captured.
 STRUCTURED_TYPES: frozenset[str] = frozenset({"procedural"})
+
+# A coding-agent plugin's prompt hook reads a repository's test cost row by its key in a
+# session, whatever the session's agent does (`costKey` in
+# integrations/claude-code-plugin/lib/test-cost.mjs): counting that read would grade a
+# namespace, or an agent, by the plugin its sessions run. The hook's request names no
+# consumer, so the read is known by its key: a LIKE pattern.
+HOOK_READ_KEYS = "repo:%/test-cost/pytest"

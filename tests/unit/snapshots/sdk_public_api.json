@@ -696,6 +696,15 @@
             ]
           }
         },
+        "curator": {
+          "class": "CuratorOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "decision": {
           "class": "DecisionOps",
           "methods": {
@@ -879,6 +888,10 @@
               "body",
               "options"
             ],
+            "citations_check": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"
@@ -1023,7 +1036,15 @@
               "body",
               "options"
             ],
+            "source_worker_accounts": [
+              "body",
+              "options"
+            ],
             "source_worker_approve": [
+              "body",
+              "options"
+            ],
+            "source_worker_assign": [
               "body",
               "options"
             ],
@@ -1040,6 +1061,18 @@
               "options"
             ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "suites_get": [
+              "body",
+              "options"
+            ],
+            "suites_list": [
+              "body",
+              "options"
+            ],
+            "suites_publish": [
               "body",
               "options"
             ],
@@ -1146,6 +1179,10 @@
               "options"
             ],
             "dedup_resolve": [
+              "body",
+              "options"
+            ],
+            "definitions_disputes": [
               "body",
               "options"
             ],
@@ -1543,6 +1580,10 @@
             "validate": [
               "body",
               "options"
+            ],
+            "worklist": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1732,6 +1773,10 @@
               "body",
               "options"
             ],
+            "reliance": [
+              "body",
+              "options"
+            ],
             "retract_credit": [
               "body",
               "options"
@@ -1763,6 +1808,31 @@
               "options"
             ],
             "brief_save": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "skill": {
+          "class": "SkillOps",
+          "methods": {
+            "check": [
+              "body",
+              "options"
+            ],
+            "delete": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "save": [
               "body",
               "options"
             ]
@@ -2122,7 +2192,8 @@
           "exclude_globs",
           "langs",
           "namespaces",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "history": [
           "name",
@@ -2228,7 +2299,8 @@
           "pr_number",
           "namespaces",
           "presence",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "test_gate": [
           "files",
@@ -3296,7 +3368,8 @@
           "revoke",
           "actor",
           "user_id",
-          "session_id"
+          "session_id",
+          "if_match_sha256"
         ]
       },
       "nested": {
@@ -3623,6 +3696,9 @@
           "offset",
           "order_by",
           "q"
+        ],
+        "reliance": [
+          "run_id"
         ],
         "retract_credit": [
           "run_id",

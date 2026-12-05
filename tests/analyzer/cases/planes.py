@@ -189,6 +189,8 @@ _FILL_INERT = frozenset(
         # The handler takes its scope from the admission binding, never its input's
         # fields; population_limit is a bound parameter.
         "_namespace_inventory",
+        # window_days and limit are bound parameters.
+        "_namespace_worklist",
     }
 )
 
@@ -219,6 +221,7 @@ HANDLER_MODULES = (
     ("_namespace_catalog", "server.identity.app.namespace_catalog"),
     ("namespace_validate", "server.identity.app.namespace_validate"),
     ("_namespace_inventory", "server.identity.app.namespace_inventory"),
+    ("_namespace_worklist", "server.identity.app.namespace_worklist"),
     ("namespace_ontology", "server.identity.app.namespace_ontology"),
     ("memory_records", "server.memory.app.records"),
     ("_memory_curation", "server.memory.app.curation"),
@@ -426,6 +429,27 @@ _HANDLER_ROWS = rows_by_substring(
         # and last turns, so the titles lookup after them renders too.
         "AS msg_count": [{"thread_id": "t1", "msg_count": 1, "first_seen": _DT, "last_seen": _DT}],
         "{tids:Array(String)}": [{"thread_id": "t1", "n": 1, "last_turn": ("a", "user", "x")}],
+        # namespace.worklist: one waiting row no read served, so the usage totals of the
+        # listed ids and the served probe render after the ranking read.
+        "LIMIT {lim:UInt32} BY kind": [
+            {
+                "kind": "conflict",
+                "id": _UUID,
+                "memory_key": "k1",
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "version": 1,
+                "redacted_at": None,
+                "source_class": "asserted",
+                "sensitivity": "",
+                "updated_at": _DT,
+                "served_count": 0,
+                "served_agents": 0,
+                "last_served_at": None,
+                "total": 1,
+            }
+        ],
         "count()": [{"n": 1}],
     }
 )
@@ -629,6 +653,23 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A citation check's identifier read. Under the Postgres authority it reads deleted
+    rows too and then asks Postgres for the heads, which this drive answers with none."""
+    from server.knowledge.store import documents as D
+    from server.knowledge.store import pg_documents
+
+    async def _no_heads(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    real = pg_documents.head_revisions
+    pg_documents.head_revisions = _no_heads  # type: ignore[assignment]
+    try:
+        await D.revision_heads(ORG, NS, ["doc://a"], ch=ch)
+    finally:
+        pg_documents.head_revisions = real  # type: ignore[assignment]
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -716,6 +757,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.curation import fetch_timeline
     from server.memory.store import conflict_candidates as conflict_candidates
     from server.memory.store import shared as SH
+    from server.memory.store.definition_claims import definition_claims
 
     f = c["filters"]
     await PF.list_projection_failures(
@@ -816,6 +858,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF.resolve_conflict_floor(ORG, NS, "preference")
     await SH.shared_definitions(ORG, NS, 10, ch=ch)
     await SH.definition_rows(ORG, NS, 10, ch=ch)
+    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, names_max=16384, ch=ch)
     await SH.fetch_shared(ORG, NS, "definition/arr", strong=True, ch=ch)
     await SH.newest_shared_vector_version(ORG, NS, "definition/arr", ch=ch)
     RD.clear_cache()
@@ -885,15 +928,36 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The session-run ledger reads: the run under an id, the idle sweep, a
-    run's spend over its window, and the time a re-sent turn is recorded with."""
+    """The session-run ledger reads: the run under an id, the idle sweep's two legs, a
+    run's spend over its window, the items its receipts name, and the time a re-sent
+    turn is recorded with."""
     from server.insights.store import cost
     from server.tasks.store import runs
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
     await runs.idle_session_runs(ch, idle_seconds=1800, limit=500)
+    # The client leg: its candidates, then one run's row at the picked version and the
+    # newest request under it.
+    await runs.idle_client_runs(ch, idle_seconds=14400, limit=500)
+    await runs.fetch_run(ch, ORG, NS, "r1", version=1)
+    await runs.last_request_at(ch, ORG, "r1", _DT)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
+    # run.reliance's handler stops at a missing run row, so its read is driven here.
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
+    # The curator worker's read of pass rows: no op reaches it.
+    await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
+
+
+async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads that leave a curator pass's row out and that no other drive reaches:
+    run.list's ungraded page and its count (a filled input takes the first value of
+    `grade`, which filters nothing), and the newest run heads of a context pack."""
+    from server.tasks.api.models_run import RunListInput
+    from server.tasks.app import run
+
+    await run.handle_run_list(RunListInput(org=ORG, namespace=NS, grade="ungraded"))
+    await run.recent_run_heads(ch, org=ORG, namespace=NS, agent="*", user_id="-", limit=10)
 
 
 async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -978,6 +1042,23 @@ async def _namespace_in_use(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.store import namespace_census
 
     await namespace_census.in_use(ORG, NS, ["loom.memory"], ch=ch)
+
+
+async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `loom.skills`: the acts a listing or a save folds over its
+    namespaces, one skill's acts, and the text of one revision; and what `skill.delete`
+    issues: the check for its unfinished removal and the removal of one revision's rows
+    and of a whole skill's."""
+    from server.identity.store import skills as skills_repo
+
+    await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
+    await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
+    await skills_repo.body(ORG, NS, "deploy-notes", 1, 1, "0" * 64, ch=ch)
+    await skills_repo.removal_unfinished(ORG, NS, "deploy-notes", 4, revision=2, ch=ch)
+    await skills_repo.remove_below(
+        ORG, NS, "deploy-notes", 4, revision=2, acts=("save", "publish", "reject"), ch=ch
+    )
+    await skills_repo.remove_below(ORG, NS, "deploy-notes", 4, ch=ch)
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1105,23 +1186,53 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
 
 
+async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of `server.memory.store.curator`. The status read of the harmed ids,
+    the stale code links and the citation read are statements of other modules."""
+    from server.memory.store import curator as store
+
+    await store.proposal_queue(ORG, NS, ch=ch)
+    await store.proposals_filed(ORG, NS, ch=ch)
+    await store.proposals_decided(ORG, NS, ch=ch)
+    await store.harmed(ORG, NS, limit=20, ch=ch)
+    await store.failed_keys(ORG, NS, limit=20, ch=ch)
+    await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
+    await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
+    pin = "00000000-0000-0000-0000-000000000001"
+    await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
+    await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
+    await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
+    await store.usage_labelled(ORG, NS, ch=ch)
+    await store.used_since(ORG, NS, [pin], days=30, ch=ch)
+    # The scheduled pass's selection and its read of one namespace's mode.
+    await store.opted_in(limit=20, ch=ch)
+    await store.pass_mode(ORG, NS, ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """`memory.proposals` lists or counts, each with and without its prefix, tags and keys:
-    the handlers case fills `count_only`, which leaves the filtered listing undriven."""
-    from server.memory.api.models_proposals import MemoryProposalsInput
-    from server.memory.app.proposals_ops import handle_memory_proposals
+    """The reads behind `memory.proposals`: the count, the locate and the preview fetch,
+    with and without the prefix, tags and keys, under the whole namespace or a narrowed
+    scope. The handlers case fills `count_only` and its stub locates no row, which leaves
+    the filtered locate and the fetch undriven."""
+    from server.memory.store import proposals as store
 
-    filters: dict[str, Any] = (
-        {"prefix": "k", "tags": ["billing"], "memory_keys": ["k1", "k2"]} if c["filters"] else {}
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     )
-    await handle_memory_proposals(
-        MemoryProposalsInput(org=ORG, namespace=NS, count_only=c["count_only"], **filters)
+    prefix, tags, keys = ("k", ["billing"], ["k1", "k2"]) if c["filters"] else ("", [], [])
+    await store.count_pending(ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    await store.locate_pending(
+        ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope, cap=2000
     )
+    await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1141,6 +1252,18 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.private_candidates_after(ORG, NS, "")
     await learnings.scrub_private_candidate(ORG, NS, _UUID)
     await learnings.delete_candidate_through(ORG, NS, _UUID, 1)
+
+
+async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a namespace's regression suites (every head, one head, one revision)
+    and the read that says which origin runs still exist."""
+    from server.knowledge.store import suites
+    from server.tasks.store import runs
+
+    await suites.heads(ORG, NS, ch=ch)
+    await suites.head(ORG, NS, "billing", ch=ch)
+    await suites.head(ORG, NS, "billing", 2, ch=ch)
+    await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
 
 
 def cases() -> list[Case]:
@@ -1169,10 +1292,9 @@ def cases() -> list[Case]:
     out.append(
         Case(
             "memory_proposals",
-            "server.memory.app.proposals_ops",
+            "server.memory.store.proposals",
             _proposals,
-            {"count_only": (False, True), "filters": (False, True)},
-            rows=_HANDLER_ROWS,
+            {"filters": (False, True), "scope": ("namespace", "own_session")},
         )
     )
     out.append(
@@ -1184,6 +1306,16 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(
+        Case(
+            "runs.without_passes",
+            "server.tasks.store.runs",
+            _runs_without_passes,
+            {},
+            # The count reads its one row; the page and the heads are empty.
+            rows=lambda sql, params: [{"n": 0}] if "count() AS n" in sql else [],
+        )
+    )
     out.append(
         Case(
             "budget_warnings.events",
@@ -1205,6 +1337,8 @@ def cases() -> list[Case]:
     out.append(
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
+    out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
+    out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case(
             "namespace_tune",
@@ -1321,12 +1455,19 @@ def cases() -> list[Case]:
             ),
         ),
         Case(
+            "knowledge_revision_heads",
+            "server.knowledge.store.documents",
+            _revision_heads,
+            {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
             "session_brief_revision",
             "server.memory.store.session_briefs",
             _brief_revision,
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
+        Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

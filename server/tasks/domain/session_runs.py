@@ -1,6 +1,6 @@
-"""The ids of MCP sessions' implicit runs, which the transport makes and
-`run.begin` never hands out (`server/transport/mcp_runs.py`), and the key a run row
-names its session's run under."""
+"""The run ids the server keeps for itself, which `run.begin` never hands out: an MCP
+session's implicit run, which the transport makes (`server/transport/mcp_runs.py`), and
+a curator pass's row. Also the key a run row names its session's run under."""
 
 from __future__ import annotations
 
@@ -11,6 +11,19 @@ from collections.abc import Mapping
 from typing import Any
 
 _SESSION_RUN_ID = re.compile(r"mcp-[0-9a-f]{40}")
+# `cur-` and the pass's start in epoch seconds: one id a second in a namespace, in
+# time order. `[0-9]`, not `\d`, which also takes the digits of other scripts.
+_PASS_RUN_ID = re.compile(r"cur-[0-9]{10}")
+# The lowest `version` of a pass's row: the base plus the server's nanosecond clock. A
+# request path writes that clock alone, or less for a session run's first begin, and the
+# sum stays under 2^63. A row under a pass-shaped id with a lower version is a caller's,
+# opened on a build that does not reserve the shape, and no read of passes takes it.
+PASS_VERSION_BASE = 4_000_000_000_000_000_000
+# What a pass's row is filed under. A caller's `run.begin` can name the same agent: the
+# id and the version floor make a row a pass, never the label.
+PASS_AGENT = "loom-curator"
+PASS_ENVIRONMENT = "worker"
+PASS_GOAL = "Curator pass (scheduled)"
 # The key of a run row's `metadata` (`loom.agent_runs`) that only the server writes: the
 # run of the MCP session the run was opened in, which labels that session's reads.
 SESSION_RUN = "session_run"
@@ -26,6 +39,23 @@ def session_run_id(org: str, subject: str, session_id: str) -> str:
 
 def is_session_run_id(run_id: str) -> bool:
     return _SESSION_RUN_ID.fullmatch(run_id) is not None
+
+
+def is_pass_run_id(run_id: str) -> bool:
+    """Whether `run_id` has the shape of a curator pass's row, which only the server
+    writes: no caller opens, closes or grades a run under one, whether or not a row
+    holds it. `NOT_A_PASS` (`server/tasks/store/runs.py`) is the same shape in SQL."""
+    return _PASS_RUN_ID.fullmatch(run_id) is not None
+
+
+def pass_run_id(started_s: int) -> str:
+    """The id of the pass that started at `started_s`, in epoch seconds."""
+    return f"cur-{started_s:010d}"
+
+
+def pass_started_s(run_id: str) -> int:
+    """The epoch second a pass's id names as its start."""
+    return int(run_id.removeprefix("cur-"))
 
 
 def session_run_of(metadata: Mapping[str, Any]) -> str:
