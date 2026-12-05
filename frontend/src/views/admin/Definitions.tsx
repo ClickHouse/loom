@@ -16,7 +16,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { callReason } from "../../lib/callReason";
 import { fmtInt } from "../../lib/format";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { isOpAbsent } from "../../lib/trackerSources";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { LoadingSkeleton, Panel, SectionHeading } from "../../components/ui";

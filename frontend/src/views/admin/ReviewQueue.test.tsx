@@ -62,6 +62,8 @@ vi.mock("../../api/definitions", () => ({
     unread_names: [],
   })),
 }));
+// The Curator tab's read, which no other tab makes.
+vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
@@ -69,6 +71,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
+import { curatorStatus } from "../../api/curator";
 import { listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 import {
   countReview,
@@ -509,6 +512,53 @@ describe("ReviewQueue", () => {
     expect(listDefinitions).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the Curator tab from its address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(curatorStatus).mockClear();
+    vi.mocked(curatorStatus).mockResolvedValue({
+      proposals: { pending: 2, oldest_days: 3, filed_7d: 2, decided_7d: 0 },
+    });
+    onTestFinished(() => {
+      vi.mocked(curatorStatus).mockImplementation(async () => ({}));
+    });
+    window.history.replaceState(null, "", `${QUEUE}?tab=curator`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    selected(/Curator/);
+    // The last tab of the row, after the tabs that hold decisions.
+    expect(screen.getAllByRole("tab").at(-1)).toHaveTextContent("Curator");
+    // Read when the tab opens, for the namespace on screen.
+    expect(await screen.findByRole("region", { name: "Proposals" }, WAIT)).toBeInTheDocument();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // Its proposals card leads to the Proposals tab.
+    await userEvent.click(screen.getByRole("button", { name: "Open Proposals" }));
+    await waitFor(() => selected(/Proposals/), WAIT);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("proposals");
+  });
+
+  it("shows Curator to every role, read for an admin only", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(curatorStatus).mockClear();
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Curator/ }, WAIT));
+    expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(curatorStatus).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // Read when the tab opens, not with the page.
+    await screen.findByText("value of city", {}, WAIT);
+    expect(curatorStatus).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: /Curator/ }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1), WAIT);
   });
 
   it("offers no suggestion on a sensitive conflict", async () => {
