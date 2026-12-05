@@ -96,9 +96,9 @@ defaults. Top-level responses include the HTTP fields `ignored_args`,
 `did_you_mean`, `degraded` and `mirrored` when the server sends them. Go skips other
 unknown keys when decoding into a struct.
 
-The schema hash tracks literal defaults and static factory defaults. Factories
-that compute defaults from other request fields run on the server; the
-generator does not hash their behavior.
+The files change only with the Go code they hold: a change to a bound, a
+default or an enum value that leaves the Go types as they are leaves both
+files unchanged.
 
 ### sdk_rust_gen
 
