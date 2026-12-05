@@ -31,6 +31,7 @@ import pytest
 from server.auth import authz, service_accounts
 from server.auth.jwt import AuthInfo
 from server.code.app import backport, memory_links
+from server.code.app import symbol as code_symbol
 from server.code.app.index import risk_fit
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index import repos
@@ -256,6 +257,7 @@ async def test_a_tokens_namespace_list_derives_the_configured_entries_once(
 
 
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
+CODE_SYMBOL = code_symbol.handle_code_symbol  # the handler, before a test's world replaces it
 
 
 def _file_link(head: dict[str, Any], cns: str, path: str, **fields: Any) -> LinkRow:
@@ -336,8 +338,10 @@ async def test_a_file_lookup_derives_the_configured_entries_once(
 async def _mined(monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
     """(why it did not run, the namespace of each decision recorded) for one document
     of a branch's code namespace, mined for its repository as the operator. The model,
-    the document, the code index and the memory writes are the test's."""
+    the document and the memory writes are the test's; the code names are looked up
+    by `code.symbol` itself, in an index that holds none."""
     world = extract_fixtures._World(monkeypatch, [extract_fixtures._candidate()])
+    monkeypatch.setattr(code_symbol, "handle_code_symbol", CODE_SYMBOL)
     report = await decision_extract.extract_document(
         "o", "code-widgets-26-1", "doc.md", dry_run=False, repo="acme/widgets"
     )
