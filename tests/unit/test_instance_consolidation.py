@@ -322,6 +322,15 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
         instance._print_plan(bundle, p, {"acme": finished})
         out = capsys.readouterr().out
         assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
+        # A resumed row takes approval only where it is open, not where its admins closed it.
+        for policy, joins in (
+            ({"join_policy": "closed"}, {"acme/notes"}),
+            ({"visibility": "public"}, {"acme/team", "acme/notes"}),
+        ):
+            resumed = TargetOrg({"team": {"owner_email": "carol", **policy}}, frozenset())
+            instance._print_plan(bundle, p, {"acme": resumed})
+            shown = capsys.readouterr().out.splitlines()
+            assert {ln.split()[1] for ln in shown if "self-join" in ln} == joins, policy
     assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
 
 
@@ -1633,6 +1642,80 @@ async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_
         held[0] = row  # replanned already; a row its admins closed and gave an owner
         await imp._land(run, since, again)
     assert len(written) == 3
+
+
+async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A created namespace's row is the source's, less the settings naming its services.
+    A claimed account keeps its password hash and email, so its person can claim it; one
+    the source revoked keeps neither, nor does an account the map turned into a plain
+    namespace, which lands owned by the subject it maps to."""
+    from contextlib import asynccontextmanager, nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import grant_claims, self_signup
+    from server.cli import instance_import as imp
+    from server.core import grant_cache
+    from server.identity.store import namespaces as repo
+
+    written: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def change(*_: Any, **__: Any) -> Any:
+        yield
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def typed(run: Any, table: str, rows: list[Any]) -> Any:
+        return rows
+
+    async def insert(table: str, rows: list[Any], **_: Any) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(grant_claims, "account_change", change)
+    monkeypatch.setattr(repo, "fetch_row", nothing)
+    monkeypatch.setattr(self_signup, "refuse_empowered", nothing)
+    _in_use(monkeypatch)
+    monkeypatch.setattr(grant_cache, "changed", nothing)
+    monkeypatch.setattr(imp, "_typed", typed)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    now = datetime(2026, 2, 1)
+    run: Any = SimpleNamespace(
+        key=lambda o, n: f"{SOURCE}/{o}/{n}",
+        targets={"acme": EMPTY},
+        audit=nothing,
+        subject=lambda o, s: {"alice": "carla"}.get(s),
+        actor="process:cli:instance",
+        now=now,
+        revoked={"cy"},
+        ch=SimpleNamespace(insert=insert),
+        count=lambda *_: None,
+    )
+    for name, account in (("alice", ""), ("bob", "claim"), ("cy", "claim")):
+        row = {**_account("acme", name, f"{name}@x"), "rerank_endpoint": "http://src"}
+        d = NsDecision("acme", name, "acme", name, "create", account=account)
+        await imp._land(run, d, row)
+
+    def landed(name: str, owner: str, hashed: str, email: str) -> dict[str, Any]:
+        return {
+            **imp._CLEARED,
+            "org": "acme",
+            "namespace": name,
+            "owner_email": owner,
+            "contact_email": email,
+            "password_hash": hashed,
+            "created_at": AT,
+            "updated_at": now,
+            "tags": [],
+        }
+
+    assert written == [
+        landed("alice", "carla", "", ""),  # mapped: a plain namespace, carla's
+        landed("bob", "bob", "$argon2id$x", "bob@x"),
+        landed("cy", "cy", "", ""),  # revoked on the source
+    ]
 
 
 async def test_a_resumed_run_writes_no_key_the_created_namespace_held(

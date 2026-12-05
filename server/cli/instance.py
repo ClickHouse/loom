@@ -79,6 +79,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
 def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     from server.cli.instance_import import carried, source_key
     from server.cli.instance_plan import proposal_yaml
+    from server.identity.domain.join_policy import OPEN, effective_join_policy
     from server.memory.app.provenance import writer_actor
 
     importer = writer_actor()  # the owner the import writes (`_Run.actor`)
@@ -91,19 +92,18 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
         land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
         account = f" (account, {d.account})" if d.account else ""
         done = (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done
-        approval = d.approval and not done
-        joins = " (self-join needs approval: the target org serves others)" if approval else ""
-        if d.action == "skip":
-            note = ""
-        elif done:
-            note = " (an earlier run finished it: skipped)"
-        elif (d.source_org, d.source) not in content:
-            note = " (its row only: a bundle that selects it brings its content)"
-        else:
-            note = ""
-        owner = owners.get((d.source_org, d.source))
-        # A row an earlier run wrote (the plan refused any other) keeps an owner it landed.
+        # A row an earlier run wrote (the plan refused any other) keeps an owner it landed,
+        # and takes approval only where it is open (`_replanned`).
         landed = targets[d.target_org].namespaces.get(d.target) if d.action == "create" else None
+        opens = landed is None or effective_join_policy(dict(landed)) == OPEN
+        approval = d.approval and not done and opens
+        joins = " (self-join needs approval: the target org serves others)" if approval else ""
+        note = ""
+        if done:
+            note = " (an earlier run finished it: skipped)"
+        elif d.action != "skip" and (d.source_org, d.source) not in content:
+            note = " (its row only: a bundle that selects it brings its content)"
+        owner = owners.get((d.source_org, d.source))
         kept = landed is not None and landed.get("owner_email") != importer
         if d.action == "create" and not (
             d.account or done or kept or subjects.get((d.source_org, owner))

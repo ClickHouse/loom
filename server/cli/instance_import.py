@@ -113,7 +113,8 @@ async def load_target(
     p = {"orgs": orgs, "events": [LANDED, MERGED, DONE]}
     rows = await ch.query_all(
         "SELECT org, namespace, kind, active, owner_email, password_hash != '' AS password_hash, "
-        "released_aliases, created_at FROM loom.namespaces FINAL WHERE org IN {orgs:Array(String)}",
+        "released_aliases, created_at, join_policy, visibility, requires_approval "
+        "FROM loom.namespaces FINAL WHERE org IN {orgs:Array(String)}",
         params=p,
     )
     grants = await ch.query_all(
@@ -537,7 +538,7 @@ class _Run:
 
     def user_id(self, org: str, u: str) -> str | None:
         """A row's user as the plan decided `user:<id>`; None when dropped."""
-        if u in ("", "-"):
+        if is_anonymous_user(u):
             return u
         t = self.subject(org, f"{USER}{u}")
         return None if t is None else t.removeprefix(USER)
