@@ -1233,6 +1233,8 @@ def test_a_listing_is_scoped_to_the_directory_the_paths_share() -> None:
     assert _scope_dir({"a/b/c.py"}) == "a/b"
     assert _scope_dir({"a/b/c.py", "a/b/d.py"}) == "a/b"
     assert _scope_dir({"a/b/c.py", "a/c/d.py"}) == "a"
+    assert _scope_dir({"a/b/c.py", "a/b/d/e.py"}) == "a/b"
+    assert _scope_dir({"a/c.py", "a/b/d.py"}) == "a"
     assert _scope_dir({"a1/x.py", "a10/y.py"}) == ""
     assert _scope_dir({"top.py"}) == ""
     assert _scope_dir({"a/b/c.py", "top.py"}) == ""
