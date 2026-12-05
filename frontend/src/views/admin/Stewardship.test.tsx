@@ -103,13 +103,13 @@ const LIST: StewardshipList = {
 
 const refused = (message: string, status = 422, code = "VALIDATION_FAILED") => new ApiError({ status, code, message });
 
-const dialog = () =>
+const dialog = (onClose: () => void = () => {}) =>
   render(
     <StewardshipDialog
       org="acme"
       namespace="team"
       target={{ kind: "memory", key: "refund-window", agent: "-" }}
-      onClose={() => {}}
+      onClose={onClose}
     />,
   );
 
@@ -459,7 +459,9 @@ describe("the stewardship item dialog", () => {
       refused("no live memory refund-window in team", 404, "RESOURCE_NOT_FOUND"),
     );
     seed("admin");
-    dialog();
+    // The dialog is open for as long as its caller renders it: closing is this call.
+    const closed = vi.fn();
+    dialog(closed);
     const steward = await screen.findByRole("combobox", { name: "Steward" });
     await userEvent.type(steward, "ana@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -468,7 +470,7 @@ describe("the stewardship item dialog", () => {
     );
     expect(steward).not.toHaveAttribute("aria-invalid");
     expect(screen.getByRole("spinbutton", { name: "Review every (days)" })).not.toHaveAttribute("aria-invalid");
-    expect(screen.getByRole("dialog", { name: "Stewardship · refund-window" })).toBeVisible();
+    expect(closed).not.toHaveBeenCalled();
   });
 
   // Fails when a refusal the server can answer reaches the reader as a raw code, names an
