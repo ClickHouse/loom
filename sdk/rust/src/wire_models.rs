@@ -15798,6 +15798,8 @@ pub struct CodeTestGateOutput {
     pub obligations: bool,
     #[serde(default = "default_code_test_gate_output_tests_total")]
     pub tests_total: Integer,
+    #[serde(default = "default_code_test_gate_output_must_run_total")]
+    pub must_run_total: Integer,
     #[serde(default = "default_code_test_gate_output_tests_unnamed")]
     pub tests_unnamed: Integer,
     #[serde(default = "default_code_test_gate_output_untested_total")]
@@ -67636,6 +67638,9 @@ fn default_code_test_gate_output_obligations() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_code_test_gate_output_tests_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_test_gate_output_must_run_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_code_test_gate_output_tests_unnamed() -> Integer {

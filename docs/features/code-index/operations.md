@@ -700,7 +700,9 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   a call chain links the file too, `evidence` names the chain's test and the row carries
   its `hop`, `callers` and `via`.
 - `static_call`: a call chain links one of the file's tests to a touched definition
-  (`links_to`), with the nearest `hop` and how many of its tests do (`callers`).
+  (`links_to`), with the `hop` of the file's surest test and how many of its definitions the
+  walk reaches (`callers`). The surest test is one that uses a touched definition, itself or
+  through a test helper, then the nearest.
 - `stem_partner`: the file is named after an edited file: the `named_for` file of a
   Python module, or a test-map row whose name holds the stem of an edited file. It says
   nothing about a touched definition.
@@ -720,13 +722,13 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   than fill the list to four.
 
 A `static_call` row carries `via` when the chain does not start at the definition itself:
-`constructor` (the test calls the class of a touched `__init__` or `__new__`), `enclosing`
-(it calls the function a touched nested function is defined in) or `fixture` (it reaches
-through a fixture). Within a kind a file a call chain names a test in is first, the
-nearest hop before the others, then the file linked to more of the touched definitions,
-then the one with more tests doing so, then the surer `test_map` class above, then the
-more specific `coverage` or `test_map` row. A test file is listed once, under its
-strongest kind.
+`constructor` (the test calls the class of a touched `__init__` or `__new__`, or a subclass
+that inherits it), `enclosing` (it calls the function a touched nested function is defined
+in) or `fixture` (it reaches through a fixture). Within a kind a file a call chain names a
+test in is first, the nearest hop before the others, then the file linked to more of the
+touched definitions, then the one with more `callers` (its definitions the walk reaches),
+then the surer `test_map` class above, then the more specific `coverage` or `test_map` row.
+A test file is listed once, under its strongest kind.
 
 One row stands ahead of its kind. The test file named after an edited Python module
 (`test_foo.py` for `foo.py`) carries `named_for` with the module's path and comes right
@@ -736,20 +738,51 @@ no call chain; it is a `stem_partner` row unless a call chain links the file too
 several files that carry the name, the one that shares more directories with the module
 is the named one. A tie names none, and a package's `__init__.py` has none.
 
-A `static_call` row at two or more hops, a `test_map` row and a `file_neighbor` row are
-leads: a base class that every test reaches through its subclasses, a suite that runs
-every function of a directory, or a file many tests call into, links to dozens of test
-files. `tests` names at most four leads, the strongest first, beside every row of
-another kind, and `tests_unnamed` counts the leads left out. A `test_map` row of a file
-changed with the edited file in merged PRs ranks among the `static_call` rows, after a
-one-hop chain and ahead of a longer one. The cut does not fall
-between `file_neighbor` rows the order cannot tell apart: when the fifth lead is as
-strong as the fourth, every neighbour of that strength is left out, so seven files that
-each call one definition of the edited file name none. `static_call` and `test_map` rows
-of one strength are cut by path: a change a call chain links to tests always names one.
-`tests_unnamed` is a lower bound: the index reads at most 200 test-map rows and 200
-neighbour files, and counts no neighbour beside four or more other rows. It is 0 when
-four or fewer rows are leads.
+A `static_call` row whose test uses no touched definition, itself or through a test helper,
+a `test_map` row and a `file_neighbor` row are leads: a base class that every test reaches
+through its subclasses, a suite that runs every function of a directory, or a file many
+tests call into, links to dozens of test files. `tests` names at most four leads, the
+strongest first, beside every row of another kind, and `tests_unnamed` counts the leads left
+out. The file named after an edited module is never a lead, however the index reaches it. A
+`test_map` row of a file changed with the edited file in merged PRs ranks among the
+`static_call` rows: a lead, after the rows that say `must_run: true` and the one-hop leads,
+and ahead of a lead chain of two or more calls. The cut does not fall between
+`file_neighbor` rows the order cannot tell apart: when the fifth lead is as strong as the
+fourth, every neighbour of that strength is left out, so seven files that each call one
+definition of the edited file name none. `static_call` and `test_map` rows of one strength
+are cut by path: a change a call chain links to tests always names one. `tests_unnamed` is a
+lower bound: the index reads at most 200 test-map rows and 200 neighbour files, and counts
+no neighbour beside four or more other rows. It is 0 when four or fewer rows are leads.
+
+Each row says `must_run`, and `must_run_total` counts the rows that say `true` before
+`limit`. A `changed_test` or `coverage` row, a `static_call` row whose test uses a touched
+definition, itself or through a test helper, and the file named after an edited module say
+`true`: they are the tests to run first. A test uses a definition itself when it calls it
+(or the class of a touched constructor), reads or writes it, or takes it as a fixture;
+through a helper when it calls one that does. The order lists these rows ahead of every
+other row, and the named file is never a lead, so the cut above never drops one. The named
+file says `true` because the repository keeps the module's tests there, not because its name
+says anything about a touched definition. A `static_call` row whose test reaches the change
+only through another definition, not a test helper, says `false`: a chain of two or more
+calls, a call of the function a touched nested function is defined in (which need not run
+the nested one), or an override or a subclass, as a test double is. The other `stem_partner`
+rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run
+the changed code, and a caller with a budget can leave them out.
+
+The gate reads a test file (one under a test directory such as `tests/`, `test/` or `spec/`,
+or a test-named file such as `foo_test.go`) as a test, except a definition there that other
+tests call or take as a fixture (a `conftest.py` fixture, a builder): that is a helper. A
+test uses the change through a helper when the helper uses a touched definition itself or
+through another helper (a fixture built on a fixture), and says `true`; the `static_call`
+row of a file whose only use of the change is a helper says `false`. A function of a source
+file passes nothing on: a test that calls one is a lead. No path rule tells a helper from a
+test in every language, so the index reads some files as what they look like:
+
+- A helper whose callers the walk does not read says `true` like a test: any helper at
+  `depth` 1, a helper at the walk's last hop (at depth 2, a fixture built on a fixture),
+  and one whose callers fall past the hop's row limit, which the `truncated` cause says.
+- A test that another test calls reads as a helper, and its file's `static_call` row says
+  `false` unless another of its tests uses the change.
 
 The touched definitions land in two lists with different meanings:
 
@@ -767,19 +800,19 @@ The touched definitions land in two lists with different meanings:
   string-dispatched entry points and public APIs the call graph holds no edge for. A
   `stem_partner`, `test_map` or `file_neighbor` row never takes a definition off this list.
 
-`obligations` is true while `tests` or `untested` is non-empty, so a change whose only
-leads are neighbours of one strength, all counted in `tests_unnamed`, obliges none. A
-green test says as much
-as its row's `why`: a `coverage` test was measured executing a touched definition; a
-`static_call` test is linked to one by a call chain and usually, not always, runs it; a
-`stem_partner`, `test_map` or `file_neighbor` test is about the file and may not run the
-changed code. `epistemic` is `measured` when a verified coverage run settled every touched
-definition, every changed line sat in one and every changed source file touched one, and
-`lower_bound` otherwise; the op never answers `exact`. `causes` lists what limits the
-answer under either value: the call graph's own causes limit `tests`, and `truncated` also
-says that the read of the coverage rows was cut. A change of test files only touches no
-source definition: it is `lower_bound` with no cause, because the gate lists the changed
-tests and does not look for the tests that use a changed test helper.
+`obligations` is true while `tests` or `untested` is non-empty, whatever each row's
+`must_run`, so a change whose only leads are neighbours of one strength, all counted in
+`tests_unnamed`, obliges none. A green test says as much as its row's `why`: a `coverage`
+test was measured executing a touched definition; a `static_call` test is linked to one by a
+call chain and usually, not always, runs it; a `stem_partner`, `test_map` or `file_neighbor`
+test is about the file and may not run the changed code. `epistemic` is `measured` when a
+verified coverage run settled every touched definition, every changed line sat in one and
+every changed source file touched one, and `lower_bound` otherwise; the op never answers
+`exact`. `causes` lists what limits the answer under either value: the call graph's own
+causes limit `tests`, and `truncated` also says that the read of the coverage rows was cut.
+A change of test files only touches no source definition: it is `lower_bound` with no cause,
+because the gate lists the changed tests and does not look for the tests that use a changed
+test helper.
 
 `at_commit` takes a commit, such as the merge commit of a reviewed PR, and answers as of
 it: a replay or a backfill sees the tests a reviewer had at the merge, not the regression
