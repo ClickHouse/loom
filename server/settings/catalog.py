@@ -150,8 +150,11 @@ class EndUserIssuer:
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
-    # Comma-separated login handles and emails promoted to platform_admin
-    # (org-wide visibility). A handle matches a password account's subject; an
+    # Comma-separated login handles and emails promoted to platform_admin: a
+    # person listed reads, writes and administers every standard namespace of
+    # every org (not restricted namespaces, nor repository writes) with no grant
+    # there, and passes the platform-admin routes (the cell automation routes take
+    # only a cell's key-proof bot). A handle matches a password account's subject; an
     # email matches only an IdP-verified (OIDC) email, never the unverified
     # self-signup address. Empty names nobody here; `oidc_platform_admin_group`
     # also confers the role.
@@ -269,8 +272,9 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
-    # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
-    # verified ID token); a refresh keeps the role while listed, never adds it. Empty = none.
+    # IdP group (exact `groups` entry, verified ID token) whose members sign in as
+    # platform_admin, with the reach `platform_admins` describes; a refresh keeps the role
+    # while listed, never adds it. Empty = none.
     oidc_platform_admin_group: str = ""
     # Seconds one call to an identity provider may take: OIDC discovery, the token and
     # revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user
@@ -4004,9 +4008,10 @@ class MemorySearchSettings(BaseModel):
     # (token subject, returned keys, query digest never the text, scope) plus
     # an hourly per-actor roll-up. Carries no user content.
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
-    # Read receipts in loom.read_receipts: one row per memory row or document chunk a read's
-    # answer carried, with the revision the read held (version and hash, never content or
-    # query text). Off stops new rows; stored ones expire by the table's TTL.
+    # Read receipts in loom.read_receipts: one row per memory row, document chunk or
+    # namespace's skill a read's answer carried, with the revision the read held (version
+    # and hash, never content or query text). Off stops new rows; stored ones expire by
+    # the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
@@ -4425,9 +4430,9 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use),
-    # `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a
-    # TTL). No ALTER.
+    # inserts one: owner = token subject (none on a name already in use or from
+    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),
@@ -6691,6 +6696,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.publish": 800,
     "knowledge.suites.get": 400,
     "knowledge.suites.list": 400,
+    # A submit reads one suite's current selection and case ids and inserts one row; a
+    # results read is the namespace's suite heads and one aggregate over the sets of
+    # one memory key.
+    "knowledge.suites.submit_results": 800,
+    "knowledge.suites.results": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
@@ -6776,6 +6786,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
+    # A save is a claim, three point reads and one insert, four reads for a new rule,
+    # which also counts the namespace's live rules; a list one FINAL read of at most 100
+    # rows on the full sort-key prefix.
+    "memory.copy_rule.delete": 400,
+    "memory.copy_rule.list": 300,
+    "memory.copy_rule.set": 400,
     "memory.copy_to": 400,
     "memory.cross_promote": 400,
     # Two keyed reads + one wide mirror read over ≤ `limit` keys; the re-emit
@@ -7011,14 +7027,19 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,
+    # The claim on the namespace's skills, one read of the name's rows without text, for
+    # a publish one sequential read of the caller's aliases, one waited audit insert and
+    # one waited insert.
+    "skill.decide": 600,
     # The claim on the namespace's skills, one read of the name's rows without text, one
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.
     "skill.delete": 600,
     # The built-in skills are files of the image, read once per process. A namespace's
-    # skill is one read of its rows without text and one of a revision's text; a listing
-    # is one read of the fan-out's rows without text.
-    "skill.get": 200,
+    # skill is one read of its rows without text and one of a revision's text, each
+    # sequential for every reader, so each waits for a Keeper round trip; a listing is
+    # one read of the fan-out's rows without text.
+    "skill.get": 300,
     "skill.list": 200,
     # The package check (at most 400,000 bytes of text, off the event loop), the claim
     # on the namespace's skills, two reads and one waited insert.

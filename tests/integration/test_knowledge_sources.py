@@ -12,6 +12,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -189,7 +190,10 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         key=f"knowledge_source:{name}",
     )
     detail = json.loads(state["detail"])
-    assert state["state_value"] == "" and detail["full"] is True and detail["requested_at"]
+    assert state["state_value"] == "" and detail["full"] is True
+    # To the microsecond, the fraction always written: no two requests share a stamp.
+    stamp = detail["requested_at"]
+    assert datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]

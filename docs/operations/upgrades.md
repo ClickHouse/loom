@@ -435,7 +435,9 @@ the previous build runs once skills exist leaves that namespace's skills; run th
 erasure again once the newer build serves alone (rule 84). A rollback to a
 build without regression suites leaves the suites stored and unserved, and a namespace
 erasure that build runs leaves the namespace's suites; run the erasure again once the
-newer build serves (rule 86). A namespace erasure
+newer build serves (rule 86). The same holds for the result sets recorded for a suite's
+cases, when the rollback is to a build without `knowledge.suites.submit_results`
+(rule 91). A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
@@ -465,6 +467,11 @@ An erasure a build without stewardship runs leaves the namespace's rows in
 erasure has no step for the table. Run again each erasure that completed while it
 served, once the newer build serves alone
 ([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+After a rollback to a build without copy rules, the stored rules stay and nothing reads
+them. A namespace erasure the previous build runs leaves the rules stored in that
+namespace or reading from it: namespace names, conditions and the owner's subject, no
+memory value. Run the erasure again once the newer build serves
+([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

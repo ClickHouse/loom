@@ -42,6 +42,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -62,7 +63,7 @@ _UNBUILDABLE = {
 # Required fields whose name other ops use for another shape: filled only when the
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
-# its host ids).
+# its host ids, a copy rule's conditions).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -73,6 +74,14 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
     "cases": {list: []},
+    # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
+    # and the gate refuses a result set before any rule on it.
+    "content_sha256": {str: "a" * 64},
+    "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
+    "config": {dict: {"model": "canary"}},
+    # memory.copy_rule.set: one condition that selects, so its model accepts the body
+    # and the answer is the gate's.
+    "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
 }
 
 

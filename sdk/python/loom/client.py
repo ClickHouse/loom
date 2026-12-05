@@ -1813,6 +1813,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.suites.publish", body, **options),
         )
 
+    async def suites_results(
+        self, body: _ops.KnowledgeSuitesResultsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesResultsOutput:
+        """`knowledge.suites.results`."""
+        return cast(
+            "_ops.KnowledgeSuitesResultsOutput",
+            await self._agent.call("knowledge.suites.results", body, **options),
+        )
+
+    async def suites_submit_results(
+        self, body: _ops.KnowledgeSuitesSubmitResultsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesSubmitResultsOutput:
+        """`knowledge.suites.submit_results`."""
+        return cast(
+            "_ops.KnowledgeSuitesSubmitResultsOutput",
+            await self._agent.call("knowledge.suites.submit_results", body, **options),
+        )
+
     async def synthesize(
         self, body: _ops.KnowledgeSynthesizeBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSynthesizeOutput:
@@ -1993,6 +2011,33 @@ class MemoryOps:
         return cast(
             "_ops.MemoryConsolidateOutput",
             await self._agent.call("memory.consolidate", body, **options),
+        )
+
+    async def copy_rule_delete(
+        self, body: _ops.MemoryCopyRuleDeleteBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleDeleteOutput:
+        """`memory.copy_rule.delete`."""
+        return cast(
+            "_ops.MemoryCopyRuleDeleteOutput",
+            await self._agent.call("memory.copy_rule.delete", body, **options),
+        )
+
+    async def copy_rule_list(
+        self, body: _ops.MemoryCopyRuleListBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleListOutput:
+        """`memory.copy_rule.list`."""
+        return cast(
+            "_ops.MemoryCopyRuleListOutput",
+            await self._agent.call("memory.copy_rule.list", body, **options),
+        )
+
+    async def copy_rule_set(
+        self, body: _ops.MemoryCopyRuleSetBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCopyRuleSetOutput:
+        """`memory.copy_rule.set`."""
+        return cast(
+            "_ops.MemoryCopyRuleSetOutput",
+            await self._agent.call("memory.copy_rule.set", body, **options),
         )
 
     async def copy_to(
@@ -3355,6 +3400,14 @@ class SkillOps:
     ) -> _ops.SkillCheckOutput:
         """`skill.check`."""
         return cast("_ops.SkillCheckOutput", await self._agent.call("skill.check", body, **options))
+
+    async def decide(
+        self, body: _ops.SkillDecideBody | None = None, /, **options: Any
+    ) -> _ops.SkillDecideOutput:
+        """`skill.decide`."""
+        return cast(
+            "_ops.SkillDecideOutput", await self._agent.call("skill.decide", body, **options)
+        )
 
     async def delete(
         self, body: _ops.SkillDeleteBody | None = None, /, **options: Any

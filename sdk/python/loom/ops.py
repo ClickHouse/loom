@@ -224,6 +224,8 @@ OpName = Literal[
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
+    "knowledge.suites.results",
+    "knowledge.suites.submit_results",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -243,6 +245,9 @@ OpName = Literal[
     "memory.bulk_set",
     "memory.clear",
     "memory.consolidate",
+    "memory.copy_rule.delete",
+    "memory.copy_rule.list",
+    "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
     "memory.dedup_collapse",
@@ -390,6 +395,7 @@ OpName = Literal[
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.decide",
     "skill.delete",
     "skill.get",
     "skill.list",
@@ -636,6 +642,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
+    "knowledge.suites.results",
+    "knowledge.suites.submit_results",
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
@@ -655,6 +663,9 @@ OP_NAMES: tuple[str, ...] = (
     "memory.bulk_set",
     "memory.clear",
     "memory.consolidate",
+    "memory.copy_rule.delete",
+    "memory.copy_rule.list",
+    "memory.copy_rule.set",
     "memory.copy_to",
     "memory.cross_promote",
     "memory.dedup_collapse",
@@ -802,6 +813,7 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.decide",
     "skill.delete",
     "skill.get",
     "skill.list",
@@ -3083,6 +3095,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.suites.results": OpSpec(
+        "knowledge.suites.results",
+        "KnowledgeSuitesResultsInput",
+        "KnowledgeSuitesResultsBody",
+        "KnowledgeSuitesResultsOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
+    "knowledge.suites.submit_results": OpSpec(
+        "knowledge.suites.submit_results",
+        "KnowledgeSuitesSubmitResultsInput",
+        "KnowledgeSuitesSubmitResultsBody",
+        "KnowledgeSuitesSubmitResultsOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
     "knowledge.synthesize": OpSpec(
         "knowledge.synthesize",
         "KnowledgeSynthesizeInput",
@@ -3308,6 +3344,42 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "stable",
         15000,
+        True,
+        False,
+    ),
+    "memory.copy_rule.delete": OpSpec(
+        "memory.copy_rule.delete",
+        "MemoryCopyRuleDeleteInput",
+        "MemoryCopyRuleDeleteBody",
+        "MemoryCopyRuleDeleteOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "memory.copy_rule.list": OpSpec(
+        "memory.copy_rule.list",
+        "MemoryCopyRuleListInput",
+        "MemoryCopyRuleListBody",
+        "MemoryCopyRuleListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "memory.copy_rule.set": OpSpec(
+        "memory.copy_rule.set",
+        "MemoryCopyRuleSetInput",
+        "MemoryCopyRuleSetBody",
+        "MemoryCopyRuleSetOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
         True,
         False,
     ),
@@ -5075,6 +5147,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "skill.decide": OpSpec(
+        "skill.decide",
+        "SkillDecideInput",
+        "SkillDecideBody",
+        "SkillDecideOutput",
+        True,
+        "admin",
+        "experimental",
+        600,
+        False,
+        False,
+    ),
     "skill.delete": OpSpec(
         "skill.delete",
         "SkillDeleteInput",
@@ -5095,7 +5179,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        200,
+        300,
         False,
         True,
     ),
@@ -13596,6 +13680,84 @@ class KnowledgeSuitesPublishOutput(TypedDict, total=False):
     revision: Required[int]
 
 
+class KnowledgeSuitesResultsInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+
+
+class KnowledgeSuitesResultsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+
+
+class KnowledgeSuitesResultsOutput(TypedDict, total=False):
+    covered: Required[bool]
+    suite: NotRequired[str]
+    revision: NotRequired[int]
+    state: NotRequired[Literal["satisfied", "failed", "missing", "outdated", ""]]
+    passed: NotRequired[int]
+    failed: NotRequired[int]
+    unavailable: NotRequired[int]
+    runner: NotRequired[str]
+    config: NotRequired[dict[str, str]]
+    recorded_at: NotRequired[Optional[str]]
+    earlier: NotRequired[int]
+    earlier_failed: NotRequired[int]
+    cases: NotRequired[list["SuiteCaseResult"]]
+    kinds: NotRequired[dict[str, int]]
+
+
+class SuiteCaseResult(TypedDict, total=False):
+    case_id: Required[str]
+    kind: Required[Literal["expect", "decline", "must_not_state"]]
+    baseline: Required[Literal["pass", "fail", "unavailable", ""]]
+    candidate: Required[Literal["pass", "fail", "unavailable"]]
+    change: Required[Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]]
+
+
+class KnowledgeSuitesSubmitResultsInput(TypedDict, total=False):
+    "Record how every case of a suite's current revision went for one exact content of"
+
+    org: Required[str]
+    namespace: Required[str]
+    suite: Required[str]
+    revision: Required[int]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+    outcomes: Required[list["SuiteCaseOutcome"]]
+    config: Required[dict[str, str]]
+
+
+class SuiteCaseOutcome(TypedDict, total=False):
+    case_id: Required[str]
+    candidate: Required[Literal["pass", "fail", "unavailable"]]
+    baseline: NotRequired[Optional[Literal["pass", "fail", "unavailable"]]]
+
+
+class KnowledgeSuitesSubmitResultsBody(TypedDict, total=False):
+    "Record how every case of a suite's current revision went for one exact content of"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    suite: Required[str]
+    revision: Required[int]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+    outcomes: Required[list["SuiteCaseOutcome"]]
+    config: Required[dict[str, str]]
+
+
+class KnowledgeSuitesSubmitResultsOutput(TypedDict, total=False):
+    state: Required[Literal["satisfied", "failed", "missing"]]
+    passed: Required[int]
+    failed: Required[int]
+    unavailable: Required[int]
+
+
 class KnowledgeSynthesizeInput(TypedDict, total=False):
     "Complete a task over WHOLE documents, not a search slice:"
 
@@ -14761,6 +14923,99 @@ class MemoryConsolidateResult(TypedDict, total=False):
     canonical_value: Required[str]
     merged_keys: Required[list[str]]
     cluster_size: Required[int]
+
+
+class MemoryCopyRuleDeleteInput(TypedDict, total=False):
+    "Delete a copy rule. No memory is deleted."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: Required[str]
+
+
+class MemoryCopyRuleDeleteBody(TypedDict, total=False):
+    "Delete a copy rule. No memory is deleted."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: Required[str]
+
+
+class MemoryCopyRuleDeleteOutput(TypedDict, total=False):
+    rule_id: Required[str]
+    deleted: Required[bool]
+
+
+class MemoryCopyRuleListInput(TypedDict, total=False):
+    "List the namespace's copy rules by id, or the one named."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: NotRequired[Optional[str]]
+
+
+class MemoryCopyRuleListBody(TypedDict, total=False):
+    "List the namespace's copy rules by id, or the one named."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: NotRequired[Optional[str]]
+
+
+class MemoryCopyRuleListOutput(TypedDict, total=False):
+    rules: NotRequired[list["CopyRule"]]
+
+
+class CopyRule(TypedDict, total=False):
+    rule_id: Required[str]
+    from_namespace: Required[str]
+    conditions: Required[dict[str, Any]]
+    enabled: Required[bool]
+    revision: Required[int]
+    owner: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    readable: NotRequired[bool]
+
+
+class MemoryCopyRuleSetInput(TypedDict, total=False):
+    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+
+    org: Required[str]
+    namespace: Required[str]
+    rule_id: Required[str]
+    from_namespace: Required[str]
+    conditions: Required["CopyRuleConditions"]
+    enabled: NotRequired[bool]
+
+
+class CopyRuleConditions(TypedDict, total=False):
+    "Predicates over the source namespace's live memories; every one given must hold."
+
+    memory_type: NotRequired[Optional[str]]
+    key_prefix: NotRequired[Optional[str]]
+    tags_all: NotRequired[list[str]]
+    tags_any: NotRequired[list[str]]
+    pinned: NotRequired[Optional[Literal[True]]]
+    verified: NotRequired[Optional[Literal[True]]]
+    updated_within_days: NotRequired[Optional[int]]
+    agent: NotRequired[Optional[str]]
+
+
+class MemoryCopyRuleSetBody(TypedDict, total=False):
+    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    rule_id: Required[str]
+    from_namespace: Required[str]
+    conditions: Required["CopyRuleConditions"]
+    enabled: NotRequired[bool]
+
+
+class MemoryCopyRuleSetOutput(TypedDict, total=False):
+    rule: Required["CopyRule"]
+    revised: Required[bool]
 
 
 class MemoryCopyToInput(TypedDict, total=False):
@@ -19616,6 +19871,8 @@ class WorklistItem(TypedDict, total=False):
     last_served_at: Required[Optional[str]]
     used_count: Required[int]
     harm_count: Required[int]
+    verified_by: NotRequired[str]
+    verified_at: NotRequired[Optional[str]]
 
 
 class ObserveCrystallizeInput(TypedDict, total=False):
@@ -21369,6 +21626,43 @@ class SkillOperation(TypedDict, total=False):
     line: Required[int]
 
 
+class SkillDecideInput(TypedDict, total=False):
+    "Publish or reject a revision of a namespace's skill, or archive the skill."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    decision: Required[Literal["publish", "reject", "archive"]]
+    revision: NotRequired[int]
+    approved_sha256: NotRequired[str]
+    note: NotRequired[str]
+
+
+class SkillDecideBody(TypedDict, total=False):
+    "Publish or reject a revision of a namespace's skill, or archive the skill."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    decision: Required[Literal["publish", "reject", "archive"]]
+    revision: NotRequired[int]
+    approved_sha256: NotRequired[str]
+    note: NotRequired[str]
+
+
+class SkillDecideOutput(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    decision: Required[Literal["publish", "reject", "archive"]]
+    revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    state: Required[Literal["published", "unpublished", "archived"]]
+    revision_state: NotRequired[
+        Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
+    ]
+    published_revision: NotRequired[int]
+
+
 class SkillDeleteInput(TypedDict, total=False):
     "Delete one revision of a namespace's skill, or the whole skill."
 
@@ -21440,6 +21734,8 @@ class SkillGetOutput(TypedDict, total=False):
     unserved_content: NotRequired[str]
     unserved_files: NotRequired[list["SkillFileEntry"]]
     author: NotRequired[str]
+    approved_by: NotRequired[str]
+    published_at: NotRequired[Optional[str]]
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]

@@ -169,6 +169,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.scip_status",
             "cost.record_turns",
             "knowledge.bulk_add",
+            # an evaluation job records how a suite's cases went
+            "knowledge.suites.submit_results",
             "memory.append_batch",
             "memory.bulk_set",
             "memory.delete_version",
@@ -235,7 +237,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "namespace.worklist": (
             "the Review queue lists the same conflicts and proposals with conflicts.list and "
-            "memory.proposals"
+            "memory.proposals, and the memory drawer shows a stale verification"
         ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
@@ -295,10 +297,17 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
+        "knowledge.suites.results": (
+            "the dashboard's proposal review has no suite checks panel yet"
+        ),
+        "skill.decide": "Experimental skills library; the dashboard has no skill review view yet",
         "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
         "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
-        "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
-        "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
-        "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
+    # ---- copy rules
+    dict.fromkeys(
+        ("memory.copy_rule.set", "memory.copy_rule.list", "memory.copy_rule.delete"),
+        "copy rules are kept through the API, an SDK or the CLI; the dashboard has no "
+        "page for them",
+    ),
 )

@@ -1248,6 +1248,60 @@ Publish one frozen revision of a namespace's regression suite: the memory keys a
 | `conflict` | `bool` | True when the suite moved past `expected_revision` and this document differs from its current one: nothing was written. |
 | `revision` | `int` | The suite's current revision after the call, which the next publish passes as `expected_revision`. |
 
+## `knowledge.suites.results`
+
+The state of one content of a memory key under the suite that covers the key, with the newest result set for that content at the suite's current revision.
+
+`POST /v1/knowledge.suites.results` · MCP `loom_knowledge_suites_results` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The memory key to read results for. |
+| `content_sha256` | `str` | required | The `content_sha256` of the content to read results for. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `covered` | `bool` | False when no suite of the namespace covers the key; every other field is then empty. |
+| `suite` | `str` | The suite that covers the key, and its current revision. |
+| `revision` | `int` |  |
+| `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key has no result set, and `outdated` when its only sets are for other content or an earlier… |
+| `passed` | `int` | Cases of the deciding set by their outcome with the candidate; zeros without one. |
+| `failed` | `int` |  |
+| `unavailable` | `int` |  |
+| `runner` | `str` | The actor that recorded the deciding set, what it said produced the outcomes, and when the server stored it (UTC); empty and None without one. |
+| `config` | `dict[str, str]` |  |
+| `recorded_at` | `datetime \| None` |  |
+| `earlier` | `int` | Older result sets for the same content and revision, and how many of them hold a failed case. |
+| `earlier_failed` | `int` |  |
+| `cases` | `list[SuiteCaseResult]` | The deciding set's cases, by id; empty without one. |
+| `kinds` | `dict[str, int]` | The current revision's cases by kind, every kind named. |
+
+## `knowledge.suites.submit_results`
+
+Record how every case of a suite's current revision went for one exact content of a memory key the suite covers.
+
+`POST /v1/knowledge.suites.submit_results` · MCP `loom_knowledge_suites_submit_results` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite whose cases were run. |
+| `revision` | `int` | required | The revision whose cases were run; it must be the suite's current revision. |
+| `memory_key` | `str` | required | The memory key the candidate content is proposed for; the suite must cover it. |
+| `content_sha256` | `str` | required | The `content_sha256` the server served for the candidate content: 64 lower-case hex characters. |
+| `outcomes` | `list[SuiteCaseOutcome]` | required | One entry for every case of the revision, each case once. |
+| `config` | `dict[str, str]` | required | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `state` | `Literal['satisfied', 'failed', 'missing']` | What the recorded set says: `failed` when a case failed, `missing` when none failed and one could not run, `satisfied` when every case passed. |
+| `passed` | `int` | Cases of the set by their outcome with the candidate. |
+| `failed` | `int` |  |
+| `unavailable` | `int` |  |
+
 ## `knowledge.synthesize`
 
 Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the…

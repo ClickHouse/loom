@@ -289,7 +289,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
     ("skills.delete", ((D, "loom.skills"),)),
-    ("knowledge_suites.delete", ((D, "loom.knowledge_suites"),)),
+    (
+        "knowledge_suites.delete",
+        ((D, "loom.knowledge_suites"), (D, "loom.knowledge_suite_results")),
+    ),
     (
         "tasks.delete",
         (
@@ -311,6 +314,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
+    ("copy_rules.delete", ((D, "loom.memory_copy_rules"),)),
 ]
 
 NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
@@ -419,7 +423,10 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
     ("skills.delete", ((D, "loom.skills"),)),
-    ("knowledge_suites.delete", ((D, "loom.knowledge_suites"),)),
+    (
+        "knowledge_suites.delete",
+        ((D, "loom.knowledge_suites"), (D, "loom.knowledge_suite_results")),
+    ),
     (
         "tasks.delete",
         (
@@ -441,6 +448,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
+    ("copy_rules.delete", ((D, "loom.memory_copy_rules"),)),
 ]
 
 

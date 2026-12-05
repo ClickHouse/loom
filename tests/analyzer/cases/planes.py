@@ -444,6 +444,8 @@ _HANDLER_ROWS = rows_by_substring(
                 "source_class": "asserted",
                 "sensitivity": "",
                 "updated_at": _DT,
+                "verified_by": "",
+                "verified_at": None,
                 "served_count": 0,
                 "served_agents": 0,
                 "last_served_at": None,
@@ -1221,6 +1223,16 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pass_mode(ORG, NS, ch=ch)
 
 
+async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
+    cap reads and the list."""
+    from server.memory.store import copy_rules as store
+
+    await store.find(ORG, NS, "runbooks", ch=ch)
+    await store.live_count(ORG, NS, ch=ch)
+    await store.list_live(ORG, NS, 100, ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
@@ -1283,6 +1295,16 @@ async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suites.head(ORG, NS, "billing", ch=ch)
     await suites.head(ORG, NS, "billing", 2, ch=ch)
     await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
+
+
+async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads behind a suite's results: the heads with their case ids (every suite,
+    one suite) and the sets of one memory key under its suite."""
+    from server.knowledge.store import suite_results, suites
+
+    await suites.heads_with_ids(ORG, NS, ch=ch)
+    await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
+    await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
 
 
 def cases() -> list[Case]:
@@ -1362,6 +1384,7 @@ def cases() -> list[Case]:
     )
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(
         Case(
             "namespace_tune",
@@ -1492,6 +1515,7 @@ def cases() -> list[Case]:
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
+        Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

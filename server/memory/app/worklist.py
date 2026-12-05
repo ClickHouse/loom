@@ -58,6 +58,8 @@ async def waiting(
                     source_class=str(r["source_class"]),
                     sensitivity=str(r["sensitivity"]),
                     updated_at=r["updated_at"],
+                    verified_by=str(r["verified_by"]),
+                    verified_at=r["verified_at"],
                     served_count=int(r["served_count"]),
                     served_agents=int(r["served_agents"]),
                     last_served_at=r["last_served_at"],

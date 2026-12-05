@@ -527,6 +527,22 @@ def test_the_namespace_screen_names_no_step_where_it_would_not_help(
     assert body["code"] == "NAMESPACE_NOT_ACCESSIBLE" and "next" not in body
 
 
+@pytest.mark.parametrize("assistant", [False, True])
+def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(assistant: bool) -> None:
+    """No default fills an omitted namespace in another org: omitting it would fail
+    validation, so the refusal there names only the grant."""
+    from server.transport import mcp_auth
+
+    auth = SimpleNamespace(subject="viewer@dev", org="dev", creator=None)
+    home = mcp_auth._not_accessible_result("loom_memory_get", auth, "x", assistant=assistant)
+    away = mcp_auth._not_accessible_result(
+        "loom_memory_get", auth, "x", assistant=assistant, away=True
+    )
+    assert "Omit the namespace argument" in home["structuredContent"]["error"]
+    text = away["structuredContent"]["error"]
+    assert "Omit" not in text and "Request a grant from the dashboard" in text
+
+
 def test_an_unverified_plain_namespace_refusal_is_answered_as_any_other() -> None:
     """A restricted namespace is refused before the grant read that fails, so a different
     answer for an unverified one would tell it from a namespace that does not exist."""

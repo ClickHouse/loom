@@ -81,6 +81,11 @@ EXEMPT: dict[str, str] = {
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,
     "loom.profile_schemas": _CONFIG,
+    "loom.memory_copy_rules": (
+        "a rule a later owner of the name finds is inert: only its owner runs it, with the "
+        "roles a copy by hand needs, it writes proposals the namespace's administrators "
+        "decide, and any administrator deletes it"
+    ),
     # the code index
     **{
         f"loom.{t}": _CODE

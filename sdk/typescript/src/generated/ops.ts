@@ -5479,6 +5479,62 @@ export interface KnowledgeSuitesPublishOutput {
   revision: number;
 }
 
+export interface KnowledgeSuitesResultsInput {
+  org: string;
+  namespace: string;
+  memory_key: string;
+  content_sha256: string;
+}
+
+export interface SuiteCaseResult {
+  case_id: string;
+  kind: "expect" | "decline" | "must_not_state";
+  baseline: "pass" | "fail" | "unavailable" | "";
+  candidate: "pass" | "fail" | "unavailable";
+  change: "fixed" | "regressed" | "same" | "unavailable" | "no_baseline";
+}
+
+export interface KnowledgeSuitesResultsOutput {
+  covered: boolean;
+  suite?: string;
+  revision?: number;
+  state?: "satisfied" | "failed" | "missing" | "outdated" | "";
+  passed?: number;
+  failed?: number;
+  unavailable?: number;
+  runner?: string;
+  config?: Record<string, string>;
+  recorded_at?: string | null;
+  earlier?: number;
+  earlier_failed?: number;
+  cases?: SuiteCaseResult[];
+  kinds?: Record<string, number>;
+}
+
+export interface SuiteCaseOutcome {
+  case_id: string;
+  candidate: "pass" | "fail" | "unavailable";
+  baseline?: "pass" | "fail" | "unavailable" | null;
+}
+
+export interface KnowledgeSuitesSubmitResultsInput {
+  org: string;
+  namespace: string;
+  suite: string;
+  revision: number;
+  memory_key: string;
+  content_sha256: string;
+  outcomes: SuiteCaseOutcome[];
+  config: Record<string, string>;
+}
+
+export interface KnowledgeSuitesSubmitResultsOutput {
+  state: "satisfied" | "failed" | "missing";
+  passed: number;
+  failed: number;
+  unavailable: number;
+}
+
 export interface KnowledgeSynthesizeInput {
   org: string;
   namespace: string;
@@ -6292,6 +6348,64 @@ export interface MemoryConsolidateOutput {
   skipped_in_flight?: number;
   tokens_in?: number;
   tokens_out?: number;
+}
+
+export interface MemoryCopyRuleDeleteInput {
+  org: string;
+  namespace: string;
+  rule_id: string;
+}
+
+export interface MemoryCopyRuleDeleteOutput {
+  rule_id: string;
+  deleted: boolean;
+}
+
+export interface MemoryCopyRuleListInput {
+  org: string;
+  namespace: string;
+  rule_id?: string | null;
+}
+
+export interface CopyRule {
+  rule_id: string;
+  from_namespace: string;
+  conditions: Record<string, unknown>;
+  enabled: boolean;
+  revision: number;
+  owner: string;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+  readable?: boolean;
+}
+
+export interface MemoryCopyRuleListOutput {
+  rules?: CopyRule[];
+}
+
+export interface CopyRuleConditions {
+  memory_type?: string | null;
+  key_prefix?: string | null;
+  tags_all?: string[];
+  tags_any?: string[];
+  pinned?: true | null;
+  verified?: true | null;
+  updated_within_days?: number | null;
+  agent?: string | null;
+}
+
+export interface MemoryCopyRuleSetInput {
+  org: string;
+  namespace: string;
+  rule_id: string;
+  from_namespace: string;
+  conditions: CopyRuleConditions;
+  enabled?: boolean;
+}
+
+export interface MemoryCopyRuleSetOutput {
+  rule: CopyRule;
+  revised: boolean;
 }
 
 export interface MemoryCopyToInput {
@@ -9555,6 +9669,8 @@ export interface WorklistItem {
   last_served_at: string | null;
   used_count: number;
   harm_count: number;
+  verified_by?: string;
+  verified_at?: string | null;
 }
 
 export interface NamespaceWorklistOutput {
@@ -10728,6 +10844,27 @@ export interface SkillCheckOutput {
   operations?: SkillOperation[];
 }
 
+export interface SkillDecideInput {
+  org: string;
+  namespace: string;
+  name: string;
+  decision: "publish" | "reject" | "archive";
+  revision?: number;
+  approved_sha256?: string;
+  note?: string;
+}
+
+export interface SkillDecideOutput {
+  namespace: string;
+  name: string;
+  decision: "publish" | "reject" | "archive";
+  revision?: number;
+  content_sha256?: string;
+  state: "published" | "unpublished" | "archived";
+  revision_state?: "" | "draft" | "published" | "rejected" | "superseded" | "withdrawn";
+  published_revision?: number;
+}
+
 export interface SkillDeleteInput {
   org: string;
   namespace: string;
@@ -10805,6 +10942,8 @@ export interface SkillGetOutput {
   unserved_content?: string;
   unserved_files?: SkillFileEntry[];
   author?: string;
+  approved_by?: string;
+  published_at?: string | null;
   contributors?: string[];
   open_draft?: SkillOpenDraft | null;
   operations?: SkillOperation[];
@@ -12056,6 +12195,8 @@ export type OpName =
   | "knowledge.suites.get"
   | "knowledge.suites.list"
   | "knowledge.suites.publish"
+  | "knowledge.suites.results"
+  | "knowledge.suites.submit_results"
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
@@ -12075,6 +12216,9 @@ export type OpName =
   | "memory.bulk_set"
   | "memory.clear"
   | "memory.consolidate"
+  | "memory.copy_rule.delete"
+  | "memory.copy_rule.list"
+  | "memory.copy_rule.set"
   | "memory.copy_to"
   | "memory.cross_promote"
   | "memory.dedup_collapse"
@@ -12222,6 +12366,7 @@ export type OpName =
   | "session.brief_list"
   | "session.brief_save"
   | "skill.check"
+  | "skill.decide"
   | "skill.delete"
   | "skill.get"
   | "skill.list"
@@ -12468,6 +12613,8 @@ export interface OpMap {
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
   "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
   "knowledge.suites.publish": { input: KnowledgeSuitesPublishInput; output: KnowledgeSuitesPublishOutput };
+  "knowledge.suites.results": { input: KnowledgeSuitesResultsInput; output: KnowledgeSuitesResultsOutput };
+  "knowledge.suites.submit_results": { input: KnowledgeSuitesSubmitResultsInput; output: KnowledgeSuitesSubmitResultsOutput };
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
@@ -12487,6 +12634,9 @@ export interface OpMap {
   "memory.bulk_set": { input: MemoryBulkSetInput; output: MemoryBulkSetOutput };
   "memory.clear": { input: MemoryClearInput; output: MemoryClearOutput };
   "memory.consolidate": { input: MemoryConsolidateInput; output: MemoryConsolidateOutput };
+  "memory.copy_rule.delete": { input: MemoryCopyRuleDeleteInput; output: MemoryCopyRuleDeleteOutput };
+  "memory.copy_rule.list": { input: MemoryCopyRuleListInput; output: MemoryCopyRuleListOutput };
+  "memory.copy_rule.set": { input: MemoryCopyRuleSetInput; output: MemoryCopyRuleSetOutput };
   "memory.copy_to": { input: MemoryCopyToInput; output: MemoryCopyToOutput };
   "memory.cross_promote": { input: MemoryCrossPromoteInput; output: MemoryCrossPromoteOutput };
   "memory.dedup_collapse": { input: MemoryDedupCollapseInput; output: MemoryDedupCollapseOutput };
@@ -12634,6 +12784,7 @@ export interface OpMap {
   "session.brief_list": { input: SessionBriefListInput; output: SessionBriefListOutput };
   "session.brief_save": { input: SessionBriefSaveInput; output: SessionBriefSaveOutput };
   "skill.check": { input: SkillCheckInput; output: SkillCheckOutput };
+  "skill.decide": { input: SkillDecideInput; output: SkillDecideOutput };
   "skill.delete": { input: SkillDeleteInput; output: SkillDeleteOutput };
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
@@ -12880,6 +13031,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -12899,6 +13052,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
+  { name: "memory.copy_rule.delete", group: "memory", method: "copyRuleDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "memory.copy_rule.list", group: "memory", method: "copyRuleList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "memory.copy_rule.set", group: "memory", method: "copyRuleSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_to", group: "memory", method: "copyTo", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.cross_promote", group: "memory", method: "crossPromote", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.dedup_collapse", group: "memory", method: "dedupCollapse", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
@@ -13046,8 +13202,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_save", group: "session", method: "briefSave", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "skill.decide", group: "skill", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
   { name: "skill.delete", group: "skill", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
-  { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -13110,4 +13267,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 409;
+export const GENERATED_OP_COUNT = 415;

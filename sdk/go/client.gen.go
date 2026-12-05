@@ -821,6 +821,12 @@ type ConversationUpdateInput = wire.ConversationUpdateInput
 // ConversationUpdateOutput is the response from conversation.update.
 type ConversationUpdateOutput = wire.ConversationUpdateOutput
 
+// CopyRule is a model used by Loom operations.
+type CopyRule = wire.CopyRule
+
+// CopyRuleConditions is a model used by Loom operations.
+type CopyRuleConditions = wire.CopyRuleConditions
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
 
@@ -1637,6 +1643,18 @@ type KnowledgeSuitesPublishInput = wire.KnowledgeSuitesPublishInput
 // KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
 type KnowledgeSuitesPublishOutput = wire.KnowledgeSuitesPublishOutput
 
+// KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
+type KnowledgeSuitesResultsInput = wire.KnowledgeSuitesResultsInput
+
+// KnowledgeSuitesResultsOutput is the response from knowledge.suites.results.
+type KnowledgeSuitesResultsOutput = wire.KnowledgeSuitesResultsOutput
+
+// KnowledgeSuitesSubmitResultsInput is the request to knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsInput = wire.KnowledgeSuitesSubmitResultsInput
+
+// KnowledgeSuitesSubmitResultsOutput is the response from knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsOutput = wire.KnowledgeSuitesSubmitResultsOutput
+
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
 
@@ -1780,6 +1798,24 @@ type MemoryConsolidateOutput = wire.MemoryConsolidateOutput
 
 // MemoryConsolidateResult is a model used by Loom operations.
 type MemoryConsolidateResult = wire.MemoryConsolidateResult
+
+// MemoryCopyRuleDeleteInput is the request to memory.copy_rule.delete.
+type MemoryCopyRuleDeleteInput = wire.MemoryCopyRuleDeleteInput
+
+// MemoryCopyRuleDeleteOutput is the response from memory.copy_rule.delete.
+type MemoryCopyRuleDeleteOutput = wire.MemoryCopyRuleDeleteOutput
+
+// MemoryCopyRuleListInput is the request to memory.copy_rule.list.
+type MemoryCopyRuleListInput = wire.MemoryCopyRuleListInput
+
+// MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
+type MemoryCopyRuleListOutput = wire.MemoryCopyRuleListOutput
+
+// MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
+type MemoryCopyRuleSetInput = wire.MemoryCopyRuleSetInput
+
+// MemoryCopyRuleSetOutput is the response from memory.copy_rule.set.
+type MemoryCopyRuleSetOutput = wire.MemoryCopyRuleSetOutput
 
 // MemoryCopyToInput is the request to memory.copy_to.
 type MemoryCopyToInput = wire.MemoryCopyToInput
@@ -3059,6 +3095,12 @@ type SkillCheckOutput = wire.SkillCheckOutput
 // SkillCurrent is a model used by Loom operations.
 type SkillCurrent = wire.SkillCurrent
 
+// SkillDecideInput is the request to skill.decide.
+type SkillDecideInput = wire.SkillDecideInput
+
+// SkillDecideOutput is the response from skill.decide.
+type SkillDecideOutput = wire.SkillDecideOutput
+
 // SkillDeleteInput is the request to skill.delete.
 type SkillDeleteInput = wire.SkillDeleteInput
 
@@ -3163,6 +3205,12 @@ type StewardshipReviewRow = wire.StewardshipReviewRow
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
+
+// SuiteCaseOutcome is a model used by Loom operations.
+type SuiteCaseOutcome = wire.SuiteCaseOutcome
+
+// SuiteCaseResult is a model used by Loom operations.
+type SuiteCaseResult = wire.SuiteCaseResult
 
 // SuiteHead is a model used by Loom operations.
 type SuiteHead = wire.SuiteHead
@@ -6424,6 +6472,28 @@ func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesP
 	return callOperation[KnowledgeSuitesPublishOutput](s.client, ctx, "knowledge.suites.publish", in)
 }
 
+// SuitesResults calls knowledge.suites.results.
+func (s KnowledgeService) SuitesResults(ctx context.Context, in KnowledgeSuitesResultsInput) (*KnowledgeSuitesResultsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesResultsOutput](s.client, ctx, "knowledge.suites.results", in)
+}
+
+// SuitesSubmitResults calls knowledge.suites.submit_results.
+func (s KnowledgeService) SuitesSubmitResults(ctx context.Context, in KnowledgeSuitesSubmitResultsInput) (*KnowledgeSuitesSubmitResultsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesSubmitResultsOutput](s.client, ctx, "knowledge.suites.submit_results", in)
+}
+
 // Synthesize calls knowledge.synthesize.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) Synthesize(ctx context.Context, task string, opts ...Option[KnowledgeSynthesizeInput]) (*KnowledgeSynthesizeOutput, error) {
@@ -6694,6 +6764,44 @@ func (s MemoryService) Consolidate(ctx context.Context, opts ...Option[MemoryCon
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryConsolidateOutput](s.client, ctx, "memory.consolidate", in)
+}
+
+// CopyRuleDelete calls memory.copy_rule.delete.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) CopyRuleDelete(ctx context.Context, ruleID string, opts ...Option[MemoryCopyRuleDeleteInput]) (*MemoryCopyRuleDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.RuleID = ruleID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleDeleteOutput](s.client, ctx, "memory.copy_rule.delete", in)
+}
+
+// CopyRuleList calls memory.copy_rule.list.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) CopyRuleList(ctx context.Context, opts ...Option[MemoryCopyRuleListInput]) (*MemoryCopyRuleListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleListOutput](s.client, ctx, "memory.copy_rule.list", in)
+}
+
+// CopyRuleSet calls memory.copy_rule.set.
+func (s MemoryService) CopyRuleSet(ctx context.Context, in MemoryCopyRuleSetInput) (*MemoryCopyRuleSetOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCopyRuleSetOutput](s.client, ctx, "memory.copy_rule.set", in)
 }
 
 // CopyTo calls memory.copy_to.
@@ -8724,6 +8832,17 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
+}
+
+// Decide calls skill.decide.
+func (s SkillService) Decide(ctx context.Context, in SkillDecideInput) (*SkillDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillDecideOutput](s.client, ctx, "skill.decide", in)
 }
 
 // Delete calls skill.delete.

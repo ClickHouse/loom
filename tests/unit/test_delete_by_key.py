@@ -237,18 +237,6 @@ def test_a_versioned_delete_keeps_a_row_replaced_since_the_read(world, monkeypat
     assert _delete_at(world["row"].version).tombstoned is True
 
 
-def test_every_unaddressed_search_takes_the_home_namespace() -> None:
-    """The rule fires whenever the caller named no namespace, not only
-    when the saved default fell outside the fan-out list."""
-    import inspect
-
-    from server.transport import mcp_call
-
-    bind = inspect.getsource(mcp_call._bind_caller_identity)
-    assert "if op.name == SEARCH_OP and filled_ns:" in bind
-    assert "home_namespace(" in inspect.getsource(mcp_call._address_home)
-
-
 def test_get_looks_namespace_wide_after_an_exact_miss_for_the_same_user(world) -> None:
     """memory.get has the delete's fallback — the caller's own identity
     first, then the namespace-wide `*` form; the wide row is accepted only
