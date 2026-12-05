@@ -16,6 +16,7 @@ from server.code.domain.calibration_probes import (
     stratum,
     without_doc,
 )
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 
 
 def test_probe_query_reads_the_first_paragraph_of_a_python_docstring() -> None:
@@ -53,6 +54,15 @@ def test_probe_query_refuses_what_does_not_describe_the_unit() -> None:
     )
     assert probe_query('r"""Applies a 1D convolution over the input signal.') == (
         "Applies a 1D convolution over the input signal."
+    )
+
+
+def test_probe_query_drops_the_name_a_go_doc_comment_opens_with() -> None:
+    doc = "// ParseConfig reads the file at path into a Config."
+    assert probe_query(doc, "ParseConfig") == "reads the file at path into a Config."
+    # a name later in the sentence is part of the description
+    assert probe_query("// Load the file and return a Config.", "Config") == (
+        "Load the file and return a Config."
     )
 
 
@@ -204,6 +214,7 @@ def _documented(n: int) -> list[dict[str, str]]:
                 f'def weight():\n    """Return the total weight of bucket {i} now."""\n'
             ),
             "doc": f"Return the total weight of bucket {i} now.",
+            "name": "weight",
         }
         for i in range(n)
     ]
@@ -312,17 +323,22 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
 
     text = "a/x.py · a\nf()\n---\ndef f():\n    pass\n"
     ch = RecordingCH()
-    ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "doc": "Sum each row."}])
+    ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "name": "f", "doc": "Sum each row."}])
     ch.on(
         "symbol_ids[1] IN",
         [{"path": "a/x.py", "context_text": text, "symbol_id": "s1", "draw": 3}],
     )
     ch.on("SELECT path, context_text", [{"path": "b/y.py", "context_text": "b"}])
     units, pool = await CodeRepo(ch).calibration_units("org", "ns", "m", documented=10, pool=7)
-    assert units == [{"path": "a/x.py", "context_text": text, "doc": "Sum each row."}]
+    assert units == [{"path": "a/x.py", "context_text": text, "doc": "Sum each row.", "name": "f"}]
     assert pool == [{"path": "b/y.py", "context_text": "b"}]
     docs, chunks, others = ch.calls
-    assert docs.params == {"org": "org", "ns": "ns", "limit": 10}
+    assert docs.params == {
+        "org": "org",
+        "ns": "ns",
+        "limit": 10,
+        "test_path_pattern": TEST_PATH_PATTERN,
+    }
     assert (chunks.params["ids"], chunks.params["model"]) == (["s1"], "m")
     assert (others.params["model"], others.params["limit"]) == ("m", 7)
 

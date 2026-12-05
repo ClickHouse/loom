@@ -23,11 +23,11 @@ Resolve the active calibration for (org, namespace): per-namespace, then cluster
 | --- | --- | --- |
 | `source` | `str` | "namespace" / "cluster" / "scalar" |
 | `embedder_model` | `str` | The embedder the thresholds were derived for; with `scalar`, the configured model. |
-| `noise_floor` | `float` | Cosine below which a search hit is dropped as noise (distractor P90 + 0.02 when probed). |
+| `noise_floor` | `float` | Cosine below which a search hit is dropped as noise (distractor P90 + 0.02 when probed; for a code namespace, 0.05 under an abstain threshold capped at question-to-fact P10). |
 | `rerank_skip_above` | `float` | Top-hit cosine at or above which the LLM rerank is skipped (question-to-fact P75, never below `hyde_fallback_threshold`). |
 | `hyde_fallback_threshold` | `float` | The question-to-fact P25 gate, never below `query_rewrite_threshold`; `loom_search` reads it as its precision floor. |
 | `query_rewrite_threshold` | `float` | The question-to-fact P10 gate, held at least 0.01 above `noise_floor`. |
-| `abstain_threshold` | `float` | Top-hit cosine below which a search abstains (`noise_floor` + 0.05 when probed). |
+| `abstain_threshold` | `float` | Top-hit cosine below which a search abstains (`noise_floor` + 0.05 when probed; for a code namespace, at most question-to-fact P10 unless distractor P90 reaches its P75). |
 | `conflict_threshold` | `float` | Cosine at or above which a write against an active peer is flagged `conflicted` (paraphrase P50 when probed). |
 | `duplicate_threshold` | `float` | Cosine at or above which a write with a canonical-form mismatch is marked `duplicate` (paraphrase P75 when probed). |
 | `similar_p10` | `float` | Probe percentiles; default 0.0 when source is 'scalar' (no probe ran). |
@@ -35,7 +35,7 @@ Resolve the active calibration for (org, namespace): per-namespace, then cluster
 | `similar_p50` | `float` | Median cosine of the paraphrase pairs. |
 | `similar_p75` | `float` | 75th percentile cosine of the paraphrase pairs. |
 | `distractor_p50` | `float` | Median cosine of the unrelated (distractor) pairs. |
-| `distractor_p90` | `float` | 90th percentile cosine of the distractor pairs, the anchor of `noise_floor`. |
+| `distractor_p90` | `float` | 90th percentile cosine of the distractor pairs, the anchor of `noise_floor` unless a code namespace's abstain cap moved it. |
 | `similar_pairs_n` | `int` | Paraphrase pairs the probe embedded; 0 when `source` is `scalar`. |
 | `distractor_pairs_n` | `int` | Distractor pairs the probe embedded; 0 when `source` is `scalar`. |
 

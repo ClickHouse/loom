@@ -152,10 +152,11 @@ class CodeCalibrateOutput(BaseModel):
     # 0.05 under the abstain threshold when that is capped.
     noise_floor: float
     # Cosine below which the search abstains: `noise_floor` plus 0.05, or the probes'
-    # 10th-percentile question-to-answer cosine when that is lower.
+    # 10th-percentile question-to-answer cosine when that is lower, unless the
+    # distractors' 90th percentile reaches the probes' 75th.
     abstain_threshold: float
-    # Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine:
-    # where `code.search`'s `retrieval_confidence` reads 1.0.
+    # Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine and
+    # at least 0.01 over `noise_floor`: where `code.search`'s `retrieval_confidence` reads 1.0.
     rerank_skip_above: float
     # The embedding model the probes ran against; the calibration applies to it.
     embedder_model: str
