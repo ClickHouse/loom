@@ -655,11 +655,12 @@ def brief_verdict(
       payload `version`, which records no cap or failed read (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
-    - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
-      `settings` that raised or was cut (`<section>:<cause>`), `rationale` not served on
-      this call (`rationale:not_requested`) or `unknown`, a claim, record or setting that
-      did not decide (`<section>:<verdict>`), or a `covered_by` claim whose strongest
-      evidence is a test file that changed in the same PRs as the source
+    - `unsettled`, when a check did not run in full or rests on a co-change alone: a
+      read of `tests`, `history` or `settings` that raised or was cut
+      (`<section>:<cause>`), `rationale` not served on this call
+      (`rationale:not_requested`) or `unknown`, a claim, record or setting that did not
+      decide (`<section>:<verdict>`), or a `covered_by` claim whose strongest evidence is
+      a test file that changed in the same PRs as the source
       (`tests:cooccurrence_only:<n>`);
     - `nothing_to_check`: the PR's source lines are all in no function and leave no
       cause (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
@@ -710,8 +711,8 @@ def brief_verdict(
         return "unsettled", list(dict.fromkeys(unread))
     if v["paths"] in ("test_only", "no_src"):
         return "no_source_change", []
-    # A test file that only changed in the same PRs as the source is a lead, not proof:
-    # the claim op says `covered_by` for it, the brief does not settle on it
+    # A test file whose one link to the source is a shared PR is a lead, not proof: the
+    # claim op says `covered_by` on it, the brief does not settle on it
     tests = sections.get("tests") or {}
     co_changed = sum(
         1
