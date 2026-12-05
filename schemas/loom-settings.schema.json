@@ -3352,7 +3352,7 @@
         "jwt_leeway_seconds": {
           "default": 30,
           "type": "integer",
-          "description": "Clock-skew tolerance on iat/exp, seconds; small enough to give replay no useful post-exp window."
+          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; small enough to give replay no useful post-exp window."
         },
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,
@@ -3881,6 +3881,13 @@
           "default": false,
           "type": "boolean",
           "description": "Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it."
+        },
+        "knowledge_source_worker_copy_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this plus room for live reads."
         },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
@@ -5197,7 +5204,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are one statement over them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
+          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
         },
         "memory_quality_actor_names": {
           "default": "",
@@ -6010,7 +6017,7 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
-          "description": "Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read to cite a row's content hash; a larger row is cited with none. 0 = cite no hash."
+          "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -6139,6 +6146,11 @@
           "default": false,
           "type": "boolean",
           "description": "JIT provisioning: a first OIDC sign-in with no account creates a personal namespace in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains (comma-separated) restricts it; empty admits any verified email the IdP authenticates."
+        },
+        "oidc_platform_admin_group": {
+          "default": "",
+          "type": "string",
+          "description": "An IdP group whose members sign in as platform_admin (an exact `groups` entry in the verified ID token); a refresh keeps the role while listed, never adds it. Empty = none."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
@@ -6494,7 +6506,7 @@
         "platform_admins": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no platform admins."
+          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
         },
         "policy_cache_ttl_seconds": {
           "default": 30,
@@ -6650,6 +6662,12 @@
           "type": "integer",
           "description": "Seconds between embedder calibration probes."
         },
+        "reflection_distill_active_run_wait_hours": {
+          "default": 24,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Hours the labeller waits on a session whose run is still active, so the label reads how the run ended; a run active longer is judged as it stands, and 0 never waits."
+        },
         "reflection_distill_enabled": {
           "default": false,
           "type": "boolean",
@@ -6674,6 +6692,12 @@
           "default": 40,
           "type": "integer",
           "description": "Sessions one pass sends to the outcome labeller."
+        },
+        "reflection_distill_max_pages_per_pass": {
+          "default": 5,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads at most; a session waiting on its run is read but takes no judged slot."
         },
         "reflection_distill_min_confidence": {
           "default": 0.7,

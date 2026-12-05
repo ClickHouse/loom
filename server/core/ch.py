@@ -556,6 +556,24 @@ _SHORT_OF_MEMORY = _Refusals()
 # gate instead, so slow downloads cannot take the pool's slots. The connector
 # has room for them beside the pool.
 STREAM_SLOTS = 4
+# Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
+# the request pool, so a busy request pool cannot starve liveness writes and reads.
+# The connector has room for it beside the pool and `STREAM_SLOTS`.
+HEARTBEAT_SLOTS = 1
+
+_heartbeat_slot_var: ContextVar[bool] = ContextVar("ch_heartbeat_slot", default=False)
+
+
+@contextmanager
+def heartbeat_slot() -> Iterator[None]:
+    """Statements in this block take one of `HEARTBEAT_SLOTS` instead of a request
+    pool slot, so a full request pool cannot refuse a heartbeat and `loom.ch.pool.*`
+    gauges keep counting request statements alone."""
+    token = _heartbeat_slot_var.set(True)
+    try:
+        yield
+    finally:
+        _heartbeat_slot_var.reset(token)
 
 
 class BusyError(OverloadedError):
@@ -1013,6 +1031,7 @@ class CHClient:
     _retired: dict[int, AsyncClient]
     _slots: asyncio.Semaphore | None
     _stream_slots: asyncio.Semaphore
+    _heartbeat_slots: asyncio.Semaphore
     _reconnect_lock: asyncio.Lock
     _coordination_idle: _CoordinationTransport | None
     _disconnecting: bool
@@ -1037,6 +1056,7 @@ class CHClient:
             limit = int(settings.ch_pool_maxsize)
             d["_slots"] = asyncio.Semaphore(limit) if limit > 0 else None
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_coordination_idle", None)
         d.setdefault("_disconnecting", False)
         if "_reconnect_lock" not in d:
@@ -1115,8 +1135,8 @@ class CHClient:
 
     async def connect(self) -> None:
         limit = int(settings.ch_pool_maxsize)
-        # Streaming reads have connections of their own beside the pool; 0 is unbounded.
-        connector_limit = limit + STREAM_SLOTS if limit > 0 else 0
+        # Streaming reads and heartbeats have slots beside the pool; 0 is unbounded.
+        connector_limit = limit + STREAM_SLOTS + HEARTBEAT_SLOTS if limit > 0 else 0
         configuration = connection_kwargs()
         client = await _make_driver(configuration, connector_limit=connector_limit)
         # Settled before any task can use it: a reconnect publishes it only now.
@@ -1325,12 +1345,17 @@ class CHClient:
         claim = await self._hold_best_effort(op_name)
         session = _coordination_session.get()
         took = False
+        took_heartbeat = False
         if session is not None:
             session.inflight += 1
         try:
             if session is not None:
                 session.check(self)
-            took = await self._acquire_slot(op_name)
+            if _heartbeat_slot_var.get():
+                await acquire_slot(self._heartbeat_slots, "heartbeat connection")
+                took_heartbeat = True
+            else:
+                took = await self._acquire_slot(op_name)
             if session is not None:
                 session.check(self)
                 result = await self._bounded(op_name, cls, fn)
@@ -1344,6 +1369,8 @@ class CHClient:
         finally:
             if session is not None:
                 session.inflight -= 1
+            if took_heartbeat:
+                self._heartbeat_slots.release()
             if took:
                 self._release_slot()
             if claim is not None:

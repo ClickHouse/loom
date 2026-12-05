@@ -348,6 +348,94 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
 
+### Source worker copy capacity
+
+The `MCP source worker copy capacity` workflow
+(`.github/workflows/mcp-source-worker-capacity.yml`) measures how many owner-only worker
+copies one Loom process keeps served, the bound the [stored copies
+section](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)
+describes. It runs only when dispatched, on one GitHub-hosted runner, and calls no model,
+provider or external service. It starts ClickHouse and Postgres, Loom from the checkout
+with `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` on and its own sync worker off, and
+`bench/source_worker_copies_fixture.py`: the bundled source worker's read and enrollment
+service behind an mTLS listener, an in-memory credential store in place of the KV
+backend, and two owned MCP SDK upstreams, one read with `resources/read` and one through a
+mapped tool. `bench/source_worker_copies.py` then sets up the sources through the
+operations a person would call (collection, grant, profile approval, account enrollment,
+preview and registration), with a test client that declares session protection, and runs a
+fixed number of sync passes in its own process.
+
+Dispatch it from the Actions tab, or with
+`gh workflow run mcp-source-worker-capacity.yml -f sources=200 -f resources=20`. The
+inputs set the number of sources, resources per source, collections and passes, the time
+between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
+`LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the
+`selected_refresh` sources, the upstream and credential latencies, the worker's read
+limits, `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` (default 2, which the workflow's
+default `worker_concurrent_per_org` of 4 leaves room for; the driver refuses a value above
+the worker's `concurrent_per_org` and records it in `environment.loom`) and the faults
+(resources whose upstream denies the read, returns an empty document, stalls past the read
+deadline, answers 503 or answers slowly). The faults go on after the first pass at whose
+end every faulted resource holds a stored copy, so each one reaches a copy the sync keeps;
+`run.faults_on_after_pass` names that pass, or is `null` when they never went on. The
+defaults shorten the stale window and the pass bound so a run reaches both within its time
+limit. The measuring step has 75 minutes, 15 of them kept for setup, so the driver refuses
+a run whose passes times the time between passes exceeds 3,600 seconds. Setup that runs
+past its 15 minutes stops the run as a harness error. A pass that runs past
+`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is cancelled and recorded as timed out, and
+no pass starts when one more such bound would end past the step, less a minute for the
+last write; `run.stopped` reads `setup_time` or `step_time` when the run stopped early and
+`run.passes_run` how many passes ran. The workflow also sets
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the server's own
+sync is off, but a turn reads the setting to decide when a copy that keeps answering
+`unsupported` is retired.
+
+The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
+with the server, fixture and ClickHouse logs. The driver writes the file before setup,
+after setup and after every pass, each time replacing it whole, so a run stopped by the
+step's limit keeps what it finished. Each pass carries:
+
+- `errors`: the pass's failed source turns, which a fault can cause and the pass records
+  in its own result. They are figures, not harness errors.
+- `timed_out`: the pass ran past its bound and was cancelled; its `errors` reads 0, and the
+  sources after the cancelled turn count as not reached. `faults_on`: the faults applied
+  during the pass.
+- `copies` and `checks`: the worker requests the sync made, each timed in Loom from its
+  authority read to the check after the reply, with latency percentiles over the
+  confirmed ones and a count per outcome: `confirmed`, `denied_upstream`, `denied`,
+  `unsupported`, `timeout`, `overloaded`, `unavailable`, `reconnect`, or
+  `raised:<ExceptionName>` for a request that raised.
+- `confirmed`: worker requests answered with content or with a confirmed access check,
+  whether or not the content was then stored.
+- `written`: copies whose text was stored (an unchanged digest writes nothing);
+  `retired`: copies removed.
+- `turn_seconds`: percentiles of the time each source's turn took. A turn that raised
+  counts with the status `raised:<ExceptionName>` in `turn_statuses`.
+- `pass_bound_marks`: turns that reached a pass bound. A turn is marked when the pass's
+  time is spent, and stops there, or when the pass's document bound is spent while a copy
+  is due, and goes on checking its stored copies. `sources_not_reached`: sources whose
+  turn never started: the mirrored phase's time ran out first, another copy held the
+  source's lease (which `errors` does not count), taking the lease failed (which it does),
+  or the pass timed out. `cut`: a pass with a source not reached or a marked turn.
+- `listing`: sources whose recorded listing is younger than the stale window at the end of
+  the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
+  sources served at the previous pass and not at this one.
+- `overloaded` and `worker.status_429`: refusals for lack of a slot, as Loom saw them and
+  as the worker answered them, with the worker's own request counts and durations by
+  route. A timed-out pass's last worker request may count in the next pass's `worker`
+  figures, since the worker records it when its own handler returns.
+
+`totals` sums the counts over the passes (`confirmed`, `errors`, `written`, `retired`,
+`overloaded`, `worker_429`, `pass_bound_marks`, `passes_cut`, `sources_not_reached`,
+`lapses` and the `outcomes` of every request), with percentiles over every pass for
+`copy_latency_ms`, `check_latency_ms`, `turn_seconds` and `worker_latency_ms`. `run`
+counts the timed-out passes in `timed_out_passes` and names the pass after which the
+faults went on in `faults_on_after_pass`.
+
+The driver exits 1 only for a harness error, which `harness_errors` names; the figures
+never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.
+
 ### Everything else
 
 Every other harness is `python bench/<name>.py --base-url … --token …` plus its dataset

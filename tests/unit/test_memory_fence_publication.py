@@ -135,7 +135,7 @@ async def test_unanswered_high_memory_send_still_fences_search(monkeypatch):
         async def query_all(self, *args, **kwargs):
             if "FROM loom.memory_refusals" in args[0]:
                 return []
-            return []
+            return [source.model_dump()]  # the head the revision was built from
 
         async def insert(self, *args, **kw):
             raise TimeoutError("the memory insert may have committed")

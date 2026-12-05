@@ -382,8 +382,10 @@ async def test_a_scoped_callers_session_run_is_its_own(ch: Any) -> None:
     )
     try:
         from server.auth.context import current_auth
+        from server.operations.registry import OPERATIONS_BY_NAME
 
-        caller = mcp_runs.Caller.of_call(current_auth(), {})
+        # A write whose input declares `user_id`, naming none: the caller is the pin.
+        caller = mcp_runs.Caller.of_call(current_auth(), OPERATIONS_BY_NAME["memory.set"], {})
         assert caller is not None
         assert (caller.subject, caller.user_id) == ("sa:bot", "review-user")
         defaults = {"org": ORG, "namespace": namespace, "agent": AGENT}

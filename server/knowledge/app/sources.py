@@ -56,6 +56,7 @@ from server.core.errors import (
 )
 from server.core.secrets_at_rest import seal, unseal
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
     KnowledgeSourceCheckInput,
@@ -107,13 +108,13 @@ def _now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
-def credential_of(src: KnowledgeSource) -> str:
+def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
     """The source's credential, '' when it no longer opens."""
     if src.credential_mode != "shared":
         return ""  # A connected source never falls back to an ingestion credential.
     if src.secret_enc:
-        return unseal(_SECRET_PURPOSE, src.secret_enc)
-    return unseal(_CREDENTIAL_PURPOSE, src.credential_enc)
+        return unseal(_SECRET_PURPOSE, src.secret_enc, warn=warn)
+    return unseal(_CREDENTIAL_PURPOSE, src.credential_enc, warn=warn)
 
 
 async def credential_for(src: KnowledgeSource, *, deadline: float) -> Credential:
@@ -429,6 +430,24 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
 
 
+def _access_rule(src: KnowledgeSource, *, items_shown: bool) -> KnowledgeSourceAccessRule:
+    """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
+    follows from the items, so only a caller shown them (`items_shown`) gets it."""
+    rule = domain.access_rule(
+        src,
+        auth_on=settings.auth_actually_required(),
+        mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
+    )
+    stated = items_shown and rule.reader_policy != domain.POLICY_NOT_STATED
+    return KnowledgeSourceAccessRule(
+        reader_policy=rule.reader_policy,
+        reason=rule.reason,
+        stores_copy=rule.stores_copy,
+        later_matches=domain.takes_later_matches(src.kind, src.items) if stated else None,
+        limits=list(rule.limits),
+    )
+
+
 class _Caller:
     """The caller's canonical (org, subject), read at most once per request, inside private
     work, and only once a connected source needs it."""
@@ -513,6 +532,7 @@ async def handle_knowledge_source_list(
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
                 sync=_sync(s, states.get(s.name)) if details else KnowledgeSourceSync(),
+                access_rule=_access_rule(s, items_shown=details),
             )
         )
     return KnowledgeSourceListOutput(
@@ -521,6 +541,16 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
     )
+
+
+async def failing_sources(
+    org: str, *, sample: int, scope: str, scope_params: dict[str, Any]
+) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources that every reader of their namespace sees ended their
+    last sync turn failing, and `sample` of them ({namespace, name, status}), the latest
+    failure first. A mirrored source is not counted. The caller decides who may read
+    them: they span every namespace of the org."""
+    return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
 
 
 async def handle_knowledge_source_inspect(
@@ -545,6 +575,7 @@ async def handle_knowledge_source_inspect(
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
             sync=_sync(src, states.get(src.name)) if details else KnowledgeSourceSync(),
+            access_rule=_access_rule(src, items_shown=details),
         )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(
@@ -636,6 +667,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         config=domain.id_list_config(src) or {},
         probe=probe,
         dry_run=input.dry_run,
+        access_rule=_access_rule(src, items_shown=True),
     )
     if input.dry_run:
         return out
@@ -1445,6 +1477,7 @@ def source_rotate_audit_subject(input: KnowledgeSourceRotateInput, response: Any
 __all__ = [
     "credential_of",
     "deactivate_namespace_sources",
+    "failing_sources",
     "retire_sources_of",
     "request_full_sync",
     "sources_lease",
