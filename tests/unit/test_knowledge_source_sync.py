@@ -3575,3 +3575,99 @@ def test_drive_fetch_classifies_timed_transcripts_without_rewriting_the_export(
     assert fetched.original == b"" and fetched.coverage == {}
     assert calls == [("tok", "doc1")]
     assert not world.requests and not world.upserts and not world.audits
+
+
+def _request_worker(world: _World, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    """The request worker's pass over `world`, with no turn lease held elsewhere and no
+    erasure open."""
+    from server.erasure.app import ledger_reads
+    from server.knowledge.app import source_requests
+
+    async def _no_erasure(org: str, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def _free(name: str, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(ledger_reads, "open_namespace_erasures", _no_erasure)
+    monkeypatch.setattr(leases, "has_live_holder", _free)
+    monkeypatch.setattr(source_requests, "_PROCESS", source_requests._Process())
+    return lambda: asyncio.run(source_requests.run_once())
+
+
+def _ask(world: _World, markers: Any) -> None:
+    """A sync request for `decks` and its marker, as `sync_now` leaves them."""
+    asked = {**(_detail(world) if "decks" in world.states else {}), "requested_at": "r1"}
+    stamp = world.states.get("decks", {}).get("state_value", "")
+    world.states["decks"] = {"state_value": stamp, "detail": json.dumps(asked)}
+    markers.pending[(ORG, NS, "decks")] = True
+
+
+def test_a_prompt_turn_writes_what_a_poll_turn_writes(
+    world: _World, request_markers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn the request worker starts writes a document, or a field of the
+    sync state, another way than the pass's turn: another actor, class, tag or stamp."""
+    prompt_pass = _request_worker(world, monkeypatch)
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("deck1", SLIDES, "2026-01-02T00:00:00.000Z"),
+    ]
+    times = {"last_synced_at", "full_listed_at"}
+
+    def _written() -> tuple[Any, ...]:
+        docs = [(inp.model_dump(), actor) for inp, actor in world.upserts]
+        state = {k: v for k, v in _detail(world).items() if k not in times}
+        audits = [{k: v for k, v in a.items() if k != "ts"} for a in world.audits]
+        return docs, state, world.states["decks"]["state_value"], audits
+
+    _ask(world, request_markers)
+    prompt = prompt_pass()
+    assert (prompt.synced, prompt.changed) == (1, 2)
+    docs, state, stamp, audits = _written()
+    assert [actor for _, actor in docs] == [SYNC_WORKER_ACTOR] * 2
+    assert "requested_at" not in state and not request_markers.pending[(ORG, NS, "decks")]
+    for kept in (world.docs, world.upserts, world.states, world.audits, world.requests):
+        kept.clear()
+    _ask(world, request_markers)
+
+    async def _no_mining(*a: Any) -> None:  # the pass's turn alone
+        return None
+
+    monkeypatch.setattr(source_sync, "_extract_pending", _no_mining)
+    poll = asyncio.run(source_sync.run_sync())
+    assert (poll.synced, poll.changed) == (1, 2)
+    assert _written() == (docs, state, stamp, audits)
+
+
+def test_a_request_is_served_by_the_poll_pass_when_the_request_worker_is_stopped(
+    world: _World, request_markers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request needs the request worker to be served, or when the worker,
+    started again, runs a second turn for a request the pass already served."""
+    prompt_pass = _request_worker(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    _ask(world, request_markers)
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.synced, result.changed) == (1, 1)
+    assert "requested_at" not in _detail(world)
+    assert request_markers.writes == [(ORG, NS, "decks", False)]
+    listed = len(_listings(world))
+    again = prompt_pass()
+    assert again.synced == 0 and len(_listings(world)) == listed
+    assert len(request_markers.writes) == 1
+
+
+def test_a_document_written_by_a_prompt_turn_is_mined_by_the_next_poll_pass(
+    world: _World, request_markers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document a prompt turn wrote is never mined, or is mined by the
+    request worker, outside the pass that accounts for the namespace's cap share."""
+    prompt_pass = _request_worker(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    _ask(world, request_markers)
+    prompt = prompt_pass()
+    assert (prompt.changed, prompt.extracted) == (1, 0) and world.mined == []
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.changed, result.extracted) == (0, 1)
+    assert [uri for uri, _, _ in world.mined] == ["https://docs.example.com/document/d/doc1/edit"]

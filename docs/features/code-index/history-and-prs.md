@@ -220,8 +220,9 @@ values are tried in this order:
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
-    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`, and
-    `detect_lang` for a file read by its text whose language rule's parse could not run);
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
+    `git_head:unread`, and `detect_lang` for a file read by its text whose language
+    rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function that is not
     blank, and `symbols:new_side_unread` for a changed source file whose new side impact
     did not read to place the lines the diff adds (below), with
@@ -291,15 +292,24 @@ built: one of an older payload version (`v` in the payload) records no cap or fa
 read, so its verdict is `gaps` or `unsettled`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
-head (at the merge commit when the ingest builds a merged PR's brief, before it moves the
-head). A merged PR's brief sends it the diff reversed, whose old side is the merge
+head (at the merge commit when the ingest builds a merged PR's brief, before it moves
+the head). A merged PR's brief sends it the diff reversed, whose old side is the merge
 commit, so its lines fall on the functions the PR changed or added there; an open PR's
 brief sends the diff as written, whose old side is its base. A changed source file that
 differs between that old side and the commit the rows are at is `drifted`: its line
 numbers land on other code, so the brief reads the file as unread and translates no
 line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
-brief unstored. A function the PR changes in a test file is not listed: it is no
-coverage obligation.
+brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
+hold, so its drift is read off the blobs it names: a file is drifted when the old blob
+its `index` line names is not the file at the path its lines are placed on (its new
+path; its old one for a file the diff deletes) at the commit the rows are at (one `git
+ls-tree`). A file that arrives at its path (one the diff adds, or a rename's or a copy's
+new path) is drifted only when that commit holds another file there; with none, no row
+holds its lines. A file git names with no `index` line and no hunk (a rename, a copy or
+a mode change that changes no line) has no line to place, nor does a post-image sent
+with no diff. A file with hunks and no `index` line, as in a diff not made by git, is
+drifted, as is a file two sections of the diff change (a series of patches). A function
+the PR changes in a test file is not listed: it is no coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm

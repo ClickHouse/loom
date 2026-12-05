@@ -18,7 +18,7 @@ import pytest
 
 from server.auth.directory import ClassificationUnavailable
 from server.core.leases import LeaseBusy
-from server.memory.app import curator_status
+from server.memory.app import curator_opinions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.workers import curator as worker
 from server.settings import Settings, settings
@@ -288,6 +288,45 @@ async def test_a_second_tick_inside_the_cadence_writes_nothing(world: _World) ->
     world.clock.advance(DAY)
     assert (await worker.run_pass())["passes"] == 1
     assert len(world.ledger.passes("team")) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_set_to_assist_is_due_at_the_next_tick(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its newest pass ran as `findings` and asked no model: left to the cadence, a
+    namespace set to `assist` would show no opinion for up to a day while its state
+    reads `ok`."""
+    steps: list[str] = []
+
+    async def run_step(org: str, namespace: str, began: float) -> Any:
+        steps.append(namespace)
+        # A step that got no answer: the pass still ran as `assist`.
+        return curator_opinions.ModelWork(code=codes.MODEL_UNAVAILABLE)
+
+    monkeypatch.setattr(curator_opinions, "run_step", run_step)
+    # A pass that still runs is its writer's, whatever mode the namespace holds now.
+    world.modes = {"running": "assist"}
+    world.ledger.plant("running", 60, "active")
+    assert (await worker.run_pass())["due"] == 0
+
+    world.modes = {"switched": "findings", "kept": "findings"}
+    assert (await worker.run_pass())["passes"] == 2
+    world.clock.advance(300)
+    world.modes["switched"] = "assist"
+    done = await worker.run_pass()
+    assert (done["due"], done["passes"], steps) == (1, 1, ["switched"])
+    ran_as = [p["metadata"]["mode"] for p in world.ledger.passes("switched")]
+    assert ran_as == ["findings", "assist"]
+    assert len(world.ledger.passes("kept")) == 1
+    # The pass that ran as `assist` is the namespace's pass of the cadence, however its
+    # model step ended, and a mode set back to `findings` makes none due.
+    world.clock.advance(300)
+    assert (await worker.run_pass())["due"] == 0
+    world.modes["switched"] = "findings"
+    world.clock.advance(300)
+    assert (await worker.run_pass())["due"] == 0
+    assert steps == ["switched"]
 
 
 @pytest.mark.asyncio
@@ -652,7 +691,7 @@ async def test_a_cut_read_does_not_make_a_namespace_due(
 async def test_a_mode_this_build_does_not_know_runs_a_findings_pass(world: _World) -> None:
     """A later build's mode stored on the row: this build cannot do more than count,
     and must neither skip the namespace nor fail the tick over the word."""
-    world.modes = {"newer": "assist"}
+    world.modes = {"newer": "later"}
     done = await worker.run_pass()
     assert (done["passes"], done["failed"]) == (1, 0)
     (row,) = world.ledger.passes("newer")

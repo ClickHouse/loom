@@ -1705,6 +1705,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker.commit", body, **options),
         )
 
+    async def source_worker_put(
+        self, body: _ops.KnowledgeSourceWorkerPutBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutOutput:
+        """`knowledge.source.worker.put`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutOutput",
+            await self._agent.call("knowledge.source.worker.put", body, **options),
+        )
+
+    async def source_worker_stored(
+        self, body: _ops.KnowledgeSourceWorkerStoredBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerStoredOutput:
+        """`knowledge.source.worker.stored`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerStoredOutput",
+            await self._agent.call("knowledge.source.worker.stored", body, **options),
+        )
+
     async def source_worker_accounts(
         self, body: _ops.KnowledgeSourceWorkerAccountsBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerAccountsOutput:

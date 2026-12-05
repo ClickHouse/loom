@@ -706,6 +706,10 @@ def _merge_one(
     reg_at = _parse(row.get("last_run_at"))
     store_at = _parse(store.get("pass_finished")) if store else None
     row["reporters"] = sorted(labels)
+    # How long one pass may run before it reports again: the deadline the process that
+    # ran the last pass enforced. None with no row, or a row that states none (an
+    # operator's pass, a pass on a private source).
+    row["max_pass_seconds"] = (float(store.get("deadline_s") or 0.0) or None) if store else None
     if store is not None and store_at is not None and (reg_at is None or store_at > reg_at):
         started = _parse(store.get("pass_started"))
         row["last_run_at"] = _iso(store_at)

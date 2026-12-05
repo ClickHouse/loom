@@ -159,9 +159,14 @@ are. In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
-administer: `off`, or `findings`, under which the pass reports what `loom curator status`
-reports and calls no model. It reads the namespace, prints the row it would send and
-sends nothing until you add `--apply`:
+administer: `off`, `findings`, under which the pass reports what `loom curator status`
+reports and calls no model, or `assist`, under which it also asks a model whether each
+pending proposal fits the namespace's guide. In `assist` mode the curator sends content
+of this namespace to the deployment's model provider: the guide and the text of each
+pending proposal of its shared scope that is not marked `high`
+([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
+The command reads the namespace, prints the row it would send and sends nothing until
+you add `--apply`:
 
 ```console
 $ loom curator mode --namespace support findings

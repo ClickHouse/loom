@@ -291,12 +291,23 @@ def _aged(entry: Any) -> Any:
 
 @contextlib.contextmanager
 def _scan_from(entry: Any) -> Any:
-    """A pass of the retirement worker whose queue scan resumes at `entry`: the queue is
-    shared with every other test's entries, and one pass reads one page of it."""
+    """A pass of the retirement worker over `entry` alone. The queue is shared with every
+    other test's entries: a pass that took another test's entry would hold that source's
+    turn lease, and the pass of that test would skip its own entry as busy."""
+    from unittest import mock
+
     from server.knowledge.app import source_retirements as cleanup
     from server.workers import pass_context
 
-    with pass_context.ensure_pass(cleanup.WORKER) as ctx:
+    page = cleanup.queue.page
+
+    async def own(after: Any) -> list[dict[str, Any]]:
+        return [row for row in await page(after) if row["state_key"] == entry.key]
+
+    with (
+        pass_context.ensure_pass(cleanup.WORKER) as ctx,
+        mock.patch.object(cleanup.queue, "page", own),
+    ):
         ctx.resume_cursor = json.dumps([entry.key, ""])
         yield
 
@@ -528,3 +539,94 @@ async def test_two_passes_retire_each_copy_once(worker_source_org: Any) -> None:
         await ch.disconnect()
         if pg.enabled():
             await pg.close_pool()
+
+
+@pytest.mark.recovery
+def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a turn goes on uploading into a namespace whose erasure has started
+    (its next op is not answered CLAIM_LOST), or the erasure's census finds a row of
+    the namespace left."""
+    import hashlib
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    org = worker_source_org(unique_org("assigned-erasure"))
+    _agent_home(ch_client, org)
+    at = {"org": org, "namespace": HOME}
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    worker = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    made = _post(control_plane_url, host, "knowledge.source.worker_assign", _assignment(org))
+    assert made.status_code == 200, made.text[:300]
+    poll = {"org": org, "readers": ["pages"], "profile_digests": [DIGEST]}
+    turn = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll).json()
+    assert turn["status"] == "claimed", turn
+
+    def put(n: int) -> httpx.Response:
+        text = f"Mooring log, entry {n}: the mast held through the squall."
+        upload = {
+            "document_id": f"page-{n}",
+            "revision": "r1",
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "title": f"Entry {n}",
+            "mime_type": "text/plain",
+            "payload": text,
+        }
+        return _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**at, "name": "notes", "claim": turn["claim"], **upload},
+        )
+
+    first = put(0)
+    assert first.status_code == 200 and first.json()["status"] == "stored", first.text[:300]
+
+    def erase() -> httpx.Response:
+        return httpx.post(
+            f"{control_plane_url}/v1/erasure.request",
+            json={
+                "org": org,
+                "scope_type": "namespace",
+                "scope_value": HOME,
+                "requester": "ops@example.com",
+            },
+            headers={"Authorization": f"Bearer {admin}"},
+            timeout=180,
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        erasing = pool.submit(erase)
+        # The turn uploads on while the erasure starts. Its first step retires the
+        # source, and from then every op of the turn is refused; the refusal gives the
+        # turn's lease up, which that step waits for.
+        answers = []
+        while not erasing.done() and (not answers or answers[-1].status_code == 200):
+            answers.append(put(len(answers) + 1))
+            time.sleep(0.5)  # inside the upload bucket's burst for the saga's whole run
+        erased = erasing.result(timeout=180)
+    lost = answers[-1] if answers[-1].status_code != 200 else put(999)
+    assert lost.status_code == 409 and lost.json()["detail"]["code"] == "CLAIM_LOST", lost.text
+    assert all(a.json()["status"] == "stored" for a in answers if a.status_code == 200)
+    assert erased.status_code == 200, erased.text[:300]
+    receipt = erased.json()
+    assert receipt["status"] == "completed", receipt
+    assert (receipt["residue"], receipt["residue_count"]) == ({}, 0) and receipt["verified_at"]
+    assert receipt["census"] and set(receipt["census"].values()) == {0}
+    # No live document or chunk of the namespace is left, uploaded before the erasure or
+    # while it started.
+    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+
+    for table, live in (
+        ("loom.documents FINAL", "superseded_at IS NULL"),
+        ("loom.chunks", LIVE_CHUNK_SQL),
+    ):
+        left = ch_client.query(
+            f"SELECT count() FROM {table} WHERE org = {{org:String}} "
+            f"AND namespace = {{ns:String}} AND {live}",
+            parameters={"org": org, "ns": HOME},
+        ).result_rows[0][0]
+        assert left == 0, table
+    assert put(1000).status_code == 409

@@ -3019,3 +3019,86 @@ def test_shared_source_writer_is_refused_before_probe_or_registry_write(
     with acting_as(_auth(Role.WRITER)), pytest.raises(AuthInsufficientError):
         asyncio.run(app.handle_knowledge_source_add(_add()))
     assert fake.rows == {} and fake.probes == []
+
+
+MARK = (ORG, NS, "design-decks")
+
+
+def test_sync_now_and_update_mark_a_served_source_only(
+    fake: _Store, fleet: Any, request_markers: Any
+) -> None:
+    """Fails when a request for a source the request worker serves leaves no marker (it
+    then waits for the sync pass), or when one it does not serve leaves a marker that
+    every pass of the worker would read."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    asyncio.run(app.handle_knowledge_source_sync_now(body))  # asked again: one row
+    assert request_markers.writes == [(*MARK, True)]
+    request_markers.pending.clear()
+    asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    assert request_markers.writes == [(*MARK, True)] * 2
+    # `loom knowledge sync --full` runs the turns itself: its request leaves no marker.
+    request_markers.pending.clear()
+    src = fake.rows[MARK]
+    fake.states.pop("design-decks")
+    asyncio.run(app.request_full_sync(src))
+    assert _asked(fake) and len(request_markers.writes) == 2
+    state = fake.states["design-decks"]
+    for other in (
+        dataclasses.replace(src, access=domain.MIRRORED_ACCESS),
+        dataclasses.replace(src, credential_mode="connected", owner_subject="person"),
+        dataclasses.replace(src, credential_mode="crawl"),
+        dataclasses.replace(src, credential_mode="worker", worker_subject="sa:worker"),
+    ):
+        assert asyncio.run(app.start_soon(other, state)) == ""
+    fake.inactive.add((ORG, NS))
+    assert asyncio.run(app.start_soon(src, state)) == ""
+    fake.inactive.clear()
+    fake.erasures.append({"scope_type": "namespace", "scope_value": NS})
+    assert asyncio.run(app.start_soon(src, state)) == ""
+    fake.erasures.clear()
+    assert len(request_markers.writes) == 2
+    assert asyncio.run(app.start_soon(src, state)) and len(request_markers.writes) == 3
+
+
+@pytest.mark.parametrize("status", ["rate_limited", "credential_invalid", "failed"])
+def test_start_soon_writes_no_marker_after_a_turn_that_was_not_ok(
+    fake: _Store, request_markers: Any, status: str
+) -> None:
+    """Fails when asking again and again starts a turn each time on a source the
+    provider is refusing: more requests than polling sends it."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.states["design-decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"status": status, "last_synced_at": "2026-01-01T11:00:00+00:00"}),
+    }
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "" and _asked(fake)  # recorded, for the sync pass
+    assert request_markers.writes == []
+    asyncio.run(request_markers.write(ORG, NS, "sentinel", pending=False))
+    assert request_markers.writes == [(ORG, NS, "sentinel", False)]
+
+
+def test_sync_now_answers_when_the_turn_can_start(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer promises a start the gap forbids, or hides one that is due."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    clock = _request_clock(monkeypatch, NOON)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    # Never synced: now.
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:00:00+00:00"
+    synced = {"status": "ok", "last_synced_at": "2026-01-01T11:59:30+00:00"}
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps(synced)}
+    # 30 s after its last turn: the end of the gap.
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:01:30+00:00"
+    clock.advance(300)  # past the gap: now
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:05:00+00:00"
+    fake.rows[MARK] = dataclasses.replace(fake.rows[MARK], access=domain.MIRRORED_ACCESS)
+    assert asyncio.run(app.start_soon(fake.rows[MARK], fake.states["design-decks"])) == ""

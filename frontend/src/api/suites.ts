@@ -1,5 +1,6 @@
 // The regression suites client: a namespace's suites, one suite with its cases, and the
-// publish that retires one. Imported by path, so it loads with the page and not at boot.
+// publish that creates, changes or retires one. Imported by path, so it loads with the
+// page and not at boot.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -77,22 +78,40 @@ export interface SuitePublished {
   revision: number;
 }
 
-/** POST /v1/knowledge.suites.publish with nothing covered: the suite keeps `cases`, its
- *  current ones, and covers no key. `revision` is the one the caller was shown, so a suite
- *  published since answers `conflict` and stays as it is. */
-export async function retireSuite(
+/** What one revision holds: the whole of what a publish sends for a suite. */
+export interface SuiteDocument {
+  memory_keys: string[];
+  memory_key_prefixes: string[];
+  cases: SuiteCase[];
+}
+
+/** POST /v1/knowledge.suites.publish: `document` as the suite's next revision. `revision`
+ *  is the one the document was made from (0 creates the suite), so a suite published
+ *  since answers `conflict` and stays as it is. */
+export async function publishSuite(
   id: Scope,
   suite: string,
   revision: number,
-  cases: SuiteCase[],
+  document: SuiteDocument,
 ): Promise<SuitePublished> {
   return post<SuitePublished>("/v1/knowledge.suites.publish", {
     org: id.org,
     namespace: id.namespace,
     suite,
     expected_revision: revision,
-    memory_keys: [],
-    memory_key_prefixes: [],
-    cases,
+    memory_keys: document.memory_keys,
+    memory_key_prefixes: document.memory_key_prefixes,
+    cases: document.cases,
   });
+}
+
+/** A publish with nothing covered: the suite keeps `cases`, its current ones, and covers
+ *  no key. `revision` is the one the caller was shown. */
+export async function retireSuite(
+  id: Scope,
+  suite: string,
+  revision: number,
+  cases: SuiteCase[],
+): Promise<SuitePublished> {
+  return publishSuite(id, suite, revision, { memory_keys: [], memory_key_prefixes: [], cases });
 }

@@ -3283,8 +3283,14 @@ settings:
   # knowledge_source_sync_max_pass_seconds: 600
 
   # Documents one pass fetches, writes, retires or mines for decisions across the
-  # namespace sources; the rest wait for the next pass. [live]
+  # namespace sources; the rest wait for the next pass. Also the documents the turns a
+  # sync request starts may fetch, write or retire in one sync interval, all of them
+  # together. [live]
   # knowledge_source_sync_documents_per_pass: 40
+
+  # Seconds after a source's turn finished before a sync request may start its next one;
+  # a request made sooner starts when they have passed. [live]
+  # knowledge_source_sync_request_gap_seconds: 120
 
   # Documents one pass fetches, writes and retires for the mirrored sources, apart from
   # the namespace sources' per-pass bound, so a mirror's size never takes their share.
@@ -3292,7 +3298,8 @@ settings:
   # knowledge_source_mirror_documents_per_pass: 40
 
   # Documents of stopped mirrored sources retired per cleanup pass, independently of the
-  # content-sync budget. Cleanup continues while syncing is switched off. [live]
+  # content-sync budget. Cleanup continues while syncing is switched off. Also the
+  # documents one commit of a worker's turn may report as removed, 500 at most. [live]
   # knowledge_source_retire_documents_per_pass: 40
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
@@ -4087,6 +4094,11 @@ settings:
   # Seconds between two passes of one namespace (at least 3600). The worker checks every
   # 300 s which namespaces are due. [live]
   # curator_cadence_seconds: 86400
+
+  # The share of a namespace's daily LLM cost cap the curator may spend on the model
+  # calls of a pass in `assist` mode, counted over its own calls; the rest stays for the
+  # requests. [live]
+  # curator_cap_share: 0.25
 
   # --- memory chunks ---
 

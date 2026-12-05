@@ -108,6 +108,8 @@ _BODIES: dict[str, dict[str, Any]] = {
         "name": "probe",
         "connection_id": "00000000-0000-4000-8000-000000000004",
     },
+    # An upload names the hash of its text and what the text is.
+    "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
 }
 
 
