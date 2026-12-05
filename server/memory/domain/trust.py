@@ -130,6 +130,15 @@ def row_content_sha256(row: Any) -> str:
     return sha256_value_json(json.dumps(value, default=str)) if whole else ""
 
 
+def canonical_content_sha256(row: Any) -> str:
+    """Hash complete decoded content, including stored null but not an absent value."""
+    value = getattr(row, "value", None)
+    available = value is not None or bool(getattr(row, "value_text", ""))
+    if not available or getattr(row, "value_truncated", False):
+        return ""
+    return sha256_value_json(json.dumps(value, default=str))
+
+
 def live_sha256(stored: str | bytes | None, value_json: str | None) -> str:
     """The row's live content hash: the stored column when set, else the hash of the value's
     JSON text when it was read whole (None when missing or cut), else '' (cannot be

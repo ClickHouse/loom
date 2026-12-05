@@ -22,6 +22,79 @@ pytest_plugins = ["tests.unit.test_read_verify_hash_contract"]
 NULL_SHA = sha256_value(None)
 
 
+@pytest.mark.parametrize("raw", [None, ""])
+async def test_absent_content_does_not_acquire_a_null_hash(reads, monkeypatch, raw):
+    reads.row = _hydrate({**_stored_row(reads).model_dump(), "value": raw, "value_text": raw})
+    assert reads.row.value is None and reads.row.value_text == ""
+    for source in ("get", "get_by_id", "bulk"):
+        output = await _read(source)
+        assert output.value is None
+        assert output.canonical_content_sha256 == ""
+        assert output.verification == "stale"
+    (recency,) = await _listed(monkeypatch, [reads.row])
+    score = query._score_entry({**reads.row.model_dump(), "value": raw})
+    assert recency.verification == score.verification == "stale"
+    for revoke in (False, True):
+        with pytest.raises(PreconditionFailedError):
+            await verify.handle_memory_verify(
+                MemoryVerifyInput(
+                    org="o",
+                    memory_id=MID,
+                    actor="human:reader",
+                    revoke=revoke,
+                    if_match_sha256=NULL_SHA,
+                )
+            )
+    reads.inserts.assert_not_awaited()
+
+
+async def test_decoded_native_content_is_available_without_raw_text(reads, monkeypatch):
+    value = {"native": True}
+    reads.row = _hydrate(
+        {
+            **_stored_row(reads, value).model_dump(),
+            "value": json.dumps(value),
+            "value_text": "",
+            "value_json": json.dumps(value),
+        }
+    )
+    assert reads.row.value_text == "" and reads.row.value == value
+    for source in ("get", "get_by_id", "bulk"):
+        output = await _read(source)
+        assert output.value == value
+        assert output.canonical_content_sha256 == sha256_value(value)
+        assert output.verification == "human"
+    (recency,) = await _listed(monkeypatch, [reads.row])
+    assert recency.value == value and recency.verification == "human"
+    attested = await verify.handle_memory_verify(
+        MemoryVerifyInput(
+            org="o",
+            memory_id=MID,
+            actor="human:reader",
+            if_match_sha256=sha256_value(value),
+        )
+    )
+    assert not attested.changed and attested.verification == "human"
+    reads.inserts.assert_not_awaited()
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+@pytest.mark.parametrize("guarded", [False, True])
+async def test_unavailable_content_refuses_verification_without_writing(reads, revoke, guarded):
+    reads.row = _hydrate({**_stored_row(reads).model_dump(), "value": "", "value_text": ""})
+    with pytest.raises(PreconditionFailedError):
+        await verify.handle_memory_verify(
+            MemoryVerifyInput(
+                org="o",
+                memory_id=MID,
+                actor="human:reader",
+                revoke=revoke,
+                if_match_sha256=NULL_SHA if guarded else "",
+            )
+        )
+    reads.inserts.assert_not_awaited()
+
+
 def _stored_row(reads, value=None, actor="human:reader", **fields):
     encoded = json.dumps(value)
     return _hydrate(

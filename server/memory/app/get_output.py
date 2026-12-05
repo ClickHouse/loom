@@ -3,10 +3,8 @@ here, so a bulk read serves the same fields from the same columns as a point rea
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from server.core.hashing import sha256_value_json
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain import lock as _lock
@@ -26,7 +24,7 @@ def row_output(
 ) -> MemoryGetOutput:
     """`extra` carries what only memory.get computes (code links, `resolved_from`, recall
     breakdown, conflict verdict)."""
-    canonical_sha = sha256_value_json(json.dumps(row.value, default=str))
+    canonical_sha = _trust.canonical_content_sha256(row)
     return MemoryGetOutput(
         found=True,
         canonical_key=canonical_key,

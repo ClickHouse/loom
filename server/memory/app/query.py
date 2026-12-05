@@ -63,33 +63,27 @@ def _preview_for_list(row: MemoryRow, max_chars: int) -> tuple[Any, bool]:
     row's value is readable by key only, through an audited read: none is sent."""
     if row.sensitivity == "high":
         return None, True
-    raw = row.value
-    value = _truncate_value_for_list(raw, max_chars)
+    value = _truncate_value_for_list(row.value, max_chars)
     stored_cut = row.value_truncated
-    decoded = _decode_value(raw)
-    if isinstance(decoded, str):
-        text = decoded
-    else:
-        text = raw if isinstance(raw, str) else json.dumps(decoded, default=str)
+    text = row.value if isinstance(row.value, str) else json.dumps(row.value, default=str)
     return value, stored_cut or len(text) > max_chars
 
 
-def _truncate_value_for_list(raw: Any, max_bytes: int) -> Any:
-    """JSON-decoded `value` capped at `max_bytes` to bound memory.list payloads.
+def _truncate_value_for_list(value: Any, max_bytes: int) -> Any:
+    """Hydrated `value` capped at `max_bytes` to bound memory.list payloads.
 
     The cap applies to every shape: an object or list whose JSON text exceeds it comes back as
     that text cut to `max_bytes` — the list shows a preview and the card round-trips
     `memory.get` for the whole value. Capping only string values would let a namespace of
     JSON-object memories (alerts, reports) ship every value whole (100 such rows can be several
     MB per page, refetched by a polling view)."""
-    decoded = _decode_value(raw)
-    if isinstance(decoded, str):
-        return decoded[:max_bytes] + "…" if len(decoded) > max_bytes else decoded
-    if isinstance(decoded, (dict, list)):
-        text = raw if isinstance(raw, str) else json.dumps(decoded, default=str)
+    if isinstance(value, str):
+        return value[:max_bytes] + "…" if len(value) > max_bytes else value
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, default=str)
         if len(text) > max_bytes:
             return text[:max_bytes] + "…"
-    return decoded
+    return value
 
 
 def _served_full_sha256(value: Any, truncated: bool, available: bool) -> str:
@@ -611,7 +605,7 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
         verification=_trust.verification_state(
             r.get("verified_by") or "",
             r.get("verified_sha256") or "",
-            _served_full_sha256(value, cut, r.get("value") is not None),
+            _served_full_sha256(value, cut, r.get("value") not in (None, "")),
         ),
         sensitivity=r.get("sensitivity") or "",
     )

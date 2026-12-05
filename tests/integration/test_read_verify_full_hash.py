@@ -10,6 +10,127 @@ from tests.integration._resources import unique_org
 ORG = unique_org("read-verify-full")
 
 
+async def test_raw_empty_column_does_not_attest_as_stored_null(
+    control_plane_url, mint_test_token, ch_client
+):
+    from loom import Agent, PreconditionFailed
+
+    from server.core.hashing import sha256_value
+
+    ns = f"raw-empty-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    full = sha256_value(None)
+    async with Agent(
+        org=ORG, namespace=ns, agent="writer", base_url=control_plane_url, api_key=token
+    ) as agent:
+        seed = await agent.memory.set("empty", "", memory_type="semantic")
+        ch_client.command(
+            "ALTER TABLE loom.memory UPDATE value = '', verified_by = 'human:reader', "
+            "verified_sha256 = {sha:String} "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}",
+            parameters={"org": ORG, "ns": ns, "mid": seed["memory_id"], "sha": full},
+            settings={"mutations_sync": 2},
+        )
+        point = await agent.memory.get("empty")
+        by_id = await agent.memory.get_by_id(seed["memory_id"])
+        bulk = await agent.memory.bulk_get(["empty"])
+        for detail in (point, by_id, bulk["results"]["empty"]):
+            assert detail["value"] is None
+            assert detail["canonical_content_sha256"] == ""
+            assert detail["verification"] == "stale"
+        for sort in ("recency", "score"):
+            page = await agent.transport.post(
+                "/v1/memory.list",
+                {**agent.memory._identity(None, None), "sort_by": sort, "limit": 10},
+            )
+            (entry,) = page["entries"]
+            assert entry["value"] is None and entry["verification"] == "stale"
+        for revoke in (False, True):
+            for guarded in (False, True):
+                with pytest.raises(PreconditionFailed):
+                    await agent.memory.verify(
+                        memory_id=seed["memory_id"],
+                        revoke=revoke,
+                        if_match_sha256=full if guarded else "",
+                    )
+        (stored,) = ch_client.query(
+            "SELECT value, version FROM loom.memory FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND memory_id = {mid:UUID}",
+            parameters={"org": ORG, "ns": ns, "mid": seed["memory_id"]},
+        ).result_rows
+        assert stored == ("", point["version"])
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "null",
+        "true",
+        "0",
+        "[]",
+        "{}",
+        '"nested"',
+        "",
+        True,
+        False,
+        0,
+        [],
+        {},
+        {"a": None},
+        json.dumps(["x" * 100]),
+        ["x" * 100],
+        json.dumps({"body": "x" * 100}),
+        {"body": "x" * 100},
+    ],
+)
+async def test_list_preserves_persisted_json_string_types(
+    control_plane_url, mint_test_token, ch_client, value
+):
+    from loom import Agent
+
+    from server.core.hashing import sha256_value
+
+    ns = f"list-types-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="writer", base_url=control_plane_url, api_key=token
+    ) as agent:
+        written = await agent.memory.set("value", value, memory_type="semantic")
+        full = sha256_value(value)
+        detail = await agent.memory.get("value")
+        assert detail["value"] == value and type(detail["value"]) is type(value)
+        assert detail["canonical_content_sha256"] == full
+        await agent.memory.verify(memory_id=written["memory_id"], if_match_sha256=full)
+        (stored,) = ch_client.query(
+            "SELECT value, toString(content_sha256), toString(verified_sha256) "
+            "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND memory_id = {mid:UUID}",
+            parameters={"org": ORG, "ns": ns, "mid": written["memory_id"]},
+        ).result_rows
+        decoded = json.loads(stored[0])
+        assert decoded == value and type(decoded) is type(value)
+        assert stored[1:] == (full, full)
+        for sort in ("recency", "score"):
+            for cap in (40, 2048):
+                page = await agent.transport.post(
+                    "/v1/memory.list",
+                    {
+                        **agent.memory._identity(None, None),
+                        "limit": 10,
+                        "sort_by": sort,
+                        "preview_chars": cap,
+                    },
+                )
+                (entry,) = page["entries"]
+                text = value if isinstance(value, str) else json.dumps(value)
+                cut = sort == "recency" and len(text) > cap
+                expected = text[:cap] + "\u2026" if cut else value
+                assert "value" in entry
+                assert entry["value"] == expected and type(entry["value"]) is type(expected)
+                assert entry["value_truncated"] is cut
+                assert entry["verification"] == "process"
+
+
 @pytest.fixture
 async def null_store(ch_client):
     from server.core.ch import get_client
