@@ -164,14 +164,19 @@ async def handle_learnings_quality(
 async def _private_quality_namespaces(
     input: LearningsQualityInput, where: str, params: dict[str, Any]
 ) -> list[str] | None:
-    """Private counts enter the rollup only in namespaces this caller administers."""
-    from server.auth.context import current_auth
+    """Private counts enter the rollup only in namespaces this caller administers.
+
+    A platform admin's checks reach the repository registry: read the org's set once
+    before the loop, so each check answers from it rather than one point read per
+    namespace."""
+    from server.auth.context import current_auth, preload_repository_namespaces
     from server.settings import settings
 
     if current_auth() is None:
         return [] if settings.auth_actually_required() else None
     if input.namespace:
         return None if await private_candidates_visible(input.org, input.namespace) else []
+    await preload_repository_namespaces(input.org)
     names = await learnings_repo.private_candidate_namespaces(where, params)
     return [name for name in names if await private_candidates_visible(input.org, name)]
 

@@ -309,6 +309,21 @@ async def registered(org: str, namespace: str) -> bool:
         return await CodeRepo().is_registered_repository(org, namespace)
 
 
+async def registered_namespaces(org: str) -> set[str]:
+    """The org's active repository namespaces, read at the call in one statement: the
+    set a rollup answers each namespace's platform check from, so it pays one read rather
+    than one per namespace. A repository another replica added is in the set before this
+    process's snapshot reads it. Empty with self-service off, where the snapshot reads no
+    registry either."""
+    if not settings.code_self_service_enabled:
+        return set()
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        return await CodeRepo().active_repository_namespaces(org)
+
+
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     """`cfg`'s registry row read now, when active; None for an operator entry with no
     active row. NOT_A_REPO for a branch added from the page whose row is gone or

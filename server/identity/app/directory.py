@@ -48,6 +48,11 @@ class IdentityDirectory:
     async def is_repository(self, org: str, namespace: str) -> bool:
         if self.code_entry(org, namespace) is not None:
             return True
+        from server.auth.context import repository_namespaces_memo
+
+        memo = repository_namespaces_memo.get()
+        if memo is not None and org in memo:
+            return namespace in memo[org]
         from server.code.app.index import repo_registry
 
         try:
@@ -59,6 +64,15 @@ class IdentityDirectory:
                 log_value(namespace),
                 log_value(e),
             )
+            raise ClassificationUnavailable("the repository registry could not be read") from e
+
+    async def repository_namespaces(self, org: str) -> set[str]:
+        from server.code.app.index import repo_registry
+
+        try:
+            return await repo_registry.registered_namespaces(org)
+        except Exception as e:  # an unread registry is an outage: a 503 unless a grant admits
+            log.warning("repository registry read failed for %s: %s", log_value(org), log_value(e))
             raise ClassificationUnavailable("the repository registry could not be read") from e
 
     def restricted_code_namespaces(self, org: str) -> set[str]:

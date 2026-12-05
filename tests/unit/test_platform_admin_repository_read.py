@@ -216,6 +216,30 @@ async def test_the_registry_read_counts_only_an_active_row(monkeypatch, row, reg
     assert len(reads) == 1
 
 
+@pytest.mark.registry_rows
+async def test_the_registry_reads_the_orgs_namespaces_in_one_statement(monkeypatch):
+    from server.settings import settings
+
+    reads = []
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            reads.append((sql, params))
+            return [{"namespace": "code-a"}, {"namespace": "code-b"}]
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    assert await repo_registry.registered_namespaces(ORG) == {"code-a", "code-b"}
+    [(sql, params)] = reads
+    assert "loom.code_repos" in sql and "DISTINCT namespace" in sql
+    assert "active" in sql and "row_kind != 'access'" in sql
+    assert params == {"org": ORG}
+    # With self-service off the snapshot reads no registry, and neither does this.
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    assert await repo_registry.registered_namespaces(ORG) == set()
+    assert len(reads) == 1
+
+
 async def test_an_entry_is_a_repository_with_no_read_and_an_unread_registry_is_unavailable(
     repository, monkeypatch
 ):
