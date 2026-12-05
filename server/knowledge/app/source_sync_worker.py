@@ -415,7 +415,8 @@ class _Turn:
             # A request in flight beside it already ended the turn: that refusal stands, the
             # copy stays unconfirmed for the next turn, and nothing is retired.
             if not copy.stored:
-                resource_word = reason == "unsupported" or refusal.upstream_access
+                upstream = reason == "denied" and refusal.upstream_access
+                resource_word = reason == "unsupported" or upstream
                 self._retry_later(copy, asked, resource_word=resource_word)
             return
         if reason == "denied":

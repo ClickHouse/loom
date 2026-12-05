@@ -1404,6 +1404,25 @@ async def test_a_resources_own_answer_after_the_turn_ended_waits_its_interval(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("answer", "upstream"), [("timeout", True), ("denied", False)])
+async def test_any_other_answer_after_the_turn_ended_waits_half_the_window(
+    world, monkeypatch, answer, upstream
+) -> None:
+    # Not the resource's word, even where the worker names the upstream on it.
+    _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    world.src = _source(_MANY[:2], mode="selected_refresh", interval_seconds=300)
+    detail = _stored(world, {"doc:0": 2000})
+    world.worker.refusals = {"doc:0": "reconnect", "doc:1": answer}
+    world.worker.upstream["doc:1"] = upstream
+    result, _ = await world.turn(detail)
+    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
+    retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
+    assert result.status == "reconnect" and timedelta(seconds=1700) < retry <= timedelta(
+        seconds=1800
+    )
+
+
+@pytest.mark.asyncio
 async def test_an_upstream_denial_beside_a_turn_ending_refusal_retires_nothing(
     world, monkeypatch
 ) -> None:
