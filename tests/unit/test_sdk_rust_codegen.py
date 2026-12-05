@@ -1,5 +1,7 @@
 """Rust selection and schema errors must be detected before replacing an artifact."""
 
+import difflib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -249,8 +251,8 @@ def test_required_nullable_default_and_keyword_fields() -> None:
     assert "pub r#type: String" in text
     assert 'deserialize_with = "required_nullable"' in text
     assert "pub maybe: Option<String>" in text
-    assert 'default = "default_0"' in text
-    assert 'from_str("5")' in em.defaults[0]
+    assert 'default = "default_contract_count"' in text
+    assert 'from_str("5")' in em.defaults["default_contract_count"]
 
 
 def test_type_field_and_method_collisions_are_refused() -> None:
@@ -321,8 +323,8 @@ def test_structured_unions_keep_their_typed_members() -> None:
 )
 def test_zero_defaults_use_the_declared_wire_value(prop: dict[str, Any], ty: str) -> None:
     em = gen.Emitter()
-    assert em.default_attr(prop, ty) == 'default = "default_0"'
-    assert f"fn default_0() -> {ty}" in em.defaults[0]
+    assert em.default_attr("Contract", "value", prop, ty) == 'default = "default_contract_value"'
+    assert f"fn default_contract_value() -> {ty}" in em.defaults["default_contract_value"]
 
 
 def test_generated_fixture_has_its_own_check_target(monkeypatch, tmp_path) -> None:
@@ -468,4 +470,122 @@ def test_registered_factory_defaults_match_server_values() -> None:
                     checked.add((model.__name__, field))
     assert set(gen.factory_defaults()) <= checked | {
         ("InspectSettings", "extraction_instructions_refs")
+    }
+
+
+def default_attrs(text: str) -> dict[str, str]:
+    """Map each wire field in one declaration to the helper its attribute names."""
+    pairs = re.findall(
+        r'#\[serde\([^\]]*default = "([^"]+)"[^\]]*\)\]\s*\n\s*pub (?:r#)?(\w+):',
+        text,
+    )
+    return {field: helper for helper, field in pairs}
+
+
+def model_default_names(properties: dict[str, Any]) -> dict[str, str]:
+    em = gen.Emitter()
+    em.model("Contract", {"properties": properties}, request=False)
+    return default_attrs(em.declarations["Contract"])
+
+
+def test_inserting_a_defaulted_field_renames_no_other_helper() -> None:
+    """Helper names follow struct and field, so an insertion elsewhere moves none of them."""
+    base = {
+        "alpha": {"type": "string", "default": "a"},
+        "beta": {"type": "integer", "default": 1},
+        "gamma": {"type": "boolean", "default": False},
+    }
+    inserted = {
+        "alpha": base["alpha"],
+        "probe": {"type": "string", "default": "probe"},
+        "beta": base["beta"],
+        "gamma": base["gamma"],
+    }
+    before = model_default_names(base)
+    after = model_default_names(inserted)
+    assert before == {
+        "alpha": "default_contract_alpha",
+        "beta": "default_contract_beta",
+        "gamma": "default_contract_gamma",
+    }
+    assert after["probe"] == "default_contract_probe"
+    assert {field: after[field] for field in base} == before
+
+
+def test_two_struct_fields_flattening_alike_take_a_suffix() -> None:
+    """`FooBar.baz` and `Foo.bar_baz` both flatten to one name; the second keeps its own value."""
+    em = gen.Emitter()
+    em.model("FooBar", {"properties": {"baz": {"type": "integer", "default": 1}}}, request=False)
+    em.model("Foo", {"properties": {"bar_baz": {"type": "integer", "default": 2}}}, request=False)
+    assert default_attrs(em.declarations["FooBar"]) == {"baz": "default_foo_bar_baz"}
+    assert default_attrs(em.declarations["Foo"]) == {"bar_baz": "default_foo_bar_baz_2"}
+    assert set(em.defaults) == {"default_foo_bar_baz", "default_foo_bar_baz_2"}
+    assert 'from_str("1")' in em.defaults["default_foo_bar_baz"]
+    assert 'from_str("2")' in em.defaults["default_foo_bar_baz_2"]
+
+
+def changed_lines(before: str, after: str) -> int:
+    diff = difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=0)
+    return sum(
+        1 for line in diff if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    )
+
+
+def test_one_inserted_field_changes_only_its_own_lines_in_each_model_sdk(monkeypatch) -> None:
+    """One field added mid-model regenerates each SDK that emits output models as a local diff.
+
+    Only Rust names serde defaults, so only Rust embeds helper names in the
+    artifact.  This asserts no other generator grows a name of its own that
+    churns: each of these SDKs gains that field's lines and nothing else.
+    """
+    from pydantic.fields import FieldInfo
+
+    import scripts.codegen.sdk_go_gen as go
+    import scripts.codegen.sdk_py_gen as py
+    import scripts.codegen.sdk_ts_gen as ts
+    from server.knowledge.api.models_knowledge import KnowledgeAddOutput
+
+    # Formatting is not under test: rustfmt and gofmt are not in every job, and
+    # skipping ruff keeps the eight builds fast.
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    monkeypatch.setattr(py, "_ruff_format", lambda text: text)
+    monkeypatch.setattr(go, "_format", lambda text: text)
+
+    def builds() -> dict[str, str]:
+        return {
+            "rust": gen.build(),
+            "python": py.build(),
+            "typescript": ts.build(),
+            "go": go.build_source(),
+        }
+
+    model = KnowledgeAddOutput
+    saved = dict(model.__pydantic_fields__)
+    before = builds()
+    try:
+        fields = model.__pydantic_fields__
+        items = list(fields.items())
+        fields.clear()
+        for name, info in items:
+            if name == "namespace":
+                fields["probe_stable"] = FieldInfo(annotation=str, default="probe")
+            fields[name] = info
+        model.model_rebuild(force=True)
+        after = builds()
+    finally:
+        fields = model.__pydantic_fields__
+        fields.clear()
+        fields.update(saved)
+        model.model_rebuild(force=True)
+
+    assert changed_lines(before["rust"], after["rust"]) == 3
+    assert changed_lines(before["python"], after["python"]) == 1
+    assert changed_lines(before["typescript"], after["typescript"]) == 1
+    assert changed_lines(before["go"], after["go"]) == 1
+
+    def helpers(text: str) -> set[str]:
+        return set(re.findall(r"^fn (default_[a-z0-9_]+)\(\)", text, re.M))
+
+    assert helpers(after["rust"]) - helpers(before["rust"]) == {
+        "default_knowledge_add_output_probe_stable"
     }
