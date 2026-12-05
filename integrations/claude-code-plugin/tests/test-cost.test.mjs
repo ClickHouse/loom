@@ -236,6 +236,8 @@ test("a run that follows commands which name no test runner is a file run", () =
     `cat >> src/parser.py <<'E'\nclass Finder:\n    found = False\nE\ntimeout 590 python -m pytest -q ${FILE}`,
     `git checkout src/parser.py; sed -i 's/a/b/' src/parser.py; echo 'x = 1' >> /tmp/t.py; pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt`,
     `rm /tmp/ex.py; pytest ${FILE}`,
+    // A build tool with no test target among its words.
+    `make install; pytest ${FILE}`,
     // The run starts whatever a command before it returned, an `||` list too.
     `git stash pop -q || true; pytest ${FILE}`,
     `git diff --quiet || git stash -q\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
@@ -359,6 +361,10 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `python -c "import pytest; pytest.main(['tests'])"; python -m pytest ${FILE}`,
     `pip install -U pytest; pytest ${FILE}`,
     `rm -rf .pytest_cache; pytest ${FILE}`,
+    // A build tool's test target after a target of a verb's name is a runner here too.
+    `make install test; pytest ${FILE}`,
+    `make install testall; pytest ${FILE}`,
+    `gradle install test; pytest ${FILE}`,
     // The run may not start where `&&`, `||`, `&` or a pipe joins it to a command that is no set-up,
     // on the run's line or at the end of the line before it, with or without a comment between them.
     `python /tmp/edit.py && pytest ${FILE}`,
