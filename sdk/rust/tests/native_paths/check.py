@@ -244,7 +244,15 @@ def run_cases(binary: Path, root: Path) -> None:
             target = "other/notes.md" if index == 299 else f"chain-{index + 1}"
             (root / f"chain-{index}").symlink_to(target)
         compare("long symlink chain", "chain-0")
-        for path in ["//", "///", os.fsdecode(os.fsencode(root) + b"/raw-\xff")]:
+        for path in [
+            "//",
+            "//server/share",
+            "//server/share/../notes.md",
+            "/" + str(root / "other/notes.md"),
+            "///",
+            "///server/share",
+            os.fsdecode(os.fsencode(root) + b"/raw-\xff"),
+        ]:
             compare("native path bytes", path)
         private = root / "private"
         private.mkdir()

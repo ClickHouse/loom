@@ -25,6 +25,29 @@ fn client(server: &Server) -> blocking::Client {
         .unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn blocking_failed_traversal_is_rejected_before_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let valid = file(&dir, "valid.pdf");
+    for path in [
+        dir.path().join("missing/../valid.pdf"),
+        valid.join("../valid.pdf"),
+    ] {
+        assert!(std::fs::metadata(&path).is_err());
+        let server = Server::new(vec![
+            response(201, upload("up", "ns"), ""),
+            response(200, job("job", &raw_uri(&valid), "ns"), ""),
+        ]);
+        let failure = client(&server)
+            .knowledge_start_file_ingest(&path)
+            .unwrap_err();
+        assert!(matches!(underlying(&failure), Error::FileIo(_)));
+        assert!(failure.ingest_context().unwrap().upload.is_none());
+        quiet(&server);
+    }
+}
+
 #[test]
 fn all_ten_blocking_methods_use_shared_contracts_and_final_attempt_metadata() {
     let dir = tempfile::tempdir().unwrap();
@@ -296,7 +319,7 @@ fn blocking_flow_failures_keep_metadata_and_original_sources() {
             FileIngestOptions::default(),
         )
         .unwrap_err();
-    assert_eq!(failure.error.ingest_context().unwrap().phase, "read_file");
+    assert_eq!(failure.error.ingest_context().unwrap().phase, "prepare");
     assert_eq!(failure.error.category(), ErrorCategory::Dependency);
     assert!(!failure.error.retryable());
     assert!(underlying(&failure.error)

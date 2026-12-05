@@ -251,6 +251,8 @@ fn prepare(
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| Error::Input("file path must have a UTF-8 stem".into()))?;
     let title = title.unwrap_or_else(|| stem.to_owned());
+    // Non-strict URI resolution must not discard a failed traversal.
+    std::fs::metadata(&path).map_err(Error::FileIo)?;
     let resolved = crate::knowledge_path::resolve(&path).map_err(Error::FileIo)?;
     let source_uri = match source_uri {
         Some(uri) if !uri.is_empty() => uri,

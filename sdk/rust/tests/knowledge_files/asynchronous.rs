@@ -196,14 +196,50 @@ async fn download_rejects_redirects_with_response_metadata() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn failed_traversal_is_rejected_before_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let valid = file(&dir, "valid.pdf");
+    let directory = dir.path().join("directory");
+    std::fs::create_dir(&directory).unwrap();
+    for path in [
+        dir.path().join("missing/../valid.pdf"),
+        valid.join("../valid.pdf"),
+        dir.path().join("missing/../directory/../valid.pdf"),
+    ] {
+        assert!(std::fs::metadata(&path).is_err());
+        let server = Server::new(vec![
+            response(201, upload("up", "ns"), ""),
+            response(200, job("job", &raw_uri(&valid), "ns"), ""),
+        ]);
+        let failure = server
+            .client()
+            .knowledge_start_file_ingest(&path)
+            .await
+            .unwrap_err();
+        assert!(matches!(underlying(&failure), Error::FileIo(_)));
+        assert!(failure.ingest_context().unwrap().upload.is_none());
+        no_request(&server).await;
+    }
+    let server = Server::new(vec![
+        response(201, upload("up", "ns"), ""),
+        response(200, job("job", &raw_uri(&valid), "ns"), ""),
+    ]);
+    server
+        .client()
+        .knowledge_start_file_ingest(directory.join("../valid.pdf"))
+        .await
+        .unwrap();
+    assert_upload_request(&server.request().await, "ns", "valid.pdf", "");
+    server.request().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn retarget_during_read_keeps_bytes_and_uri_on_the_resolved_target() {
     use std::{
         ffi::CString,
         io::Write,
-        os::unix::{
-            ffi::OsStrExt,
-            fs::{symlink, OpenOptionsExt},
-        },
+        os::unix::{ffi::OsStrExt, fs::symlink},
     };
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("first.fifo");
@@ -220,24 +256,10 @@ async fn retarget_during_read_keeps_bytes_and_uri_on_the_resolved_target() {
     ]);
     let input = link.clone();
     let writer = tokio::task::spawn_blocking(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut output = loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&target)
-            {
-                Ok(output) => break output,
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "FIFO reader did not open"
-                    );
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => panic!("open FIFO writer: {error}"),
-            }
-        };
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .unwrap();
         std::fs::remove_file(input.clone()).unwrap();
         symlink(second, input).unwrap();
         output.write_all(BYTES).unwrap();
@@ -616,7 +638,7 @@ async fn read_and_upload_failures_do_not_submit() {
         .await
         .unwrap_err();
     let context = failure.error.ingest_context().unwrap();
-    assert_eq!(context.phase, "read_file");
+    assert_eq!(context.phase, "prepare");
     assert!(context.upload.is_none());
     assert!(context.prepared_ingest.is_none());
     assert_eq!(failure.error.category(), ErrorCategory::Dependency);
@@ -1252,49 +1274,89 @@ async fn download_401_replacement_keeps_query_and_logical_request_id() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn reading_a_file_does_not_block_the_async_executor() {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("pipe.pdf");
-    let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: cpath is a live NUL-terminated path; mkfifo does not retain its pointer.
-    assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let writer_path = path.clone();
-    // The writer releases the read even if the executor cannot send its heartbeat.
-    let writer = thread::spawn(move || {
+fn fifo_writer(
+    path: std::path::PathBuf,
+    receiver: std::sync::mpsc::Receiver<()>,
+) -> thread::JoinHandle<bool> {
+    thread::spawn(move || {
+        // Opening pairs with the reader independently of the executor's heartbeat.
+        let mut output = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        // A missed heartbeat still releases the reader, including a late open.
         let heartbeat = receiver.recv_timeout(Duration::from_millis(500)).is_ok();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(writer_path)
-            .unwrap()
-            .write_all(BYTES)
-            .unwrap();
+        output.write_all(BYTES).unwrap();
         heartbeat
-    });
-    let server = Server::new(vec![
-        response(201, upload("up", "ns"), ""),
-        response(200, job("job", URI, "ns"), ""),
-    ]);
-    let client = server.client();
-    let (result, ()) = tokio::join!(
-        client.knowledge_start_file_ingest_with_options(
-            &path,
-            FileIngestOptions::default().source_uri(URI),
-        ),
-        async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            let _ = sender.send(());
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_cleanup_releases_a_late_reader_without_a_heartbeat() {
+    use std::os::unix::ffi::OsStrExt;
+    for disconnected in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.pdf");
+        let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: cpath is a live NUL-terminated path owned by this fixture.
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let writer = fifo_writer(path.clone(), receiver);
+        if disconnected {
+            drop(sender);
         }
-    );
-    let heartbeat = writer.join().unwrap();
-    result.unwrap();
-    assert!(heartbeat, "file read blocked the runtime's heartbeat");
-    assert_upload_request(&server.request().await, "ns", "pipe.pdf", "");
-    server.request().await;
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(std::fs::read(path).unwrap(), BYTES);
+        assert!(!writer.join().unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reading_a_file_does_not_block_the_async_executor() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pipe.pdf");
+        let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: cpath is a live NUL-terminated path; mkfifo does not retain its pointer.
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let writer = fifo_writer(path.clone(), receiver);
+        let server = Server::new(vec![
+            response(201, upload("up", "ns"), ""),
+            response(200, job("job", URI, "ns"), ""),
+        ]);
+        let client = server.client();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (ready, entered) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            ready.send(()).unwrap();
+            blocked.recv().unwrap();
+        });
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (result, ()) = tokio::join!(
+            client.knowledge_start_file_ingest_with_options(
+                &path,
+                FileIngestOptions::default().source_uri(URI),
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let _ = sender.send(());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                release.send(()).unwrap();
+            }
+        );
+        blocker.await.unwrap();
+        let heartbeat = writer.join().unwrap();
+        result.unwrap();
+        assert!(heartbeat, "file read blocked the runtime's heartbeat");
+        assert_upload_request(&server.request().await, "ns", "pipe.pdf", "");
+        server.request().await;
+    });
 }
 
 #[test]
