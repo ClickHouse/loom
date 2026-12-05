@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -18,6 +19,16 @@ import yaml
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOW = _ROOT / ".github/workflows/codeql.yml"
 _BOT = {"login": "github-actions[bot]"}
+# The size one source file may have in both checking steps of the SDK analysis job.
+# Each step runs below at the bound and one byte over it: a step with another bound fails.
+_PER_FILE_BOUND = 4 * 1024 * 1024
+
+
+def _step_script(step: str) -> str:
+    """The Python that one step of the SDK analysis job runs, without its YAML indent."""
+    block = _WORKFLOW.read_text().split(f"      - name: {step}\n", 1)[1]
+    text = block.split("          python3 - <<'PYCODE'\n", 1)[1].split("          PYCODE\n", 1)[0]
+    return "\n".join(line[10:] for line in text.splitlines())
 
 
 class _API:
@@ -149,60 +160,96 @@ class SDKAnalysisPublisher(unittest.TestCase):
 
 
 class TrackedSDKSource(unittest.TestCase):
+    def setUp(self) -> None:
+        self.script = _step_script("Require nonzero tracked SDK source before extraction")
+        jobs = yaml.safe_load(_WORKFLOW.read_text())["jobs"]
+        self.rows = jobs["analyze_sdks"]["strategy"]["matrix"]["include"]
+
+    @staticmethod
+    def step_env(row: dict[str, str], runner_temp: str) -> dict[str, str]:
+        return {
+            "SDK_SOURCE": row["source"],
+            "SDK_SUFFIX": row["suffix"],
+            "SDK_ANCHOR": row["anchor"],
+            "SDK_DATABASE": row["database"],
+            "RUNNER_TEMP": runner_temp,
+        }
+
     @unittest.skipIf(
         shutil.which("git") is None or not (_ROOT / ".git").exists(),
         "the step reads `git ls-files`; run from a git checkout",
     )
     def test_every_sdk_in_the_matrix_passes_the_step_before_extraction(self) -> None:
-        workflow = _WORKFLOW.read_text()
-        step_name = "      - name: Require nonzero tracked SDK source before extraction\n"
-        block = workflow.split(step_name, 1)[1].split("          PYCODE\n", 1)[0]
-        text = block.split("          python3 - <<'PYCODE'\n", 1)[1]
-        script = "\n".join(line[10:] for line in text.splitlines())
-        rows = yaml.safe_load(workflow)["jobs"]["analyze_sdks"]["strategy"]["matrix"]["include"]
-        self.assertTrue(rows)
-        for row in rows:
+        self.assertTrue(self.rows)
+        for row in self.rows:
             with self.subTest(row["language"]), tempfile.TemporaryDirectory() as directory:
-                env = {
-                    **os.environ,
-                    "SDK_SOURCE": row["source"],
-                    "SDK_SUFFIX": row["suffix"],
-                    "SDK_ANCHOR": row["anchor"],
-                    "SDK_DATABASE": row["database"],
-                    "RUNNER_TEMP": directory,
-                }
                 # The generated sources grow with every op: a file past the step's
                 # bound fails here, before the analysis job does.
                 step = subprocess.run(
                     [sys.executable, "-"],
-                    input=script,
+                    input=self.script,
                     text=True,
                     cwd=_ROOT,
-                    env=env,
+                    env={**os.environ, **self.step_env(row, directory)},
                     capture_output=True,
                     check=False,
                 )
                 self.assertEqual(step.returncode, 0, step.stderr)
                 self.assertTrue((Path(directory) / "sdk-codeql-source.json").is_file())
 
+    def exercise(self, size: int) -> None:
+        """Run the step on a Rust SDK that tracks its client and one more file of `size` bytes."""
+        row = next(row for row in self.rows if row["language"] == "rust")
+        names = [row["anchor"], f"{row['source']}/wire_models.rs"]
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory) / "checkout"
+            (checkout / row["source"]).mkdir(parents=True)
+            (checkout / names[0]).write_bytes(b"pub struct Client;\n")
+            (checkout / names[1]).write_bytes(b"/" * size)
+            with (
+                contextlib.chdir(checkout),
+                patch.dict(os.environ, self.step_env(row, directory), clear=True),
+                # Stands in for `git ls-files`: the size assertion is what runs here.
+                patch("subprocess.check_output", return_value="\n".join(names) + "\n"),
+            ):
+                exec(compile(self.script, str(_WORKFLOW), "exec"), {})
+            recorded = json.loads((Path(directory) / "sdk-codeql-source.json").read_text())
+            self.assertEqual(len(recorded), len(names))
+
+    def test_a_file_at_the_per_file_bound_passes(self) -> None:
+        self.exercise(_PER_FILE_BOUND)
+
+    def test_a_file_one_byte_over_the_bound_is_refused_by_name_size_and_bound(self) -> None:
+        refusal = (
+            rf"^sdk/rust/src/wire_models\.rs is {_PER_FILE_BOUND + 1} bytes; "
+            rf"the bound per file is {_PER_FILE_BOUND}$"
+        )
+        with self.assertRaisesRegex(AssertionError, refusal):
+            self.exercise(_PER_FILE_BOUND + 1)
+
+    def test_the_generated_rust_wire_models_fit_the_per_file_bound(self) -> None:
+        size = (_ROOT / "sdk/rust/src/wire_models.rs").stat().st_size
+        self.assertLess(size, _PER_FILE_BOUND)
+
 
 class ExtractedSDKSource(unittest.TestCase):
-    def exercise(self, archived: str, source: bytes, *, success: bool) -> None:
+    def exercise(
+        self,
+        archived: str,
+        source: bytes,
+        *,
+        success: bool,
+        original: bytes = b"package loom\n",
+        refusal: str = "",
+    ) -> None:
         import hashlib
         import zipfile
 
-        block = (
-            _WORKFLOW.read_text()
-            .split("      - name: Require actual SDK bytes in the extracted source archive\n", 1)[1]
-            .split("  maintenance:", 1)[0]
-        )
-        text = block.split("          python3 - <<'PYCODE'\n", 1)[1]
-        script = "\n".join(line[10:] for line in text.splitlines() if line != "          PYCODE")
+        script = _step_script("Require actual SDK bytes in the extracted source archive")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workspace = root / "checkout"
             name = "sdk/go/client.go"
-            original = b"package loom\n"
             expected_name = str(workspace / name).lstrip("/")
             (root / "sdk-codeql-source.json").write_text(
                 json.dumps({expected_name: hashlib.sha256(original).hexdigest()})
@@ -224,7 +271,7 @@ class ExtractedSDKSource(unittest.TestCase):
                     exec(compile(script, str(_WORKFLOW), "exec"), {})
                     self.assertIn("1 matching production SDK", (root / "summary").read_text())
                 else:
-                    with self.assertRaises(AssertionError):
+                    with self.assertRaisesRegex(AssertionError, refusal):
                         exec(compile(script, str(_WORKFLOW), "exec"), {})
 
     def test_actual_client_bytes_establish_nonempty_source_presence(self) -> None:
@@ -238,6 +285,19 @@ class ExtractedSDKSource(unittest.TestCase):
 
     def test_another_project_client_is_not_the_selected_sdk(self) -> None:
         self.exercise("somewhere/sdk/go/client.go", b"package loom\n", success=False)
+
+    def test_an_archived_file_at_the_per_file_bound_is_accepted(self) -> None:
+        source = b"/" * _PER_FILE_BOUND
+        self.exercise("client", source, success=True, original=source)
+
+    def test_an_archived_file_one_byte_over_the_bound_is_refused_by_name_size_and_bound(
+        self,
+    ) -> None:
+        source = b"/" * (_PER_FILE_BOUND + 1)
+        refusal = (
+            rf"sdk/go/client\.go is {len(source)} bytes; the bound per file is {_PER_FILE_BOUND}$"
+        )
+        self.exercise("client", source, success=False, original=source, refusal=refusal)
 
 
 if __name__ == "__main__":
