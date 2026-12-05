@@ -82,7 +82,7 @@ _LIVE = (
     "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}"
 )
 
-# The length of a value as the startup context prints it (`context_pack._vtext`): a value
+# The length of a value as the startup context prints it (`context_pack._value_text`): a value
 # stored as a JSON string is printed decoded, any other as stored, and the budget counts
 # characters. The stored length counts bytes, and JSON writes a character outside ASCII as
 # six of them. The rows are named by id and version and read without FINAL, so the value

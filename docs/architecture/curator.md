@@ -28,7 +28,7 @@ A server on a build without a section refuses its name. A client that wants ever
 
 ## What each section reads
 
-Every statement names one `(org, namespace)`. A fact's `value` is read only to hash it for [the write its finding names](#the-write-a-finding-names), for the facts a list shows, and no answer holds a value. The pinned facts are measured from the stored length of each value.
+Every statement names one `(org, namespace)`. A fact's `value` is read to hash it for [the write its finding names](#the-write-a-finding-names), for the facts a list shows, and to measure the text of each pinned fact. No answer holds a value.
 
 ### `proposals`
 
