@@ -7,12 +7,12 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
 
 ## Manifest
 
-| case                       | skill         | expected behaviour                                                                      | graders (`graders/*.md`)                                                                                                                             |
-| -------------------------- | ------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pr_review_batch`          | `loom-memory` | one row per PR, review bodies kept as documents, the reviewer's claim in working memory | `one-row-per-pr` (≥ 8 writes), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                           |
-| `research_note_revisions`  | `loom-memory` | each revision rewrites the same readable key; nothing base64-encoded or double-encoded  | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                            |
-| `sre_alert_investigation`  | `loom-memory` | the five answers as separate claims, the lease in working memory                        | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired` |
-| `shared-records-and-tasks` | `loom-mentor` | discover read operations and their arguments without routing writes                     | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                |
+| case                       | skill         | expected behaviour                                                                               | graders (`graders/*.md`)                                                                                                                                          |
+| -------------------------- | ------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pr_review_batch`          | `loom-memory` | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired` |
+| `research_note_revisions`  | `loom-memory` | each revision rewrites the same readable key; nothing base64-encoded or double-encoded           | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                         |
+| `sre_alert_investigation`  | `loom-memory` | the five answers as separate claims, the lease in working memory                                 | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`              |
+| `shared-records-and-tasks` | `loom-mentor` | discover read operations and their arguments without routing writes                              | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                             |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
   matter, or without one the `name` in its `case.yaml`; where both give one
@@ -24,16 +24,26 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   (`tests/unit/test_plugin_eval_commands.py`).
 - **Rubric.** Every scored grader is a `tool_used` count over the trace: a
   `min` says the right write happened, and `min: 0` with `max: 0` says a bad
-  shape never reached the write tool (a hash key, a double-encoded value, a
-  value over ~2 KB, a lease or claim key). An absence grader gives both
+  shape never reached `loom_memory_set` (a hash key, a double-encoded value,
+  a value over ~2 KB, a lease or claim key). An absence grader gives both
   bounds: `min` is 1 when a grader gives none
   ([grader types](https://code.claude.com/docs/en/plugin-evals#grader-types)),
   so `max: 0` alone expects between 1 and 0 calls and no run passes it
   (`tests/unit/test_plugin_eval_graders.py`). These are the shapes
-  `namespace.audit` grades critical or warning. `skill-fired`
-  (`arm: with-only`) is the plugin-fired indicator and is not scored under
-  `--ablation with-without`.
+  `namespace.audit` grades critical or warning. It grades memory rows and no
+  typed record, so no absence grader counts a `memory.record.write` call.
+  `skill-fired` (`arm: with-only`) is the plugin-fired indicator and is not
+  scored under `--ablation with-without`.
   No `llm` graders: a judge reading the prose is not a gate.
+  - A `min` grader counts the call the `loom-memory` skill's table gives the
+    write: `loom_memory_set` for a claim, `loom_op` with
+    `memory.record.write` for a typed record, and `loom_op` with
+    `working_memory.set` or `working_memory.append` for a lease.
+  - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
+    follows that table. `tests/unit/test_plugin_eval_graders.py` turns its
+    ops for each memory case's task into the tool calls of a plugin session
+    and applies the case's scored graders to them, so a grader that counts a
+    write the stream does not make fails in the unit suite.
 - **Graders are pure.** Each is a regex over the tool input; none reads
   prose or depends on wording.
 - **Mocks.** `mocks/loom/_server.md` answers for the loom MCP server, so no
