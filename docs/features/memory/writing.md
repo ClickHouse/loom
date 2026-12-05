@@ -555,11 +555,11 @@ key. One call's decisions are one insert into the audit log.
 
 `curator.status` tells a namespace admin what waits for a person: how many proposals are
 pending and how long the oldest has waited, the accepted facts with a harm report or a
-failed graded run (`flagged`), and the served facts whose linked code or source document
-changed (`stale`). It answers with counts, ids and keys, never a value, and changes
-nothing.
+failed graded run (`flagged`), the served facts whose linked code or source document
+changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-unpin).
+It answers with counts, ids and keys, never a value, and changes nothing.
 
-Each finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
+Each `flagged` or `stale` finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
 the `content_sha256` that `memory.get` serves for it. Add the new `value` and run it:
 the write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
 report. A high-sensitivity fact is listed with no write, because a report cites no hash
@@ -571,8 +571,32 @@ proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
 flagged: 1
   Reported harmful (4): refund-window  fix with memory.update_by_id
 stale: 0
+primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
+pin: 1
+  Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it (5): deploy-checklist  fix with memory.pin
+unpin: 1
+  Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
+
+### What to pin and what to unpin
+
+A pinned fact is in every session's startup context, inside a budget of 500 tokens that
+all pins share. The same report lists the candidates:
+
+- `primer` gives the tokens the namespace's guide and its pinned facts spend against
+  their startup budgets, and says when either is over.
+- `pin` lists the served facts that are not pinned and were served on at least 3 of the
+  last 7 days. Its finding names `memory.pin` with the fact's key, the identity that
+  holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
+  fact and send its `value` and the fields it should keep back with those arguments. The
+  new version records you as its writer.
+- `unpin` lists the pinned facts with no `used` label in 30 days, and, while the pins
+  are over their budget, the least used of the others first. Its finding names
+  `memory.unpin` with every argument it needs; the operation needs the admin role. In a
+  namespace where no fact has a `used` label the list answers
+  `unavailable: "no_usage_labels"` and names no pin: nothing there says which pins are
+  used.
 
 [Curator status](../../architecture/curator.md) describes what each section reads, its
 bounds and its codes.

@@ -6565,10 +6565,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
-    # Up to eleven reads. Side by side: the three proposal counts, a GROUP BY over the
-    # namespace's usage totals and one over its failed runs with the rows they name, the
-    # stale links and a tag read over the namespace's rows. Then the revisions and hashed
-    # values of the facts the lists show.
+    # Up to eighteen reads, and one more for each further slice of a list of ids. Side by
+    # side: the three proposal counts; a GROUP BY over the namespace's usage totals and
+    # one over its failed runs with the rows they name; the stale links and a tag read
+    # over the namespace's rows; a GROUP BY over the served days of the last 7 days and
+    # which of those ids are not pinned; the pinned rows, the lengths of their values,
+    # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
+    # the revisions and hashed values of the facts the lists show.
     "curator.status": 1500,
     "decision.chain": 500,
     "decision.outcome": 1500,
@@ -6685,6 +6688,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
+    "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
     "knowledge.source.worker_approve": 400,
