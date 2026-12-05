@@ -100,6 +100,37 @@ describe("InvitationCard", () => {
     expect(useStore.getState().identity?.namespace).toBe("home");
   });
 
+  it("keeps the link and Accept through an outage", async () => {
+    vi.mocked(acceptInvite).mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants could not be read" }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText(/could not be read/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+  });
+
+  it("keeps the link for the next visit on Not now", async () => {
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+    cleanup();
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toBeInTheDocument();
+  });
+
+  it("asks for a sign-in to another org's link instead of offering Accept", () => {
+    useStore.setState({ identity: { org: "acme", namespace: "home", agent: "loom-ui" } });
+    opened();
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("Sign in to dev to accept it.");
+    expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
   it("shows nothing without an invitation", () => {
     render(<InvitationCard />);
     expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();

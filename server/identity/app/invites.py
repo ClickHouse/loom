@@ -19,15 +19,17 @@ outlasts that admin, and an admin only a token's claim makes cannot make one.
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.attempts import Attempts
 from server.auth.authz import subject_grant_role
-from server.auth.fail_closed import unreadable
+from server.auth.delegation import creator_account_active
+from server.auth.fail_closed import reset, unreadable
 from server.auth.grant_claims import invite_change
+from server.auth.revocation import is_revoked
 from server.auth.self_signup import valid_signup_email
 from server.core.errors import (
     BackendUnavailableError,
@@ -35,6 +37,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
+from server.core.logging_config import log_value
 from server.core.principals import has_aliases, is_reserved_subject
 from server.identity.api.models_grants import (
     GrantsAcceptInviteInput,
@@ -60,6 +63,8 @@ from server.identity.store import invites as invites_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # The open invitations a namespace lists.
 _LISTED = 200
@@ -153,21 +158,27 @@ async def _granted(input: GrantsInviteInput, person: str, subject: str) -> Grant
     return GrantsInviteOutput(outcome="granted", role=input.role, subject=subject)
 
 
-async def _admin(org: str, namespace: str, maker: str) -> bool:
-    """Whether `maker`'s grants make them admin there (`authz.subject_grant_role`); a
-    read that fails answers 503, so a link is not given up for an outage."""
+async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> bool:
+    """Whether `maker` still stands behind a link made at `made_at` (Unix seconds), as a
+    delegated token's creator stands behind it: their grants make them admin there
+    (`authz.subject_grant_role`), their account is active, and neither they nor tokens of
+    theirs that old are revoked. A read that fails answers 503, so a link is not given
+    up for an outage."""
+    reset()  # this decision's own reads, not an earlier one's in the request
     role = await subject_grant_role(org, namespace, maker)
+    active = await creator_account_active(org, maker)
     if unreadable():
         raise BackendUnavailableError("the inviter's grants could not be read: try again")
-    return role is not None and role.value >= Role.ADMIN.value
+    admin = role is not None and role.value >= Role.ADMIN.value
+    return admin and active and not is_revoked(maker, issued_at=made_at)
 
 
 async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInviteOutput:
-    if not await _admin(input.org, input.namespace, maker):
+    if not await _maker_stands(input.org, input.namespace, maker, int(time.time())):
         raise ValidationError(
             f"an invitation link stands on its maker's admin grant on {input.org}/"
-            f"{input.namespace}, and {maker!r} holds none there: an admin there through a "
-            "grant invites them"
+            f"{input.namespace}, and {maker!r} holds none there with an active account: an "
+            "admin there through a grant invites them"
         )
     secret = domain.new_secret()
     now = datetime.now(UTC)
@@ -265,7 +276,8 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
             raise NotFoundError(_GONE)
         if not await namespaces_repo.is_active(input.org, input.namespace):
             raise NotFoundError(_GONE)
-        if not await _admin(invite.org, invite.namespace, invite.created_by):
+        made_at = int(invite.created_at.timestamp())
+        if not await _maker_stands(invite.org, invite.namespace, invite.created_by, made_at):
             raise NotFoundError(_GONE)
         # Spent under the claim, before the grant: a link never lets two people in. The
         # grant takes its own claims after this one, as `grant_claims` orders them.
@@ -273,19 +285,30 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
     try:
         held = await _grant(invite, role, subject)
     except BaseException:
-        # A failed put-back leaves the link used, never open twice.
-        with contextlib.suppress(Exception):
+        try:
             await _reopen_unless_granted(invite, subject)
+        except Exception as e:  # noqa: BLE001 — the grant's error is the answer; link stays used
+            log.warning(
+                "invitation %s on %s/%s stays used after a failed grant: %s",
+                log_value(invite.invite_id[:12]),
+                log_value(invite.org),
+                log_value(invite.namespace),
+                type(e).__name__,
+            )
         raise
     return GrantsAcceptInviteOutput(namespace=input.namespace, role=held)
 
 
 async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
     """Open the link again after a failed grant, unless the grant landed before the
-    failure (a lost reply, a step after the write): then it stays used. A read that
-    fails raises, and the link stays used."""
+    failure (a lost reply, a step after the write): then it stays used. The grant is read
+    under the subject `create_grant` writes it under. A read that fails raises, and the
+    link stays used."""
+    from server.auth.aliases import canonical_subject
+
     async with invite_change(invite.org, invite.namespace, invite.invite_id):
-        held = await grants_repo.find_active_grant(invite.org, invite.namespace, subject)
+        granted_to = await canonical_subject(invite.org, subject)
+        held = await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
         if held is not None and grant_rank(held.role) >= grant_rank(invite.role):
             return
         current = await invites_repo.get(invite.org, invite.namespace, invite.invite_id)

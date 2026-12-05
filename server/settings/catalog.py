@@ -461,8 +461,9 @@ class AuthSettings(BaseModel):
     self_signup_org: str = "dev"
 
     # The mail server an invitation is emailed through: `smtps://user:password@host:465`
-    # (TLS from the start) or `smtp://user:password@host:587` (STARTTLS, which a login
-    # requires). Empty: no email is sent, and whoever makes an invitation sends its link.
+    # (TLS from the start) or `smtp://user:password@host:587` (STARTTLS, which every send
+    # requires: the email carries the link). Empty: no email is sent, and whoever makes an
+    # invitation sends its link.
     smtp_url: str = ""
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty
     # sends none, as does an empty smtp_url or public_base_url (the link needs it).

@@ -59,6 +59,9 @@ class World:
         self.grant_lands = False
         # What each maker's own grant on the namespace reads as.
         self.maker_roles: dict[str, Role | None] = {"admin-ann": Role.ADMIN}
+        # Makers whose account is disabled, and subjects revoked outright.
+        self.disabled: set[str] = set()
+        self.revoked: set[str] = set()
         self.active = True
         self.mail: list[dict[str, Any]] = []
         self.may_mail = True
@@ -98,6 +101,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return w.verified.get(subject.lower(), subject)
 
     async def create_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> None:
+        # Written under the handle a verified email ties to, as the real one writes it.
+        input = input.model_copy(update={"subject": w.verified.get(input.subject, input.subject)})
         if w.grant_lands:
             w.grants.append((input, issuer))
         if w.grant_error is not None:
@@ -107,6 +112,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | None:
         return w.maker_roles.get(subject)
+
+    async def account_active(org: str, creator: str) -> bool:
+        return creator not in w.disabled
 
     async def find_active_grant(org: str, namespace: str, subject: str, **_: Any) -> Any:
         held = [
@@ -143,6 +151,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr(mod, "create_grant", create_grant)
     monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
+    monkeypatch.setattr(mod, "creator_account_active", account_active)
+    monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)
     monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
     monkeypatch.setattr(mod, "_enforce_code_ceiling", no_ceiling)
     monkeypatch.setattr(mod, "invite_change", claimed)
@@ -451,6 +461,26 @@ async def test_a_failed_read_of_the_makers_grants_refuses(
     assert world.grants == [] and len(world.invites) == 1
 
 
+@pytest.mark.parametrize("ended", ["disabled", "revoked"])
+@pytest.mark.asyncio
+async def test_a_link_stops_with_its_makers_account(world: World, ended: str) -> None:
+    """As a token delegated by the maker stops: a disabled account, or a revoked subject."""
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    getattr(world, ended).add("admin-ann")
+    signed_in("mlex")
+    with pytest.raises(NotFoundError, match="no longer administers"):
+        await accept(secret)
+    assert world.grants == [] and world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_earlier_in_the_request_does_not_refuse_the_maker(
+    world: World,
+) -> None:
+    fail_closed.note_unreadable()  # a read the gate made and survived
+    assert (await invite("michael@example.com")).outcome == "invited"
+
+
 @pytest.mark.asyncio
 async def test_a_role_this_build_does_not_know_is_unlisted_and_admits_nobody(
     world: World,
@@ -610,7 +640,7 @@ class _SMTP:
         self.calls.append("send")
 
 
-def test_smtp_is_reached_within_the_timeout_and_logs_in_only_over_tls(
+def test_smtp_is_reached_within_the_timeout_and_sends_only_over_tls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_SMTP, "opened", [])
@@ -630,11 +660,13 @@ def test_smtp_is_reached_within_the_timeout_and_logs_in_only_over_tls(
     assert _SMTP.last.calls == ["ehlo", "starttls", "ehlo", ("login", "loom", "pw"), "send"]
     assert _SMTP.opened == [("mail.example.com", 465, 3.0), ("mail.example.com", 587, 3.0)]
 
-    # A server without STARTTLS never sees the password.
+    # A server without STARTTLS sees neither the password nor the link, login or not.
     monkeypatch.setattr(_SMTP, "starttls_offered", False)
-    with pytest.raises(smtplib.SMTPNotSupportedError):
-        invite_mail._send(msg)
-    assert _SMTP.last.calls == ["ehlo"]
+    for url in ("smtp://loom:pw@mail.example.com", "smtp://mail.example.com"):
+        monkeypatch.setattr(settings, "smtp_url", url)
+        with pytest.raises(smtplib.SMTPNotSupportedError):
+            invite_mail._send(msg)
+        assert _SMTP.last.calls == ["ehlo"]
 
 
 class _Rows:
@@ -673,6 +705,20 @@ async def test_every_write_of_an_invitation_carries_every_column() -> None:
         ("accepted", "lee", 2),
         ("cancelled", "", 3),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_written_under_the_accepters_handle_keeps_the_link_used(
+    world: World,
+) -> None:
+    """The accepter signs in as a verified email; the grant lands under its handle."""
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    world.grant_error, world.grant_lands = BackendUnavailableError("lost reply"), True
+    signed_in("sso@example.com")
+    with pytest.raises(BackendUnavailableError):
+        await accept(secret)
+    assert [g.subject for g, _ in world.grants] == ["sso-handle"]
+    assert world.invites[domain.invite_id(secret)].state == "accepted"
 
 
 @pytest.mark.asyncio

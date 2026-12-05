@@ -31,7 +31,7 @@ def _message(
     msg["To"] = to
     msg["Subject"] = f"{inviter} invited you to {namespace} on Loom"
     msg.set_content(
-        f"{inviter} invited you to the Loom namespace {namespace} as a {role}.\n\n"
+        f"{inviter} invited you to the Loom namespace {namespace}, with the role {role}.\n\n"
         f"Open this link, sign in, and accept:\n{url}\n\n"
         f"The link works once, until {until}. If you did not expect it, ignore this email.\n"
     )
@@ -54,12 +54,12 @@ def _send(msg: EmailMessage) -> None:
     with client:
         if u.scheme == "smtp":
             client.ehlo()
-            if client.has_extn("starttls"):
-                client.starttls(context=tls)
-                client.ehlo()
-            elif u.username:
-                # The password is never sent in the clear.
-                raise smtplib.SMTPNotSupportedError("the server offers no STARTTLS for the login")
+            # The link admits whoever reads it, and a login's password goes with it: neither
+            # is sent in the clear.
+            if not client.has_extn("starttls"):
+                raise smtplib.SMTPNotSupportedError("the server offers no STARTTLS")
+            client.starttls(context=tls)
+            client.ehlo()
         if u.username:
             client.login(unquote(u.username), unquote(u.password or ""))
         client.send_message(msg)

@@ -330,7 +330,7 @@ List the ontology terms (entity and relation kinds) registered for a namespace.
 
 ## `namespace.mark_seen`
 
-Acknowledge a new-invitation indicator on a namespace.
+Record a visit to a namespace, clearing its new mark.
 
 `POST /v1/namespace.mark_seen` · MCP `loom_namespace_mark_seen` · role `viewer` · idempotent · not listed under the MCP `all` toolset
 

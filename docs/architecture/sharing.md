@@ -240,8 +240,10 @@ rests on: the caller, or a delegated token's creator, whose live grant holds the
 it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
 reads them (`authz.subject_grant_role`): on a collection its own, its groups' and
 everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
-account's creator's. Below admin, the link is not made, or admits nobody; a failed read
-refuses. An admin whose token alone makes them one (a platform admin, an operator's
+account's creator's. The maker's account must also be active and their subject not
+revoked, as for a token they delegated (`delegation.creator_account_active`,
+`revocation.is_revoked` at the time the link was made). Short of any of these, the link is
+not made, or admits nobody; a failed read answers 503, so the dashboard keeps the link. An admin whose token alone makes them one (a platform admin, an operator's
 token) holds no grant that a later read could tell from a revoked one, so they cannot make
 a link: an admin through a grant invites the person. The open invitations name each
 maker.

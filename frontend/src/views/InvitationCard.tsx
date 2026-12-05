@@ -46,6 +46,8 @@ export function InvitationCard() {
   const navigate = useStore((s) => s.navigate);
   if (!link) return null;
 
+  // A link to another org is accepted only signed in there: the server refuses it here.
+  const elsewhere = Boolean(identity && identity.org !== link.org);
   const close = () => {
     drop();
     setLink(null);
@@ -56,7 +58,7 @@ export function InvitationCard() {
     try {
       const out = await acceptInvite(link, link.secret);
       close();
-      toast(`You're a ${out.role} on ${out.namespace}`, "ok");
+      toast(`Joined ${out.namespace} as ${out.role}`, "ok");
       invalidateShared("mine:");
       // A collection opens in the Library; a namespace becomes the one in use.
       if (isCollectionName(out.namespace)) navigate("knowledge", { query: { collection: out.namespace } });
@@ -78,15 +80,16 @@ export function InvitationCard() {
     <section aria-label="Invitation" className="mb-4 max-w-2xl space-y-3 rounded-xl border border-border p-4">
       <p className="text-sm">
         You're invited to <code className="code-inline">{link.namespace}</code>
-        {identity && identity.org !== link.org ? ` in ${link.org}` : ""}. Accepting gives the account you're signed in
-        as the role the invitation names.
+        {elsewhere ? ` in ${link.org}. Sign in to ${link.org} to accept it.` : "."}
+        {elsewhere ? "" : " Accepting gives the account you're signed in as the role the invitation names."}
       </p>
       {error && <Alert state="danger" size="small" text={error} />}
       <div className="flex justify-end gap-2">
-        <Button type="secondary" htmlType="button" onClick={close}>
-          {refused ? "Close" : "Not now"}
+        {/* Not now keeps the link in this tab, so the card is back on the next visit. */}
+        <Button type="secondary" htmlType="button" onClick={refused || elsewhere ? close : () => setLink(null)}>
+          {refused || elsewhere ? "Close" : "Not now"}
         </Button>
-        {!refused && (
+        {!refused && !elsewhere && (
           <Button type="primary" htmlType="button" loading={busy} onClick={() => void accept()}>
             Accept invitation
           </Button>

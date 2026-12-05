@@ -403,10 +403,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "default answer to 'what are my workspaces' / 'where can I save "
         "this'. Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
-        "those as fresh invitations."
+        "those as newly shared."
     ),
     "namespace.mark_seen": (
-        "Acknowledge a new-invitation indicator on a namespace. Call "
+        "Record a visit to a namespace, clearing its new mark. Call "
         "after surfacing rows from namespace.list_mine that had "
         "is_new=true, so the badge clears on the next list."
     ),
