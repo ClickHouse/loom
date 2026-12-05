@@ -1415,6 +1415,9 @@ type KnowledgeSearchInput = wire.KnowledgeSearchInput
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput = wire.KnowledgeSearchOutput
 
+// KnowledgeSourceAccessRule is a model used by Loom operations.
+type KnowledgeSourceAccessRule = wire.KnowledgeSourceAccessRule
+
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
 type KnowledgeSourceAddInput = wire.KnowledgeSourceAddInput
 
@@ -2954,6 +2957,21 @@ type SessionBriefStats = wire.SessionBriefStats
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary = wire.SessionBriefSummary
 
+// SkillCheckInput is the request to skill.check.
+type SkillCheckInput = wire.SkillCheckInput
+
+// SkillCheckOutput is the response from skill.check.
+type SkillCheckOutput = wire.SkillCheckOutput
+
+// SkillFile is a model used by Loom operations.
+type SkillFile = wire.SkillFile
+
+// SkillNote is a model used by Loom operations.
+type SkillNote = wire.SkillNote
+
+// SkillOperation is a model used by Loom operations.
+type SkillOperation = wire.SkillOperation
+
 // SnapshotAuditRow is a model used by Loom operations.
 type SnapshotAuditRow = wire.SnapshotAuditRow
 
@@ -3431,6 +3449,7 @@ type Client struct {
 	ProfileSchema    ProfileSchemaService
 	Run              RunService
 	Session          SessionService
+	Skill            SkillService
 	Task             TaskService
 	Tracker          TrackerService
 	UI               UIService
@@ -3480,6 +3499,7 @@ func (c *Client) initServices() {
 	c.ProfileSchema = ProfileSchemaService{client: &c.clientTransport}
 	c.Run = RunService{client: &c.clientTransport}
 	c.Session = SessionService{client: &c.clientTransport}
+	c.Skill = SkillService{client: &c.clientTransport}
 	c.Task = TaskService{client: &c.clientTransport}
 	c.Tracker = TrackerService{client: &c.clientTransport}
 	c.UI = UIService{client: &c.clientTransport}
@@ -3603,6 +3623,9 @@ type RunService struct{ client *clientTransport }
 
 // SessionService provides the operations on Client.Session.
 type SessionService struct{ client *clientTransport }
+
+// SkillService provides the operations on Client.Skill.
+type SkillService struct{ client *clientTransport }
 
 // TaskService provides the operations on Client.Task.
 type TaskService struct{ client *clientTransport }
@@ -8368,6 +8391,17 @@ func (s SessionService) BriefSave(ctx context.Context, opts ...Option[SessionBri
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SessionBriefSaveOutput](s.client, ctx, "session.brief_save", in)
+}
+
+// Check calls skill.check.
+func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillCheckOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
 }
 
 // Accept calls task.accept.

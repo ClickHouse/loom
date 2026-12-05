@@ -379,6 +379,7 @@ OpName = Literal[
     "session.brief_get",
     "session.brief_list",
     "session.brief_save",
+    "skill.check",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -773,6 +774,7 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_get",
     "session.brief_list",
     "session.brief_save",
+    "skill.check",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -4906,6 +4908,18 @@ OPS: dict[str, OpSpec] = {
         800,
         True,
         False,
+    ),
+    "skill.check": OpSpec(
+        "skill.check",
+        "SkillCheckInput",
+        "SkillCheckBody",
+        "SkillCheckOutput",
+        True,
+        "viewer",
+        "experimental",
+        150,
+        False,
+        True,
     ),
     "task.accept": OpSpec(
         "task.accept",
@@ -9060,6 +9074,7 @@ class ContextPackInput(TypedDict, total=False):
                 "namespace_health",
                 "namespace_guide",
                 "mentor",
+                "other_namespaces",
             ]
         ]
     ]
@@ -9104,6 +9119,7 @@ class ContextPackBody(TypedDict, total=False):
                 "namespace_health",
                 "namespace_guide",
                 "mentor",
+                "other_namespaces",
             ]
         ]
     ]
@@ -12350,6 +12366,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     config: NotRequired[dict[str, Any]]
     probe: NotRequired["KnowledgeSourceProbe"]
     dry_run: NotRequired[bool]
+    access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -12369,6 +12386,16 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     sample: NotRequired[list[str]]
     checked: NotRequired[int]
     sampled: NotRequired[bool]
+
+
+class KnowledgeSourceAccessRule(TypedDict, total=False):
+    "Who reads the copies a source stores, as codes each surface words"
+
+    reader_policy: Required[str]
+    reason: NotRequired[str]
+    stores_copy: NotRequired[Optional[bool]]
+    later_matches: NotRequired[Optional[bool]]
+    limits: NotRequired[list[str]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -12400,7 +12427,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceInspectInput(TypedDict, total=False):
-    "One registered document source: its items, its sync state and the"
+    "One document source: its items, sync state, documents and who reads its copies."
 
     org: Required[str]
     namespace: Required[str]
@@ -12408,7 +12435,7 @@ class KnowledgeSourceInspectInput(TypedDict, total=False):
 
 
 class KnowledgeSourceInspectBody(TypedDict, total=False):
-    "One registered document source: its items, its sync state and the"
+    "One document source: its items, sync state, documents and who reads its copies."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12430,6 +12457,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     created_at: NotRequired[str]
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
+    access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -12461,14 +12489,14 @@ class KnowledgeSourceDocument(TypedDict, total=False):
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
-    "The document sources registered on a namespace, with each one's sync"
+    "A namespace's document sources, each with its sync state and who reads its copies."
 
     org: Required[str]
     namespace: Required[str]
 
 
 class KnowledgeSourceListBody(TypedDict, total=False):
-    "The document sources registered on a namespace, with each one's sync"
+    "A namespace's document sources, each with its sync state and who reads its copies."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12495,6 +12523,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     created_by: NotRequired[str]
     created_at: NotRequired[str]
     sync: NotRequired["KnowledgeSourceSync"]
+    access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -20607,6 +20636,57 @@ class SessionBriefStats(TypedDict, total=False):
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
     llm_model: NotRequired[str]
+
+
+class SkillCheckInput(TypedDict, total=False):
+    "Report whether a skill folder passes the package rules (not whether its text is"
+
+    org: Required[str]
+    namespace: Required[str]
+    files: Required[list["SkillFile"]]
+
+
+class SkillFile(TypedDict, total=False):
+    path: Required[str]
+    text: Required[str]
+
+
+class SkillCheckBody(TypedDict, total=False):
+    "Report whether a skill folder passes the package rules (not whether its text is"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    files: Required[list["SkillFile"]]
+
+
+class SkillCheckOutput(TypedDict, total=False):
+    ok: Required[bool]
+    refusals: NotRequired[list["SkillNote"]]
+    findings: NotRequired[list["SkillNote"]]
+    name: NotRequired[str]
+    description: NotRequired[str]
+    content_sha256: NotRequired[str]
+    bytes: NotRequired[int]
+    file_count: NotRequired[int]
+    operations: NotRequired[list["SkillOperation"]]
+
+
+class SkillNote(TypedDict, total=False):
+    code: Required[str]
+    path: NotRequired[str]
+    line: NotRequired[int]
+    message: Required[str]
+
+
+class SkillOperation(TypedDict, total=False):
+    name: Required[str]
+    kind: Required[Literal["op", "tool"]]
+    known: Required[bool]
+    required_role: NotRequired[str]
+    mcp: NotRequired[Literal["", "tool", "loom_op", "none"]]
+    toolsets: NotRequired[list[str]]
+    path: Required[str]
+    line: Required[int]
 
 
 class TaskAcceptInput(TypedDict, total=False):
