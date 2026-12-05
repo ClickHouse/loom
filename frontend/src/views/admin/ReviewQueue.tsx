@@ -846,7 +846,9 @@ const isAgentRule = (r: LearningEntry) => r.source_kind === "assistant_turn";
 const SOURCE_LABEL: Record<string, string> = {
   assistant_turn: "A bot's rule about itself",
   conversation_seeder: "Seen in conversations",
+  knowledge_gap: "Drafted from a knowledge gap",
   memory_supporters: "Backed by several writers",
+  query_history: "Drafted from query history",
 };
 const sourceLabel = (r: LearningEntry) => SOURCE_LABEL[r.source_kind || "memory_supporters"] ?? r.source_kind;
 
