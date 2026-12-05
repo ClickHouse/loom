@@ -1403,8 +1403,8 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
 ) -> None:
     """An admin of namespace X names the key of V's pending proposal with the hash of its
     text. Addressed to X, the key holds nothing and the answer names no row; addressed to
-    V, the gate refuses. V's proposal reads back unchanged, and V's admin then decides
-    it with the same hash."""
+    V, the gate refuses. V's proposal reads back unchanged after each attempt, and V's
+    admin then decides it with the same hash."""
     org = unique_org("leak-decide")
     ns_v, ns_x = f"victim-{uuid.uuid4().hex[:6]}", f"attacker-{uuid.uuid4().hex[:6]}"
     owner = mint_test_token(org=org, namespaces=[ns_v], roles=["admin", "writer"], subject="vic")
@@ -1445,8 +1445,11 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
             {**body, "approved_sha256": {key: sha}},
         )
 
-    before = _pending()
+    # The list reads ClickHouse. Under the Postgres authority a key's first write answers
+    # at its commit, so the proposal is listed once that write is published.
+    before = wait_until(_pending, max_wait=15, description="the proposal to be listed")
     assert before == [(key, memory_id, sha)]
+    unchanged = "the attacker's decision changed the victim's proposal"
     for decision in ("reject", "accept"):
         own = _decide(attacker, ns_x, decision)
         # An acceptance by a service account is refused before any read.
@@ -1465,15 +1468,23 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
                     }
                 ],
             }
+        # Neither attempt writes, so the list is read at once and still holds the row.
+        assert _pending() == before, unchanged
         other = _decide(attacker, ns_v, decision)
         assert other.status_code == 403, other.text[:300]
         assert memory_id not in own.text + other.text
-    assert _pending() == before, "the attacker's decision changed the victim's proposal"
+        assert _pending() == before, unchanged
 
     # Positive control: the same call under the owner's token decides the row.
     decided = _decide(owner, ns_v, "reject")
     assert decided.status_code == 200 and decided.json()["decided"] == 1, decided.text[:300]
     assert decided.json()["results"][0]["memory_id"] == memory_id
+    # The decision is a new version of the row: the list drops it once that is published.
+    wait_until(
+        lambda: _pending() == [],
+        max_wait=15,
+        description="the rejected proposal to leave the list",
+    )
     assert _pending() == []
 
 

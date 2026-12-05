@@ -931,7 +931,7 @@ trace or status filter; never under `as_of`) as that deleted head, with ClickHou
 preview of the text (`lifecycle.recovered_rows`); a row restored, or changed otherwise,
 since ClickHouse's copy joins either listing once ClickHouse holds it. Open against the
 isolation gate: reads of ClickHouse alone, among them `memory.keys`, `memory.statuses`,
-`memory.related`, the graph walk's recent seeds and
+`memory.proposals`, `memory.related`, the graph walk's recent seeds and
 `memory.aggregate`, show a write the authority holds once it is published. A decision
 record's writer counts as live only if the authority holds its
 decision head; whether a live decision is still proposed is read from ClickHouse alone.
