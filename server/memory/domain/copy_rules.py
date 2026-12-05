@@ -37,14 +37,21 @@ class CopyRuleConditions(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # Memories of this type; `profile` and `definition` are refused.
     memory_type: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    # Memories whose key starts with this prefix, at most 256 characters.
     key_prefix: _Text | None = None
+    # Memories carrying every tag listed, at most 50 tags.
     tags_all: list[_Text] = Field(default_factory=list, max_length=50)
+    # Memories carrying at least one tag listed, at most 50 tags.
     tags_any: list[_Text] = Field(default_factory=list, max_length=50)
+    # Pinned memories; true is the only value.
     pinned: Literal[True] | None = None
+    # Verified memories; true is the only value.
     verified: Literal[True] | None = None
+    # Memories updated within this many days, 1 to 3650; it only narrows a rule.
     updated_within_days: int | None = Field(default=None, ge=1, le=3650)
-    # One agent label of the source namespace.
+    # Memories one agent label of the source namespace wrote; it only narrows a rule.
     agent: _Text | None = None
 
     @model_validator(mode="after")

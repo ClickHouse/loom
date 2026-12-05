@@ -45,6 +45,9 @@ class MemoryCopyRuleSetInput(BaseModel):
     # The namespace of the same org to read; the caller must be able to read it, and a
     # saved rule keeps it.
     from_namespace: str = Field(min_length=1)
+    # What the rule selects: every condition given must hold, and one of `memory_type`,
+    # `key_prefix`, `tags_all`, `tags_any`, `pinned` or `verified` is given;
+    # `updated_within_days` and `agent` only narrow it.
     conditions: CopyRuleConditions
     # A rule is saved paused unless this is true.
     enabled: bool = False
@@ -67,6 +70,8 @@ class MemoryCopyRuleListInput(BaseModel):
 
 
 class MemoryCopyRuleListOutput(BaseModel):
+    # The namespace's live rules ordered by `rule_id`, or the one named; empty when the
+    # namespace holds none.
     rules: list[CopyRule] = Field(default_factory=list)
 
 
@@ -75,10 +80,12 @@ class MemoryCopyRuleDeleteInput(BaseModel):
 
     org: str
     namespace: str
+    # The rule to delete; an id the namespace never held answers 404.
     rule_id: str
 
 
 class MemoryCopyRuleDeleteOutput(BaseModel):
+    # The id the call named.
     rule_id: str
     # False when the rule was deleted already.
     deleted: bool

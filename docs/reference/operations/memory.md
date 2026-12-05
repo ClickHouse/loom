@@ -464,11 +464,11 @@ Delete a copy rule.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `rule_id` | `str` | required |  |
+| `rule_id` | `str` | required | The rule to delete; an id the namespace never held answers 404. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rule_id` | `str` |  |
+| `rule_id` | `str` | The id the call named. |
 | `deleted` | `bool` | False when the rule was deleted already. |
 
 ## `memory.copy_rule.list`
@@ -485,7 +485,7 @@ List the namespace's copy rules by id, or the one named.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rules` | `list[CopyRule]` |  |
+| `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
 
 ## `memory.copy_rule.set`
 
@@ -499,7 +499,7 @@ Save a copy rule in the namespace it writes into; a field left out stores its de
 | `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
 | `rule_id` | `str` | required | Lowercase letters, digits, `_` and `-`, at most 64 characters, starting with a letter or a digit. |
 | `from_namespace` | `str` | required | The namespace of the same org to read; the caller must be able to read it, and a saved rule keeps it. |
-| `conditions` | `CopyRuleConditions` | required |  |
+| `conditions` | `CopyRuleConditions` | required | What the rule selects: every condition given must hold, and one of `memory_type`, `key_prefix`, `tags_all`, `tags_any`, `pinned` or `verified` is given; `updated_within_days` and `agent` only narrow it. |
 | `enabled` | `bool` | `False` | A rule is saved paused unless this is true. |
 
 | Output field | Type | Meaning |

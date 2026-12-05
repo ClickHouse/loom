@@ -72,7 +72,8 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; cannot copy from it"
         )
     conditions = canonical(input.conditions)
-    # A save is three reads and one insert; the TTL is margin for a slow insert.
+    # A save is three reads and one insert, four reads for a new rule, which also counts
+    # the namespace's live rules; the TTL is margin for a slow insert.
     async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(_BUSY)
