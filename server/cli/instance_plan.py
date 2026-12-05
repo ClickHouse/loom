@@ -537,11 +537,13 @@ def _plan_subject(o: _Org, subject: str) -> None:
         user = subject.startswith(USER)
         # An id, so two end users never land as one through the rows with no user.
         to_user = rule.target.startswith(USER) and not is_anonymous_user(rule.target[len(USER) :])
-        if user != to_user:
+        if user and not to_user:
             o.problem(
                 f"subjects.{key}: an end user maps to an end user's id (user:<id>, "
                 "not '-' or empty, which name no user)"
             )
+        elif not user and rule.target.startswith(USER):
+            o.problem(f"subjects.{key}: only an end user maps to an end user (user:<id>)")
         elif _collection_only(rule.target):
             o.problem(f"subjects.{key}: {rule.target!r} holds grants on collections only")
         elif not user and rule.target not in o.target.subjects:

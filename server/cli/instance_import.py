@@ -260,8 +260,11 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
         if (into := todo.get((m["org"], m["namespace"]))) is None:
             continue
         try:
-            if (row := _row(run, into, m)) is not None:
-                _built(into, row, run.now)
+            row = _row(run, into, m)
+            if row is not None and (why := await _built(into, row, run.now)):
+                p.problems.append(
+                    f"{into.source_org}/{into.source} memory {m['memory_key']!r}: {why}"
+                )
         except (ModelError, ValidationError) as e:
             err = e.errors()[0] if isinstance(e, ModelError) else None
             why = f"{'.'.join(map(str, err['loc']))}: {err['msg']}" if err else str(e)
@@ -282,27 +285,31 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 )
 
 
-def _built(d: NsDecision, row: Any, now: datetime) -> None:
+async def _built(d: NsDecision, row: Any, now: datetime) -> str | None:
     """Build source row `row` as the apply writes it into `d`'s namespace, raising where the
-    target refuses it."""
+    target refuses it; what a merge would lose of it, as a problem."""
     from server.core.errors import ValidationError
     from server.memory.api.models_bulk import _BulkSetEntry
     from server.memory.app import snapshot_rows as snap
+    from server.memory.app.sensitivity_level import decoded_text, resolve_level
     from server.memory.domain.sensitive_retention import sensitive_retention
     from server.settings import settings
 
     if d.action == "merge":
         if not _live(row, now):
-            return  # left out
+            return None  # left out
         _BulkSetEntry.model_validate(entry := _bulk_entry(row))
-        # memory.bulk_set takes no expiry action: the target sets its sensitivity's.
-        _, theirs, _ = sensitive_retention(
-            sensitivity=row.sensitivity, expires_at=None, on_expire="", now=now, settings=settings
+        # memory.bulk_set takes no expiry action: on a row that expires there it sets the
+        # one the target gives the level it grades, as it grades it.
+        level = await resolve_level(row.sensitivity, await decoded_text(json.dumps(entry["value"])))
+        expires, theirs, _ = sensitive_retention(
+            sensitivity=level, expires_at=row.expires_at, on_expire="", now=now, settings=settings
         )
-        if (row.on_expire or "tombstone") != (theirs or "tombstone"):
-            raise ValidationError(
-                f"a merge expires it by {theirs or 'tombstone'!r}, not its {row.on_expire!r}: "
-                "land its namespace as a created one"
+        if expires is not None and (row.on_expire or "tombstone") != (theirs or "tombstone"):
+            return (
+                f"a merge expires it by {theirs or 'tombstone'!r}, not its own "
+                f"{row.on_expire!r} (memory.bulk_set takes no expiry action): land the "
+                "namespace as a created one, which keeps it"
             )
         # As memory.bulk_set measures it, which refuses the whole call.
         if (
@@ -321,6 +328,7 @@ def _built(d: NsDecision, row: Any, now: datetime) -> None:
             actor="",
         )
     )
+    return None
 
 
 def _reaches(b: Mapping[str, Any], d: NsDecision) -> bool:
@@ -950,43 +958,43 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     two statements of one attribute in a call retires the earlier), no update detection
     on facts the source already distilled, and no reinforcement, which each rerun would
     add again."""
-    from server.memory.api.models_bulk import MAX_BULK_ENTRIES, MemoryBulkSetInput
+    from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
     t = (d.target_org, d.target)
-    # Read again at the write: a key the target's owners wrote since `_kept` read the
-    # namespace stays theirs.
-    held = await _held_keys(run.ch, *t, keys=sorted({m.memory_key for m in memories}))
-    reach = _reach(held) if t in run.reach else set()
-    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for m in memories:  # each live at the run's start (`_kept`)
-        if _holds(held, reach, m):
-            run.count(d, "memories_the_target_holds")
-        else:
-            groups.setdefault((m.agent, m.user_id, m.session_id), []).append(_bulk_entry(m))
-    for (agent, user_id, session_id), entries in groups.items():
+    groups: dict[tuple[str, str, str], list[Any]] = {}
+    for m in memories:  # each live at the run's start (`_kept`); at most _BATCH, one call
+        groups.setdefault((m.agent, m.user_id, m.session_id), []).append(m)
+    for (agent, user_id, session_id), rows in groups.items():
+        # Read again just before the call: a key the target's owners wrote since `_kept`
+        # read the namespace, or since an earlier call, stays theirs.
+        held = await _held_keys(run.ch, *t, keys=sorted({m.memory_key for m in rows}))
+        reach = _reach(held) if t in run.reach else set()
+        entries = [_bulk_entry(m) for m in rows if not _holds(held, reach, m)]
+        if n := len(rows) - len(entries):
+            run.count(d, "memories_the_target_holds", n)
+        if not entries:
+            continue
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
-        for start in range(0, len(entries), MAX_BULK_ENTRIES):
-            chunk = entries[start : start + MAX_BULK_ENTRIES]
-            out = await handle_memory_bulk_set(
-                MemoryBulkSetInput.model_validate(
-                    {
-                        "org": d.target_org,
-                        "namespace": d.target,
-                        "agent": agent,
-                        "user_id": user_id,
-                        "session_id": session_id,
-                        "detect_updates": False,
-                        "entries": chunk,
-                    }
-                ),
-                conflict_check_cap=len(chunk),
-                reinforce=False,
-            )
-            written = sum(1 for w in out.written if w.version)
-            run.count(d, "memories", written)
-            if declined := len(chunk) - written:  # a pinned peer, or a restatement it merged
-                run.count(d, "memories_not_admitted", declined)
+        out = await handle_memory_bulk_set(
+            MemoryBulkSetInput.model_validate(
+                {
+                    "org": d.target_org,
+                    "namespace": d.target,
+                    "agent": agent,
+                    "user_id": user_id,
+                    "session_id": session_id,
+                    "detect_updates": False,
+                    "entries": entries,
+                }
+            ),
+            conflict_check_cap=len(entries),
+            reinforce=False,
+        )
+        written = sum(1 for w in out.written if w.version)
+        run.count(d, "memories", written)
+        if declined := len(entries) - written:  # a pinned peer, or a restatement it merged
+            run.count(d, "memories_not_admitted", declined)
 
 
 async def _documents(run: _Run) -> None:

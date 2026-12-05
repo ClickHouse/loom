@@ -231,6 +231,10 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
     }
     assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
     assert "owned by the import" not in lines["acme/notes"]
+    finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
+    instance._print_plan(bundle, p, {"acme": finished})
+    out = capsys.readouterr().out
+    assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -248,6 +252,9 @@ def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
         rules["subjects"]["acme/user:b"] = nobody
         p = _plan(rows, subjects={"x", "user:a", "user:b"}, rules=rules)
         assert any("an end user maps to an end user" in s for s in p.problems), nobody
+    rules["subjects"] |= {"acme/user:b": "user:d", "acme/x": "user:9"}
+    p = _plan(rows, subjects={"x", "user:a", "user:b"}, rules=rules)
+    assert any("only an end user maps to an end user" in s for s in p.problems), p.problems
 
 
 def test_a_namespace_anyone_could_join_asks_for_approval_in_a_shared_org() -> None:
@@ -546,8 +553,13 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
         # pages of two
         return [h for h in heads if (after is None or h > after) and keys in (None, [h[3]])][:2]
 
+    sent: list[tuple[str, Any]] = []
+
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
-        yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k-ch", "v": "ch.md"}
+        sent.append((sql, params))
+        for key, uri in (("k-ch", "ch.md"), ("k1", "held.md")):
+            if key in params.get("keys", [key]) and uri in params.get("uris", [uri]):
+                yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": key, "v": uri}
 
     async def held_uris(org: str, ns: str, uris: list[str]) -> set[str]:
         return {u for u in uris if u == "held.md"}
@@ -557,8 +569,11 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     monkeypatch.setattr(pg_documents, "held_uris", held_uris)
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     assert {k[3] for k in await imp._held_keys(None, "o", "n")} == {"k-ch", "k0", "k1", "k2"}
-    assert {k[3] for k in await imp._held_keys(None, "o", "n", keys=["k1"])} == {"k-ch", "k1"}
-    assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"ch.md", "held.md"}
+    assert {k[3] for k in await imp._held_keys(None, "o", "n", keys=["k1"])} == {"k1"}
+    assert "memory_key IN {keys:Array(String)}" in sent[-1][0] and sent[-1][1]["keys"] == ["k1"]
+    assert await imp._held_uris(None, "o", "n", ["held.md", "new.md"]) == {"held.md"}
+    assert "source_uri IN {uris:Array(String)}" in sent[-1][0]
+    assert sent[-1][1]["uris"] == ["held.md", "new.md"]
 
 
 async def test_an_original_changed_after_the_dry_run_stops_its_document(
@@ -915,6 +930,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
 
     from server.cli import instance_import as imp
     from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.api.models_bulk import MAX_BULK_ENTRIES
     from server.memory.app import bulk_set
 
     calls: list[tuple[Any, dict[str, Any]]] = []
@@ -931,6 +947,8 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
 
     async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
         asked.append(keys)
+        if calls:  # the owners wrote k-late after the first call
+            return {("b", "-", "s2", "k-late")}
         return {("b", "alice", "s9", "k-undated")}  # written since, in another session
 
     asked: list[Any] = []
@@ -947,19 +965,21 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00"),
         )
     ]
+    rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-late", agent="b", session_id="s2")))
     # k-new live at the run's start; the target uses newest_wins, where a write with no
     # user reaches the key in every session.
     run: Any = SimpleNamespace(
         now=datetime(2026, 1, 1), ch=None, reach={("acme", "team"): set()}, count=count
     )
     await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
-    assert asked == [["k-new", "k-old", "k-undated"]]  # once, just before the write
+    assert imp._BATCH <= MAX_BULK_ENTRIES  # so a group of a batch is one call
+    assert asked == [["k-new", "k-old", "k-undated"], ["k-late"]]  # just before each call
     [(body, kw)] = calls
     assert [e.memory_key for e in body.entries] == ["k-old", "k-new"]
     assert kw == {"conflict_check_cap": 2, "reinforce": False}
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
     assert [e.ttl_seconds for e in body.entries] == [3600, 1]  # from the write
-    assert counts == {"memories": 1, "memories_not_admitted": 1, "memories_the_target_holds": 1}
+    assert counts == {"memories": 1, "memories_not_admitted": 1, "memories_the_target_holds": 2}
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> None:
@@ -977,6 +997,7 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> 
         # memory.bulk_set measures json.dumps of the value, which escapes the é
         sink.write(_head("team", "long", value='"héllo"', char_limit=7))
         sink.write(_head("team", "demoted", on_expire="demote", expires_at="2099-01-01T00:00:00"))
+        sink.write(_head("team", "never", on_expire="demote"))  # never expires: nothing lost
         sink.write(_head("team", "gone", valid_at=late, status="tombstoned"))  # left out
         sink.write(_head("team", "scrubbed", valid_at=late, redacted_at="2025-01-01T00:00:00"))
         sink.write(_head("team", "theirs", valid_at=late, user_id="alice"))  # a dropped user
@@ -1001,7 +1022,7 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(tmp_path: Path) -> 
         "acme/team memory 'long'",
         "acme/team memory 'demoted'",
     ], p.problems
-    assert "a merge expires it by 'tombstone', not its 'demote'" in p.problems[-1]
+    assert "a merge expires it by 'tombstone', not its own 'demote'" in p.problems[-1]
 
 
 def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> None:

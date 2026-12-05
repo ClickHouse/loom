@@ -89,16 +89,17 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
         land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
         account = f" (account, {d.account})" if d.account else ""
         joins = " (self-join needs approval: the target org serves others)" if d.approval else ""
+        done = (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done
         if d.action == "skip":
             rows = ""
-        elif (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done:
+        elif done:
             rows = " (an earlier run finished it: skipped)"
         elif (d.source_org, d.source) not in content:
             rows = " (its row only: a bundle that selects it brings its content)"
         else:
             rows = ""
         owner = owners.get((d.source_org, d.source))
-        if d.action == "create" and not d.account and not subjects.get((d.source_org, owner)):
+        if d.action == "create" and not (d.account or done or subjects.get((d.source_org, owner))):
             rows += " (owned by the import: no owner lands)"
         print(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}{rows}")
     for s in p.subjects:

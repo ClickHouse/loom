@@ -131,15 +131,15 @@ subjects: # "<org>/<subject>": rule
   lands with a one-second expiry), and pins and locks are not carried. A merged row's
   `created_at` is the import's; its validity, expiry, sensitivity and evidence are the
   source's. `memory.bulk_set` sets the expiry action the target gives a row's
-  sensitivity, so the dry run names a merged row whose own action differs: land its
-  namespace as a created one, which keeps it. The reason recorded for an expiry is not
-  carried. A created namespace's rows name their verifier and locker under the mapped
-  subject, and no one where the map drops or never planned it. A document whose
-  `source_uri` the target namespace holds or has held is left as it is, read just before
-  its write, and of two namespaces merged into one, the first in the bundle brings an
-  address both hold. Admission may decline a memory (a pinned peer, or a restatement it
-  folds into a row): the receipt counts it as `memories_not_admitted`. Per-type
-  settings, policies and the guide land with a created namespace only.
+  sensitivity, so the dry run names a merged row that expires there whose own action
+  differs: land its namespace as a created one, which keeps it. The reason recorded for
+  an expiry is not carried. A created namespace's rows name their verifier and locker
+  under the mapped subject, and no one where the map drops or never planned it. A
+  document whose `source_uri` the target namespace holds or has held is left as it is,
+  read just before its write, and of two namespaces merged into one, the first in the
+  bundle brings an address both hold. Admission may decline a memory (a pinned peer, or
+  a restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  Per-type settings, policies and the guide land with a created namespace only.
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
