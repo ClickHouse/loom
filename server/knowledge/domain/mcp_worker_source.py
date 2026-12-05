@@ -17,6 +17,7 @@ from server.knowledge.domain.sources import (
     json_object,
     stored_items,
 )
+from server.settings import settings
 
 WORKER_SOURCE_VERSION = 1
 WORKER_REGISTRATION = "worker_registration"
@@ -144,6 +145,18 @@ def decode_worker_source(
         return config, items
     except (ValueError, TypeError, RecursionError):
         raise WorkerSourceRefused("worker source unavailable") from None
+
+
+def worker_copied(source: KnowledgeSource) -> bool:
+    """Whether the sync keeps the owner's private copy of `source`: an active, unpaused,
+    owner-only `snapshot` or `selected_refresh` registration, while copies are on."""
+    if not settings.knowledge_source_worker_copies_enabled:
+        return False
+    try:
+        config, _ = decode_worker_source(source)
+    except WorkerSourceRefused:
+        return False
+    return config.mode != "live" and not config.paused and config.reader_policy == "owner_only"
 
 
 def encode_worker_source(

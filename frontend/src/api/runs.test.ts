@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listRunsPage, RUN_LIST_MAX_Q } from "./runs";
+import { getRunReliance, listRunsPage, RUN_LIST_MAX_Q } from "./runs";
 
 // run.list takes a search of at most RUN_LIST_MAX_Q characters: a longer one (a pasted
 // goal) is cut to it, so the page shows results rather than a 422.
@@ -42,5 +42,20 @@ describe("listRunsPage", () => {
     expect(await listRunsPage(id, {})).toMatchObject({ total: null, paged: false });
     answer({ runs: [], total: 0 });
     expect(await listRunsPage(id, {})).toMatchObject({ total: 0, paged: true });
+  });
+});
+
+describe("getRunReliance", () => {
+  it("asks for the run in the namespace the page reads", async () => {
+    const answer = { found: true, items: [], truncated: false };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(answer));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await getRunReliance({ org: "dev", namespace: "team" }, "r-1")).toEqual(answer);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/run\.reliance$/);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      org: "dev",
+      namespace: "team",
+      run_id: "r-1",
+    });
   });
 });
