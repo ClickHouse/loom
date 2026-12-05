@@ -1,8 +1,10 @@
 """Operations a collection sets up source workers with: an administrator's profile list
-and approval, a member's link of their own worker account, and a writer's preview and
-registration of a worker source on that account."""
+and approval, a member's list of approved profiles and link of their own worker account,
+and a writer's preview and registration of a worker source on that account."""
 
 from server.knowledge.api.models_worker_setup import (
+    WorkerAccountsInput,
+    WorkerAccountsOutput,
     WorkerApproveInput,
     WorkerApproveOutput,
     WorkerEnrollInput,
@@ -14,6 +16,7 @@ from server.knowledge.api.models_worker_setup import (
     WorkerRegisterInput,
     WorkerRegisterOutput,
 )
+from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
 from server.knowledge.app.mcp_worker_setup_approve import handle_worker_approve
 from server.knowledge.app.mcp_worker_setup_enroll import handle_worker_enroll
 from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
@@ -42,6 +45,21 @@ knowledge_source_worker_approve = Operation(
     idempotent=False,
     required_role=Role.ADMIN,
     audit=True,
+    maturity="experimental",
+)
+
+# A viewer, as for `worker_enroll`: it reads only the collection's active approvals
+# within the provision and the caller's own account rows. Though it writes nothing, it
+# refuses a token whose write scope leaves the namespace out, as the link it serves does:
+# a caller who cannot link an account there has no use for the list.
+knowledge_source_worker_accounts = Operation(
+    name="knowledge.source.worker_accounts",
+    input_model=WorkerAccountsInput,
+    output_model=WorkerAccountsOutput,
+    handler=handle_worker_accounts,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
     maturity="experimental",
 )
 
@@ -94,6 +112,7 @@ knowledge_source_worker_register = Operation(
 OPERATIONS = [
     knowledge_source_worker_profiles,
     knowledge_source_worker_approve,
+    knowledge_source_worker_accounts,
     knowledge_source_worker_enroll,
     knowledge_source_worker_preview,
     knowledge_source_worker_register,
