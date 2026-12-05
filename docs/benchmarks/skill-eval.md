@@ -131,12 +131,15 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish \
 ```
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock with
-fixed replies (`evals/mocks/loom/`), so nothing is written. Graders use only documented
+fixed replies (`evals/mocks/loom/`), so nothing is written. A mocked tool the MCP transport
+lists carries the description and input schema of that listing (`_tools.json` there,
+written by `python scripts/codegen/plugin_eval_tools.py`). Graders use only documented
 grader types:
 
-- `tool_used` with `max: 0` on memory writes whose input has a hash key, a
+- `tool_used` with `min: 0` and `max: 0` on memory writes whose input has a hash key, a
   JSON-string-of-JSON value, a value over about 2 KB, a lease or lock key, or a versioned
-  revision key: the shapes `namespace.audit` grades critical or warning;
+  revision key: the shapes `namespace.audit` grades critical or warning. Both bounds are
+  given because `min` is 1 when a grader gives none;
 - `tool_used: Skill` matching `loom-memory`, the plugin-fired indicator;
 - positive minimums for working memory and per-item claims.
 

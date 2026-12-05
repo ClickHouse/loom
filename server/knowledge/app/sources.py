@@ -56,6 +56,7 @@ from server.core.errors import (
 )
 from server.core.secrets_at_rest import seal, unseal
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
     KnowledgeSourceCheckInput,
@@ -429,6 +430,24 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
 
 
+def _access_rule(src: KnowledgeSource, *, items_shown: bool) -> KnowledgeSourceAccessRule:
+    """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
+    follows from the items, so only a caller shown them (`items_shown`) gets it."""
+    rule = domain.access_rule(
+        src,
+        auth_on=settings.auth_actually_required(),
+        mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
+    )
+    stated = items_shown and rule.reader_policy != domain.POLICY_NOT_STATED
+    return KnowledgeSourceAccessRule(
+        reader_policy=rule.reader_policy,
+        reason=rule.reason,
+        stores_copy=rule.stores_copy,
+        later_matches=domain.takes_later_matches(src.kind, src.items) if stated else None,
+        limits=list(rule.limits),
+    )
+
+
 class _Caller:
     """The caller's canonical (org, subject), read at most once per request, inside private
     work, and only once a connected source needs it."""
@@ -513,6 +532,7 @@ async def handle_knowledge_source_list(
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
                 sync=_sync(s, states.get(s.name)) if details else KnowledgeSourceSync(),
+                access_rule=_access_rule(s, items_shown=details),
             )
         )
     return KnowledgeSourceListOutput(
@@ -555,6 +575,7 @@ async def handle_knowledge_source_inspect(
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
             sync=_sync(src, states.get(src.name)) if details else KnowledgeSourceSync(),
+            access_rule=_access_rule(src, items_shown=details),
         )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(
@@ -646,6 +667,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         config=domain.id_list_config(src) or {},
         probe=probe,
         dry_run=input.dry_run,
+        access_rule=_access_rule(src, items_shown=True),
     )
     if input.dry_run:
         return out
