@@ -781,7 +781,12 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
   turns; and the action and file paths that an observe event or a hint note copies from
   the raw tool calls. The model may have left those out because of the policy, and these
   passes cannot read it. An extraction under a policy can therefore keep fewer facts
-  than the same extraction without one. `session.brief_save` never runs its
+  than the same extraction without one. Two settings get more facts from the same turns,
+  and both follow the policy: `coverage_sweep=true` on the namespace
+  (`namespace.register`) gives the turns and statements the first pass cited nowhere a
+  second reading on every ingest, for one more model call, and a call's own
+  `extraction_instructions` (a prompt suffix of up to 4,096 characters) says what else to
+  keep. `session.brief_save` never runs its
   deterministic builder under a policy
   ([session briefs](../conversations-and-sessions.md#session-briefs)).
   `memory.set_from_messages` answers `under_operator_policy: true` when it ran under one

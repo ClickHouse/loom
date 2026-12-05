@@ -197,9 +197,17 @@ within the revocation cache interval.
 ## Reading several namespaces
 
 A search can read several namespaces at once: `namespace_scope` is `this` (the addressed
-namespace, the default) or `all_mine` (the addressed namespace plus the caller's own).
-The `loom_search` MCP tool and `context.pack` use the same fan-out. `memory.for_file` takes
-no `namespace_scope`: it reads the addressed namespace and the ones the call names. Where
+namespace) or `all_mine` (the addressed namespace plus the caller's own). What a call that
+names no scope reads depends on the reader:
+
+| Reader                         | With no `namespace_scope`                                                                                                                                                                                         |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search`, `memory.ask`  | `this`, or `all_mine` where that is the deployment's default (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`)                                                                                                       |
+| `loom_search` (`search.query`) | `all_mine`; pass `this` to read the addressed namespace alone                                                                                                                                                     |
+| `context.pack`                 | It takes no `namespace_scope`. Its `memories` section follows the deployment's default, so on a stock server it reads the addressed namespace alone; its `knowledge` and `conversations` sections read `all_mine` |
+
+`memory.for_file` takes no `namespace_scope` either: it reads the addressed namespace and
+the ones the call names. Where
 the deployment's default is `all_mine` (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`) and
 the call names its repository with a `repo:` tag, it also serves the rows the caller wrote
 in their other namespaces (under any spelling of their principal; every row for a call
@@ -241,7 +249,9 @@ Then the list is narrowed:
 
 The addressed namespace is always searched, and first: the fan-out only widens a search.
 Memory search then reads in tiers. For a scoped token the other namespaces follow in its
-order, and the search stops at the first with a confident match. For anyone else the
+order, and the search stops at the first namespace, the addressed one included, whose best
+match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40): a namespace later in the
+order is not searched, so a better match there is not returned. For anyone else the
 addressed namespace and the private ones are read first, and the public ones only when
 that first pass comes up short.
 
