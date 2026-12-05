@@ -1,45 +1,151 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listSkills } from "./skills";
+import { deleteSkill, getLatestSkill, heldRevisions, listSkills, saveSkill, type SkillDetail } from "./skills";
 
-// The list read's request: the page draws its rows under the header's namespace, so the
-// read names that namespace alone.
+// The skills client's requests: what the list read asks for, how the latest revision of a
+// namespace's skill is found, and what a save and a delete send.
 
-function stubFetch(status: number, body: string) {
-  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(body, { status }));
+function stubFetch(...bodies: unknown[]) {
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
+  for (const body of bodies) fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 200 }));
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
+
+const sent = (fetchMock: ReturnType<typeof stubFetch>, call = 0) =>
+  JSON.parse(String(fetchMock.mock.calls[call][1]?.body)) as Record<string, unknown>;
+
+function detail(over: Partial<SkillDetail>): SkillDetail {
+  return {
+    found: true,
+    namespace: "team",
+    name: "deploy-notes",
+    kind: "team",
+    description: "",
+    notice: "",
+    content: "",
+    files: [],
+    ...over,
+  };
+}
+
+const act = (name: string, revision: number) => ({
+  act: name,
+  revision,
+  actor: "human:alice",
+  at: "2026-01-02 03:04:05",
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("listSkills", () => {
-  it("reads the namespace shown alone, for the kind and the search asked", async () => {
+  // Fails if the read keeps the op's default state: a skill with nothing published, which
+  // is every new draft, would be missing from the list its author returns to.
+  it("asks for every kind and state of the caller's namespaces by default", async () => {
     const row = { namespace: "", name: "loom", kind: "builtin", description: "What Loom can do for a task." };
-    const fetchMock = stubFetch(200, JSON.stringify({ skills: [row], total: 1, next_cursor: "" }));
-    const found = await listSkills({ org: "acme", namespace: "team" }, { kind: "builtin", query: "loom" });
+    const fetchMock = stubFetch({ skills: [row], total: 1, next_cursor: "" });
+    const found = await listSkills({ org: "acme", namespace: "team" });
     expect(found).toEqual({ skills: [row], total: 1, next_cursor: "" });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toMatch(/\/v1\/skill\.list$/);
-    // "this", not the op's default: a skill of another namespace would be listed under
-    // this one, on a row that opens the not-found state.
-    expect(JSON.parse(String(init?.body))).toMatchObject({
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.list$/);
+    expect(sent(fetchMock)).toMatchObject({
       org: "acme",
       namespace: "team",
-      namespace_scope: "this",
-      kind: "builtin",
-      query: "loom",
+      namespace_scope: "all_mine",
+      kind: "all",
+      state: "all",
+      open_draft_only: false,
+      query: "",
     });
   });
 
-  it("asks for every kind and no search by default", async () => {
-    const fetchMock = stubFetch(200, JSON.stringify({ skills: [], total: 0, next_cursor: "" }));
-    await listSkills({ org: "acme", namespace: "team" });
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+  // Fails if a filter is applied in the browser instead of sent: it would cover the rows of
+  // one page, not what the server holds.
+  it("sends the filters with the read", async () => {
+    const fetchMock = stubFetch({ skills: [], total: 0, next_cursor: "" });
+    await listSkills(
+      { org: "acme", namespace: "team" },
+      { kind: "builtin", query: "loom", scope: "this", state: "unpublished", openDraftOnly: true },
+    );
+    expect(sent(fetchMock)).toMatchObject({
       namespace_scope: "this",
-      kind: "all",
-      query: "",
+      kind: "builtin",
+      state: "unpublished",
+      open_draft_only: true,
+      query: "loom",
     });
+  });
+});
+
+describe("getLatestSkill", () => {
+  // Fails if the read stops at the published revision: an editor would open on text older
+  // than the draft saved over it.
+  it("reads the latest revision when it is not the published one", async () => {
+    const published = detail({
+      revision: 1,
+      content: "one",
+      history: [act("save", 1), act("publish", 1), act("save", 2)],
+    });
+    const draft = detail({ revision: 2, unserved_content: "two", history: published.history });
+    const fetchMock = stubFetch(published, draft);
+    const found = await getLatestSkill({ org: "acme", namespace: "team" }, "deploy-notes", { includeFiles: true });
+    expect(found.revision).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sent(fetchMock, 0)).toMatchObject({
+      org: "acme",
+      namespace: "team",
+      name: "deploy-notes",
+      kind: "team",
+      history: true,
+      include_files: true,
+    });
+    // The first read names no revision: it answers the published one and the history.
+    expect(sent(fetchMock, 0)).not.toHaveProperty("revision");
+    expect(sent(fetchMock, 1)).toMatchObject({ revision: 2, history: true, include_files: true });
+  });
+
+  // Fails if a second read is made for a skill whose published revision is its latest, or
+  // for one that is not there.
+  it("reads once when the first answer is the latest, or finds nothing", async () => {
+    const fetchMock = stubFetch(detail({ revision: 2, content: "two", history: [act("save", 2), act("publish", 2)] }));
+    expect((await getLatestSkill({ org: "acme", namespace: "team" }, "deploy-notes")).revision).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const missing = stubFetch(detail({ found: false, namespace: "", name: "", kind: "" }));
+    expect((await getLatestSkill({ org: "acme", namespace: "team" }, "gone")).found).toBe(false);
+    expect(missing).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if a deleted revision, which leaves its `delete` act and no `save`, is counted.
+  it("counts the revisions that were saved and not deleted", () => {
+    const history = [act("save", 1), act("save", 3), act("delete", 2), act("publish", 1), act("save", 3)];
+    expect(heldRevisions(detail({ history }))).toEqual([1, 3]);
+    expect(heldRevisions(detail({}))).toEqual([]);
+  });
+});
+
+describe("saveSkill and deleteSkill", () => {
+  // Fails if a save from the browser names a source: the browser knows no repository or
+  // commit the files are from.
+  it("saves the files on top of the revision named, with no source", async () => {
+    const fetchMock = stubFetch({ written: true, conflict: false, revision: 3, refusals: [], current: null });
+    const files = [{ path: "SKILL.md", text: "---\nname: deploy-notes\n---\n" }];
+    const saved = await saveSkill({ org: "acme", namespace: "team" }, files, 2);
+    expect(saved.revision).toBe(3);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.save$/);
+    expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", files, expected_revision: 2 });
+    expect(sent(fetchMock)).not.toHaveProperty("source");
+  });
+
+  // Fails if the whole skill's delete leaves the revision out: the op reads a missing
+  // number as 0 today, and the request says which delete it is.
+  it("deletes a revision, or with 0 the whole skill", async () => {
+    const fetchMock = stubFetch({ deleted_revisions: 1, archived: false, text_removed: false });
+    const answer = await deleteSkill({ org: "acme", namespace: "team" }, "deploy-notes", 2);
+    expect(answer.text_removed).toBe(false);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.delete$/);
+    expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", name: "deploy-notes", revision: 2 });
+    await deleteSkill({ org: "acme", namespace: "team" }, "deploy-notes", 0);
+    expect(sent(fetchMock, 1)).toMatchObject({ name: "deploy-notes", revision: 0 });
   });
 });
