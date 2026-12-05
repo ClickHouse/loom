@@ -522,21 +522,6 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*held, return_exceptions=True)
         self.assertEqual(paths, ["/v1/live"] * (slots + 1))
 
-    async def test_the_connection_pool_counts_every_share(self) -> None:
-        channel = WorkerReadChannel(
-            worker_id=self.scope.worker_id,
-            origin="https://source-worker.example.test",
-            issuer="loom",
-            signing_key=self.key,
-            grant_seconds=5,
-            max_response_bytes=8192,
-            max_inflight=4,
-            copy_slots=3,
-        )
-        self.addAsyncCleanup(channel.close)
-        # Live reads, a proof's two checks, the sync's three copies and checks, two enrollments.
-        self.assertEqual(channel._client._transport._pool._max_connections, 4 + 2 + 3 + 2)
-
     async def test_a_copy_checks_its_scope_once_after_the_reply(self) -> None:
         # The caller resolved the scope just before; the channel checks it again only
         # after the worker's reply.

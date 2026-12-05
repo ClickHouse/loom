@@ -410,18 +410,19 @@ as it does one request at a time). That share guards only Loom's own channel slo
 the worker, a copy, a check and a live read take the same `read_limits.concurrent` and
 `concurrent_per_org` slots. Raising the setting is the operator's step, sized so that
 each worker's `concurrent_per_org` is at least the setting plus room for the org's live
-reads and setup proofs; below that, live reads answer `overloaded`, and a turn whose own
-request answers `overloaded` ends. Every other copy whose access was last confirmed more
-than half of `knowledge_source_acl_stale_seconds` ago is checked with
-`/v1/check-access`, which returns the digest only. Resources without a copy go first,
-then the stored copies by oldest confirmation, in that order of starting. Copies count
-against the pass's mirror document bound, each taking its place before it is sent and
-giving it back when no document arrives, so the copies in flight never spend more than
-the bound has left; checks count against its time alone, so a worker source's turn still
-starts once other mirrored sources have used up the bound, and only its due copies wait
-for a pass with room. A copy's address is fixed by its source ID and its resource, and a
-registration's selection never changes, so every stored copy belongs to a selected
-resource.
+reads and setup proofs, and twice the setting where a manual `loom knowledge sync` runs
+beside the background pass (or a lease handover overlaps two passes); below that, live
+reads answer `overloaded`, and a turn whose own request answers `overloaded` ends. Every
+other copy whose access was last confirmed more than half of
+`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which
+returns the digest only. Resources without a copy go first, then the stored copies by
+oldest confirmation, in that order of starting. Copies count against the pass's mirror
+document bound, each taking its place before it is sent and giving it back when no
+document arrives, so the copies in flight never spend more than the bound has left;
+checks count against its time alone, so a worker source's turn still starts once other
+mirrored sources have used up the bound, and only its due copies wait for a pass with
+room. A copy's address is fixed by its source ID and its resource, and a registration's
+selection never changes, so every stored copy belongs to a selected resource.
 
 Capacity: a process sends up to `knowledge_source_worker_copy_concurrency` copies and
 checks at once, within the mirrored phase of each `knowledge_source_sync` pass, which

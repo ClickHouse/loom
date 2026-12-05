@@ -581,7 +581,6 @@ async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
     visits = _Visits(settings.knowledge_source_worker_copy_concurrency)
     try:
         await _start_due(work, due, now, visits)
-        await visits.settle(0)
     except asyncio.CancelledError:
         await visits.cancel()
         raise
