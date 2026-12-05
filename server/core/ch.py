@@ -1401,6 +1401,7 @@ class CHClient:
         try:
             return await self._attempts(op_name, fn, cls=cls)
         except Exception as e:
+            _raise_if_caller_cap(e)
             if is_shared_memory_limit(e):
                 raise _short_of_memory(op_name, e) from e
             raise
@@ -1429,7 +1430,6 @@ class CHClient:
                         "then restart it with `loom up`.",
                         operation=op_name,
                     ) from retry_error
-            _raise_if_caller_cap(e)
             if not is_replica_bound_error(e):
                 raise
             last: BaseException = e

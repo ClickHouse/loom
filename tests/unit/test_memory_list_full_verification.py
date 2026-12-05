@@ -154,11 +154,16 @@ async def test_full_value_lookup_scopes_and_bounds_exact_page_versions():
 
 
 @pytest.mark.parametrize("sort", ["recency", "score"])
-async def test_list_budget_error_http_and_mcp_suggest_smaller_limit(monkeypatch, sort):
+@pytest.mark.parametrize("first", ["initial", "network", "replica"])
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+async def test_list_budget_error_http_and_mcp_suggest_smaller_limit(
+    monkeypatch, sort, first, transport
+):
     import httpx
+    from clickhouse_connect.driver.exceptions import DatabaseError
     from fastapi import FastAPI
 
-    from server.core.ch import _raise_if_caller_cap
+    from server.core.ch import CHClient
     from server.core.errors import register_exception_handler
     from server.settings import settings
     from server.transport import http, mcp, mcp_call, post_rows
@@ -174,10 +179,19 @@ async def test_list_budget_error_http_and_mcp_suggest_smaller_limit(monkeypatch,
         async def query_all(self, sql, params=None):
             if "value_preview AS value" in sql:
                 return [row.model_dump()]
-            _raise_if_caller_cap(
-                RuntimeError("Code: 396. DB::Exception: Limit for result exceeded")
-            )
-            pytest.fail("result byte cap must throw")
+            failures = []
+            if first == "network":
+                failures.append(ConnectionResetError("peer reset"))
+            elif first == "replica":
+                failures.append(DatabaseError("Code: 10. Replica schema is behind"))
+            failures.append(DatabaseError("Code: 396. DB::Exception: Limit for result exceeded"))
+            driver = CHClient()
+            driver._bounded = AsyncMock(side_effect=failures)
+            driver._reconnect = AsyncMock()
+            try:
+                return await driver._retry_ladder("query_all", lambda: None, cls="read")
+            finally:
+                assert driver._reconnect.await_count == (first != "initial")
 
     monkeypatch.setattr(query, "get_client", lambda: CH())
     monkeypatch.setattr(memory_repo, "namespace_version", AsyncMock(return_value=1))
@@ -205,21 +219,23 @@ async def test_list_budget_error_http_and_mcp_suggest_smaller_limit(monkeypatch,
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        response = await client.post("/v1/memory.list", json=args)
-        assert response.status_code == 422, response.text
-        detail = response.json()["detail"]
+        if transport == "http":
+            response = await client.post("/v1/memory.list", json=args)
+            assert response.status_code == 422, response.text
+            detail = response.json()["detail"]
+        else:
+            response = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "loom_memory_list", "arguments": args},
+                },
+            )
+            assert "result" in response.json(), response.text
+            result = response.json()["result"]
+            assert result["isError"], result
+            detail = result["structuredContent"]
         assert detail["code"] == "VALIDATION_FAILED"
         assert "smaller memory.list limit" in detail["message"]
-        response = await client.post(
-            "/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": "loom_memory_list", "arguments": args},
-            },
-        )
-        result = response.json()["result"]
-        assert result["isError"], result
-        assert result["structuredContent"]["code"] == "VALIDATION_FAILED"
-        assert "smaller memory.list limit" in result["structuredContent"]["message"]
