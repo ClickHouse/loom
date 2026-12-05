@@ -154,6 +154,10 @@ OPENAI_CACHE_READ_MULT = 0.5
 CACHE_READ_PER_1K_OVERRIDE: dict[str, float] = {
     "claude-fable-5-1": 0.00025,
     "claude-mythos-5-1": 0.00025,
+    # Opus 5.5 and Sonnet 5.5 read at 0.05x of the input rate: $0.20 and
+    # $0.10 per M.
+    "claude-opus-5-5": 0.0002,
+    "claude-sonnet-5-5": 0.0001,
     # OpenAI's 0.5x cached-input rate holds for gpt-4o(-mini) only: the 4.1
     # family reads cached tokens at 0.25x and the 5.x family at 0.1x of the
     # input rate (list page) — flat per-1k figures here.
@@ -163,9 +167,12 @@ CACHE_READ_PER_1K_OVERRIDE: dict[str, float] = {
     "gpt-5.4": 0.00025,
     "gpt-5.5": 0.0005,
     "gpt-5.4-mini": 0.000075,
-    # GPT-6: 6.1 sol reads cached input at $0.10 per M, 6 sol at $0.20.
+    # GPT-6: 6.1 sol reads cached input at $0.10 per M, 6 sol at $0.20,
+    # 6 luna at $0.01, 6 astra at $1.00.
     "gpt-6.1-sol": 0.0001,
     "gpt-6-sol": 0.0002,
+    "gpt-6-luna": 0.00001,
+    "gpt-6-astra": 0.001,
 }
 _OPENAI_PREFIXES = ("gpt-", "o1", "o3", "o4", "chatgpt-", "text-embedding")
 
