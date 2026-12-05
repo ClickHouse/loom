@@ -56,8 +56,9 @@
 // (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `gateMode`); the
 // launcher reads the planes and switches of the scripts the host waits for
 // (WAITED) only to leave one unloaded. What the launcher does itself is the
-// ledger's, keeping the run's begin, and memory's, reading the test report
-// at SessionEnd for the cost of a run that outlived its command.
+// ledger's, keeping the run's begin, and memory's: reading the test report
+// at SessionEnd for the cost of a run that outlived its command, and noting
+// the time of a shell call the test report is not read for.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -118,6 +119,23 @@ const TEST_REPORT = {
     startsRunner(commandText(payload.tool_input)) ||
     showsRefusal(visibleOutput(payload), reportPath(payload.session_id)),
 };
+
+/** Note the time a shell call of `payload` returned for which the test
+ *  report's script is not loaded, where that script would note what a run
+ *  cost (its tool, its planes and switches, and memory's). The script counts
+ *  a report for a command only when the report's run began after the
+ *  session's last shell call returned (lib/test-cost.mjs), and a command that
+ *  names no test runner may start pytest too: a recipe, a script. */
+async function noteShellCall(payload) {
+  const { tools, planes, on } = TEST_REPORT;
+  if (!matchesTool(tools, payload.tool_name || "") || !planes.every((plane) => planeEnabled(plane)) || !on()) return;
+  if (!planeEnabled("memory") || !envSwitch("LOOM_SESSION_MEMORY", true)) return;
+  try {
+    (await import("../lib/test-cost.mjs")).noteCall(payload.session_id);
+  } catch {
+    /* not noted: the hook still records and answers */
+  }
+}
 
 /** The scripts whose answer the host waits for, in the order their answers
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
@@ -259,6 +277,7 @@ async function hook(script, event, client) {
     if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   }
+  if (WAITED[event]?.includes(TEST_REPORT) && !rows.includes(TEST_REPORT)) await noteShellCall(payload);
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));

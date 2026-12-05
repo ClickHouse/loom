@@ -16,7 +16,16 @@ import { removeSandbox } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
-import { claim, costKey, noteCommand, parseClaim, renderCost, revised, settleRun } from "../lib/test-cost.mjs";
+import {
+  claim,
+  costKey,
+  noteCall,
+  noteCommand,
+  parseClaim,
+  renderCost,
+  revised,
+  settleRun,
+} from "../lib/test-cost.mjs";
 import { fileRun } from "../lib/test-gate.mjs";
 import { newReport, reportPath, runCost } from "../lib/test-report.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
@@ -258,11 +267,16 @@ test("a run that follows commands which name no test runner is a file run", () =
   // that, 80,000 blank lines cost seconds of CPU. Each filler stands after a
   // command that is no set-up, so the text is read as commands that start no
   // run: back from the run over the separators and the comments, and forward
-  // for a `set`.
+  // for a `set`. It stands straight before the run, and before a command
+  // between the two, which a search from each of its characters would reach.
   const before = process.cpuUsage();
   assert.deepEqual(fileRun(`${"x = 1\n".repeat(20000)}pytest ${FILE}`), whole);
-  for (const filler of ["\n", " \n", " ", "; ", "set ", "# \n", "#"])
-    assert.deepEqual(fileRun(`git status\n${filler.repeat(80000)}\npytest ${FILE}`), whole, JSON.stringify(filler));
+  for (const filler of ["\n", " \n", " ", "; ", "set ", "# \n", "#"]) {
+    for (const last of ["", "git diff --stat\n"]) {
+      const command = `git status\n${filler.repeat(80000)}\n${last}pytest ${FILE}`;
+      assert.deepEqual(fileRun(command), whole, JSON.stringify([filler, last]));
+    }
+  }
   assert.equal(fileRun(`git status\n${"& ".repeat(80000)}\npytest ${FILE}`), null);
   // And from the command's start, for the folder of a `cd`.
   for (const filler of ["\n", " \n", "cd a\n"]) fileRun(`${filler.repeat(80000)}pytest ${FILE}`);
@@ -541,12 +555,12 @@ function inTmp(t, fn) {
   fs.writeFileSync(path.join(cwd, FILE), "");
   return withTmpdir(tmp, () => fn(cwd, path.join(cwd, FILE)));
 }
-/** A session's cost state as `file` holds it, but for the time of its last
- *  read; a pending run has the time its command returned, and `dropped` is
- *  true for a time that is not after now. */
+/** A session's cost state as `file` holds it, but for the time its last
+ *  shell call returned; a pending run has the time its command returned, and
+ *  `dropped` is true for a time that is not after now. */
 function noted(file) {
   const state = readJsonFile(file, null);
-  if (state) delete state.read;
+  if (state) delete state.returned;
   if (state?.dropped) state.dropped = state.dropped <= Date.now();
   if (!state?.pending) return state;
   const { at, ...pending } = state.pending;
@@ -554,25 +568,24 @@ function noted(file) {
   return { ...state, pending };
 }
 const runs = () => noted(sessionStatePath("test-cost", SESSION));
-/** Move the times the session's cost state holds `ms` back: its commands
- *  returned, and its hooks read the report, that long ago. */
+/** Move the times the session's cost state holds `ms` back: its commands returned that long ago. */
 function aged(ms) {
   const file = sessionStatePath("test-cost", SESSION);
   const state = readJsonFile(file, null);
   if (state.pending) state.pending.at -= ms;
   if (state.dropped) state.dropped -= ms;
-  if (state.read) state.read -= ms;
+  if (state.returned) state.returned -= ms;
   writeJsonFile(file, state);
 }
-/** Take the session's last read of the report a day back, in the cost state
- *  at `file`: the run of whatever report the next hook reads began since. */
+/** Take the return of the session's last shell call a day back, in the cost
+ *  state at `file`: the run of whatever report the next hook reads began since. */
 function rested(file = sessionStatePath("test-cost", SESSION)) {
   const state = readJsonFile(file, null);
-  if (!state?.read) return;
-  state.read -= 24 * 60 * 60 * 1000;
+  if (!state?.returned) return;
+  state.returned -= 24 * 60 * 60 * 1000;
   writeJsonFile(file, state);
 }
-/** Note a command of SESSION whose hook comes a day after the session's last one. */
+/** Note a command of SESSION that comes a day after the session's last shell call. */
 function noteNext(args) {
   rested();
   noteCommand(SESSION, args);
@@ -686,7 +699,7 @@ test("a report whose first case names a data file is the run's when the case's c
   skip: WINDOWS,
 }, (t) => {
   inTmp(t, (cwd, file) => {
-    // The report of a run of 140 s that began after the session's last read.
+    // The report of a run of 140 s that began after the session's last shell call.
     const note = (classname, source = "tests/data/parse.test") => {
       const xml = report({ tests: 8000, time: "140.2", file: source, classname });
       noteCommand(SESSION, { command: WHOLE_COMMAND, output: WHOLE_OUTPUT, report: read(xml, 141000), cwd });
@@ -734,7 +747,7 @@ test("a run after other commands in its shell call is counted with its own repor
     const edited = `sed -i 's/a/b/' src/parser.py; git diff --stat; python -m pytest -q -n4 ${FILE} 2>&1 | tail -5`;
     note(edited, WHOLE_OUTPUT, WHOLE);
     assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
-    // The next one's run began 150 s ago, after the read of 200 s ago.
+    // The next one's run began 150 s ago, after the call that returned 200 s ago.
     aged(200000);
     note(edited, "8000 passed in 150.00s", report({ tests: 8000, time: "150.0" }));
     assert.deepEqual(runs().files[file].whole, { tests: 8000, seconds: 150 });
@@ -744,7 +757,9 @@ test("a run after other commands in its shell call is counted with its own repor
   });
 });
 
-test("a report of a run that began before the session's last read is not the command's", { skip: WINDOWS }, (t) => {
+test("a report of a run that began before the session's last shell call returned is not the command's", {
+  skip: WINDOWS,
+}, (t) => {
   inTmp(t, (cwd, file) => {
     const note = (command, output, xml, after) =>
       noteCommand(SESSION, { command, output, report: read(xml, after), cwd });
@@ -771,16 +786,33 @@ test("a report of a run that began before the session's last read is not the com
     assert.deepEqual(runs(), { files: { [file]: { filtered: [[404, 150]] } } });
     fs.rmSync(sessionStatePath("test-cost", SESSION), { force: true });
 
-    // The same holds of a command that is the run alone: a hook read the
-    // report 100 s ago, and the run that wrote this one began 160 s ago.
+    // The same holds of a command that is the run alone: the call before it
+    // returned 100 s ago, and the run that wrote this report began 160 s ago.
     note(WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE);
     aged(100000);
     note(WHOLE_COMMAND, "8000 passed in 160.00s", report({ tests: 8000, time: "160.0" }));
     assert.deepEqual(stored(), { [file]: { whole: { tests: 8000, seconds: 140 } } });
-    // A run that began since that read is the command's.
+    // A run that began since that call is the command's.
     aged(200000);
     note(WHOLE_COMMAND, "8000 passed in 160.00s", report({ tests: 8000, time: "160.0" }));
     assert.deepEqual(stored(), { [file]: { whole: { tests: 8000, seconds: 160 } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // A call the report is not read for is noted in a session that has the
+    // report, and its time is the last call's: a suite a recipe ran left its
+    // report 100 s ago, when that call returned.
+    noteCall(SESSION);
+    assert.equal(runs(), null);
+    writeJsonFile(sessionStatePath("test-report", SESSION), { mtimeMs: 1, size: 0 });
+    noteCall(SESSION);
+    assert.deepEqual(runs(), {});
+    aged(100000);
+    note(again, "9000 passed in 300.12s", report({ tests: 9000, time: "300.1" }), -100100);
+    assert.deepEqual(runs(), {});
+    // The state it holds stays.
+    note(WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, 141000);
+    noteCall(SESSION);
+    assert.deepEqual(stored(), { [file]: { whole: { tests: 8000, seconds: 140 } } });
   });
 });
 
@@ -802,7 +834,7 @@ test("a command that is no file run, or names a file that is not there, notes no
     note(`cd elsewhere && pytest ${FILE.replace("big", "gone")} -q`, WHOLE_OUTPUT);
     // A run in a folder whose name the command quotes is not the session folder's file of that path.
     note(`cd "/elsewhere/My Projects/app" && pytest ${FILE} -q`, WHOLE_OUTPUT);
-    // The state holds the time of the hook's read, and nothing else.
+    // The state holds the time the call returned, and nothing else.
     assert.deepEqual(runs(), {});
   });
 });
@@ -1373,7 +1405,7 @@ test("nothing is stored for a whole run under 60 s or of one case, a command of 
     assert.equal(server.sent("memory.get").length, at + 1, command);
     await afterCommand(box, command, output, xml, extra);
     const files = seen?.whole ? { [box.file]: seen } : {};
-    // `false`: the state holds the time of the hook's read, and no run.
+    // `false`: the state holds the time the call returned, and no run.
     assert.deepEqual(noted(box.runs), seen === false ? {} : seen && { files }, command);
     assert.equal(readJsonFile(box.row, {}).row, null, command);
     await endSession(box, extra);

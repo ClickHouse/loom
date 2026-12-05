@@ -1351,31 +1351,40 @@ const onlySetsUp = (head) =>
 // can pass for the run: a command that starts pytest itself prints a last
 // line and writes the result file, and both are read as the run's where the
 // run outlives its call. So the text before the run names no test runner
-// (`startsRunner`: `make test`, `tox`, a `run_tests` script), no pytest
-// (`pytest.main` in an inline script) and no `||`, and the run does not wait
-// on what those commands returned: `;` or a line's end stands before its
-// simple command, not `&&`, `&` or a pipe, and the text names nothing that
-// ends the shell where a command fails: `exit`, `errexit`, or a `set` with
-// `-e` in any of its flag words (`set -u -e`), read within 64 characters of
-// the `set` so that a long line costs time in proportion to its length. Nor
-// does `tail`, the run and what follows it, close a parenthesis or a quote it
-// did not open: the run is then in a group that may wait on an earlier
-// command (`edit && (git diff; pytest <file>)`), or is the text of a quoted
-// argument (`git commit -m "fix; pytest <file>"`). The text before the run is
-// not read for either, since an inline script holds quotes and parentheses
-// of its own. A script that starts pytest under another name is not told
-// apart, nor is a shell that ends another way (`exec`). The text is read
-// once from the run backwards, so a long one (an inline script of blank
-// lines) costs time in proportion to its length.
+// (`startsRunner`: `make test`, `tox`, a `run_tests` script) and no pytest
+// (`pytest.main` in an inline script), and the run does not wait on what
+// those commands returned: `;` or a line's end stands before its simple
+// command, and the command before that ends in no `&&`, `||`, `&` or pipe,
+// on the run's line or at the end of an earlier one. A comment between the
+// two is read past, as the shell reads past it: a line that is one, and one
+// after the operator (`edit &&  # then`). A list that ended before the run
+// decides nothing, whatever joins it (`git stash pop || true; pytest
+// <file>`). The text names nothing that ends the shell where a command
+// fails: `exit`, `errexit`, or a `set` with `-e` in any of its flag words
+// (`set -u -e`), read within 64 characters of the `set` so that a long line
+// costs time in proportion to its length. Nor does `tail`, the run and what
+// follows it, close a parenthesis or a quote it did not open: the run is
+// then in a group that may wait on an earlier command (`edit && (git diff;
+// pytest <file>)`), or is the text of a quoted argument (`git commit -m
+// "fix; pytest <file>"`). The text before the run is not read for either,
+// since an inline script holds quotes and parentheses of its own. A script
+// that starts pytest under another name is not told apart, nor is a shell
+// that ends another way (`exec`). The text is read once from the run
+// backwards, so a long one (an inline script of blank lines) costs time in
+// proportion to its length.
 const ENDS_SHELL = /\bset[ \t](?:[^;&|\n]{0,64}?[ \t])?-\w*e|errexit|\bexit\b/;
 const startsNoRun = (head, tail) => {
-  // What ends the command before the run's, and what stands before that.
-  let end = head.length - head.split(/[;&|(\n]/).pop().length;
-  if (!/[;\n]/.test(head[end - 1] || "")) return false;
-  while (end > 0 && /[;\s]/.test(head[end - 1])) end -= 1;
+  // Where the run's simple command starts, and the last line before it that
+  // is no comment, up to the end of its last command.
+  const start = head.length - head.split(/[;&|(\n]/).pop().length;
+  if (!/[;\n]/.test(head[start - 1] || "")) return false;
+  const before = head.slice(0, start).replace(/^[ \t]*#[^\n]*$/gm, "");
+  let end = before.length;
+  while (end > 0 && /[;\s]/.test(before[end - 1])) end -= 1;
+  const line = before.slice(before.lastIndexOf("\n", end - 1) + 1, end);
   return (
-    !/[&|]/.test(head[end - 1] || "") &&
-    !/\|\||py\.?test/.test(head) &&
+    !/[&|][ \t]*(?:#[^\n]*)?$/.test(line) &&
+    !/py\.?test/.test(head) &&
     !ENDS_SHELL.test(head) &&
     !startsRunner(head) &&
     !closesParen(tail) &&

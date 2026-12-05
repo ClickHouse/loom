@@ -1773,11 +1773,14 @@ session's private state, by the file:
   then that command's. What may stand before the run is `cd`, `export`, `source` and `.`,
   or the commands of a session that edits and then checks in one shell call, such as
   `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`: they name
-  no test runner, no `pytest`, no `||` and nothing that ends the shell where a command
-  fails (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and
-  `set -u -e`), and `;` or a line's end stands before the run's own command, not `&&`,
-  `&`, a pipe or a parenthesis. The run and what follows it close
-  no parenthesis and no quote opened before them: a run in a group that waits on an
+  no test runner, no `pytest` and nothing that ends the shell where a command fails
+  (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and `set -u -e`),
+  and `;` or a line's end stands before the run's own command, not `&&`, `||`, `&`, a
+  pipe or a parenthesis. A line's end after `&&`, `||`, `&` or a pipe joins the run to
+  that command too, with or without a comment between them (`git diff --stat &&` on the
+  line above the run). A list that ended before the run decides nothing:
+  `git stash pop || true; pytest tests/test_big.py` counts. The run and what follows it
+  close no parenthesis and no quote opened before them: a run in a group that waits on an
   earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
   the text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`) count
   as neither.
@@ -1785,14 +1788,17 @@ session's private state, by the file:
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the
 seconds within a second, or a twentieth of them), the file's first case is in the test
-file the command names, and the run that wrote the file began after a hook last read it.
+file the command names, and the run that wrote the file began after the session's
+previous shell call returned.
 The seconds alone do not tell two short runs apart: a run that wrote no file, such as
 one that sets its own `PYTEST_ADDOPTS`, is read with the file an earlier run left. Nor
 does the summary line where a command before the run printed it:
 `tail -5 out.txt; pytest tests/test_big.py` shows the summary of the run that wrote
 `out.txt`, and where its own run outlives the call, the result file read with it is that
-earlier run's. That run began before the hook's last read, and the command's own run
-after it.
+earlier run's. That run began before the previous shell call returned, and the
+command's own run after it. The time is noted after every shell call of a session that
+has the test report, one that names no test runner too: a recipe or a script may start
+pytest.
 
 A case that a data-driven suite reads from a data file names that file in the result
 file, not the test file that collected it. Such a case is in the command's test file
@@ -1889,7 +1895,7 @@ What it does not do:
   session's start removes the state files untouched for a day. The row is written when a
   bug report reads it and not again: once it is removed, the session stores nothing
   unless a later bug report reads the row again. What the session noted of its runs goes
-  a day after its last shell command that names a test runner. A session that runs no
+  a day after its last shell command. A session that runs no
   pytest for a day has no test report after that: its bug reports read no row and print
   no line, and its runs are not noted;
 - a run that outlives its shell call is noted when it began before that call returned: a
