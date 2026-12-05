@@ -3,8 +3,9 @@ import { OP_MIN_ROLE, RANK, type MinRole, type NamespaceOp } from "./canCall";
 import { hasAdminClaim } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
-// Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: only in-page
-// controls and the assistant's cards read it.
+// Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
+// the assistant's cards and the namespace picker's lazy panel read it, so it stays out of
+// the boot chunk.
 
 export const ROLE_LOADING = "Your role on this namespace is still loading.";
 
@@ -120,6 +121,15 @@ export function roleGap(
   if (starOnly(whoami, namespace) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace)))
     return serverDecides(name);
   return null;
+}
+
+/** Why the caller may not manage `name` once its grants are read and show it no admin: the
+ *  server decides for a scoped token with no direct grant row there (`direct`), else the role
+ *  managing takes. The members dialog, the namespace picker's Invite, the settings dialog and a
+ *  repository's Access tab say it. */
+export function manageLine(whoami: WhoAmI | null, direct: boolean, isCode: boolean, name: string): string {
+  if (scopedUnseen(whoami, direct)) return serverDecides(name);
+  return isCode ? needsMaintainer(name) : needsRole("admin", name);
 }
 
 /** `needsRole("admin")` for a repository, by its name: its admins are its maintainers, and a

@@ -98,17 +98,26 @@ def _seed_worker_row(fake: Any, legacy_only: bool) -> tuple[Any, Any]:
     return native_key, worker_key
 
 
+def _record_queue(fake: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`_queue_retirement` as a recorder that sees the row still active and queues it."""
+    queued: list[str] = []
+
+    async def enqueue(src: Any) -> bool:
+        assert fake.rows[(src.org, src.namespace, src.name)].active
+        queued.append(src.source_id)
+        return True
+
+    monkeypatch.setattr(sources, "_queue_retirement", enqueue)
+    return queued
+
+
 @pytest.mark.parametrize("legacy_only", [False, True])
 def test_namespace_retirement_retires_a_worker_row_in_place(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool
 ) -> None:
     native_key, worker_key = _seed_worker_row(fake, legacy_only)
     before = fake.rows.copy()
-
-    async def forbidden(*args: Any, **kwargs: Any) -> bool:
-        raise AssertionError("native retirement cannot queue worker cleanup")
-
-    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    queued = _record_queue(fake, monkeypatch)
     push_retired: list[str] = []
 
     async def retire_push(src: Any) -> None:
@@ -125,6 +134,8 @@ def test_namespace_retirement_retires_a_worker_row_in_place(
     assert not worker.credential_enc and not worker.secret_enc
     assert before[worker_key].credential_enc
     assert worker.worker_history == before[worker_key].worker_history
+    # Its copies in the mirror are queued for retirement; the namespace source has none.
+    assert queued == [worker.source_id] and worker.pending_delete
 
 
 def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
@@ -137,11 +148,7 @@ def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
         approval_enc="sealed-approval",
         registrant_subject="admin",
     )
-
-    async def forbidden(*args: Any, **kwargs: Any) -> bool:
-        raise AssertionError("native retirement cannot queue worker cleanup")
-
-    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    _record_queue(fake, monkeypatch)
     asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
     worker = fake.rows[worker_key]
     assert not worker.active and not worker.approval_enc and not worker.registrant_subject
@@ -163,7 +170,7 @@ def _remove_worker(
         return admin or wanted == Role.WRITER
 
     async def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("a worker source queues no cleanup and counts no documents")
+        raise AssertionError("a worker source counts no documents")
 
     caller_auth = object()
     monkeypatch.setattr(sources.authz, "row_in_scope", role)
@@ -171,7 +178,6 @@ def _remove_worker(
     monkeypatch.setattr(connected_sources, "current_auth", lambda: caller_auth)
     monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(connected_accounts, "own_subject", AsyncMock(return_value=(ORG, caller)))
-    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
     monkeypatch.setattr(store, "count_documents", forbidden)
     return worker_key, before
 
@@ -182,6 +188,7 @@ def test_remove_retires_a_worker_row_in_place(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, admin: bool, caller: str
 ) -> None:
     worker_key, before = _remove_worker(fake, monkeypatch, legacy_only, admin=admin, caller=caller)
+    queued = _record_queue(fake, monkeypatch)
     name = worker_key[2]
     out = asyncio.run(
         sources.handle_knowledge_source_remove(
@@ -190,22 +197,26 @@ def test_remove_retires_a_worker_row_in_place(
             )
         )
     )
+    # The copies are queued, uncounted: the delete request is the queue's answer.
     assert out.documents_pending == 0
     worker = fake.rows[worker_key]
-    assert not worker.active and not worker.pending_delete
+    assert queued == [worker.source_id]
+    assert not worker.active and worker.pending_delete
     assert not worker.credential_enc and not worker.secret_enc
     assert worker.worker_history == before[worker_key].worker_history
 
 
-def test_removing_a_retired_worker_row_keeps_a_delete_request_already_on_it(
-    fake: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("mirror", [True, False], ids=["queued", "no-mirror"])
+def test_removing_a_retired_worker_row_answers_the_queue(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, mirror: bool
 ) -> None:
-    # A later build's cleanup request on the row stays; this build queues none.
+    # A retired row's copies are queued again; with no mirror there is nothing to retire.
     worker_key, _ = _remove_worker(fake, monkeypatch, False, admin=True, caller="admin")
     name = worker_key[2]
     fake.rows[worker_key] = dataclasses.replace(
         fake.rows[worker_key], active=False, pending_delete=True
     )
+    monkeypatch.setattr(sources, "_queue_retirement", AsyncMock(return_value=mirror))
     out = asyncio.run(
         sources.handle_knowledge_source_remove(
             KnowledgeSourceRemoveInput(
@@ -214,7 +225,7 @@ def test_removing_a_retired_worker_row_keeps_a_delete_request_already_on_it(
         )
     )
     assert out.documents_pending == 0
-    assert fake.rows[worker_key].pending_delete and not fake.rows[worker_key].active
+    assert fake.rows[worker_key].pending_delete is mirror and not fake.rows[worker_key].active
 
 
 @pytest.mark.parametrize("standing", ["expired", "lost"])
@@ -391,18 +402,23 @@ def test_replacement_preserves_old_cleanup_and_new_documents(work: Any) -> None:
     assert work.identities == [((cleanup.WORKER,), {"org": old.org, "namespace": old.mirror})]
 
 
-@pytest.mark.parametrize("marked_at", ["never", "start", "finish"])
-def test_pending_mirror_retirement_rechecks_worker_history(
-    work: Any, monkeypatch: pytest.MonkeyPatch, marked_at: str
+@pytest.mark.parametrize("active_at", ["never", "start", "finish"])
+def test_pending_mirror_retirement_rechecks_an_active_worker_row(
+    work: Any, monkeypatch: pytest.MonkeyPatch, active_at: str
 ) -> None:
+    # A retired worker row's copies go like a native row's; an active registration of the
+    # same id stops the retirement wherever it is found.
     item = _item()
     _put(work, item, "private-address")
-    native = dataclasses.replace(item.source(), active=False, pending_delete=True)
-    worker = dataclasses.replace(
-        native, worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    retired = dataclasses.replace(
+        item.source(),
+        active=False,
+        pending_delete=True,
+        worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
     )
+    active = dataclasses.replace(retired, active=True)
     rereads = iter(
-        [worker if marked_at == "start" else native, worker if marked_at == "finish" else native]
+        [active if active_at == "start" else retired, active if active_at == "finish" else retired]
     )
     key = (item.org, item.namespace, item.name)
 
@@ -414,9 +430,9 @@ def test_pending_mirror_retirement_rechecks_worker_history(
     monkeypatch.setattr(cleanup.store, "latest_source", latest)
     asyncio.run(cleanup.run_once())
 
-    assert len(work.retired) == (0 if marked_at == "start" else 1)
-    assert work.pending == ({item.source_id} if marked_at != "never" else set())
-    assert work.current[key].pending_delete is (marked_at != "never")
+    assert len(work.retired) == (0 if active_at == "start" else 1)
+    assert work.pending == ({item.source_id} if active_at != "never" else set())
+    assert work.current[key].pending_delete is (active_at != "never")
 
 
 def test_crash_before_inactivation_never_deletes_active_source(work: Any) -> None:

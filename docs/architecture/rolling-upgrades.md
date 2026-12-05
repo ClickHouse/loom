@@ -206,9 +206,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 stops serving, re-verify the erasures completed since the rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
     one's scope, the rows of those two tables whose memory has no live row and no row
-    written since the saga's census (orphan row links). It runs no saga step again and
-    touches nothing else: data written in the scope after the erasure finished, its
-    links included, stays, tombstoned by `memory.delete` or not.
+    written since the saga's census (orphan row links). Of the saga's steps it runs one
+    again, `read_receipts.delete`, bounded to the receipts that landed after the saga's
+    census ([read receipts](read-receipts.md#erasure)), and it touches nothing else:
+    data written in the scope after the erasure finished, its links included, stays,
+    tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -640,10 +642,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 erased keeps syncing, and its next full listing writes the namespace's documents
     back. An erasure N-1 started and N finished runs `knowledge_sources.retire` late,
     and its final census reopens the steps for what the source wrote back meanwhile;
-    `loom erasure-re-verify` (rule 14) runs no step. N-1's `add` does not read the
-    ledger, so a source it adds during an erasure N runs, after N's
-    `knowledge_sources.retire`, stays active and syncs after the erasure completes. Once
-    N serves alone, the [upgrade
+    `loom erasure-re-verify --completed-since` (rule 14) runs none of those steps. N-1's
+    `add` does not read the ledger, so a source it adds during an erasure N runs, after
+    N's `knowledge_sources.retire`, stays active and syncs after the erasure completes.
+    Once N serves alone, the [upgrade
     procedure](../operations/upgrades.md#upgrade-procedure), step 13, lists what N-1
     left, with its queries and cleanup. No gate holds the rollout: the cost is those
     refusals and that cleanup, and it ends once no N-1 replica serves. The mixed-version
@@ -1148,7 +1150,49 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
 
-76. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+76. **The session's run on a run row** (`metadata.session_run` on `loom.agent_runs`, no
+    migration): over MCP, N labels `knowledge.get`, `memory.get_by_id`, `memory.for_file`
+    and `procedure.match` with the session's run, and a run that `run.begin` opens there
+    stores that run's id in `metadata.session_run`, a key only N's server writes. N-1
+    labels none of the four, so a call it serves is filed under no run in every ledger it
+    writes. N-1 stores a `metadata.session_run` a client sends as sent, lets
+    `run.complete` overwrite the stored one, and drops the server's on a begin sent again;
+    its truncation marker drops the key. A run opened through an N-1 replica names no
+    session run, and nothing adds one later unless its begin is sent again in an MCP
+    session through N. N reads what N-1 wrote: a `session_run` of another form reads as
+    absent, and one of the session-run form can be a client's, so the value chooses which
+    receipts a run is read by and never whose
+    ([read receipts](read-receipts.md#the-receipt-row)). Both builds make the same id for
+    a session's run, so a session served by both keeps one run. No gate holds the
+    rollout. `tests/unit/test_run_ledger.py` and `tests/unit/test_mcp_session_runs.py`
+    check N's side, and the mixed-version gate does not check this rule.
+
+77. **Worker copies** (`knowledge_source_worker_copies_enabled`, no migration): with the
+    setting on, N registers owner-only `snapshot` and `selected_refresh` worker sources,
+    syncs their copies into the collection's mirror, serves those copies to the owner
+    and queues their retirement on `knowledge.source.remove`, namespace retirement and
+    owner erasure. N-1 registers no such source, its sync worker and mirror reads skip
+    every worker row, its `knowledge.source.live` refuses a non-live registration, and
+    its removal paths queue no worker copy. So the operator turns the setting on only
+    once every replica runs N; it is off by default, so the rollout itself writes no
+    copy. Whatever the setting, N's `knowledge.source.remove` and namespace retirement
+    queue a worker source's copies and write its inactive row with `pending_delete`,
+    since a copy written while the setting was on outlives turning it off. With no copy
+    the entry finds nothing to delete: N clears it, and N-1's retirement worker leaves
+    it pending, since it still counts an inactive worker row as blocking. A rollback to
+    N-1 leaves the copies in the mirror, unserved, and an owner erased or a source
+    removed under N-1 queues none of them: before rolling back, remove every snapshot
+    and selected-refresh worker source with N and let the `knowledge_source_retire`
+    worker drain. A source worker build older than N's names no reason on its `403`, so
+    N never retires a copy on its denial, and an N-1 Loom ignores the reason N's worker
+    adds: a refused resource's copy is kept and its source's copies stop being served
+    after the stale window, until a worker that names the reason answers. A copy
+    answering `unsupported` follows the
+    [lapsing rule](mcp-source-worker-boundary.md#stored-copies-and-refresh) with either
+    worker build. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
+    checks N's side, and the mixed-version gate does not check this rule.
+
+78. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
     N's worker sets the commit's slice cursor before its first row and clears it after
     `git_head` moves. N-1 sets none for a commit of one round, and clears the cursor
     before `git_head` moves, so a missing cursor does not show that N-1 has finished. A

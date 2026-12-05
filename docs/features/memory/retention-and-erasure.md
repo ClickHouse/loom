@@ -161,8 +161,11 @@ the table's 190-day TTL:
   was read);
 - a receipt that lands after the erasure's census: one is written within about half a
   second of its answer, and later when its process stalls or the store is slow.
-  The erasure reports `completed`, and the next erasure of the same scope deletes the
-  receipt;
+  The erasure reports `completed`. The receipt stays until the TTL, the next erasure of
+  the same scope, or a run of
+  `loom erasure-re-verify --completed-since <ISO timestamp> --resume`, which deletes it
+  while the ledger lists the erasure, for 89 days after its request
+  ([abandoned sagas](#abandoned-sagas));
 - after a `namespace` erasure, receipts of reads its agents made of other namespaces'
   items: a receipt is filed under the namespace that holds the item.
 
@@ -433,9 +436,10 @@ another erasure's step is not counted; one that found it held by a credit retrac
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
-sagas verified since then instead of the failed ones, for the erasures a previous build
-ran during an upgrade; with `--resume` it deletes only their orphan row links
-([maintenance](../../operations/maintenance.md#erasure)). See
+sagas verified since then instead of the failed ones: the erasures a previous build ran
+during an upgrade, and any erasure whose census a read receipt landed after. With
+`--resume` it deletes only their orphan row links and the read receipts that landed
+after their census ([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 ### A mutation that keeps failing
