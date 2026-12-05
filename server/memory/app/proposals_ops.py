@@ -69,6 +69,7 @@ async def _pending_count(ch: Any, input: MemoryProposalsInput) -> int:
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
+    from server.memory.store import conflicts as conflicts_repo
 
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     if input.count_only and input.only:
@@ -100,7 +101,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     keys = [str(r["memory_key"]) for r in rows]
-    counts = await _p.graded_counts(ch, input.org, input.namespace, keys)
+    scope = request_scope()
+    counts = await _p.graded_counts(ch, input.org, input.namespace, keys, scope)
     usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
     out: list[MemoryProposal] = []
     for r in rows:
@@ -133,11 +135,15 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
                 conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
             )
         )
-    return MemoryProposalsOutput(
-        proposals=out[: input.limit],
-        total=len(rows),
-        policy=policy,
-    )
+    page = out[: input.limit]
+    if scope.narrowed:
+        # A contradicting row outside the scope is not named, not even by its id.
+        visible = await conflicts_repo.ids_in_scope(
+            ch, input.org, input.namespace, [i for p in page for i in p.conflict_with], scope
+        )
+        for p in page:
+            p.conflict_with = [i for i in p.conflict_with if i in visible]
+    return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
 
 
 async def _usage_counts(
