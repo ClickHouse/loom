@@ -649,6 +649,19 @@ async def test_an_invitation_never_outlasts_its_makers_admin(world: World) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_link_admits_again_once_its_maker_is_admin_again(world: World) -> None:
+    """It stands on its maker's live grant, as a delegated token does."""
+    secret = secret_of((await invite("robin@example.com")).link_path)
+    world.maker_roles["admin-ann"] = Role.WRITER
+    signed_in("robin")
+    with pytest.raises(NotFoundError, match="no longer administers"):
+        await accept(secret)
+    world.maker_roles["admin-ann"] = Role.ADMIN
+    assert (await accept(secret)).role == "writer"
+    assert [(g.subject, issuer) for g, issuer in world.grants] == [("robin", "admin-ann")]
+
+
+@pytest.mark.asyncio
 async def test_an_admin_only_a_token_makes_makes_no_link(world: World) -> None:
     """A platform admin or an operator's token holds no grant a later read could tell
     from a revoked one."""

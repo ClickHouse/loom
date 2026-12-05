@@ -61,12 +61,12 @@ const open = {
 };
 
 describe("OpenInvitations", () => {
-  it("marks a link whose maker can no longer make links here, and still cancels it", async () => {
+  it("marks a link whose maker cannot make links here now, and still cancels it", async () => {
     vi.mocked(listInvites).mockResolvedValue({ rows: [{ ...open, stopped: true }], truncated: false });
     render(
       <OpenInvitations onClosed={() => {}} scope={{ org: "dev", namespace: "team" }} version={0} onJoined={() => {}} />,
     );
-    expect(await screen.findByText("stopped: made by ann, who can no longer make links here")).toBeInTheDocument();
+    expect(await screen.findByText("stopped: made by ann, who cannot make links here now")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel the invitation to pat@example.com" })).toBeEnabled();
   });
 
