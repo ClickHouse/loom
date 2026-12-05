@@ -485,7 +485,7 @@ def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
 
 class _Caller:
     """The caller's canonical (org, subject), read at most once per request, inside private
-    work, and only once a connected source needs it."""
+    work, and only once a connected source or a worker registration needs it."""
 
     def __init__(self) -> None:
         self._read = False
