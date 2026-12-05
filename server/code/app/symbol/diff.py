@@ -41,8 +41,10 @@ def is_blank(text: str) -> bool:
 # A line inside a block comment reads `* ` and a doxygen command, or `* ` and prose: two
 # words or more, the first with no comma, no operator spelled as a word, and an end no
 # expression has. A continued expression (`* factor`, `* sizeof(T)`, `* a + b`,
-# `* x, y);`, `* a and b`) is code.
-_COMMENT_BODY = re.compile(r"\* (?:[A-Za-z][\w']*\.?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\]\w.*)")
+# `* x, y);`, `* a and b`, `* \u03C0`, an identifier spelled by its character name) is code.
+_COMMENT_BODY = re.compile(
+    r"\* (?:[A-Za-z][\w']*\.?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|N\{)\w.*)"
+)
 # A line end that continues the line onto the next: a backslash, or the trigraph for one.
 _CONTINUES = ("\\", "??/")
 _OPERATOR_WORDS = frozenset(
@@ -103,7 +105,7 @@ def inert_lines(
                 body.append(k)
                 k += 1
             closer = lines.get(k, "").strip(_ASCII_SPACE)
-            if "/*" not in closer and closer.find("*/") == len(closer) - 2 >= 0:
+            if closer.endswith("*/") and "*/" not in closer[:-2] and "/*" not in closer:
                 quiet |= {n, *body, k}
     quiet = {n for n in quiet - blank if n not in unseen} | blank
     if lang == "python":
@@ -737,8 +739,9 @@ def unmapped_lines(
 
 def _continued(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], frozenset[int]]:
     """(continued, unseen): the first line of each run of `hunks` on one side whose line
-    above, as the hunk shows it, ends with `\\`, and of each run, other than one at the
-    top of the file, the hunk shows no line above (a diff with no context)."""
+    above, as the hunk shows it, ends with `\\` or `??/` (`_CONTINUES`), and of each run,
+    other than one at the top of the file, the hunk shows no line above (a diff with no
+    context)."""
     continued, unseen = set(), set()
     for b in (b for h in hunks for b in h.blocks):
         first = b.after + 1 if removed else b.new

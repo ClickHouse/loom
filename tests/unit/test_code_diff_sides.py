@@ -563,6 +563,8 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("        * a + b", "src/a.cpp", False),
         ("    * factor, max_rows);", "src/a.cpp", False),
         ("    * sizeof value", "src/a.cpp", False),
+        ("    * \\u03C0", "src/a.cpp", False),
+        ("    * \\N{GREEK SMALL LETTER PI}", "src/a.cpp", False),
         ("    * rows and flag", "src/a.cpp", False),
         ("  * @return the rows, as read.", "src/a.cpp", True),
         ("    * rhs;", "src/a.cpp", False),
@@ -592,13 +594,13 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     shows that line above the run. With no context the line above is not shown, so a
     comment there may be such a line."""
     cpp = "@@ -1,3 +1,4 @@\n #define LIST(M) \\\n     M(a) \\\n+    // note\n     M(b)\n"
-    py = "@@ -1,2 +1,3 @@\n x = a + \\\n+\n     b\n"
+    py = "@@ -3,2 +3,3 @@\n x = a + \\\n+\n     b\n"
     trigraph = "@@ -1,2 +1,3 @@\n #define LIST(M) ??/\n+// note\n     M(b)\n"
     removed = "@@ -1,4 +1,3 @@\n #define LIST(M) \\\n     M(a) \\\n-    // note\n     M(b)\n"
     bare = "@@ -2,0 +3 @@\n+    // note\n"
     cases = (
         ("src/l.cpp", cpp, (3, 3, "added")),
-        ("src/l.py", py, (2, 2, "added")),
+        ("src/l.py", py, (4, 4, "added")),
         ("src/l.cpp", trigraph, (2, 2, "added")),
         ("src/l.cpp", removed, (3, 3, "removed")),
         ("src/l.cpp", bare, (3, 3, "added")),
@@ -625,7 +627,7 @@ def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
     blank_below_shebang = "@@ -1 +1,2 @@\n #!/usr/bin/env python3\n+\n"
     above_cookie = "@@ -1,3 +1,2 @@\n #!/usr/bin/env python3\n-\n # -*- coding: latin-1 -*-\n"
     below = "@@ -2 +2,2 @@\n # -*- coding: latin-1 -*-\n+\n"
-    in_a_string = '@@ -3,2 +3,2 @@\n PROMPT = """\n-# Role\n+# Task\n """\n'
+    in_a_string = '@@ -3,3 +3,3 @@\n PROMPT = """\n-# Role\n+# Task\n """\n'
     cases = (
         (blank_below_shebang, [(2, 2, "added")]),
         (above_cookie, [(2, 2, "removed")]),

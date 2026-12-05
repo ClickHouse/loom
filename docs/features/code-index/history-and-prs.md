@@ -351,21 +351,21 @@ changed line is a line in no function, and so is every line of a source file an 
 deletes.
 
 A changed source line in no function, outside every function or in a class body, is
-`unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns) or
-a whole comment in C++. In C++ that is a `//` comment that holds no `*/` and does not
-continue onto the next line (`\` or `??/`), a `/* */` comment alone on its line, a line
-inside a block comment that reads `*` and a doxygen command, or `*` and prose (an
-operator spelled as a word, or an end with `;` or `,`, makes it a continued expression),
-or a block comment whose opening line, body and closing line the diff all changes on one
-side. A Python `#` line counts, since it may sit inside a module's string, and so does a
-blank Python line on the first two lines, where it moves the lines Python reads an
-interpreter line and an encoding cookie on. A blank line or a comment below a line that
-ends with `\` (or `??/`) ends that line's macro or statement, so it is a change, and so
-is a comment that starts a run the hunk shows no line above (a diff with no context),
-except at the top of the file. None of the others opens or closes a comment that
-unchanged lines belong to, except inside an unchanged block comment, where a `/*` is
-what `-Wcomment` warns of. A brace, a namespace line, an access specifier and an
-`#include` are code: each can move unchanged code into another scope or change which
+`unmapped_changes` unless it is blank (spaces, tabs, vertical tabs, form feeds and
+carriage returns) or a whole comment in C++. In C++ that is a `//` comment that holds no
+`*/` and does not continue onto the next line (`\` or `??/`), a `/* */` comment alone on
+its line, a line inside a block comment that reads `*` and a doxygen command, or `*` and
+prose (an operator spelled as a word, or an end with `;` or `,`, makes it a continued
+expression), or a block comment whose opening line, body and closing line the diff all
+changes on one side. A Python `#` line counts, since it may sit inside a module's
+string, and so does a blank Python line on the first two lines, where it moves the lines
+Python reads an interpreter line and an encoding cookie on. A blank line or a comment
+below a line that ends with `\` (or `??/`) ends that line's macro or statement, so it is
+a change, and so is a comment that starts a run the hunk shows no line above (a diff
+with no context), except at the top of the file. None of the others opens or closes a
+comment that unchanged lines belong to, except inside an unchanged block comment, where
+a `/*` is what `-Wcomment` warns of. A brace, a namespace line, an access specifier and
+an `#include` are code: each can move unchanged code into another scope or change which
 overload it calls. A comment in another language is a change, since the compiler reads
 some (a Go build constraint, a cgo preamble, a TypeScript reference). A prototype or a
 call in a class body can change what the class holds. A registration above a changed
