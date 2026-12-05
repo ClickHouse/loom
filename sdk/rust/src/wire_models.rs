@@ -823,6 +823,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker_link",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.source.worker_unlink",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.worker_preview",
         false,
         false,
@@ -30081,6 +30095,73 @@ impl WorkerEnrollInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum WorkerLinkOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerLinkOutput {
+    pub status: WorkerLinkOutputStatus,
+    #[serde(default = "default_worker_link_output_link_generation")]
+    pub link_generation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerLinkInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub connection_id: String,
+}
+impl WorkerLinkInput {
+    pub fn new(name: impl Into<String>, connection_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            connection_id: connection_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerLinkOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_link", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum WorkerPreviewOutputStatus {
     #[serde(rename = "ok")]
     Ok,
@@ -30511,6 +30592,84 @@ impl WorkerRegisterInput {
     ) -> Result<crate::CallResult<WorkerRegisterOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker_register", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerUnlinkOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerUnlinkOutput {
+    pub status: WorkerUnlinkOutputStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerUnlinkInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reader: Option<Option<String>>,
+}
+impl WorkerUnlinkInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            reader: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn reader(mut self, reader: impl Into<String>) -> Self {
+        self.reader = Some(Some(reader.into()));
+        self
+    }
+    pub fn reader_null(mut self) -> Self {
+        self.reader = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerUnlinkOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_unlink", &self, options)
             .await
     }
 }
@@ -70530,6 +70689,9 @@ fn default_worker_enroll_output_connection_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_enroll_output_connection_generation() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_link_output_link_generation() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_preview_output_reader_policy() -> Option<ReaderPolicy> {
