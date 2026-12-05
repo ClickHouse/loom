@@ -1803,18 +1803,32 @@ def test_windsurf_install_targets_the_devin_user_file(
     )
 
 
-def test_windsurf_install_keeps_the_legacy_file_while_only_it_exists(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("legacy_file", "legacy_dir", "devin_dir", "expected"),
+    [
+        (True, True, False, "legacy"),  # legacy editor installed, Devin not
+        (False, True, False, "legacy"),  # only the legacy directory exists: still detected
+        (True, True, True, "devin"),  # Devin installed too: Devin wins
+        (False, False, True, "devin"),
+        (False, False, False, "devin"),  # nothing installed: the new default
+    ],
+)
+def test_windsurf_install_path_prefers_devin_only_when_devin_is_present(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    legacy_file: bool,
+    legacy_dir: bool,
+    devin_dir: bool,
+    expected: str,
 ) -> None:
-    """A user still on the legacy Windsurf editor keeps their install: the old file is used
-    until the new one exists."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "linux")
+    if legacy_dir:
+        (tmp_path / ".codeium" / "windsurf").mkdir(parents=True)
+    if legacy_file:
+        (tmp_path / ".codeium" / "windsurf" / "mcp_config.json").write_text("{}")
+    if devin_dir:
+        (tmp_path / ".config" / "devin").mkdir(parents=True)
     legacy = tmp_path / ".codeium" / "windsurf" / "mcp_config.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text("{}")
-    assert cli._resolve_install_path("windsurf") == legacy
-    new = tmp_path / ".config" / "devin" / "mcp_config.json"
-    new.parent.mkdir(parents=True)
-    new.write_text("{}")
-    assert cli._resolve_install_path("windsurf") == new
+    devin = tmp_path / ".config" / "devin" / "mcp_config.json"
+    assert cli._resolve_install_path("windsurf") == (legacy if expected == "legacy" else devin)

@@ -51,8 +51,8 @@ _INSTALL_CLIENTS: dict[str, dict[str, str]] = {
 }
 
 
-# Config files a client used before it moved. Used only while the new file does not exist
-# and the old one does, so an install keeps writing where the legacy editor reads.
+# Config files a client used before it moved. Used only while the client's new location
+# is absent and the old one is present, so detection and installs reach the legacy editor.
 _LEGACY_INSTALL_CLIENTS: dict[str, dict[str, str]] = {
     "windsurf": {
         "darwin": "~/.codeium/windsurf/mcp_config.json",
@@ -76,9 +76,9 @@ def _resolve_install_path(client: str) -> Path:
     # Unknown platforms fall back to the linux convention.
     key = "darwin" if osname == "darwin" else "win32" if osname == "win32" else "linux"
     path = _expand_config_path(spec[key])
-    if client in _LEGACY_INSTALL_CLIENTS and not path.exists():
+    if client in _LEGACY_INSTALL_CLIENTS and not path.parent.exists():
         legacy = _expand_config_path(_LEGACY_INSTALL_CLIENTS[client][key])
-        if legacy.exists():
+        if legacy.exists() or legacy.parent.exists():
             return legacy
     return path
 
