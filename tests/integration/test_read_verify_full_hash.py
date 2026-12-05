@@ -10,15 +10,27 @@ from tests.integration._resources import unique_org
 ORG = unique_org("read-verify-full")
 
 
+@pytest.fixture
+async def null_store(ch_client):
+    from server.core.ch import get_client
+
+    client = get_client()
+    await client.connect()
+    try:
+        yield client
+    finally:
+        await client.disconnect()
+
+
 @pytest.mark.parametrize("is_service_account", [False, True])
 async def test_persisted_scalar_null_round_trips_read_verify_and_revoke(
-    control_plane_url, ch_client, is_service_account
+    control_plane_url, ch_client, null_store, is_service_account
 ):
     import httpx
     from loom import Agent, PreconditionFailed
 
     from server.auth.jwt import mint_token
-    from server.core.ch import get_client, set_query_tag
+    from server.core.ch import set_query_tag
     from server.core.hashing import sha256_value
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory import store as memory_repo
@@ -41,7 +53,7 @@ async def test_persisted_scalar_null_round_trips_read_verify_and_revoke(
         seed = await agent.memory.set("scalar", "seed", memory_type="semantic")
         mid = seed["memory_id"]
         set_query_tag("test.persisted_scalar_null")
-        ch = get_client()
+        ch = null_store
         row = await memory_repo.get_by_id(
             mid, org=ORG, namespace=ns, fresh=True, strong=True, scope=WHOLE_NAMESPACE
         )

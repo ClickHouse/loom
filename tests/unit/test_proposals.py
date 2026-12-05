@@ -782,7 +782,8 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="unreadable"):
         await usage.used_harm_totals("o", "n", ["m1"], ch=Down())
-    assert await proposals_ops._usage_counts(Down(), "o", "n", ["m1"]) == {}
+    # Unread, which is not the same answer as no counter.
+    assert await proposals_ops._usage_counts(Down(), "o", "n", ["m1"]) is None
     assert noted == [("memory.proposals", "usage_unread")]
     assert await proposals_ops._usage_counts(Up(), "o", "n", ["m1"]) == {"m1": (3, 1)}
     # No id, no statement: a client that fails every read is never asked.
