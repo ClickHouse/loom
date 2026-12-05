@@ -6948,6 +6948,14 @@ fn ops_incidents() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.incidents:incidents"
     );
+    assert_eq!(
+        encoded["sources"],
+        serde_json::from_str::<serde_json::Value>(
+            "{\"failing\":0,\"sample\":[],\"read\":\"unread\"}"
+        )
+        .unwrap(),
+        "ops.incidents:sources"
+    );
 }
 #[test]
 fn ops_projection_failures_list() {

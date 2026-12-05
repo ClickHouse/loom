@@ -680,6 +680,73 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                                                |
 
+### Source failures and the worker's health
+
+A failed turn belongs to its source: its `status` and `error` here, and, for a source
+every reader of its namespace sees, the org's failing sources an org admin reads in
+[`ops.incidents`](../operations/monitoring.md#opsincidents)' `sources`. It counts toward
+the worker's failure streak only as part of an outage of most orgs:
+
+- A leg of a pass (the sync turns, the mining, the retirement of removed sources) fails
+  the pass when most of the orgs it serves had most of their units fail: sources, or
+  for the mining the documents it tried. The worker's status row then reads
+  `SourcesFailed`, with an error that names the leg, such as
+  `sync: failed for most sources in 3 of 4 orgs (most often failed)`.
+- The sync turns and the mining serve the orgs with a source the pass syncs and those
+  they ran for. An org a leg had nothing to do for, or that the pass bound left for the
+  next pass, has not failed.
+- The retirement serves only the orgs whose removed sources it retired: nothing a
+  tenant does fails a retirement, which deletes Loom's own copies with no credential, so
+  one org's failing retirement fails the pass when it fails for most of the orgs it
+  retired for, as when that org is the only one retiring.
+- So what most orgs' sources rely on counts: the store, a provider most of them use, the
+  model, or the deployment's secret, when it no longer opens the stored credentials. So
+  does a failure of most of an org's sources, or of the documents it tried, where that
+  org is the only one the pass serves: it holds every source the pass syncs, or every
+  other org's turns were refused. So does the failing retirement above. Otherwise one
+  org's failing sources, however many they are, never degrade the worker or
+  `ops.incidents` for the other orgs, and neither does an outage of a provider no more
+  than half the orgs use.
+- A source another copy holds counts neither way.
+- A credential the provider refuses (`credential_invalid`) on a namespace's source is
+  its org's to rotate, so the turn is left out. An org whose every turn was refused
+  counts only in a leg that ran for it, such as mining the documents it stored before,
+  so dormant orgs never hide an outage of the active ones. A refusal every org's
+  credentials share, such as a provider refusing every token exchange of a host whose
+  clock is off, is not counted either.
+- A folder or shared drive the account no longer sees ends its turn `failed`, as a
+  provider's error does, and counts: Loom asking for an item by a wrong id gets the same
+  answer. The cost: a lost folder fails every turn of its source until it is shared
+  again or the source is removed, so on a deployment where, in most orgs, most sources
+  each lost a folder or shared drive, at once or one by one, the sync leg fails every
+  pass.
+- The mining leg is judged from two documents tried in the pass, or from one source that
+  failed whole: its documents unread, its record unwritten, or its mining raised. The
+  only document a pass tries failing to mine is that document's. An org with nothing to
+  mine has not failed, nor has one whose documents the pass's document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, which the retirement and the sync's
+  fetches spend first) left waiting. So a model outage is not counted while the pass
+  tries documents for no more than half the orgs it serves: while no more than half
+  have changed documents, while one org's backlog takes the bound and leaves the others
+  waiting, and always when the pass serves at least twice as many orgs as the bound.
+- A pass that runs any mirrored turn is private: the worker's streak stays as it was,
+  and a pass with a failed leg reads `SYNC_FAILED` in its status row. A pass that runs
+  none counts as any other: a mirrored turn starts only in the first quarter of
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` (a third of the time the pass starts
+  sources in), so a pass whose earlier steps take that long runs none.
+
+Counted or not, a source whose last sync turn failed shows in its `status`, one every
+reader of its namespace sees also in its org's `ops.incidents` `sources` (a mirrored or
+a person's connected source never does), and a document that failed to mine shows in
+its source's `extract_error`. A removed source whose documents could not be retired shows
+in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
+documents are retired; the next pass tries again.
+
+The sooner retry of a pass with a failed leg (`LOOM_WORKER_PARTIAL_RETRY_S`) follows the
+same count: where the sync interval is longer than that setting, a pass that counted no
+failure waits the whole interval, so the worker tries a failing source that is not part
+of an outage again at its next pass on the interval.
+
 ### A recording source
 
 A `recording` source reads transcripts, never audio or video, and nothing in Loom
