@@ -1,5 +1,7 @@
-"""Wire models of `knowledge.suites.publish`, `get` and `list`. Handlers are in
-server/knowledge/app/suites.py; the rules between fields in server/knowledge/domain/suites.py."""
+"""Wire models of `knowledge.suites.publish`, `get` and `list` (handlers in
+server/knowledge/app/suites.py, the rules between fields in
+server/knowledge/domain/suites.py), and of `submit_results` and `results` (handlers in
+server/knowledge/app/suite_results.py, rules in server/knowledge/domain/suite_state.py)."""
 
 from __future__ import annotations
 
@@ -126,3 +128,104 @@ class _SuiteHead(BaseModel):
 class KnowledgeSuitesListOutput(BaseModel):
     # The current revision of every suite of the namespace, by name; no case text or id.
     suites: list[_SuiteHead] = Field(default_factory=list)
+
+
+Outcome = Literal["pass", "fail", "unavailable"]
+_ContentSha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+class SuiteCaseOutcome(BaseModel):
+    # The case, by its id in the suite's revision.
+    case_id: str = Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
+    # How the case went with the candidate content; `unavailable` when it could not run.
+    candidate: Outcome
+    # How the case went on the published state in the same run; omit when it was not run.
+    baseline: Outcome | None = None
+
+
+class KnowledgeSuitesSubmitResultsInput(BaseModel):
+    """Record how every case of a suite's current revision went for one exact content of
+    a memory key the suite covers. Each call stores one result set; nothing is replaced."""
+
+    org: str
+    namespace: str
+    # The suite whose cases were run.
+    suite: _SuiteName
+    # The revision whose cases were run; it must be the suite's current revision.
+    revision: int = Field(ge=1, le=2**32 - 1)
+    # The memory key the candidate content is proposed for; the suite must cover it.
+    memory_key: _MemoryKey
+    # The `content_sha256` the server served for the candidate content: 64 lower-case
+    # hex characters.
+    content_sha256: _ContentSha256
+    # One entry for every case of the revision, each case once.
+    outcomes: list[SuiteCaseOutcome] = Field(min_length=1, max_length=200)
+    # What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters,
+    # digits and `_`, a value of at most 128 characters. `model` is required; `grader`,
+    # `trials` and `candidate_read` are the other documented keys. The audit log records
+    # the keys, never a value.
+    config: dict[str, str] = Field(max_length=16)
+
+
+class KnowledgeSuitesSubmitResultsOutput(BaseModel):
+    # What the recorded set says: `failed` when a case failed, `missing` when none
+    # failed and one could not run, `satisfied` when every case passed.
+    state: Literal["satisfied", "failed", "missing"]
+    # Cases of the set by their outcome with the candidate.
+    passed: int
+    failed: int
+    unavailable: int
+
+
+class KnowledgeSuitesResultsInput(BaseModel):
+    org: str
+    namespace: str
+    # The memory key to read results for.
+    memory_key: _MemoryKey
+    # The `content_sha256` of the content to read results for.
+    content_sha256: _ContentSha256
+
+
+class SuiteCaseResult(BaseModel):
+    case_id: str
+    # The case's kind in the suite's current revision.
+    kind: CaseKind
+    # The outcome on the published state; empty when the runner sent none.
+    baseline: Literal["pass", "fail", "unavailable", ""]
+    # The outcome with the candidate content.
+    candidate: Outcome
+    # `fixed`: the baseline failed and the candidate passed. `regressed`: the reverse.
+    # `same`: both sides agree. `unavailable`: either side could not run.
+    # `no_baseline`: the runner sent no baseline.
+    change: Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]
+
+
+class KnowledgeSuitesResultsOutput(BaseModel):
+    # False when no suite of the namespace covers the key; every other field is then
+    # empty.
+    covered: bool
+    # The suite that covers the key, and its current revision.
+    suite: str = ""
+    revision: int = 0
+    # `satisfied`, `failed` and `missing` describe the newest result set for this
+    # content at the current revision; `missing` is also the state when the key has no
+    # result set, and `outdated` when its only sets are for other content or an earlier
+    # revision. Empty when not covered.
+    state: Literal["satisfied", "failed", "missing", "outdated", ""] = ""
+    # Cases of the deciding set by their outcome with the candidate; zeros without one.
+    passed: int = 0
+    failed: int = 0
+    unavailable: int = 0
+    # The actor that recorded the deciding set, what it said produced the outcomes, and
+    # when the server stored it (UTC); empty and None without one.
+    runner: str = ""
+    config: dict[str, str] = Field(default_factory=dict)
+    recorded_at: datetime | None = None
+    # Older result sets for the same content and revision, and how many of them hold a
+    # failed case.
+    earlier: int = 0
+    earlier_failed: int = 0
+    # The deciding set's cases, by id; empty without one.
+    cases: list[SuiteCaseResult] = Field(default_factory=list)
+    # The current revision's cases by kind, every kind named.
+    kinds: dict[str, int] = Field(default_factory=dict)
