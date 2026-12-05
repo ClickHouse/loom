@@ -1051,6 +1051,7 @@ refuses, none is decremented.
 | `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                   |
 | `insights.query`            | `insights.query`                                                                                                                                                                                                                              |
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                |
 | `default`                   | Everything else                                                                                                                                                                                                                               |
 
 The org bucket comes from the verified token, never the body. A refusal is 429

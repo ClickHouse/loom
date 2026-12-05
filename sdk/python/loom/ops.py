@@ -388,6 +388,7 @@ OpName = Literal[
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.delete",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -794,6 +795,7 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_list",
     "session.brief_save",
     "skill.check",
+    "skill.delete",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -5038,6 +5040,18 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "skill.delete": OpSpec(
+        "skill.delete",
+        "SkillDeleteInput",
+        "SkillDeleteBody",
+        "SkillDeleteOutput",
+        True,
+        "admin",
+        "experimental",
+        600,
+        False,
+        False,
     ),
     "skill.get": OpSpec(
         "skill.get",
@@ -21186,6 +21200,30 @@ class SkillOperation(TypedDict, total=False):
     toolsets: NotRequired[list[str]]
     path: Required[str]
     line: Required[int]
+
+
+class SkillDeleteInput(TypedDict, total=False):
+    "Delete one revision of a namespace's skill, or the whole skill."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    revision: NotRequired[int]
+
+
+class SkillDeleteBody(TypedDict, total=False):
+    "Delete one revision of a namespace's skill, or the whole skill."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    revision: NotRequired[int]
+
+
+class SkillDeleteOutput(TypedDict, total=False):
+    deleted_revisions: Required[int]
+    archived: Required[bool]
+    text_removed: Required[bool]
 
 
 class SkillGetInput(TypedDict, total=False):

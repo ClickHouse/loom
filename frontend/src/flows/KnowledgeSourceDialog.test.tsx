@@ -140,6 +140,27 @@ describe("AddSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  it("a repository card keeps its fixed destination and title", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    // No destinations are passed: the place is the card's, said in the title and as a fixed line.
+    expect(screen.getByRole("dialog", { name: "Add a document source · Acme/x" })).toBeInTheDocument();
+    expect(screen.getByText("Acme/x", { selector: "strong" }).parentElement).toHaveTextContent("Destination: Acme/x");
+    expect(
+      screen.getByText(
+        "The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Destination/ })).toBeNull();
+    for (const radio of screen.getAllByRole("radio")) expect(radio).toBeEnabled();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    const probe = await screen.findByText(/lists 12 documents/);
+    // The review names no destination of its own, and every call goes to the card's namespace.
+    expect(probe.closest('[role="status"]')).not.toHaveTextContent("Of the people who can see");
+    expect(vi.mocked(addKnowledgeSource).mock.calls.map(([id]) => id)).toEqual([NS]);
+  });
+
   it("unticking and ticking a file kind again leaves the checked form, so Add stays on", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();

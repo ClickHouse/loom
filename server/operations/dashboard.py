@@ -224,8 +224,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's keep-alive on memories it relies on; the memory drawer changes an "
             "expiry with memory.set, which audits the change"
         ),
-        "memory.update": "the memory drawer saves an edit with memory.set",
-        "memory.update_by_id": "the memory drawer saves an edit with memory.set",
+        "memory.update": (
+            "the memory drawer saves an edit with memory.set and brings an earlier version "
+            "back with memory.update_by_id, by the id it holds"
+        ),
         "namespace.list": (
             "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
         ),
@@ -287,6 +289,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.suites.results": (
             "the dashboard's proposal review has no suite checks panel yet"
         ),
+        "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
         "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
     },
 )
