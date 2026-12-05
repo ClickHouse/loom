@@ -1,6 +1,6 @@
-"""`loom login | logout | whoami | call | token | connect | pointers | curator`: use the
-dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it with only
-the SDK installed; the server's `loom` command hands these commands to it.
+"""`loom login | logout | whoami | call | token | connect | pointers | curator | skill`:
+use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
+with only the SDK installed; the server's `loom` command hands these commands to it.
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
 
@@ -17,6 +17,9 @@ block to put above it (`loom pointers --help`).
 
 `loom curator status` reports a namespace's proposal queue and the facts that need a
 second look (`loom curator --help`).
+
+`loom skill check <dir>` checks a skill folder against the server's package rules
+(`loom skill check --help`).
 
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
@@ -37,11 +40,21 @@ from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
-from loom import cli_curator, credentials
+from loom import cli_curator, cli_skill, credentials
 from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
 
-COMMANDS = ("login", "logout", "whoami", "call", "token", "connect", "pointers", "curator")
+COMMANDS = (
+    "login",
+    "logout",
+    "whoami",
+    "call",
+    "token",
+    "connect",
+    "pointers",
+    "curator",
+    "skill",
+)
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
 
@@ -372,6 +385,8 @@ def run(args: argparse.Namespace) -> int:
                 print(block)
         elif args.cmd == "curator":
             print(cli_curator.run(args, _server(args)))
+        elif args.cmd == "skill":
+            return cli_skill.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -441,6 +456,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     _connect_parser(sub)
     _pointers_parser(sub)
     cli_curator.add_parser(sub)
+    cli_skill.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)
