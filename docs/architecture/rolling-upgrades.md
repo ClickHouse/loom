@@ -1341,9 +1341,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
     mixed-version gate does not.
 
-87. **Stewardship** (`loom.stewardship_events`, migration `127_stewardship_events.sql`):
+87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
     N-1's erasure saga has no step for the table. So while any live replica's schema
-    version is below 127, or no heartbeat has been read, N refuses `stewardship.assign`
+    version is below 132, or no heartbeat has been read, N refuses `stewardship.assign`
     with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are
     served, and N-1 serves none of the three. No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
