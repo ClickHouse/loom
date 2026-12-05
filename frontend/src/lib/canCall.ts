@@ -57,7 +57,7 @@ export const OP_MIN_ROLE = {
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
   "admin/workers.status": ADMIN_CLAIM,
-  // Setup's "Don't save these" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
+  // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
   // load from a viewer token with no memory namespace. The blacklist ops are
   // namespace-scoped (`server/memory/api/ops_blacklist.py`: list VIEWER, add and sweep

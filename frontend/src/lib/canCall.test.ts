@@ -51,7 +51,7 @@ describe("canCall", () => {
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
-    // Setup's "Don't save these" panel — the deploy-delta's ten
+    // Setup's "Never save" panel — the deploy-delta's ten
     // AUTH_INSUFFICIENT from a viewer token with no memory namespace.
     expect(canCall("blacklist.list", null, user(["VIEWER"]))).toBe(false);
     expect(canCall("blacklist.list", "viewer", user(["VIEWER"]))).toBe(true);
