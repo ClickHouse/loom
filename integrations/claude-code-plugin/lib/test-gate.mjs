@@ -1413,9 +1413,9 @@ const counted = (line, kinds) =>
  * ones, apart from the expected failures. All four are null where the output
  * holds no such line: the run did not finish inside the call. A run with no
  * `-k` whose last line counts deselected cases is none: a selection its words
- * do not show left cases out (one in `PYTEST_ADDOPTS` or the settings file,
- * or written after `2>&1`, where the words end). Nor is a run pytest ended
- * before its last case, which the line above its last one says (`CUT_SHORT`):
+ * do not show left cases out (one in `PYTEST_ADDOPTS` or the settings
+ * file). Nor is a run pytest ended before its last case, which the line
+ * above its last one says (`CUT_SHORT`):
  * its last line and its result file count the cases it got to. Nor is a run
  * that anything follows in the command but `tail`, `head`, `grep` and `echo`
  * (`onlyRuns`), a redirect to a file aside: a runner started after it
@@ -1445,7 +1445,11 @@ const counted = (line, kinds) =>
  * too): the flag may take no value.
  */
 export function fileRun(command, output = "") {
-  const text = String(command || "").replace(/\\\n/g, "");
+  // A redirect between descriptors is left out: `PYTEST` ends a run's words
+  // at its `&`, and a path or a `-k` may stand after it.
+  const text = String(command || "")
+    .replace(/\\\n/g, "")
+    .replace(/\d?>&\d/g, " ");
   const runs = [...text.matchAll(PYTEST)];
   const head = runs.length === 1 ? text.slice(0, runs[0].index) : "";
   if (runs.length !== 1 || !ranHere(head) || !onlySetsUp(head)) return null;

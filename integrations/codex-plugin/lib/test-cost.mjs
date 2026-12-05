@@ -51,7 +51,9 @@ const MAX_PATH = 160;
 const MAX_FILES = 8;
 const MAX_SAMPLES = 15;
 
-// The session's runs: `{ pending, files }`, by each file's absolute path.
+// The session's runs: `{ pending, dropped, files }`, by each file's absolute
+// path. `dropped` is the time by which a run that lost its place as the
+// pending one had begun.
 const RUNS = "test-cost";
 // The repository's row as the session read it last, in the checkout at
 // `root`: `{ read, root, repo, asked, row }`, with the repository's id and
@@ -126,12 +128,15 @@ function add(state, run, cost) {
  *  not a hook saw it, began its run after that. A run of the file that
  *  something else started while the pending run was in its call began before
  *  it too: its report, read with a command that is not that run, is taken
- *  for the pending run's. The pending run is then settled; any other report
- *  leaves it pending. */
+ *  for the pending run's. A run that began by the time an earlier pending
+ *  run had (`dropped`) may be that run, whose report is no later run's. The
+ *  pending run is then settled; any other report leaves it pending. */
 function settle(state, report) {
   const cost = report ? runCost(report.head) : null;
   const pending = state.pending;
-  if (!cost || !pending || !ofFile(pending, cost) || report.mtimeMs - cost.time * 1000 > pending.at) return false;
+  if (!cost || !pending || !ofFile(pending, cost)) return false;
+  const began = report.mtimeMs - cost.time * 1000;
+  if (began > pending.at || began <= (state.dropped ?? 0)) return false;
   add(state, pending, cost);
   state.pending = undefined;
   return true;
@@ -160,7 +165,11 @@ function settle(state, report) {
  * the run may still be open, and is then not counted. An open run takes the
  * place of a pending run of another file, whose report is then no run's. An
  * open run of the other kind of the pending run's file drops both: the
- * pending run's report would be counted as the later run's.
+ * pending run's report would be counted as the later run's. A run that lost
+ * its place may still write its report, so the state keeps the time by which
+ * it had begun (`dropped`): the time the replaced run's command returned, or
+ * this one's where both are dropped. A report of a run that began by then is
+ * no later pending run's (`settle`).
  */
 export function noteCommand(sessionId, { command, output, report, cwd }) {
   try {
@@ -185,6 +194,8 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
     if (open && (!cost || settled || !ofFile(run, cost))) {
       const pending = state.pending;
       const other = pending && pending.file === run.file && pending.whole !== run.whole;
+      if (other) state.dropped = Date.now();
+      else if (pending && pending.file !== run.file) state.dropped = pending.at;
       state.pending = other ? undefined : { file: run.file, whole: run.whole, at: Date.now() };
     }
     writeSessionState(RUNS, sessionId, state);

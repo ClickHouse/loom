@@ -1707,7 +1707,7 @@ session's private state, by the file:
   counts, apart from the expected failures (`xfail`);
 - a run with no `-k` in its command whose summary line counts deselected cases counts as
   neither: a selection the command does not show left cases out (one in `PYTEST_ADDOPTS`
-  or the repository's pytest settings, or one written after `2>&1`);
+  or the repository's pytest settings);
 - a run pytest ended before its last case counts as neither: at a failure limit (`-x`,
   `--maxfail`), at an error during collection, at an interrupt or at `pytest.exit`. The
   line pytest prints above its summary line says so (`stopping after 1 failures` between
@@ -1828,9 +1828,11 @@ What it does not do:
 - the session keeps one run that outlives its call. A later one of another test file
   takes its place, and the earlier run is not counted. A later one of the same file and
   the other kind, whole after `-k` or `-k` after whole, drops both, since the earlier
-  run's result file would be counted as the later run's. A run that ended in its call
-  with no summary line and no result file, such as one whose pytest refused an option of
-  the command, is kept as if it were open, and drops a later run in the same way;
+  run's result file would be counted as the later run's. The result file of a run that
+  was replaced or dropped counts for no run the session keeps later. A run that ended in
+  its call with no summary line and no result file, such as one whose pytest refused an
+  option of the command, is kept as if it were open, and drops a later run in the same
+  way;
 - a run whose output shows no summary line is taken to have ended in its call when the
   hook reads a result file of its test file with it. Where an earlier run of that file
   left the result file unread and the run itself went to the background, the run is not

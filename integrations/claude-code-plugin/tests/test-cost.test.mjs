@@ -130,6 +130,8 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     `pytest ${FILE} -k parse`,
     `pytest ${FILE} -k "parse and not slow" -q`,
     `pytest -kparse ${FILE}`,
+    // A redirect between descriptors does not end the run's words.
+    `pytest ${FILE} 2>&1 -k parse | tail -3`,
   ]) {
     assert.deepEqual(fileRun(command), part, command);
   }
@@ -193,6 +195,7 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `pytest ${FILE} -q; echo $(pytest ${FILE}::test_one -q)`,
     `pytest ${FILE} tests/test_small.py`,
     `pytest tests ${FILE}`,
+    `pytest ${FILE} 2>&1 tests/test_small.py | tail -3`,
     "pytest tests/",
     "pytest -q",
     // The word after a flag that may take a value is that value.
@@ -255,11 +258,7 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     assert.equal(fileRun(command), null, command);
   }
   // A selection the run's words do not show: the last line counts deselected cases.
-  for (const command of [
-    `pytest ${FILE} -q`,
-    `pytest ${FILE} 2>&1 -k parse | tail -3`,
-    `export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -k parse"; pytest ${FILE}`,
-  ]) {
+  for (const command of [`pytest ${FILE} -q`, `export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -k parse"; pytest ${FILE}`]) {
     assert.equal(fileRun(command, WHOLE_OUTPUT).whole, true, command);
     assert.equal(fileRun(command, FILTERED_OUTPUT), null, command);
     assert.equal(fileRun(command, "8000 deselected in 1.20s"), null, command);
@@ -425,15 +424,25 @@ function inTmp(t, fn) {
   fs.writeFileSync(path.join(cwd, FILE), "");
   return withTmpdir(tmp, () => fn(cwd, path.join(cwd, FILE)));
 }
-/** A session's cost state as `file` holds it; a pending run has the time its command returned. */
+/** A session's cost state as `file` holds it; a pending run has the time its
+ *  command returned, and `dropped` is true for a time that is not after now. */
 function noted(file) {
   const state = readJsonFile(file, null);
+  if (state?.dropped) state.dropped = state.dropped <= Date.now();
   if (!state?.pending) return state;
   const { at, ...pending } = state.pending;
   assert.ok(Math.abs(Date.now() - at) < 60000, `the pending run was noted at ${at}`);
   return { ...state, pending };
 }
 const runs = () => noted(sessionStatePath("test-cost", SESSION));
+/** Move the times the session's cost state holds `ms` back: its commands returned that long ago. */
+function aged(ms) {
+  const file = sessionStatePath("test-cost", SESSION);
+  const state = readJsonFile(file, null);
+  if (state.pending) state.pending.at -= ms;
+  if (state.dropped) state.dropped -= ms;
+  writeJsonFile(file, state);
+}
 /** What `newReport` reads of a report `xml` that was written `after` ms from now. */
 const read = (xml, after = 0) => (xml === null ? null : { head: xml.slice(0, 4096), mtimeMs: Date.now() + after });
 /** Write the report `xml` to `file` as a run that ends `after` ms from now writes it. */
@@ -543,6 +552,7 @@ test("a command that is no file run, or names a file that is not there, leaves n
     note(`pytest ${FILE} -q; pytest ${FILE} -k parse`, WHOLE_OUTPUT);
     note(`pytest ${FILE} -q;pytest ${FILE}::test_one -q`, WHOLE_OUTPUT);
     note(`pytest ${FILE} tests/test_small.py`, WHOLE_OUTPUT);
+    note(`pytest ${FILE} 2>&1 tests/test_small.py | tail -3`, WHOLE_OUTPUT);
     // The word after a long flag names a folder: pytest ran it too, where the flag takes no value.
     note(`pytest ${FILE} --no-header tests`, WHOLE_OUTPUT);
     note(`cd tests && pytest test_big.py --disable-warnings ../tests -q`, WHOLE_OUTPUT);
@@ -675,7 +685,20 @@ test("a report that could be another run's is counted for none", { skip: WINDOWS
     // two would be counted as the other.
     pending();
     note(`pytest ${FILE} -k parse`, STARTED, null);
-    assert.deepEqual(runs(), {});
+    assert.deepEqual(runs(), { dropped: true });
+    // The two were dropped 200 s ago, and the whole run started again is
+    // pending. The report the selection wrote late, of a run that began
+    // before the two were dropped, is not its.
+    aged(200000);
+    pending();
+    assert.deepEqual(runs(), { ...open, dropped: true });
+    note("pgrep -f pytest", "", report({ tests: 12, time: "400.0" }));
+    assert.deepEqual(runs(), { ...open, dropped: true });
+    // Its own report, of a run that began after that, is.
+    note("pgrep -f pytest", "", WHOLE);
+    assert.deepEqual(runs(), { dropped: true, files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
     // A run whose summary is in sight takes its own report, and the open run stays.
     pending();
     note(FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED, 3000);
@@ -686,6 +709,19 @@ test("a report that could be another run's is counted for none", { skip: WINDOWS
     written(reportPath(SESSION), report({ tests: 30, time: "70.0" }), 71000);
     settleRun(SESSION);
     assert.deepEqual(runs(), { files: { [file]: { filtered: [[12, 2]] } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+
+    // A selection that a run of another file replaced as the pending run: its
+    // late report is not the whole run's that replaced that one in turn.
+    const SMALL = "tests/test_small.py";
+    fs.writeFileSync(path.join(cwd, SMALL), "");
+    note(`pytest ${FILE} -k parse`, STARTED, null);
+    note(`pytest ${SMALL} -q`, STARTED, null);
+    pending();
+    assert.deepEqual(runs(), { ...open, dropped: true });
+    written(reportPath(SESSION), report({ tests: 12, time: "400.0" }), 0);
+    settleRun(SESSION);
+    assert.deepEqual(runs(), { dropped: true });
   });
 });
 
@@ -723,12 +759,14 @@ test("a run that ended in its call with its summary cut is not pending, and the 
     // run takes its place, and a report of the other file leaves it pending.
     note(`pytest ${SMALL} -q`, STARTED, null);
     assert.deepEqual(runs(), { pending: { file: small, whole: true } });
+    // That command returned 200 s ago: the whole run's 140 s began after it.
+    aged(200000);
     note(`pytest ${FILE} -q`, STARTED, null);
-    assert.deepEqual(runs(), { pending: { file, whole: true } });
+    assert.deepEqual(runs(), { pending: { file, whole: true }, dropped: true });
     note("pgrep -f pytest", "", report({ tests: 40, time: "150.0", file: SMALL }));
-    assert.deepEqual(runs(), { pending: { file, whole: true } });
+    assert.deepEqual(runs(), { pending: { file, whole: true }, dropped: true });
     note("pgrep -f pytest", "", WHOLE);
-    assert.deepEqual(runs(), whole);
+    assert.deepEqual(runs(), { ...whole, dropped: true });
   });
 });
 
@@ -1173,8 +1211,9 @@ test("a run that pytest ended early, that skipped most of its cases, or that lef
   const early = `!!!!!!!! KeyboardInterrupt !!!!!!!!\n${FILE}:4: KeyboardInterrupt\n120 passed in 30.00s`;
   await afterCommand(box, `python -m pytest ${FILE} -q`, early, report({ tests: 120, time: "30.0" }));
   assert.equal(readJsonFile(box.runs, null), null);
-  // The command's words end at `2>&1`: its last line says cases were left out.
-  await afterCommand(box, `python -m pytest ${FILE} 2>&1 -k parse | tail -3`, FILTERED_OUTPUT, FILTERED);
+  // The selection is not among the run's words: its last line says cases were left out.
+  const selected = `export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -k parse"; python -m pytest ${FILE}`;
+  await afterCommand(box, selected, FILTERED_OUTPUT, FILTERED);
   assert.equal(readJsonFile(box.runs, null), null);
   // The cases need a service this machine does not run.
   const xml = report({ tests: 8000, time: "2.3", skipped: 7988 });

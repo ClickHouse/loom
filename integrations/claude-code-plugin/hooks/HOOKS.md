@@ -1455,8 +1455,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     `-k "parse and (empty or nested)"` are noted as nothing. So is a run
     with no `-k` among its words whose last line counts deselected cases:
     a selection the words do not show left cases out, one in
-    `PYTEST_ADDOPTS` or the settings file, or one written after `2>&1`,
-    where the words end. A run that outlived its shell call shows no last
+    `PYTEST_ADDOPTS` or the settings file. A run that outlived its shell
+    call shows no last
     line, and such a run is counted as a whole run with the cases it ran. A
     whole run started with xdist workers (`-n`) counts with the seconds it
     took: the row does not say how its run was started, so a session that
@@ -1502,7 +1502,11 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     pending run of another file, whose report is then no run's. One of the
     other kind of the pending run's file, whole after `-k` or `-k` after
     whole, drops both, since the pending run's report would be counted as
-    the later run's. A run that ended in its call with no last line and no
+    the later run's. A run that lost its place may still write its report:
+    the state keeps the time by which it had begun (the time the replaced
+    run's command returned, or the later run's where both are dropped), and
+    a report of a run that began by then is no later pending run's. A run
+    that ended in its call with no last line and no
     report, such as one whose pytest refused an option of the command, is
     pending like an open one, and drops a later run in the same way.
     The session has one result file, and no hook runs between two
@@ -1765,7 +1769,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                  | capture; wait for the last reply to flush                                                       |
 | `LOOM_USAGE` (on)                                                                                                                             | usage                         | usage counters                                                                                  |
 | `LOOM_WORKING_MEMORY` (on), `LOOM_PLUGIN_SCRATCHPAD` (off)                                                                                    | working-memory                | the note; the per-turn scratchpad                                                               |
-| `LOOM_SESSION_MEMORY` (on)                                                                                                                    | session-memory                | the session hand-off                                                                            |
+| `LOOM_SESSION_MEMORY` (on)                                                                                                                    | session-memory, test-report   | the session hand-off; the test cost note                                                        |
 | `LOOM_MENTOR_HINTS` (on)                                                                                                                      | mentor-hint                   | mentor hints                                                                                    |
 | `LOOM_NAMESPACE_HEALTH` (on)                                                                                                                  | namespace-health              | the session's namespace audit                                                                   |
 | `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start | the X-Loom-Code-Scope header                                                                    |
