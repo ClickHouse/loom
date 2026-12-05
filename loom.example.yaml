@@ -2864,6 +2864,11 @@ settings:
   # in session-date order. At least 1: none would hang the pass. [live]
   # extraction_queue_namespace_concurrency: 4
 
+  # Cache lifetime a replay asks for its system prompt, on the `anthropic` provider
+  # only: `1h` (a write costs 2x input) when the same prompt recurs 5 to 60 minutes
+  # apart, else `5m` (1.25x). [live]
+  # extraction_queue_prompt_cache_ttl: "1h"
+
   # --- operator extraction policy ---
 
   # Most namespaces of one org that may hold their own extraction policy;

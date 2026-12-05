@@ -1390,7 +1390,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     the rollout. `tests/unit/test_run_reliance.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
-90. **Namespace invitations** (`loom.namespace_invites`, migration
+90. **A connection record's `resource_realm`** (source worker only, no migration): source
+    worker build N reads a connection record with or without `resource_realm` and attests
+    the realm's digest at enrollment; N-1 refuses a record that carries the field and
+    answers `unavailable` for every read and enrollment of it. So the operator writes a
+    realm into a record only once every worker replica runs N. Every Loom build accepts the
+    digest. Loom keeps the digest an account was first enrolled with, so a connection gains,
+    changes or loses a realm only under a new connection ID, and a worker source stays bound
+    to the connection it was registered on: each source of the old connection is registered
+    again on the new one under another name, since `knowledge.source.worker_register`
+    answers `name_taken` for a name an active source holds and for one a removed worker
+    source keeps, and the old source is removed, which retires its copies. A rollback of the
+    worker to N-1 stops every source on a realm-bearing connection; before rolling back,
+    either move each such connection to a new connection ID without a realm and register its
+    sources again there under other names, or accept that they stop. No gate holds the
+    rollout. `source_worker/tests/test_credential_store.py` and
+    `source_worker/tests/test_enrollment_http.py` check N's side, and the mixed-version gate
+    does not check this rule.
+
+91. **Namespace invitations** (`loom.namespace_invites`, migration
     `131_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1
