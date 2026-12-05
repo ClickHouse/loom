@@ -12637,6 +12637,12 @@ type SessionBriefSummary struct {
 	BriefChars *int64           `json:"brief_chars,omitempty"`
 }
 
+// SkillBinding is a model used by Loom operations.
+type SkillBinding struct {
+	Namespace *string `json:"namespace,omitempty"`
+	Writable  *bool   `json:"writable,omitempty"`
+}
+
 // SkillCheckInput is the request to skill.check.
 type SkillCheckInput struct {
 	Org       string      `json:"org"`
@@ -12752,6 +12758,7 @@ type SkillGetOutput struct {
 	Description     *string                     `json:"description,omitempty"`
 	Frontmatter     *map[string]json.RawMessage `json:"frontmatter,omitempty"`
 	Notice          *string                     `json:"notice,omitempty"`
+	Binding         *SkillBinding               `json:"binding,omitempty"`
 	Content         *string                     `json:"content,omitempty"`
 	Files           *[]SkillFileEntry           `json:"files,omitempty"`
 	Origin          *SkillOrigin                `json:"origin,omitempty"`

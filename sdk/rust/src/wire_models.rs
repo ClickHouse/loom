@@ -60014,6 +60014,15 @@ pub enum SkillGetOutputKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SkillBinding {
+    #[serde(default = "default_skill_binding_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_skill_binding_writable")]
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SkillFileEntry {
     pub path: String,
     pub bytes: Integer,
@@ -60113,6 +60122,8 @@ pub struct SkillGetOutput {
     pub frontmatter: std::collections::HashMap<String, Value>,
     #[serde(default = "default_skill_get_output_notice")]
     pub notice: String,
+    #[serde(default = "default_skill_get_output_binding")]
+    pub binding: SkillBinding,
     #[serde(default = "default_skill_get_output_content")]
     pub content: String,
     #[serde(default = "default_skill_get_output_files")]
@@ -74150,6 +74161,15 @@ fn default_skill_get_output_frontmatter() -> std::collections::HashMap<String, V
 }
 fn default_skill_get_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_binding_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_binding_writable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_get_output_binding() -> SkillBinding {
+    serde_json::from_str("{\"namespace\":\"\",\"writable\":false}").expect("schema default")
 }
 fn default_skill_get_output_content() -> String {
     serde_json::from_str("\"\"").expect("schema default")

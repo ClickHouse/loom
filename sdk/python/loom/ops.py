@@ -21799,6 +21799,7 @@ class SkillGetOutput(TypedDict, total=False):
     description: NotRequired[str]
     frontmatter: NotRequired[dict[str, Any]]
     notice: NotRequired[str]
+    binding: NotRequired["SkillBinding"]
     content: NotRequired[str]
     files: NotRequired[list["SkillFileEntry"]]
     origin: NotRequired["SkillOrigin"]
@@ -21818,6 +21819,11 @@ class SkillGetOutput(TypedDict, total=False):
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
     history: NotRequired[list["SkillHistoryEntry"]]
+
+
+class SkillBinding(TypedDict, total=False):
+    namespace: NotRequired[str]
+    writable: NotRequired[bool]
 
 
 class SkillFileEntry(TypedDict, total=False):
