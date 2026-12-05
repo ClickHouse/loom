@@ -13,15 +13,23 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from ._syntax import MAX_TOKEN_CHARS, https_origin, visible_ascii
 from .protocol import ConnectionBinding
 from .read_service import ReadFailure
 
 _RESPONSE_BYTES = 32_768
+
+
+def _realm(value: str) -> str:
+    if not visible_ascii(value, 255):
+        raise ValueError("invalid resource realm")
+    return value
+
+
 # The upstream tenant or workspace an account reads, as the operator names it.
-_Realm = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[!-~]+$")]
+_Realm = Annotated[str, AfterValidator(_realm)]
 
 
 class CredentialRecord(BaseModel):
