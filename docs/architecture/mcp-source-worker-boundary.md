@@ -80,8 +80,9 @@ change an approval: an impersonated or answer token cannot, and the change appli
 to the approval generation the administrator read. Removing an approval needs no
 provisioned profile. A worker's optional `max_live_requests`, 8 by default and at most
 64, caps its concurrent live reads on each server process; a read over the cap answers
-`overloaded`. Selection proofs, stored-copy checks and enrollment requests each have two
-slots of their own and do not count against it.
+`overloaded`. Selection proofs and enrollment requests each have two slots of their own,
+and stored copies and their access checks share `knowledge_source_worker_copy_concurrency`
+slots; none counts against it.
 
 The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries configure
 mutual TLS; the client key must be an unencrypted PEM. `grant_key_file` names Loom's

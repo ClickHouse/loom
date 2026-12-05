@@ -1323,14 +1323,36 @@ async def test_a_denial_whose_authority_read_outlasts_a_turn_ending_refusal_keep
 
 
 @pytest.mark.asyncio
-async def test_a_resources_own_answer_after_the_turn_ended_waits_its_interval(
+async def test_a_denial_whose_authority_holds_after_a_turn_ending_refusal_keeps_its_copy(
     world, monkeypatch
 ) -> None:
-    # doc:1 has no copy and answers unsupported after doc:0 ended the turn.
+    # doc:0's upstream denial reads authority again, which still holds; doc:1 ends the turn
+    # meanwhile, so the copy is kept.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 3})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "denied", "doc:1": "reconnect"}
+
+    async def holds_after_a_while(self) -> bool:
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return True
+
+    monkeypatch.setattr(source_sync_worker._Turn, "_authority_holds", holds_after_a_while)
+    result, _ = await world.turn(detail)
+    assert result.status == "reconnect" and not world.retired and not result.removed
+    assert "sha" in result.kind_state[source_sync_worker._COPIES][resource_digest("doc:0")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["unsupported", "denied"])
+async def test_a_resources_own_answer_after_the_turn_ended_waits_its_interval(
+    world, monkeypatch, answer
+) -> None:
+    # doc:1 has no copy and answers for itself after doc:0 ended the turn.
     _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
     world.src = _source(_MANY[:2], mode="selected_refresh", interval_seconds=300)
     detail = _stored(world, {"doc:0": 2000})
-    world.worker.refusals = {"doc:0": "reconnect", "doc:1": "unsupported"}
+    world.worker.refusals = {"doc:0": "reconnect", "doc:1": answer}
     result, _ = await world.turn(detail)
     entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
     retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
