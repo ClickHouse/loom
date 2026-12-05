@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import random
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -139,20 +140,21 @@ def sample_probes(namespace: str, units: list[Unit], pool: list[Unit], *, size: 
             if by_stratum[key] and len(picked) < size:
                 picked.append(by_stratum[key].pop())
     probes = Probes(strata=len({stratum(unit.path) for unit, _ in picked}))
-    # The pool is parsed once; the other-strata list is built once per stratum, not per probe.
+    # The pool sorted by stratum, then file, is parsed once: the units outside a probe's
+    # stratum (or, with one stratum, its file) are the pool less one run, drawn from in
+    # place instead of copied per stratum.
     pool_strata = [stratum(o.path) for o in pool]
-    outside: dict[tuple[str, str], list[Unit]] = {}
-    other_files: dict[str, list[Unit]] = {}
+    order = sorted(range(len(pool)), key=lambda i: (pool_strata[i], pool[i].path))
+    strata, paths = [pool_strata[i] for i in order], [pool[i].path for i in order]
     for unit, query in picked:
         probes.positives.append((query, without_doc(unit.context_text, unit.doc_comment)))
         key = stratum(unit.path)
-        if key not in outside:
-            outside[key] = [o for o, s in zip(pool, pool_strata, strict=True) if s != key]
-        others = outside[key]
-        if not others:
-            if unit.path not in other_files:
-                other_files[unit.path] = [o for o in pool if o.path != unit.path]
-            others = other_files[unit.path]
-        if others:
-            probes.distractors.append((query, rng.choice(others).context_text))
+        lo, hi = bisect_left(strata, key), bisect_right(strata, key)
+        if hi - lo == len(order):
+            lo, hi = bisect_left(paths, unit.path), bisect_right(paths, unit.path)
+        if rest := len(order) - (hi - lo):
+            i = rng.randrange(rest)
+            probes.distractors.append(
+                (query, pool[order[i if i < lo else i + hi - lo]].context_text)
+            )
     return probes
