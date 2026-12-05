@@ -243,7 +243,8 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     refusal this deployment cannot compile, a created namespace whose refusals would pass
     the regex budget, a memory the target cannot store or a merge would lose the expiry
     action of (`_landing_problem`), a document whose address the Postgres authority
-    cannot store, an original missing from the bundle. Each is added as a problem."""
+    cannot store, an original missing from the bundle or changed since the export. Each
+    is added as a problem."""
     from pydantic import ValidationError as ModelError
 
     from server.core.errors import ValidationError

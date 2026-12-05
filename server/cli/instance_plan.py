@@ -44,6 +44,7 @@ from server.core.naming import (
     is_anonymous_user,
     is_reserved_name,
     is_sso_namespace_name,
+    named,
     validate_namespace_name,
 )
 from server.core.principals import (
@@ -285,6 +286,16 @@ def _collection_only(subject: str) -> bool:
     return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
 
 
+def _org_problem(org: str) -> str | None:
+    """Why no landing may name `org`: it names no org (`naming.named`), or holds a `/`,
+    which landing keys (`<source>/<org>/<name>`) split on. An org's name is otherwise free."""
+    if named(org, wildcard=True) is None:
+        return f"{org!r} names no org"
+    if "/" in org:
+        return f"{org!r} holds a '/', which the import's keys split on"
+    return None
+
+
 def _name_problem(name: str) -> str | None:
     try:
         validate_namespace_name(name)
@@ -338,7 +349,10 @@ class _Org:
         """Reserve `name` in the target org for `source`; False (and a problem) when it
         is taken, by this source org or another one landing in the same target org."""
         if (other := self.taken.get(name)) is not None:
-            self.problem(f"{source} and {other} both land on namespace {name!r}")
+            self.problem(
+                f"{source} and {other} both land on namespace {name!r}: give one another name "
+                "in the map"
+            )
             return False
         self.taken[name] = f"{self.org}/{source}"
         return True
@@ -495,7 +509,8 @@ def _plan_namespace(o: _Org, name: str) -> None:
         row = o.target.namespaces.get(target)
         if row is None or not row.get("active", True) or row.get("kind", "memory") != "memory":
             o.problem(
-                f"namespaces.{key}: the target has no memory namespace {target!r} to merge into"
+                f"namespaces.{key}: the target has no memory namespace {target!r} to merge "
+                "into: merge into one it has, or create it"
             )
             return
         o.plan.namespaces.append(
@@ -650,7 +665,10 @@ def _check_users(o: _Org) -> None:
         if s.source_org != o.org or s.action == "drop" or not s.subject.startswith(USER):
             continue
         if (other := seen.get(s.target)) is not None:
-            o.problem(f"subjects {other!r} and {s.subject!r} both land as {s.target!r}")
+            o.problem(
+                f"subjects {other!r} and {s.subject!r} both land as {s.target!r}: map one to "
+                "another user:<id>, or drop it"
+            )
         seen[s.target] = s.subject
 
 
@@ -702,7 +720,7 @@ def plan(
     emails: dict[str, str] = {}
     for org in sorted(selected):
         target_org = rules.orgs.get(org, org)
-        if bad := _name_problem(target_org):
+        if bad := _org_problem(org) or _org_problem(target_org):
             p.problems.append(f"orgs.{org}: {bad}")
             continue
         p.orgs[org] = target_org

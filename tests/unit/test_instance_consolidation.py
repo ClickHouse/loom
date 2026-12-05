@@ -517,13 +517,22 @@ def test_the_digest_names_whether_sign_on_links_land() -> None:
     assert off.problems == on.problems == [] and off.digest != on.digest
 
 
+def test_an_org_name_is_free_but_must_name_an_org_without_a_slash() -> None:
+    rows = [_ns("acme", "team", "x")]
+    drop = {"acme/x": "drop"}
+    for target, bad in (("Acme_Corp", None), ("*", "names no org"), ("a/b", "holds a '/'")):
+        rules = {"orgs": {"acme": target}, "subjects": drop}
+        p = _plan(rows, subjects={"x"}, targets={target: EMPTY}, rules=rules)
+        assert (p.problems == []) if bad is None else any(bad in x for x in p.problems), p.problems
+
+
 def test_two_source_orgs_into_one_target_org() -> None:
     """A name two source orgs both bring to one target org refuses the plan, and each
     org's end users may be the other's people."""
     rows = [_ns("a", "team", "x"), _ns("b", "team", "x")]
     rules = {"orgs": {"a": "t", "b": "t"}, "subjects": {"a/x": "drop", "b/x": "drop"}}
     p = _plan(rows, subjects={"a": {"x", "user:7"}, "b": {"x"}}, targets={"t": EMPTY}, rules=rules)
-    assert "b: team and a/team both land on namespace 'team'" in p.problems
+    assert any("b: team and a/team both land on namespace 'team'" in x for x in p.problems)
     assert p.proposals["subjects"] == {"a/user:7": "drop"}
 
 
@@ -1409,10 +1418,9 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
     writes and names the ones the target refuses, but not a row it leaves out."""
     from server.cli import instance_import as imp
     from server.cli.instance_plan import Plan
-    from server.core import datetimes
     from server.settings import settings
 
-    monkeypatch.setattr(datetimes, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
+    monkeypatch.setattr(imp, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
     monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     # The target's sensitive retention window expires a medium row by anonymizing it.
     monkeypatch.setattr(settings, "memory_sensitive_retention_days", 30)
