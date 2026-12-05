@@ -1448,7 +1448,7 @@ def test_the_instructions_give_a_worklist_row_no_citation_form():
     paragraph = next(
         p for p in service.current_definition().instructions.split("\n\n") if "worklist" in p
     )
-    # The paragraph before it asks for `[memory:<key>@v<version>]` wherever a result holds
+    # An earlier paragraph asks for `[memory:<key>@v<version>]` wherever a result holds
     # a key and a version, which a worklist row does; the check refuses that citation.
     said = " ".join(paragraph.split())
     assert "A worklist row has no citation form: name it by key and version" in said
