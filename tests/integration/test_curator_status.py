@@ -273,6 +273,8 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
     printed = capsys.readouterr()
     assert code == 0, printed.err
     assert printed.out.split("\n") == [
+        # The state leads: this namespace set no curator mode.
+        "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
         "flagged: 4",
         "  Reported harmful (3): door-code  no guarded write",
@@ -570,6 +572,11 @@ async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespa
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     out = await space.status()
     assert out == {
+        # No curator mode is set: no pass runs, none is due and none has run.
+        "mode": "off",
+        "state": "off",
+        "next_due_at": None,
+        "last_pass": None,
         "proposals": NO_PROPOSALS,
         "flagged": NO_FINDINGS,
         "stale": NO_FINDINGS,
