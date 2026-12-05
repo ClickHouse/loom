@@ -704,7 +704,7 @@ the worker's failure streak only as part of an outage of most orgs:
   org is the only one the pass serves: it holds every source the pass syncs, or every
   other org's turns were refused. So does the failing retirement above. Otherwise one
   org's failing sources, however many they are, never degrade the worker or
-  `ops.incidents` for the other orgs, and neither does an outage of a provider fewer
+  `ops.incidents` for the other orgs, and neither does an outage of a provider no more
   than half the orgs use.
 - A source another copy holds counts neither way.
 - A credential the provider refuses (`credential_invalid`) on a namespace's source is
