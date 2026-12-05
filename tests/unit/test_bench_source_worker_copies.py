@@ -334,7 +334,11 @@ def _harness(tmp_path) -> None:
 
 
 def _copies_on(_harness: dict) -> dict:
-    return {"loom": {"knowledge_source_worker_copies_enabled": True}, "worker": {}}
+    loom = {
+        "knowledge_source_worker_copies_enabled": True,
+        "knowledge_source_worker_copy_concurrency": 1,
+    }
+    return {"loom": loom, "worker": {}}
 
 
 @pytest.mark.parametrize(
@@ -780,6 +784,49 @@ def test_a_routes_file_other_than_the_fixtures_is_a_harness_error(tmp_path, monk
     metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
     assert validate_metrics(metrics) == []
     assert any("ROUTES_FILE" in e for e in metrics["harness_errors"])
+
+
+def test_the_environment_records_the_copy_concurrency(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 3)
+    environment = swc._environment({"worker": {"concurrent_per_org": 4}})
+    assert environment["loom"]["knowledge_source_worker_copy_concurrency"] == 3
+
+
+def test_a_copy_concurrency_past_the_workers_per_org_limit_is_a_harness_error(
+    tmp_path, monkeypatch
+) -> None:
+    # Every turn would answer overloaded, which would read as a figure.
+    _harness(tmp_path)
+
+    def environment(harness: dict) -> dict:
+        on = _copies_on(harness)
+        on["loom"]["knowledge_source_worker_copy_concurrency"] = 5
+        on["worker"] = {"concurrent_per_org": 4}
+        return on
+
+    monkeypatch.setattr(swc, "_environment", environment)
+    metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
+    assert validate_metrics(metrics) == []
+    assert any("COPY_CONCURRENCY 5" in e for e in metrics["harness_errors"])
+
+
+def test_the_workflow_passes_the_copy_concurrency_through_the_environment() -> None:
+    text = (
+        Path(__file__).parents[2] / ".github/workflows/mcp-source-worker-capacity.yml"
+    ).read_text()
+    workflow = yaml.safe_load(text)
+    # PyYAML reads the `on` key as True.
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    assert inputs["copy_concurrency"]["default"] <= inputs["worker_concurrent_per_org"]["default"]
+    [job] = workflow["jobs"].values()
+    assert (
+        job["env"]["LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY"]
+        == "${{ inputs.copy_concurrency }}"
+    )
+    # An input reaches a script only through the environment, never interpolated into it.
+    assert not any("inputs." in step.get("run", "") for step in job["steps"])
 
 
 def test_the_step_budget_is_the_workflows_measure_step() -> None:

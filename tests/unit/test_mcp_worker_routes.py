@@ -57,13 +57,13 @@ async def test_database_approval_requires_exact_provisioned_route(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_each_channel_holds_the_copy_concurrency_for_copies_and_checks(monkeypatch) -> None:
+async def test_each_channel_holds_the_copy_concurrency_in_its_sync_share(monkeypatch) -> None:
     monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 5)
     route = _route()
     async with open_worker_routes((route,)) as routes:
         channel = routes.get(route.worker_id)
         assert channel is not None
-        assert (channel._slots["copy"], channel._slots["stored"]) == (5, 5)
+        assert channel._slots["sync"] == 5
 
 
 @pytest.mark.asyncio

@@ -454,7 +454,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
     async def test_each_check_share_refuses_past_its_slots_and_frees_them_on_cancel(self):
         transport, arrived, paths = self._blocking()
-        # The stored-check share holds as many slots as a sync turn sends requests at once.
+        # The sync share holds as many slots as a sync turn sends requests at once.
         slots = 3
         channel = self._channel(transport, max_inflight=1, copy_slots=slots)
 
@@ -466,6 +466,9 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         try:
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await stored()
+            # Copies take the same share: a turn's checks and copies are counted together.
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.copy(self.scope, require_current=self._authorized)
             # Proofs keep their own slots while stored checks are full.
             async with channel.selection_proof() as check:
                 proof = asyncio.create_task(check(self.scope, require_current=self._authorized))
@@ -490,7 +493,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                 await asyncio.gather(*again, return_exceptions=True)
 
-    async def test_a_copy_reads_live_content_in_its_own_share(self) -> None:
+    async def test_a_copy_reads_live_content_in_the_sync_share(self) -> None:
         reading = await self._channel().copy(self.scope, require_current=self._authorized)
         self.assertEqual(reading.document.text, "alpha")
         transport, arrived, paths = self._blocking()
@@ -506,6 +509,8 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         try:
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await copy()
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.check_access(self.scope, require_current=self._authorized)
             # Copies never take a live read's slot.
             live = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
             await self._until(arrived, paths, slots + 1)
@@ -529,8 +534,8 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             copy_slots=3,
         )
         self.addAsyncCleanup(channel.close)
-        # Live reads, a proof's two checks, three stored checks, three copies, two enrollments.
-        self.assertEqual(channel._client._transport._pool._max_connections, 4 + 2 + 3 + 3 + 2)
+        # Live reads, a proof's two checks, the sync's three copies and checks, two enrollments.
+        self.assertEqual(channel._client._transport._pool._max_connections, 4 + 2 + 3 + 2)
 
     async def test_a_copy_checks_its_scope_once_after_the_reply(self) -> None:
         # The caller resolved the scope just before; the channel checks it again only

@@ -80,10 +80,10 @@ proof for setting up a worker source runs two access checks at once, so a worker
 that serves setup needs `concurrent` and `concurrent_per_org` of at least 2, and
 more to leave room for the org's live reads; below that, every proof of two or
 more resources answers `overloaded`. Loom's sync of stored copies sends up to
-`knowledge_source_worker_copy_concurrency` requests at once (default 2), so a
-worker that serves copies needs `concurrent_per_org` of at least that setting,
-plus room for the org's live reads; below that, a sync turn answers
-`overloaded` and stops.
+`knowledge_source_worker_copy_concurrency` requests at once (default 1). Before
+raising that setting, give each worker that serves copies a `concurrent_per_org`
+of at least the setting plus room for the org's live reads and setup; below
+that, live reads and sync turns answer `overloaded`.
 
 Read slots stay occupied until the worker sends the response, the deadline
 expires, or the request disconnects. Startup rejects configurations where

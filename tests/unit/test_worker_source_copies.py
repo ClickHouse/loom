@@ -1304,6 +1304,20 @@ async def test_an_upstream_denial_beside_a_turn_ending_refusal_retires_nothing(
 
 
 @pytest.mark.asyncio
+async def test_an_upstream_denial_answered_before_a_turn_ending_refusal_retires(
+    world, monkeypatch
+) -> None:
+    # The denial comes first, as it would one request at a time: its copy goes.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "denied", "doc:1": "reconnect"}
+    result, _ = await world.turn(detail)
+    assert worker.started == ["doc:0", "doc:1"]
+    assert world.retired == [_uri("doc:0")] and result.removed == 1
+    assert result.status == "reconnect" and not world.listings
+
+
+@pytest.mark.asyncio
 async def test_a_lapsing_copy_goes_when_a_check_in_flight_beside_it_confirms(
     world, monkeypatch
 ) -> None:

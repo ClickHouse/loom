@@ -1003,12 +1003,25 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
         "knowledge_source_sync_max_pass_seconds",
         "knowledge_source_mirror_documents_per_pass",
         "knowledge_source_worker_live_timeout_s",
+        "knowledge_source_worker_copy_concurrency",
     )
     return {
         "loom": {name: getattr(settings, name) for name in names},
         "worker": harness.get("worker", {}),
         "python": sys.version.split()[0],
     }
+
+
+def _require_worker_room(environment: dict[str, Any]) -> None:
+    """Refuse a copy concurrency past the worker's per-org read limit: every turn would
+    answer `overloaded`, which would read as a figure, not as a misconfigured run."""
+    concurrency = environment["loom"]["knowledge_source_worker_copy_concurrency"]
+    per_org = environment["worker"].get("concurrent_per_org")
+    if per_org is not None and concurrency > per_org:
+        raise HarnessError(
+            f"LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY {concurrency} exceeds the"
+            f" worker's concurrent_per_org {per_org}"
+        )
 
 
 def write_metrics(path: Path, doc: dict[str, Any]) -> None:
@@ -1042,6 +1055,7 @@ async def _run(config: Config) -> dict[str, Any]:
         environment = _environment(harness)
         if not environment["loom"]["knowledge_source_worker_copies_enabled"]:
             raise HarnessError("LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off")
+        _require_worker_room(environment)
         from server.settings import settings
 
         # Without the fixture's routes every turn answers unavailable, which would read as

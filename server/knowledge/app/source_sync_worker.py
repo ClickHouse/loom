@@ -13,16 +13,16 @@ it is sent.
 
 A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
 retires that resource's copy, once the registration and the owner's authority are read
-again and still hold and no request in flight beside it has ended the turn; any other
-denial (a grant the worker refused, Loom's own check, a reply that failed validation) ends
-the turn with every copy kept. A `timeout` or `unsupported` answer keeps that resource's
-copy and the turn goes on. A timeout never retires a copy; a copy answering `unsupported`
-as its confirmation would lapse before the next pass is retired when another copy was
-confirmed after its own check fell due and the owner's authority, read again, still holds,
-so the others stay vouched for. Any other refusal keeps every copy, ends the turn (no new
-request starts; those in flight finish) and records no listing; a stored copy whose request
-keeps ending turns keeps every copy of the source unserved until it answers or the source
-is removed, which fails closed. A resource left without a copy is tried again after a wait:
+again and still hold and no other request has already ended the turn; any other denial (a
+grant the worker refused, Loom's own check, a reply that failed validation) ends the turn
+with every copy kept. A `timeout` or `unsupported` answer keeps that resource's copy and
+the turn goes on. A timeout never retires a copy; a copy answering `unsupported` as its
+confirmation would lapse before the next pass is retired when another copy was confirmed
+after its own check fell due and the owner's authority, read again, still holds, so the
+others stay vouched for. Any other refusal keeps every copy, ends the turn (no new request
+starts; those in flight finish) and records no listing; a stored copy whose request keeps
+ending turns keeps every copy of the source unserved until it answers or the source is
+removed, which fails closed. A resource left without a copy is tried again after a wait:
 its refresh interval or, for a snapshot, half the stale window after the upstream's denial
 or an `unsupported` answer, and half the stale window after a timeout or any other refusal
 that ended the turn. The listing the mirror read gate needs records the oldest confirmation
