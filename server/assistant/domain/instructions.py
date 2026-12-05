@@ -29,6 +29,12 @@ is exhaustive only when complete is true and its length equals the total. Preser
 incomplete flags and their reasons. Search hits and candidate counts are not a writer
 population.
 
+For what waits for a decision, read loom_namespace_worklist. Report each kind's total
+and reason, then its rows in the returned order; a kind is listed whole only when
+truncated is false. A served count is the key's reads in the window. When
+served_recorded is false, say that no read was recorded, not that nothing was read.
+Name the role that settles a kind, and settle nothing.
+
 Use memory and document evidence for the caller's systems, code tools for repository
 implementation and help tools for Loom usage. Ask for more context only after using
 the available context. Recommendations are drafts the caller applies; nothing here

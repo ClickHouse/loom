@@ -83,17 +83,94 @@ def test_host_context_precedes_the_first_model_request(
     assert chunks[-1]["usage"]["prompt_tokens"] == 100
 
 
+_SEARCHES = ["memory.search", "knowledge.search"]
+
+
 @pytest.mark.parametrize(
-    ("question", "operation"),
+    ("question", "operations"),
     [
-        ("Where is function `run_agent` implemented?", "code.symbol"),
-        ("How does repository code enforce isolation?", "code.search"),
-        ("How do I use Loom?", "help.search"),
-        ("How many calls ran?", "insights.catalog"),
+        ("Where is function `run_agent` implemented?", ["code.symbol"]),
+        ("How does repository code enforce isolation?", ["code.search"]),
+        ("How do I use Loom?", ["help.search"]),
+        ("How many calls ran?", ["insights.catalog"]),
+        # What waits for a decision is the worklist, read before the count rule.
+        ("What waits for a decision here?", ["namespace.worklist"]),
+        ("How many conflicts are waiting?", ["namespace.worklist"]),
+        ("Which proposals are pending review?", ["namespace.worklist"]),
+        # A decision made, and how to settle a conflict, are not about waiting rows.
+        ("What did we decide about the deploy window?", _SEARCHES),
+        ("How do I resolve a conflict?", ["help.search"]),
     ],
 )
-def test_initial_context_routes_without_a_model(question: str, operation: str) -> None:
-    assert context.initial(question)[0][0] == operation
+def test_initial_context_routes_without_a_model(question: str, operations: list[str]) -> None:
+    assert [op for op, _ in context.initial(question)] == operations
+
+
+@pytest.mark.parametrize(
+    "plan", [set(_SEARCHES), {"code.symbol"}, {"help.search"}, {"insights.catalog"}, set()]
+)
+def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+    by_name = {t["function"]["name"]: t["function"] for t in offered}
+    # A question the rule missed still has the tool; its limit is the connection's.
+    assert by_name["loom_namespace_worklist"]["parameters"]["properties"] == {}
+
+
+def test_a_full_worklist_answer_fits_the_tool_result_bound() -> None:
+    from server.identity.api.models_worklist import (
+        NamespaceWorklistOutput,
+        WorklistItem,
+        WorklistKind,
+    )
+    from server.memory.domain.worklist import KINDS, SERVED_COVERS
+    from server.operations.toolsets import ASSISTANT_FORCED_ARGS
+
+    limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
+    assert isinstance(limit, int)
+    served = "2026-01-01T00:00:00"
+    output = NamespaceWorklistOutput(
+        org="o" * 64,
+        namespace="n" * 64,
+        computed_at=served,
+        window_days=90,
+        kinds=[
+            WorklistKind(
+                kind=k.kind,
+                total=10**6,
+                truncated=True,
+                reason=k.reason,
+                settle_op=k.settle_op,
+                settle_role=k.settle_role,
+            )
+            for k in KINDS
+        ],
+        items=[
+            WorklistItem(
+                kind=k.kind,
+                memory_key="k" * 200,
+                memory_id="00000000-0000-0000-0000-000000000000",
+                version=10**6,
+                agent="a" * 64,
+                user_id="u" * 64,
+                session_id="s" * 64,
+                source_class="extracted",
+                sensitivity="medium",
+                updated_at=served,
+                served_count=10**6,
+                served_agents=10**6,
+                last_served_at=served,
+                used_count=10**6,
+                harm_count=10**6,
+            )
+            for k in KINDS
+            for _ in range(limit)
+        ],
+        served_recorded=True,
+        served_covers=SERVED_COVERS,
+    )
+    # The measure `Tools._request` refuses a result over. A new kind or item field grows it.
+    size = len(json.dumps(output.model_dump(mode="json"), ensure_ascii=False))
+    assert size <= type(settings).model_fields["assistant_max_tool_result_chars"].default
 
 
 def test_model_followup_is_adaptive_and_bounded(
